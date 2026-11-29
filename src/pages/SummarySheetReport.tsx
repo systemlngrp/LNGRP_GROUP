@@ -635,7 +635,7 @@ export function SummarySheetReport() {
   // Convert URLs embedded in summary values into links without changing the displayed text.
   const clickableSummaryValue = (value: unknown): React.ReactNode => {
     if (typeof value !== "string") return value as React.ReactNode;
-    const urlPattern = /(?:https?:\\/\\/|www\\.)[^\\s<>"']+/gi;
+    const urlPattern = /(?:https?:\/\/|www\.)[^\s<>"']+/gi;
     const matches = [...value.matchAll(urlPattern)];
     if (!matches.length) return value;
     const parts: React.ReactNode[] = [];
@@ -646,12 +646,12 @@ export function SummarySheetReport() {
       const raw = match[0];
       const url = raw.replace(/[),.;!?]+$/, "");
       const trailing = raw.slice(url.length);
-      parts.push(<a key={index} href={url.toLowerCase().startsWith("www.") ? `https://${url}` : url} target="_blank" rel="noopener noreferrer" className="break-all font-semibold text-blue-700 underline underline-offset-2 hover:text-blue-900" title="Open link in new tab">{url}</a>);
+      parts.push(<a key={index} href={url.toLowerCase().startsWith("www.") ? `https://${url}` : url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center rounded border border-blue-700 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-800 hover:bg-blue-100" title="Open link in new tab" aria-label="Open link in new tab">Open</a>);
       if (trailing) parts.push(trailing);
       position = start + raw.length;
     });
     if (position < value.length) parts.push(value.slice(position));
-    return <span className="whitespace-normal break-words">{parts}</span>;
+    return <span className="inline-flex flex-wrap items-center gap-1">{parts}</span>;
   };
   const valueForColumn = (row: SummaryRow, columnIndex: number, rowIndex: number) => {
     if (columnIndex === 0) return rowIndex + 1;
