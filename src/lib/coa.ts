@@ -236,7 +236,13 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
       [phpItem.length, phpItem.breadth, phpItem.height].map(text).filter(Boolean).join(" x "),
       text(phpItem.noOfPly) && `${text(phpItem.noOfPly)} Ply`,
     ].filter(Boolean).join(" · ") : "",
-    "item.bsPhp": sourceValue(phpItem?.brustingStrengthReq),
+    "item.bsPhp": npd("bsPhp", "bsOfPhp", "brustingStrengthReq", "burstingStrengthPhp") || sourceValue(phpItem?.brustingStrengthReq),
+    "item.centerPlate": [npd("centerPlateLength", "centrePlateLength", "centerPlateL"), npd("centerPlateWidth", "centrePlateWidth", "centerPlateW")].filter(Boolean).join(" X ") || npd("centerPlate", "centrePlate", "centerPlateSize"),
+    "item.centerPlateQty": npd("centerPlateQty", "centerPlateQuantityPerCfb", "centerPlateQuantity", "qtyPerCfb"),
+    "item.horizontalPlate": [npd("horizontalPlateLength", "horizontalPlateL"), npd("horizontalPlateWidth", "horizontalPlateW")].filter(Boolean).join(" X ") || npd("horizontalPlate", "horizontalPlateSize"),
+    "item.horizontalPlateQty": npd("horizontalPlateQty", "horizontalPlateQuantityPerCfb", "horizontalPlateQuantity"),
+    "item.verticalPlate": [npd("verticalPlateLength", "verticalPlateL"), npd("verticalPlateWidth", "verticalPlateW")].filter(Boolean).join(" X ") || npd("verticalPlate", "verticalPlateSize"),
+    "item.verticalPlateQty": npd("verticalPlateQty", "verticalPlateQuantityPerCfb", "verticalPlateQuantity"),
     "item.weightPack": text(item?.weightPackDetails || item?.weightAndPackDetails || item?.materialWeightInsideInOneBox),
     // Composite (board) GSM of the item in NPD; the job's GSM is used only when NPD has none.
     "item.compositeGsm": wholeNumber(item?.gsmLeastCost || item?.raw?.gsmLeastCost || job.gsm),
@@ -453,8 +459,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
         const value = index === 0 ? fixed : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
       });
-    } else if (parts.std.length && parameter.code === "JOINT_ADH") {
-      parts.std.forEach((cell, index) => { const value = index === 0 ? "Fiber Tear Test" : ""; values[cell.id] = { value, sourceValue: value, source: "auto" }; });
+    } else if (parts.std.length && (parameter.code === "JOINT_ADH" || parameter.code === "ODOUR")) {
+      parts.std.forEach((cell, index) => { const value = index === 0 ? (parameter.code === "ODOUR" ? "-" : "Fiber Tear Test") : ""; values[cell.id] = { value, sourceValue: value, source: "auto" }; });
     } else if (parts.std.length && (parameter.code === "JOINT_W" || parameter.code === "FLAP_GAP") && !templateStd.trim()) {
       const value = parameter.code === "FLAP_GAP" ? "Maximum 3 mm" : "Minimum 35 mm";
       parts.std.forEach((cell, index) => { values[cell.id] = { value: index === 0 ? value : "", sourceValue: index === 0 ? value : "", source: "auto" }; });
@@ -472,6 +478,19 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       // Paper BF always mirrors the displayed standard, regardless of template bindings.
       if (parameter.code === "PAPER_BF") return index === 0 ? stdText : "";
       if (parameter.code === "JOINT_ADH") return index === 0 ? "No fiber tear observed" : "";
+      if (parameter.code === "ODOUR") return index === 0 ? "None" : "";
+      if (parameter.code === "PROC_CHECKS") return index === 0 ? "Okay" : "";
+      if (parameter.code === "BS_PHP" || parameter.code === "BS_CFB") {
+        const match = stdText.match(/-?\d+(?:\.\d+)?/);
+        return index === 0 && match ? String(Number((Number(match[0]) + (50 + Math.floor(Math.random() * 51)) / 100).toFixed(2))) : "";
+      }
+      if (parameter.code === "MOISTURE") {
+        const range = stdText.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)/i);
+        if (!range || index !== 0) return "";
+        const low = Math.floor(Number(range[1])) + 1;
+        const high = Math.ceil(Number(range[2])) - 1;
+        return low <= high ? `${low + Math.floor(Math.random() * (high - low + 1))}%` : "";
+      }
       // Joint Width is a fixed derived value, not a PDI measurement; template/company minimum wins.
       if (parameter.code === "JOINT_W") {
         const match = stdText.match(/-?\d+(?:\.\d+)?/);
@@ -532,12 +551,12 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
-    if (parameter?.code === "JOINT_ADH") {
+    if (parameter && ["JOINT_ADH", "ODOUR", "PROC_CHECKS"].includes(parameter.code)) {
       parts.std.forEach((cell) => marks.set(cell.id, { locked: true }));
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
     }
-    if (parameter?.code === "PAPER_BF" || parameter?.code === "JOINT_W" || parameter?.code === "FLAP_GAP") {
+    if (parameter && ["PAPER_BF", "JOINT_W", "FLAP_GAP", "MOISTURE", "BS_PHP", "BS_CFB"].includes(parameter.code)) {
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
     }
