@@ -55,6 +55,47 @@ const inspectionItem = (record: Inspection, productions: Production[], items: It
 const inspectionCsStandard = (record: Inspection, productions: Production[], items: Item[]) => resolveCsStandard(inspectionItem(record, productions, items)?.csKgStd, record.csRequired);
 const inspectionResult = (record: Inspection, productions: Production[], items: Item[], csMarginPercent?: number) => derivePdiResult(record, inspectionCsStandard(record, productions, items), csMarginPercent);
 
+// Job details of a PDI (firm, ERP, party, item, planned qty), taken from the job.
+function resolveJobFields(production: Production, data: { items: Item[]; schedules: OrderSchedule[]; orders: Order[]; firms: Firm[] }) {
+  const { items, schedules, orders, firms } = data;
+  const id = production.id;
+  const jobNo = text(production.transactionNo || production.jobCardNo);
+  const item = (items as Item[]).find(i => String(i.id) === String(production.itemId || production.npdId) || String(i.erp) === String(production.erpCode || production.masterErp));
+  const schedule = schedules.find(value => String(value.id) === String(production.scheduleId));
+  const orderId = schedule?.orderId || (production as any).orderId;
+  const order = orders.find(value => String(value.id) === String(orderId));
+  const orderFirm = order?.firmId ? firms.find(value => String(value.id) === String(order.firmId)) : undefined;
+  const prefixFirm = resolveFirmFromJobPrefix(jobNo, firms);
+  const productionFirm = production.firmId ? firms.find(value => String(value.id) === String(production.firmId)) : undefined;
+  const resolvedFirm = order?.firmId || order?.firmName ? { id: order.firmId || orderFirm?.id || "", firmName: order.firmName || orderFirm?.firmName || "" } : prefixFirm || productionFirm;
+  const jobFields = {
+    productionId: id,
+    jobNo,
+    firmId: order?.firmId || resolvedFirm?.id || production.firmId || "",
+    firmName: order?.firmName || resolvedFirm?.firmName || production.firmName || "",
+    erpCode: text(production.erpCode || production.masterErp || order?.erpCode || item?.erp),
+    partyName: text(production.companyName || item?.customer),
+    itemName: text((production as any).itemName || item?.name),
+    plannedQty: Number(production.plannedQty || production.qty) || 0,
+  };
+  return { jobFields, resolvedFirm };
+}
+// Why a job cannot share a PDI ("" when it can): its own details must be complete.
+const jobFieldsProblem = (own: ReturnType<typeof resolveJobFields>["jobFields"]) => {
+  const missing = ([["Firm", own.firmName], ["ERP", own.erpCode], ["Party Name", own.partyName], ["Item Name", own.itemName]] as Array<[string, unknown]>).find(([, value]) => !text(value));
+  if (missing) return `${missing[0]} is missing on the job`;
+  return isPositiveDecimal(own.plannedQty) ? "" : "Planned Quantity is missing on the job";
+};
+const jobCsStandard = (job: Production | undefined, csRequired: unknown, items: Item[]) => {
+  const item = (items as PdiItem[]).find(value => String(value.id) === String(job?.itemId || job?.npdId) || (text(value.erp) && text(value.erp) === text(job?.erpCode || job?.masterErp)));
+  return resolveCsStandard(item?.csKgStd, csRequired as any);
+};
+// One PDI shared by several jobs is saved once per job: PDI-<n>, PDI-<n>-2, PDI-<n>-3 …
+// The "-2" ending counts only when the PDI it points back to exists, so other id styles are never grouped by accident.
+const pdiGroupBase = (id: unknown, ids: Set<string>) => { const match = text(id).match(/^(.+)-\d{1,2}$/); return match && ids.has(match[1]) ? match[1] : text(id); };
+// What the jobs of one PDI share (each keeps its own job details).
+const sharedPdiKeys = [...measurementKeys, ...checks, "frontPhoto", "backPhoto", "lengthPhoto", "widthPhoto", "heightPhoto", "remarks", "qcPerson"] as const;
+
 function useInspectionData() {
   const [productions] = useData<Production>("productions", [], { firmScope: "all" });
   const [records, , loading, api] = useData<Inspection>("pre_dispatch_inspections", [], { firmScope: "all" });
@@ -88,30 +129,7 @@ export function PreDispatchInspectionForm() {
   const jobOptions = productions.filter(p => isOpenJob(p) || p.id === form.productionId).map(p => ({ value: p.id, label: displayJobNo(text(p.transactionNo || p.jobCardNo)), searchText: `${text(p.transactionNo || p.jobCardNo)} ${displayJobNo(text(p.transactionNo || p.jobCardNo))} ${text(p.companyName)} ${text(p.erpCode || p.masterErp)}` }));
   const personOptions = qcPersonOptions(people, [text(form.qcPerson)]);
   const update = (key: string, value: unknown) => setForm(current => ({ ...current, [key]: value }));
-  // Job details of a PDI (firm, ERP, party, item, planned qty), taken from the job.
-  const jobFieldsFor = (production: Production) => {
-    const id = production.id;
-    const jobNo = text(production.transactionNo || production.jobCardNo);
-    const item = (items as Item[]).find(i => String(i.id) === String(production.itemId || production.npdId) || String(i.erp) === String(production.erpCode || production.masterErp));
-    const schedule = schedules.find(value => String(value.id) === String(production.scheduleId));
-    const orderId = schedule?.orderId || (production as any).orderId;
-    const order = orders.find(value => String(value.id) === String(orderId));
-    const orderFirm = order?.firmId ? firms.find(value => String(value.id) === String(order.firmId)) : undefined;
-    const prefixFirm = resolveFirmFromJobPrefix(jobNo, firms);
-    const productionFirm = production.firmId ? firms.find(value => String(value.id) === String(production.firmId)) : undefined;
-    const resolvedFirm = order?.firmId || order?.firmName ? { id: order.firmId || orderFirm?.id || "", firmName: order.firmName || orderFirm?.firmName || "" } : prefixFirm || productionFirm;
-    const jobFields = {
-      productionId: id,
-      jobNo,
-      firmId: order?.firmId || resolvedFirm?.id || production.firmId || "",
-      firmName: order?.firmName || resolvedFirm?.firmName || production.firmName || "",
-      erpCode: text(production.erpCode || production.masterErp || order?.erpCode || item?.erp),
-      partyName: text(production.companyName || item?.customer),
-      itemName: text((production as any).itemName || item?.name),
-      plannedQty: Number(production.plannedQty || production.qty) || 0,
-    };
-    return { jobFields, resolvedFirm };
-  };
+  const jobFieldsFor = (production: Production) => resolveJobFields(production, { items: items as Item[], schedules, orders, firms });
   // Other jobs of the same ERP ticked to get this same PDI.
   const [extraJobIds, setExtraJobIds] = useState<string[]>([]);
   const selectJob = (id: string) => {
@@ -172,9 +190,8 @@ export function PreDispatchInspectionForm() {
     for (const [index, job] of extraJobs.entries()) {
       const { jobFields: own } = jobFieldsFor(job);
       const jobLabel = displayJobNo(own.jobNo);
-      const missingOwn = ([["Firm", own.firmName], ["ERP", own.erpCode], ["Party Name", own.partyName], ["Item Name", own.itemName]] as Array<[string, unknown]>).find(([, value]) => !text(value));
-      if (missingOwn) return setMessage(`Job ${jobLabel}: ${missingOwn[0]} is missing on the job. Untick it and do its PDI separately.`);
-      if (!isPositiveDecimal(own.plannedQty)) return setMessage(`Job ${jobLabel}: Planned Quantity is missing on the job. Untick it and do its PDI separately.`);
+      const problem = jobFieldsProblem(own);
+      if (problem) return setMessage(`Job ${jobLabel}: ${problem}. Untick it and do its PDI separately.`);
       const record = { ...form, ...own };
       extras.push({ ...record, id: `PDI-${stamp}-${index + 2}`, result: derivePdiResult(record, csStandardForJob(job, form.csRequired), csMarginPercent), inspectionDate: now, updatedBy: "System User", updateTimestamp: now } as Inspection);
     }
@@ -191,10 +208,7 @@ export function PreDispatchInspectionForm() {
     } finally { setSaving(false); }
   };
   // PDI status of every job (same rule as the COA Form), to offer the other jobs of this ERP.
-  const csStandardForJob = (job: Production | undefined, csRequired: unknown) => {
-    const item = (items as PdiItem[]).find(value => String(value.id) === String(job?.itemId || job?.npdId) || (text(value.erp) && text(value.erp) === text(job?.erpCode || job?.masterErp)));
-    return resolveCsStandard(item?.csKgStd, csRequired as any);
-  };
+  const csStandardForJob = (job: Production | undefined, csRequired: unknown) => jobCsStandard(job, csRequired, items as Item[]);
   const pdiStatus = useMemo(() => {
     const byId = new Map(productions.map(job => [job.id, job]));
     return pdiStatusByProduction(productions, records, (jobId, inspection) => csStandardForJob(byId.get(jobId), (inspection as Inspection).csRequired));
@@ -217,7 +231,9 @@ export function PreDispatchInspection() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const navigate = useNavigate();
-  const { records, loading, people, firms, api, items, productions, csMarginPercent } = useInspectionData();
+  const { records, loading, people, firms, api, items, productions, csMarginPercent, orders, schedules } = useInspectionData();
+  // Jobs ticked in Edit to be added to the PDI being edited.
+  const [addJobIds, setAddJobIds] = useState<string[]>([]);
   const [filters, setFilters] = useState({ search: "", firmId: "", jobNo: "", erpCode: "", partyName: "", itemName: "", result: "", qcPerson: "", date: "" });
   const [editingRow, setEditingRow] = useState<Inspection | null>(null);
   const [editForm, setEditForm] = useState<Partial<Inspection>>({});
@@ -236,13 +252,55 @@ export function PreDispatchInspection() {
     const href = /^https?:\/\//i.test(raw) || raw.startsWith("/uploads/") ? raw : "/uploads/" + raw.replace(/^\/?uploads\//i, "");
     return <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-blue-700 underline">Open <ExternalLink size={12} /></a>;
   };
-  const openEdit = (record: Inspection) => { setEditingRow(record); setEditForm({ ...record }); setEditMessage(""); };
+  const openEdit = (record: Inspection) => { setEditingRow(record); setEditForm({ ...record }); setEditMessage(""); setAddJobIds([]); };
   const updateEdit = (key: string, value: unknown) => setEditForm(current => ({ ...current, [key]: value }));
   const closeEdit = () => { setEditingRow(null); setEditForm({}); setEditMessage(""); };
+  // Edit never makes a new PDI for the job being edited. Other jobs of the same ERP whose PDI
+  // has not passed can be added to this PDI; jobs already sharing it follow its changes.
+  const pdiStatus = useMemo(() => {
+    const byId = new Map(productions.map(job => [job.id, job]));
+    return pdiStatusByProduction(productions, records, (jobId, inspection) => jobCsStandard(byId.get(jobId), (inspection as Inspection).csRequired, items as Item[]));
+  }, [productions, records, items]);
+  const recordIds = useMemo(() => new Set(records.map(record => text(record.id))), [records]);
+  const editGroup = useMemo(() => editingRow ? records.filter(record => record.id !== editingRow.id && pdiGroupBase(record.id, recordIds) === pdiGroupBase(editingRow.id, recordIds)) : [], [editingRow, records, recordIds]);
+  const editJob = editingRow ? productions.find(job => job.id === editingRow.productionId) : undefined;
+  const addableJobs = useMemo(() => {
+    const inGroup = new Set(editGroup.map(record => record.productionId));
+    return pdiCompanionJobs(editJob, productions, id => pdiStatus.get(id)).filter(job => !inGroup.has(job.id));
+  }, [editJob, editGroup, productions, pdiStatus]);
+  const jobsToAdd = addableJobs.filter(job => addJobIds.includes(job.id));
+  const pdiStateLabel = (id: string) => { const status = pdiStatus.get(id); return status === "FAIL" ? "PDI FAIL" : status === "PENDING" ? "PDI not PASS" : "PDI not done"; };
   const [editPhotoUploading, setEditPhotoUploading] = useState<Record<string, boolean>>({});
   const editPhotosUploading = Object.values(editPhotoUploading).some(Boolean);
   const uploadEdit = async (key: "frontPhoto" | "backPhoto", file?: File) => { if (!file) return; const reader = new FileReader(); reader.onload = async () => { try { const response = await fetch("/api/upload-artwork", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename: file.name, base64: reader.result }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error || "Upload failed"); updateEdit(key, result.filename); } catch (error) { setEditMessage(error instanceof Error ? error.message : "Photo upload failed."); } }; reader.readAsDataURL(file); };
-  const saveEdit = async () => { if (!editingRow) return; const jobFields: Array<[string, unknown]> = [["Firm", editForm.firmName], ["ERP", editForm.erpCode], ["Party Name", editForm.partyName], ["Item Name", editForm.itemName]]; const missingJob = jobFields.find(([, value]) => !text(value)); if (missingJob) return setEditMessage(missingJob[0] + " is required."); const invalidNumber = invalidInspectionNumberField(editForm); if (invalidNumber) return setEditMessage(inspectionNumberMessage(invalidNumber)); const missingCheck = checks.find(check => !text(editForm[check])); if (missingCheck) return setEditMessage(checkLabels[missingCheck] + " is required."); if (!text(editForm.qcPerson)) return setEditMessage("QC Person is required."); if (!text(editForm.frontPhoto)) return setEditMessage("Box Photo Front is required."); if (!text(editForm.backPhoto)) return setEditMessage("Box Photo Back is required."); const missingEditIdPhoto = idPhotos.find(([key]) => !text((editForm as any)[key])); if (missingEditIdPhoto) return setEditMessage(`${missingEditIdPhoto[1]} is required.`); if (!text(editForm.remarks)) return setEditMessage("Remarks are required."); const updated: Inspection = { ...editingRow, ...editForm, id: editingRow.id, inspectionDate: editingRow.inspectionDate, result: derivePdiResult(editForm, csStandardForRecord(editingRow), csMarginPercent), updatedBy: "System User", updateTimestamp: new Date().toISOString() } as Inspection; setEditSaving(true); try { await api.saveItem(updated); closeEdit(); } catch (error) { setEditMessage(error instanceof Error ? error.message : "Unable to save inspection."); } finally { setEditSaving(false); } };
+  const saveEdit = async () => { if (!editingRow) return; const jobFields: Array<[string, unknown]> = [["Firm", editForm.firmName], ["ERP", editForm.erpCode], ["Party Name", editForm.partyName], ["Item Name", editForm.itemName]]; const missingJob = jobFields.find(([, value]) => !text(value)); if (missingJob) return setEditMessage(missingJob[0] + " is required."); const invalidNumber = invalidInspectionNumberField(editForm); if (invalidNumber) return setEditMessage(inspectionNumberMessage(invalidNumber)); const missingCheck = checks.find(check => !text(editForm[check])); if (missingCheck) return setEditMessage(checkLabels[missingCheck] + " is required."); if (!text(editForm.qcPerson)) return setEditMessage("QC Person is required."); if (!text(editForm.frontPhoto)) return setEditMessage("Box Photo Front is required."); if (!text(editForm.backPhoto)) return setEditMessage("Box Photo Back is required."); const missingEditIdPhoto = idPhotos.find(([key]) => !text((editForm as any)[key])); if (missingEditIdPhoto) return setEditMessage(`${missingEditIdPhoto[1]} is required.`); if (!text(editForm.remarks)) return setEditMessage("Remarks are required."); const updated: Inspection = { ...editingRow, ...editForm, id: editingRow.id, inspectionDate: editingRow.inspectionDate, result: derivePdiResult(editForm, csStandardForRecord(editingRow), csMarginPercent), updatedBy: "System User", updateTimestamp: new Date().toISOString() } as Inspection; 
+    const now = updated.updateTimestamp as string;
+    const shared = Object.fromEntries(sharedPdiKeys.map(key => [key, (updated as any)[key]]));
+    // Jobs already sharing this PDI get the same changes (their own job details stay).
+    const followers = editGroup.map(member => { const merged = { ...member, ...shared }; return { ...merged, result: derivePdiResult(merged, csStandardForRecord(member), csMarginPercent), updatedBy: "System User", updateTimestamp: now } as Inspection; });
+    // Jobs ticked now: the same PDI saved on each, with its own job details and the original inspection date.
+    const base = pdiGroupBase(editingRow.id, recordIds);
+    let nextNo = Math.max(1, ...[editingRow, ...editGroup].map(record => Number(text(record.id).slice(base.length + 1)) || 1));
+    const added: Inspection[] = [];
+    for (const job of jobsToAdd) {
+      const { jobFields: own } = resolveJobFields(job, { items: items as Item[], schedules, orders, firms });
+      const problem = jobFieldsProblem(own);
+      if (problem) return setEditMessage(`Job ${displayJobNo(own.jobNo)}: ${problem}. Untick it and do its PDI separately.`);
+      nextNo += 1;
+      const record = { ...updated, ...own };
+      added.push({ ...record, id: `${base}-${nextNo}`, result: derivePdiResult(record, jobCsStandard(job, updated.csRequired, items as Item[]), csMarginPercent) } as Inspection);
+    }
+    setEditSaving(true);
+    const done: string[] = [];
+    try {
+      await api.saveItem(updated);
+      for (const record of followers) await api.saveItem(record);
+      for (const record of added) { await api.addItem(record); done.push(record.productionId); }
+      closeEdit();
+    } catch (error) {
+      setAddJobIds(current => current.filter(id => !done.includes(id)));
+      setEditMessage(`${done.length ? `Added to ${done.length} job(s); the next one was not saved. ` : ""}${error instanceof Error ? error.message : "Unable to save inspection."}`);
+    } finally { setEditSaving(false); } };
   const readOnlyEditFields = [["Job No.", "jobNo"], ["Firm *", "firmName"], ["ERP *", "erpCode"], ["Party Name *", "partyName"], ["Item Name *", "itemName"], ["Planned Quantity *", "plannedQty"]] as const;
   const editFields = [["Length (ID) *", "lengthId"], ["Width (ID) *", "widthId"], ["Height (ID) *", "heightId"], ["CS Achieved *", "csAchieved"], ["GSM Achieved *", "gsmAchieved"], ["Box Weight (Grams) *", "boxWeightGrams"], ["Joint Width (mm)", "jointWidthMm"], ["Flap Gap (mm)", "flapGapMm"]] as const;
   const tile = (label: string, value: number, tone: string) => <div className={"rounded-lg border-2 border-black p-3 " + tone}><div className="text-[11px] font-black uppercase">{label}</div><div className="text-xl font-black tabular-nums">{value}</div></div>;
@@ -341,6 +399,12 @@ export function PreDispatchInspection() {
               <button type="button" onClick={closeEdit} aria-label="Close" className="inline-flex h-9 w-9 items-center justify-center rounded-md border-2 border-black bg-white"><X size={18} /></button>
             </div>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+              {editGroup.length ? <div className="rounded border-2 border-slate-400 bg-slate-50 p-3 text-sm font-semibold">This PDI is also on job {editGroup.map(member => displayJobNo(member.jobNo)).join(", ")}. Changes saved here are applied to {editGroup.length === 1 ? "that job" : "those jobs"} too.</div> : null}
+              {addableJobs.length ? <div className="rounded border-2 border-cyan-700 bg-cyan-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2"><b>Add jobs to this PDI — ERP {text(editingRow.erpCode)} (PDI not passed yet)</b><span className="flex gap-2 text-sm"><button type="button" className="rounded border border-black bg-white px-2 py-1 font-bold" onClick={() => setAddJobIds(addableJobs.map(job => job.id))}>Tick all</button><button type="button" className="rounded border border-black bg-white px-2 py-1 font-bold" onClick={() => setAddJobIds([])}>Clear</button></span></div>
+                <p className="mb-2 text-sm font-semibold text-cyan-900">Tick the jobs this same inspection covers. No new PDI is made for job {displayJobNo(editingRow.jobNo)}; each ticked job gets this PDI (same readings, checks, photos, result and inspection date).</p>
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">{addableJobs.map(job => <label key={job.id} className="flex items-start gap-2 rounded border border-black bg-white p-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4" checked={addJobIds.includes(job.id)} onChange={() => setAddJobIds(current => current.includes(job.id) ? current.filter(value => value !== job.id) : [...current, job.id])} /><span><b>{displayJobNo(text(job.transactionNo || job.jobCardNo))}</b> · Qty {Number(job.plannedQty || job.qty) || 0}<br /><span className="text-slate-700">{text(job.companyName) || "-"} · {pdiStateLabel(job.id)}</span></span></label>)}</div>
+              </div> : null}
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
                 {readOnlyEditFields.map(([label, key]) => <label key={key} className="space-y-1"><span className="text-xs font-bold">{label}</span><input value={text((editForm as any)[key])} readOnly className={jobInformationInput + " bg-slate-50"} /></label>)}
                 {editFields.map(([label, key]) => <label key={key} className="space-y-1"><span className="text-xs font-bold">{label}</span><input value={text((editForm as any)[key])} onChange={e => updateEdit(key, e.target.value)} inputMode="decimal" className={input} /></label>)}
