@@ -6,7 +6,7 @@ import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { activeTemplateForCompany, applyCoaParameterMarks, buildCoaSourceMap, buildInitialCellValues, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
+import { activeTemplateForCompany, applyCoaParameterMarks, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { printCoaRecord } from "../lib/coaPrint";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
@@ -126,7 +126,7 @@ export function CoaForm() {
     const picked = free.length === 1 ? free[0] : undefined;
     const nextSource = { ...buildCoaSourceMap(nextContext), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
     const nextValues = nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {};
-    setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
+    setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? lockFluteFixedCells(lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters), nextSource["production.flute"] || "", coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
   };
   // A new COA stopped for PDI opens by itself once that job's PDI shows as PASS (late-arriving PDIs).
   useEffect(() => {

@@ -1,5 +1,5 @@
 import type { BoardLineQcCheck, Company, CoaAutoRule, CoaCellValue, CoaTemplate, CoaTemplateLayout, CoaTemplateRow, Firm, Invoice, InvoiceLineItem, Order, OrderSchedule, PreDispatchInspection, PrintingQcCheck, Production } from "../types";
-import { checkCoaDimensions, checkCoaObservation, COA_PARAMETERS, coaParameterForLabel, coaStandardFor, coaTargetFor, normaliseFlute, type CoaParameter } from "./coaParameters";
+import { checkCoaDimensions, checkCoaObservation, COA_PARAMETERS, coaFixedForFlute, coaParameterForLabel, coaStandardFor, coaTargetFor, normaliseFlute, type CoaParameter } from "./coaParameters";
 import type { JobLoadingRecord } from "./jobLoadingRecords";
 
 type AnyRecord = Record<string, any>;
@@ -426,7 +426,14 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     // Standard: the company option (Parameter Master) wins; a blank template standard takes the flute standard.
     const templateStd = parts.std.map(valueOf).filter(Boolean).join(" X ");
     const resolved = coaStandardFor(parameter, templateStd, sourceMap.companyId || "", sourceMap["production.flute"] || "");
-    if (parts.std.length && parameter.standardBinding) {
+    const fluteFixed = coaFixedForFlute(parameter, sourceMap["production.flute"] || "");
+    if (parts.std.length && fluteFixed) {
+      // Machine-fixed by flute: the flute's standard wins over the template's.
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? fluteFixed.standard : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    } else if (parts.std.length && parameter.standardBinding) {
       // Fixed source (e.g. printing colours from NPD): wins over the template and company option.
       const fixed = sourceMap[parameter.standardBinding] || (parameter.standardFallbackToTemplate ? templateStd : "");
       parts.std.forEach((cell, index) => {
@@ -443,6 +450,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     const stdText = stdValues.filter(Boolean).join(" X ");
     const spec = parameter.observation;
     const next: string[] = parts.obs.map((cell, index) => {
+      // Machine-fixed by flute: the flute's fixed value.
+      if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
       if (parameter.standardBinding && "standard" in spec) return index === 0 ? stdText : "";
       // A source picked in the template wins (e.g. pdi.boxSize); otherwise the master's reading.
@@ -490,6 +499,17 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   }
   if (!marks.size) return layout;
   return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (marks.has(cell.id) ? { ...cell, ...marks.get(cell.id) } : cell)) })) };
+}
+
+/** Standard / Observation cells filled with a machine-fixed value for the job's flute are locked on the new COA. */
+export function lockFluteFixedCells(layout: CoaTemplateLayout, flute: string, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const locked = new Set<string>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (parameter && coaFixedForFlute(parameter, flute)) [...parts.std, ...parts.obs].forEach((cell) => locked.add(cell.id));
+  }
+  if (!locked.size) return layout;
+  return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (locked.has(cell.id) ? { ...cell, locked: true } : cell)) })) };
 }
 
 /**

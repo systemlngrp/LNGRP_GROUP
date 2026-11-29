@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { coaSheetTemplates } from "./coaSheetTemplates";
-import { applyCoaParameterMarks, lockMetReadings, buildInitialCellValues, coaColoursText, evaluateCoaAutoRule } from "./coa";
+import { applyCoaParameterMarks, lockFluteFixedCells, lockMetReadings, buildInitialCellValues, coaColoursText, evaluateCoaAutoRule } from "./coa";
 
 const source: Record<string, string> = {
   jobNo: "J/1", "production.length": "547.00", "production.breadth": "397.00", "production.height": "477.00",
@@ -35,8 +35,8 @@ test("observations come from readings; nothing is generated", () => {
   assert.equal(values["p18-o1"].value, "6.7");
   assert.equal(values["p14-o"].value, "A");
   assert.equal(values["p1-o"].value, "AS PER STANDARD");
-  // Flutes / 30 cm and flute height have no reading: left for QC to type.
-  assert.equal(values["p15-o"].value, ""); assert.equal(values["p16-o"].value, "");
+  // Flutes / 30 cm is fixed by the machine for the item's flute (A = 35); flute height has no reading: left for QC to type.
+  assert.equal(values["p15-o"].value, "35"); assert.equal(values["p16-o"].value, "");
   const empty = buildInitialCellValues(coaSheetTemplates()["Britannia / ITC"], source);
   for (const id of ["p8-o1", "p10-o", "p12-o1", "p17-o1", "p18-o1"]) assert.equal(empty[id].value, "", id);
 });
@@ -176,4 +176,21 @@ test("BS of CFB: a reading that meets the standard is locked, one below it stays
   const lockedFor = (reading: string) => { const values = buildInitialCellValues(layout, { "item.bsStandard": "9", "printing.bsAchieved": reading }); return Boolean(lockMetReadings(layout, values).parameterRows[1].cells[3].locked); };
   assert.equal(lockedFor("9.6"), true);
   assert.equal(lockedFor("8.4"), false);
+});
+
+test("Number of flutes: fixed by the NPD flute (A 30-36 / 35, C 35-42 / 40); other flutes keep the template and are typed", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "NUMBER OF FLUTES / 30CM (BROAD FLUTE/NARRO FLUTE)", 2), inp("c-7", { defaultValue: "35 (+-3)" }), inp("c-8")] },
+  ] };
+  const forFlute = (flute: string) => {
+    const values = buildInitialCellValues(layout, { "production.flute": flute });
+    const cells = lockFluteFixedCells(layout, flute).parameterRows[1].cells;
+    return [values["c-7"].value, values["c-8"].value, Boolean(cells[2].locked), Boolean(cells[3].locked)];
+  };
+  assert.deepEqual(forFlute("A"), ["30-36", "35", true, true]);
+  assert.deepEqual(forFlute("C"), ["35-42", "40", true, true]);
+  assert.deepEqual(forFlute("B"), ["35 (+-3)", "", false, false]);
 });
