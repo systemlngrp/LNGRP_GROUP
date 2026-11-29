@@ -77,3 +77,14 @@ test("box dimensions are whole numbers on the COA", () => {
   assert.equal(map["production.boxSizeX"], "335 X 310 X 275");
   assert.equal(wholeNumber(""), "");
 });
+
+test("Ply of CFB comes from the NPD item, not the job", () => {
+  const production = { id: "p6", transactionNo: "JOB/6", itemId: "i6", ply: 5 } as any;
+  const map = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], [{ id: "i6", ply: "3.00" }]), "2026-11-29");
+  assert.equal(map["item.ply"], "3");
+  assert.equal(map["production.ply"], "3");
+  assert.equal(map["obs.ply"], "3");
+  // NPD item not found: the job's own ply.
+  const lone = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], []), "2026-11-29");
+  assert.equal(lone["item.ply"], "5");
+});

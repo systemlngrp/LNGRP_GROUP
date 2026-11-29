@@ -193,6 +193,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
   const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).join(" / ");
   // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
   // cannot be found falls back to the colours copied onto the job from NPD.
+  const ply = wholeNumber(item ? item.ply || job.ply : job.ply);
   const colours = coaColoursText(item ? [item.printingColour1, item.printingColour2] : [job.color1, job.color2]);
   return {
     coaDate,
@@ -210,7 +211,9 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "production.height": wholeNumber(job.height),
     "production.boxSize": [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" x "),
     "pdi.boxSize": [pdi?.lengthId, pdi?.widthId, pdi?.heightId].map(text).filter(Boolean).join(" x "),
-    "production.ply": sourceValue(job.ply || item?.ply),
+    // Ply comes from the item in NPD; only a job whose NPD item cannot be found uses the job's own ply.
+    "production.ply": ply,
+    "item.ply": ply,
     "production.flute": flute,
     "production.gsm": sourceValue(job.gsm),
     "production.layerGsm": layerGsm,
@@ -274,7 +277,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "pdi.jointWidthMm": sourceValue((pdi as AnyRecord)?.jointWidthMm),
     "pdi.flapGapMm": sourceValue((pdi as AnyRecord)?.flapGapMm),
     ...buildCoaObservations({
-      ply: job.ply || item?.ply,
+      ply,
       printingColorCheck: (pdi as AnyRecord)?.printingColorCheck,
       printingArtworkCheck: (pdi as AnyRecord)?.printingArtworkCheck,
       lengthId: pdi?.lengthId, widthId: pdi?.widthId, heightId: pdi?.heightId,

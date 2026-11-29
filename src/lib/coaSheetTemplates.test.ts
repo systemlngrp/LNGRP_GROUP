@@ -76,7 +76,7 @@ test("templates built in the Template Master: header columns, template bindings 
   assert.equal(values["c-8"].value, "AS PER STANDARD");          // PDI colour check OK
   assert.deepEqual(["c-14", "c-15", "c-16"].map((id) => values[id].value), ["548", "396", "479"]); // height filled from PDI
   assert.equal(values["c-20"].value, "");                         // fixed "4.7" removed: typed by QC
-  assert.equal(values["c-24"].value, "3");                        // ply = job ply
+  assert.equal(values["c-24"].value, "3");                        // ply = standard (NPD ply)
 });
 
 test("a reading saved as 0 counts as not measured", () => {
