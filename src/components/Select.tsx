@@ -79,6 +79,8 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
             }),
             valueContainer: (base) => ({
               ...base,
+              textAlign: minimal ? 'left' : base.textAlign,
+              justifyContent: minimal ? 'flex-start' : base.justifyContent,
               alignItems: wrapLabels ? 'flex-start' : base.alignItems,
               flexWrap: wrapLabels ? 'wrap' : base.flexWrap,
               paddingTop: wrapLabels ? '3px' : base.paddingTop,
@@ -107,6 +109,8 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
             }),
             singleValue: (base) => ({
               ...base,
+              textAlign: minimal ? 'left' : base.textAlign,
+              marginLeft: minimal ? 0 : base.marginLeft,
               color: '#000000',
               fontWeight: '700',
               fontSize: minimal ? '14px' : compact ? '12px' : '14px',
@@ -124,6 +128,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
             }),
             input: (base) => ({
               ...base,
+              textAlign: minimal ? 'left' : base.textAlign,
               color: '#000000'
             })
           }}
