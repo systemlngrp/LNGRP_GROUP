@@ -24,10 +24,14 @@ import { refreshSummarySheetUserColumns, useSummarySheetUserColumns } from "../h
 import { MultiSelect } from "../components/MultiSelect";
 import type { Company, DispatchPlan, Firm, Invoice, InvoiceLineItem, LoadingSlip, Order, OrderSchedule, PreDispatchInspection, Production, ProductionProcessing, Setting, Truck } from "../types";
 
+const QC_RECORD_COLUMNS = ["Artwork","Spec","File No.","Index No","Sample Zone No","Sample No.","Block Location","Block No.","Sample Location","Sample No. (Control)"] as const;
+const QC_LIVE_COLUMNS = ["SAMPLING PLAN QTY","Required Size","Check 1","Check 2","Check 3","Check 4","Required Cutting Size","Cutting Check 1","Cutting Check 2","Cutting Check 3","Cutting Check 4","Required B.GSM","BGSM MIN","BGSM MAX","GSM Check 1","GSM Check 2","GSM Check 3","GSM Check 4","PLY","Flute Check","Moisture Check","Board Thickness Achieved","BS Achieved","Board Weight Achieved (Grams)"] as const;
+const QC_SUMMARY_COLUMNS = [...QC_RECORD_COLUMNS, ...QC_LIVE_COLUMNS] as const;
 const COLUMNS = [
   // Keep the report readable in the same order users work through a job:
   // identity, production, dispatch/loading, stock/status, and finance/audit.
   "Sl No", "Job No.", "Date", "Party Name", "Item Name", "ERP",
+  ...QC_RECORD_COLUMNS, ...QC_LIVE_COLUMNS,
   "Planned Qty", "Job Weight", "Meter", "Cutting Size", "UPS", "Sheets prdcd", "Plate per box",
   "Boardline Prod.", "Printing prod.", "PPR Rqd.", "PPR Used", "Paper Wastage", "Boardline Wastage", "Printing Wastage",
   "Realization / kg", "Actual Realization / kg",
@@ -47,7 +51,8 @@ const SEPARATOR_PX: Record<SeparatorWidth, number> = { thin: 2, thick: 4 };
 // Columns only Admin sees (never offered to other users).
 const ADMIN_ONLY_COLUMNS = new Set<string>(["Temporary Close"]);
 const SUMMARY_SECTIONS = [
-  { label: "JOB & PRODUCTION", start: "Sl No", end: "Actual Realization / kg" },
+  { label: "JOB & QC", start: "Sl No", end: "Board Weight Achieved (Grams)" },
+  { label: "PRODUCTION", start: "Planned Qty", end: "Actual Realization / kg" },
   { label: "DISPATCH & LOADING", start: "Total Dispatch", end: "Invoice Value 6" },
   { label: "STOCK & STATUS", start: "FG Stock", end: "Remarks" },
   { label: "QC & DOCUMENTS", start: "Board QC", end: "COA" },
@@ -191,6 +196,16 @@ export function SummarySheetReport() {
   const serverReport = useServerReport<SummaryRow[]>("summary-sheet", {}, SUMMARY_SHEET_TABLES, reportAllowed, { minRefreshMs: 60_000 });
   // Only Admin may fall back to working the report out in the browser (that downloads every table).
   const browserFallback = isAdmin && serverReport.failed;
+  // Reuse the exact live QC report calculations rather than independently recreating QC values.
+  const qcReport = useServerReport<SummaryRow[]>("qc-view", {}, ["productions", "production_processing", "qc_update_records", "qc_block_records", "control_records", "boardline_qc_checks", "printing_qc_checks", "npd", "settings"], reportAllowed, { minRefreshMs: 60_000 });
+  const qcByJob = useMemo(() => {
+    const map = new Map<string, SummaryRow>();
+    (qcReport.result || []).forEach((row) => {
+      const job = s(row["Job No."]).toUpperCase();
+      if (job) map.set(job, row);
+    });
+    return map;
+  }, [qcReport.result]);
   const extrasReport = useServerReport<SummarySheetExtras>("summary-sheet-tiles", {}, ["orders", "orders_schedule", "dispatch_plans", "loading_slips", "invoices", "invoice_line_items", "npd", "materials", "material_in", "material_issue_lines", "material_firm_openings", "php_job_master", "plate_job_master"], isAdmin, { minRefreshMs: 60_000 });
   // Live job status / closure / remarks: only these columns are downloaded
   // (the full jobs list is ~11 MB). The full list loads only to save a
@@ -452,6 +467,10 @@ export function SummarySheetReport() {
     return () => { alive = false; };
   }, [baseRows]);
   const liveRows = useMemo<SummaryRow[]>(() => baseRows.map((baseRow) => {
+      const job = s(baseRow["Job No."]).toUpperCase();
+      const qc = qcByJob.get(job) || qcByJob.get(job.split("/").pop() || "");
+      const qcValues = Object.fromEntries(QC_SUMMARY_COLUMNS.map((column) => [column, qc?.[column] ?? ""]));
+      baseRow = { ...baseRow, ...qcValues };
       // Job status and closure come from the live jobs list, so Close / Unclose
       // shows at once without waiting for the report to refresh.
       const production = productionById.get(s(baseRow.__productionId));
@@ -473,7 +492,7 @@ export function SummarySheetReport() {
           return { "FG Stock": itemStock, "App Stock": itemStock, "FG LEFT": jobLeft, "FINAL FG LEFT": jobLeft };
         })() : {}),
       };
-    }), [baseRows, productionById, remarksOverrides, liveFg]);
+    }), [baseRows, productionById, remarksOverrides, liveFg, qcByJob]);
   // Every filter but Status (the status tiles count over these rows).
   const rowsBeforeStatus = useMemo<SummaryRow[]>(() => liveRows.filter((row) => {
       const production = productionById.get(s(row.__productionId));
