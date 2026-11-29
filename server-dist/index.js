@@ -4377,6 +4377,8 @@ function splitIntraStateGst(tax) {
 }
 // Material Master item that Unit-I transfers to Unit-II on Corrugation Liner.
 const CORRUGATED_BOARD_ERP = "99020017";
+// Corrugation / Printing reports of old jobs migrated without inter-firm automation.
+const MIGRATION_NO_INTER_FIRM = "Migration (no inter-firm)";
 async function automateInterFirmProduction(db, sourceId, sourceType = "Production", providedConnection) {
     // Some legacy deployments already have the pending table but predate its
     // component-lines column. Repair it before opening the business transaction.
@@ -4399,6 +4401,7 @@ async function automateInterFirmProduction(db, sourceId, sourceType = "Productio
             productionId = String(sourceRecord?.productionId || "");
         }
         const eligibleProcessingRecord = sourceType === "Production Processing" &&
+            String(sourceRecord?.sourceTransactionType || "") !== MIGRATION_NO_INTER_FIRM &&
             ["Corrugation Liner", "Printing"].includes(normalizeMachineName(String(sourceRecord?.machineName || ""))) &&
             String(sourceRecord?.completionStatus || "").trim().toLowerCase() === "full";
         if (!eligibleProcessingRecord) {
@@ -4732,8 +4735,9 @@ async function backfillInterFirmProductionProcessing(db) {
     LEFT JOIN material_in mi ON mi.id = pp.linkedMrrId
     WHERE LOWER(TRIM(COALESCE(pp.completionStatus, ''))) = 'full'
       AND (ge.id IS NULL OR mi.id IS NULL)
+      AND COALESCE(pp.sourceTransactionType, '') <> ?
     ORDER BY pp.date, pp.id
-  `);
+  `, [MIGRATION_NO_INTER_FIRM]);
     let repaired = 0;
     let failed = 0;
     let skipped = 0;
@@ -15505,6 +15509,20 @@ const createHandlers = (tableName) => {
                 // next normal slip follows on. See migrationSlipNo.ts.
                 const migrationKeepSlipNo = tableName === "loading_slips" && data.migrationKeepSlipNo === true;
                 delete data.migrationKeepSlipNo;
+                // Migration only: an Admin may save Corrugation / Printing reports of old
+                // (pre-app) jobs without the inter-firm automation (no automatic gate
+                // entry, MRR or pending inter-firm invoice). Job totals still update and
+                // the Tally status stays blank, so the manufacturing journals can be
+                // migrated to Tally later. Sent with migrationNoAutomation: true.
+                const migrationNoAutomation = tableName === "production_processing" && data.migrationNoAutomation === true;
+                delete data.migrationNoAutomation;
+                if (migrationNoAutomation && requestUser?.role !== "Admin") {
+                    return res.status(403).json({ error: "Only an Admin can save a production report without inter-firm automation." });
+                }
+                if (migrationNoAutomation) {
+                    data.interFirmFlow = "No";
+                    data.sourceTransactionType = MIGRATION_NO_INTER_FIRM;
+                }
                 if (migrationKeepSlipNo) {
                     if (requestUser?.role !== "Admin") {
                         return res.status(403).json({ error: "Only an Admin can save a loading slip with a migration number." });
@@ -15911,7 +15929,8 @@ const createHandlers = (tableName) => {
                 const processingMachineName = tableName === "production_processing"
                     ? normalizeMachineName(String(data.machineName || ""))
                     : "";
-                const isAtomicInterFirmProcessing = tableName === "production_processing" &&
+                const isAtomicInterFirmProcessing = !migrationNoAutomation &&
+                    tableName === "production_processing" &&
                     String(data.completionStatus || "").trim().toLowerCase() === "full" &&
                     (processingMachineName === "Corrugation Liner" || processingMachineName === "Printing");
                 if (isAtomicInterFirmProcessing) {
@@ -16018,7 +16037,7 @@ const createHandlers = (tableName) => {
                         }
                     }
                 }
-                if (tableName === "production_processing" && String(data.completionStatus || "").trim().toLowerCase() === "full") {
+                if (!migrationNoAutomation && tableName === "production_processing" && String(data.completionStatus || "").trim().toLowerCase() === "full") {
                     const productionId = String(data.productionId || "").trim();
                     const machineName = normalizeMachineName(String(data.machineName || ""));
                     // Corrugation is the Unit-I -> Unit-II handoff for non-Unit-I orders.
