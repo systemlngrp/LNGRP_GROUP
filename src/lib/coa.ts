@@ -84,6 +84,8 @@ export type CoaSourceContext = {
   /** All invoices raised against this job's loading slips, oldest first, and their total qty for the job. */
   jobInvoices?: Invoice[];
   jobInvoiceQty?: number;
+  /** Quantity invoiced for this job on each of those invoices (invoice id -> qty). */
+  jobInvoiceQtyById?: Record<string, number>;
   pdi?: PreDispatchInspection;
   boardline?: BoardLineQcCheck;
   printing?: PrintingQcCheck;
@@ -156,6 +158,8 @@ export function resolveCoaSourceContext(production: Production, companies: Compa
   const liveInvoiceIds = new Set(jobInvoices.map((value) => id(value.id)));
   const liveLines = jobLines.filter((line) => liveInvoiceIds.has(id(line.invoiceId)));
   const jobInvoiceQty = liveLines.reduce((sum, line) => sum + (Number(line.qty) || 0), 0);
+  const jobInvoiceQtyById: Record<string, number> = {};
+  liveLines.forEach((line) => { jobInvoiceQtyById[id(line.invoiceId)] = (jobInvoiceQtyById[id(line.invoiceId)] || 0) + (Number(line.qty) || 0); });
   const invoice = jobInvoices[jobInvoices.length - 1];
   const invoiceLine = liveLines.filter((line) => id(line.invoiceId) === id(invoice?.id))[0];
   // The PDI that decided PASS (passed in by the form); else the job's latest PDI.
@@ -172,7 +176,7 @@ export function resolveCoaSourceContext(production: Production, companies: Compa
     || (erp ? items.find((value) => text(value.erp) === erp) : undefined);
   const boxErp = (erp || text(item?.erp)).toLowerCase();
   const phpItem = boxErp ? phpItems.find((value) => text(value.masterItemNameErpCode).toLowerCase() === boxErp) : undefined;
-  return { production, company, firm, order, invoice, invoiceLine, jobInvoices, jobInvoiceQty, pdi, boardline, printing, item, phpItem };
+  return { production, company, firm, order, invoice, invoiceLine, jobInvoices, jobInvoiceQty, jobInvoiceQtyById, pdi, boardline, printing, item, phpItem };
 }
 
 export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date().toISOString().slice(0, 10)): Record<string, string> {
@@ -270,6 +274,31 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
       boardFlute: boardline?.typeOfFlute, boardThickness: boardline?.boardThickness, moisture: boardline?.moisture,
     }),
   };
+}
+
+/** One invoice of a job, as offered on the COA Form (a COA is made per job + invoice). */
+export interface CoaInvoiceChoice { invoiceId: string; invoiceNo: string; invoiceQty: string; date: string }
+
+/** The job's invoices (oldest first) with the quantity each one carries for this job. */
+export function coaInvoiceChoices(context: Pick<CoaSourceContext, "jobInvoices" | "jobInvoiceQtyById"> | undefined): CoaInvoiceChoice[] {
+  return (context?.jobInvoices || []).map((invoice) => {
+    const qty = context?.jobInvoiceQtyById?.[id(invoice.id)] || 0;
+    return {
+      invoiceId: id(invoice.id),
+      invoiceNo: text(invoice.invoiceNo || (invoice as AnyRecord).tallyInvNo),
+      invoiceQty: qty ? String(Number(qty.toFixed(2))) : "",
+      date: text(invoice.date).slice(0, 10),
+    };
+  }).filter((choice) => choice.invoiceId && choice.invoiceNo);
+}
+
+/**
+ * Key of "job + invoice" for a COA (one COA per key). Uses the picked invoice's id, else the
+ * invoice number as saved; a COA without an invoice has the key of the job alone.
+ */
+export function coaJobInvoiceKey(record: { productionId?: unknown; invoiceNo?: unknown; headerData?: Record<string, string> | null }) {
+  const invoice = text(record.headerData?.invoiceId) || text(record.invoiceNo ?? record.headerData?.invoiceNo).toUpperCase().replace(/\s+/g, "");
+  return `${id(record.productionId)}|${invoice}`;
 }
 
 /**

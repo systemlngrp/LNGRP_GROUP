@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeTemplateForCompany, buildCoaSourceMap, defaultCoaLayout, resolveCoaSourceContext } from "./coa";
+import { activeTemplateForCompany, buildCoaSourceMap, coaInvoiceChoices, coaJobInvoiceKey, defaultCoaLayout, resolveCoaSourceContext } from "./coa";
 
 const template = (id: string, companyId: string, extra: Record<string, unknown> = {}) => ({
   id, templateKey: companyId, companyId, companyName: companyId, templateName: id, version: 1, status: "Active",
@@ -41,4 +41,29 @@ test("fills PHP and BS of PHP from the PHP Item Master linked by box ERP", () =>
   assert.equal(map["item.bsPhp"], "6");
   const none = buildCoaSourceMap(resolveCoaSourceContext({ ...production, erpCode: "1" }, [], [], [], [], [], [], [], [], [], [], [], null, phpItems));
   assert.equal(none["item.php"], "");
+});
+
+test("a job with two invoices offers each invoice with its own quantity for the job", () => {
+  const production = { id: "p9", transactionNo: "JOB/9", itemId: "i9" } as any;
+  const invoices = [
+    { id: "inv2", invoiceNo: "INV-102", date: "2026-11-26" },
+    { id: "inv1", invoiceNo: "INV-101", date: "2026-11-23" },
+    { id: "inv3", invoiceNo: "INV-103", date: "2026-11-27", status: "Cancelled" },
+  ] as any[];
+  const lines = [
+    { invoiceId: "inv1", loadingSlipId: "s1", itemId: "i9", qty: 4000 },
+    { invoiceId: "inv2", loadingSlipId: "s2", itemId: "i9", qty: 1500 },
+    { invoiceId: "inv2", loadingSlipId: "s2", itemId: "i9", qty: 500 },
+    { invoiceId: "inv3", loadingSlipId: "s2", itemId: "i9", qty: 900 },
+    { invoiceId: "inv1", loadingSlipId: "other-job", itemId: "i9", qty: 7777 },
+  ] as any[];
+  const loading = [{ slip: { id: "s1" }, itemIds: ["i9"] }, { slip: { id: "s2" }, itemIds: ["i9"] }] as any[];
+  const context = resolveCoaSourceContext(production, [], [], [], [], invoices, lines, [], [], [], [], loading, null);
+  assert.deepEqual(coaInvoiceChoices(context).map((choice) => [choice.invoiceNo, choice.invoiceQty]), [["INV-101", "4000"], ["INV-102", "2000"]]);
+});
+
+test("one COA per job + invoice: same key for the picked invoice, the job alone when there is no invoice", () => {
+  assert.equal(coaJobInvoiceKey({ productionId: "p9", invoiceNo: "INV-101", headerData: { invoiceId: "inv1" } }), "p9|inv1");
+  assert.equal(coaJobInvoiceKey({ productionId: "p9", invoiceNo: " inv-101 " }), "p9|INV-101");
+  assert.equal(coaJobInvoiceKey({ productionId: "p9", invoiceNo: "", headerData: {} }), "p9|");
 });
