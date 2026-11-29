@@ -16,6 +16,7 @@ const cloneLayout = (template: CoaTemplate) => JSON.parse(JSON.stringify(templat
 export function CoaTemplateMaster() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  const isAdmin = String(user?.role || "").trim().toLowerCase() === "admin";
   const [templates, , loading, api] = useData<CoaTemplate>("coa-templates", []);
   const [companies] = useData<Company>("companies", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
@@ -185,6 +186,21 @@ export function CoaTemplateMaster() {
     return match ? `${match[3]}/${match[2]}/${match[1]}` : raw || "—";
   };
   const action = async (id: string, verb: "activate" | "archive") => { const response = await fetch(`/api/coa-templates/${id}/${verb}`, { method: "POST", headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` } }); const data = await response.json().catch(() => ({})); if (!response.ok) return setMessage(data.error || `Unable to ${verb} template.`); await api.refresh({ force: true }); setMessage(`Template ${verb}d.`); };
+  const deleteTemplate = async (template: CoaTemplate) => {
+    if (!isAdmin) return setMessage("Only Admin can delete COA templates.");
+    if (!window.confirm(`Delete COA template "${template.templateName}" for ${template.companyName}? It will be removed from the template list. Existing COA records will remain unchanged.`)) return;
+    try {
+      // Archive is the supported template removal endpoint; it preserves historical COA references.
+      const response = await fetch(`/api/coa-templates/${encodeURIComponent(template.id)}/archive`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` },
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Unable to delete template.");
+      await api.refresh({ force: true });
+      setMessage("COA template removed from the list.");
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to delete template."); }
+  };
   const cellOptions = allCells.map((cell) => ({ value: cell.id, label: `${cell.id}${cell.label ? ` — ${cell.label}` : ""}` }));
 
   return <div className="space-y-5 text-black">
@@ -206,8 +222,9 @@ export function CoaTemplateMaster() {
           
           <td className="border border-black px-2.5 py-1.5">{displayDate(template.effectiveFrom)}</td>
           
-          <td className="border border-black px-2.5 py-1.5"><div className="flex flex-wrap justify-end gap-1.5">
+          <td className="border border-black px-2.5 py-1.5"><div className="flex flex-col items-end gap-1">
             <button type="button" onClick={() => startFrom(template)} className="inline-flex items-center gap-1 rounded border border-black px-2 py-1 font-medium hover:bg-slate-100" title="Edit template"><Edit size={14} /> Edit</button>
+            {isAdmin && <button type="button" onClick={() => void deleteTemplate(template)} className="inline-flex items-center gap-1 rounded border border-red-600 px-2 py-1 font-medium text-red-700 hover:bg-red-50" title="Delete template"><X size={14} /> Delete</button>}
             {template.status === "Draft" && <button type="button" onClick={() => void action(template.id, "activate")} className="rounded border border-emerald-600 px-2 py-1 font-medium text-emerald-700">Activate</button>}
           </div></td>
         </tr>)}</tbody>
