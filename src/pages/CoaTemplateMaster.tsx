@@ -231,7 +231,6 @@ export function CoaTemplateMaster() {
         <div className="mt-5 flex flex-wrap gap-2 border-t-2 border-black pt-3"><button type="button" onClick={() => void save()} className="inline-flex items-center gap-2 rounded bg-indigo-700 px-4 py-2 font-bold text-white"><Save size={16} /> Save Draft</button>{selected ? <span className="rounded bg-slate-100 px-3 py-2 text-sm font-bold">Version {selected.version} · {selected.status}</span> : <span className="rounded bg-slate-100 px-3 py-2 text-sm font-bold">New version will be created</span>}</div>
       </section>
     </div>}
-    <div className="rounded border-2 border-black bg-white p-3 text-sm font-semibold">Active templates: {activeCompanyTemplates.length}. Changes are versioned; existing COAs keep their original template snapshot.</div>
     {newParameter ? <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="w-full max-w-lg space-y-3 rounded border-2 border-black bg-white p-4 shadow-xl">
         <div className="flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">New COA Parameter</h3><button type="button" onClick={() => setNewParameter(null)} className="rounded border-2 border-black p-1"><X size={14} /></button></div>
