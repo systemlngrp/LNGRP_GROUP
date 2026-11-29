@@ -54,6 +54,14 @@ export interface CoaParameter {
    * filled by the app. Other flutes keep the template's standard and are typed by QC.
    */
   fixedByFlute?: boolean;
+  /** For a flute listed in byFlute, that standard is used on every template (it wins over the template's own). */
+  standardByFlute?: boolean;
+  /**
+   * One observation box, several readings (e.g. board thickness from Boardline QC and Printing QC):
+   * every recorded reading is checked. All meet the standard -> the first is shown; any below it ->
+   * the lowest is shown, for QC to recheck.
+   */
+  checkAllReadings?: boolean;
 }
 
 /** Flute code of a job: "A", "B", "C", "E", "B+C", "B+A" (accepts "BC", "C+B", "AB" …). */
@@ -90,9 +98,10 @@ export const COA_PARAMETERS: CoaParameter[] = [
   // Standard = the item's flute from NPD; Observation = the same value.
   { code: "FLUTE", name: "Type of Flute", standard: "From NPD: item Flute", observation: { standard: true }, observationLabel: "Same as standard", plain: "equal", passRule: "Same as standard", labels: ["TYPE OF FLUTE", "FLUTE TYPE"], standardBinding: "production.flute", standardBindingLabel: "From NPD" },
   { code: "FLUTE_COUNT", name: "Number of Flutes / 30 cm (or / ft)", standard: "By NPD flute: A 30-36 · C 35-42", observation: { manual: true }, observationLabel: "Fixed by NPD flute: A 35 · C 40 (other flutes typed by QC)", plain: "none", passRule: "Within range", labels: ["NUMBER OF FLUTES / 30CM (BROAD FLUTE/NARRO FLUTE)", "NUMBER OF FLUTES / FT", "NUMBER OF FLUTES"], byFlute: { A: "30-36", C: "35-42" }, targetByFlute: { A: "35", C: "40" }, fixedByFlute: true },
-  { code: "FLUTE_HT", name: "Flute Height (mm)", standard: "By flute: A Min 4.8 · C Min 4.0 · B Min 2.8 · E Min 1.8 · B+C Min 6.8 · B+A Min 7.6", observation: { manual: true }, observationLabel: "Typed by QC", plain: "min", passRule: "≥ minimum", labels: ["FLUTE HEIGHT (MM)", "FLUTE HEIGHT"], byFlute: { A: "Min 4.8 mm", C: "Min 4.0 mm", B: "Min 2.8 mm", E: "Min 1.8 mm", "B+C": "Min 6.8 mm", "B+A": "Min 7.6 mm" }, targetByFlute: { A: "5.1-5.3", C: "4.2-4.6", B: "2.9-3.1", E: "1.9-2.1", "B+C": "6.8-7.0", "B+A": "7.6-7.8" } },
-  { code: "FLUTE_PCT", name: "Flute %", standard: "By flute: A 50 · C 42 · B 35", observation: { manual: true }, observationLabel: "Typed by QC", plain: "min", passRule: "≥ standard", labels: ["FLUTE %"], byFlute: { A: "Min 50%", C: "Min 42%", B: "Min 35%" }, targetByFlute: { A: "52-55%", C: "43-45%", B: "36-38%" } },
-  { code: "THICK", name: "Board Thickness (mm)", standard: "As per flute height: A Min 4.8 · C Min 4.0 · B Min 2.8 · E Min 1.8 · B+C Min 6.8 · B+A Min 7.6", observation: { readings: ["boardline.boardThickness", "printing.boardThickness"] }, observationLabel: "Boardline QC: Board Thickness, else Printing QC", plain: "min", passRule: "≥ minimum (or within ±)", labels: ["BOARD THICKNESS"], byFlute: { A: "Min 4.8 mm", C: "Min 4.0 mm", B: "Min 2.8 mm", E: "Min 1.8 mm", "B+C": "Min 6.8 mm", "B+A": "Min 7.6 mm" } },
+  { code: "FLUTE_HT", name: "Flute Height (mm)", standard: "By flute: A Min 4.8 · C Min 4.0 · B Min 2.8 · E Min 1.8 · B+C Min 6.8 · B+A Min 7.6", observation: { readings: ["boardline.boardThickness", "printing.boardThickness", "printing.boardThicknessBefore"] }, observationLabel: "Board thickness: Boardline QC / Printing QC", plain: "min", passRule: "≥ minimum", labels: ["FLUTE HEIGHT (MM)", "FLUTE HEIGHT"], byFlute: { A: "Min 4.8 mm", C: "Min 4.0 mm", B: "Min 2.8 mm", E: "Min 1.8 mm", "B+C": "Min 6.8 mm", "B+A": "Min 7.6 mm" }, targetByFlute: { A: "5.1-5.3", C: "4.2-4.6", B: "2.9-3.1", E: "1.9-2.1", "B+C": "6.8-7.0", "B+A": "7.6-7.8" }, standardByFlute: true, lockWhenMet: true, checkAllReadings: true },
+  // Fixed by the flute profile: Standard by the NPD flute, Observation the same value.
+  { code: "FLUTE_PCT", name: "Flute %", standard: "By NPD flute: A 50% · C 42% · B 35%", observation: { standard: true }, observationLabel: "Same as standard", plain: "min", passRule: "Same as standard", labels: ["FLUTE %"], byFlute: { A: "50%", C: "42%", B: "35%" }, standardByFlute: true },
+  { code: "THICK", name: "Board Thickness (mm)", standard: "As per flute height: A Min 4.8 · C Min 4.0 · B Min 2.8 · E Min 1.8 · B+C Min 6.8 · B+A Min 7.6", observation: { readings: ["boardline.boardThickness", "printing.boardThickness", "printing.boardThicknessBefore"] }, observationLabel: "Board thickness: Boardline QC / Printing QC", plain: "min", passRule: "≥ minimum (or within ±)", labels: ["BOARD THICKNESS"], byFlute: { A: "Min 4.8 mm", C: "Min 4.0 mm", B: "Min 2.8 mm", E: "Min 1.8 mm", "B+C": "Min 6.8 mm", "B+A": "Min 7.6 mm" }, standardByFlute: true, lockWhenMet: true, checkAllReadings: true },
   { code: "MOISTURE", name: "Moisture of Composite Board (%)", standard: "7-9% (company option)", observation: { readings: ["boardline.moisture"] }, observationLabel: "Boardline QC: Moisture", plain: "max", passRule: "Within range", labels: ["MOISTURE OF COMPOSITE BOARD (%)", "MOISTURE CONTENT"], target: "7-9" },
   { code: "COMP_GSM", name: "Composite / Board GSM", standard: "Item Composite GSM (±3%)", observation: { readings: ["pdi.gsmAchieved"] }, observationLabel: "PDI: GSM Achieved", plain: { percent: 3 }, passRule: "Within standard ± 3%", labels: ["COMPOSITE GSM (+- 3%) (G)", "BOARD GSM"], target: "Std to Std + 3" },
   { code: "LAYER_GSM", name: "Individual Layer GSM", standard: "Item layer GSM (L1 / F1 / L2 …)", observation: { manual: true }, target: "As item", observationLabel: "Typed by QC", plain: "none", passRule: "Each within tolerance", labels: ["INDIVIDUAL LAYER GSM (GM)", "GSM", "PAPER GSM"] },
@@ -193,7 +202,7 @@ export const COA_READING_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "printing.csAchieved", label: "Printing QC: CS Achieved" },
   { value: "printing.boxWeightGrams", label: "Printing QC: Box Weight (g)" },
   { value: "boardline.moisture", label: "Boardline QC: Moisture" },
-  { value: "boardline.boardThickness,printing.boardThickness", label: "Boardline QC: Board Thickness, else Printing QC" },
+  { value: "boardline.boardThickness,printing.boardThickness,printing.boardThicknessBefore", label: "Board thickness: Boardline QC / Printing QC" },
   { value: "boardline.boardThickness", label: "Boardline QC: Board Thickness" },
   { value: "boardline.typeOfFlute", label: "Boardline QC: Type of Flute" },
   { value: "boardline.sheetWeightGrams", label: "Boardline QC: Sheet Weight (g)" },
@@ -243,6 +252,8 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
       lockWhenMet: base?.lockWhenMet,
       standardFallbackToTemplate: base?.standardFallbackToTemplate,
       fixedByFlute: base?.fixedByFlute,
+      standardByFlute: base?.standardByFlute,
+      checkAllReadings: base?.checkAllReadings,
     };
   };
   const merged = COA_PARAMETERS.flatMap((base) => {
@@ -287,6 +298,11 @@ export function coaFixedForFlute(parameter: CoaParameter, flute: string): { stan
   const standard = parameter.byFlute?.[key];
   const observation = parameter.targetByFlute?.[key];
   return standard && observation ? { standard, observation } : undefined;
+}
+
+/** The flute's own standard when it must be used on every template (undefined when the flute is not listed). */
+export function coaForcedFluteStandard(parameter: CoaParameter, flute: string): string | undefined {
+  return parameter.standardByFlute ? parameter.byFlute?.[normaliseFlute(flute)] : undefined;
 }
 
 /** QC target hint for a job (flute target, else the parameter target). */

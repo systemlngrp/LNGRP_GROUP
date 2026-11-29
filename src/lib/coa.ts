@@ -1,5 +1,5 @@
 import type { BoardLineQcCheck, Company, CoaAutoRule, CoaCellValue, CoaTemplate, CoaTemplateLayout, CoaTemplateRow, Firm, Invoice, InvoiceLineItem, Order, OrderSchedule, PreDispatchInspection, PrintingQcCheck, Production } from "../types";
-import { checkCoaDimensions, checkCoaObservation, COA_PARAMETERS, coaFixedForFlute, coaParameterForLabel, coaStandardFor, coaTargetFor, normaliseFlute, type CoaParameter } from "./coaParameters";
+import { checkCoaDimensions, checkCoaObservation, COA_PARAMETERS, coaFixedForFlute, coaForcedFluteStandard, coaParameterForLabel, coaStandardFor, coaTargetFor, normaliseFlute, type CoaParameter } from "./coaParameters";
 import type { JobLoadingRecord } from "./jobLoadingRecords";
 
 type AnyRecord = Record<string, any>;
@@ -278,6 +278,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "printing.bsAchieved": sourceValue(printing?.bsAchieved),
     // Board thickness measured after printing (used when Boardline QC has none).
     "printing.boardThickness": sourceValue(printing?.boardThickness),
+    "printing.boardThicknessBefore": sourceValue(printing?.boardThicknessBefore),
     "printing.boxWeightGrams": sourceValue(printing?.boxWeightGrams),
     "printing.colour1Actual": sourceValue(printing?.colour1Actual),
     "printing.colour2Actual": sourceValue(printing?.colour2Actual),
@@ -429,10 +430,17 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     const templateStd = parts.std.map(valueOf).filter(Boolean).join(" X ");
     const resolved = coaStandardFor(parameter, templateStd, sourceMap.companyId || "", sourceMap["production.flute"] || "");
     const fluteFixed = coaFixedForFlute(parameter, sourceMap["production.flute"] || "");
+    const forcedFluteStd = coaForcedFluteStandard(parameter, sourceMap["production.flute"] || "");
     if (parts.std.length && fluteFixed) {
       // Machine-fixed by flute: the flute's standard wins over the template's.
       parts.std.forEach((cell, index) => {
         const value = index === 0 ? fluteFixed.standard : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    } else if (parts.std.length && forcedFluteStd) {
+      // The flute's standard is used on every template.
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? forcedFluteStd : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
       });
     } else if (parts.std.length && parameter.standardBinding) {
@@ -455,7 +463,7 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       // Machine-fixed by flute: the flute's fixed value.
       if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
-      if (parameter.standardBinding && "standard" in spec) return index === 0 ? stdText : "";
+      if ((parameter.standardBinding || forcedFluteStd) && "standard" in spec) return index === 0 ? stdText : "";
       // A source picked in the template wins (e.g. pdi.boxSize); otherwise the master's reading.
       // A PDI check picked as the source shows the standard wording when OK (not the bare "OK").
       if (cell.binding && /^pdi\.[A-Za-z]+Check$/.test(cell.binding)) return index === 0 ? checkText(sourceMap[cell.binding], ("check" in spec && spec.okText) || stdText || "OK") : "";
@@ -464,6 +472,13 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       const reading = (key: string) => { const value = sourceMap[key] || ""; return !/flapGap/i.test(key) && /^\s*0*(?:\.0*)?\s*$/.test(value) ? "" : value; };
       if (cell.binding) return reading(cell.binding);
       if ("readings" in spec) {
+        if (parts.obs.length === 1 && parameter.checkAllReadings) {
+          // Every recorded reading is checked: all meet the standard -> the first; any below -> the lowest, to recheck.
+          const recorded = spec.readings.map(reading).filter(Boolean);
+          const below = recorded.filter((value) => checkCoaObservation(parameter, stdText, value) === "FAIL");
+          if (!below.length) return recorded[0] || "";
+          return below.reduce((lowest, value) => (Number.parseFloat(value) < Number.parseFloat(lowest) ? value : lowest));
+        }
         if (parts.obs.length === 1) return spec.readings.map(reading).find(Boolean) || "";
         return reading(spec.readings[index] || "");
       }
@@ -509,6 +524,7 @@ export function lockFluteFixedCells(layout: CoaTemplateLayout, flute: string, pa
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
     if (parameter && coaFixedForFlute(parameter, flute)) [...parts.std, ...parts.obs].forEach((cell) => locked.add(cell.id));
+    else if (parameter && coaForcedFluteStandard(parameter, flute)) [...parts.std, ...("standard" in parameter.observation ? parts.obs : [])].forEach((cell) => locked.add(cell.id));
   }
   if (!locked.size) return layout;
   return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (locked.has(cell.id) ? { ...cell, locked: true } : cell)) })) };

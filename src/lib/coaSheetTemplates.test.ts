@@ -208,3 +208,28 @@ test("Board Thickness: Boardline QC reading, else the Printing QC reading; stand
   assert.deepEqual(obs({}), ["Min 6.8 mm", ""]);
   assert.equal(buildInitialCellValues(layout, { "production.flute": "B+A" })["c-7"].value, "Min 7.6 mm");
 });
+
+test("Flute Height and Flute %: standard by the NPD flute; height from the thickness readings, % the same as standard", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r1", cells: [st("s-5", "1"), st("s-6", "FLUTE HEIGHT (MM)", 2), inp("c-7", { defaultValue: "4.6(+-0.1)" }), inp("c-8")] },
+    { id: "r2", cells: [st("s-9", "2"), st("s-10", "FLUTE %", 2), inp("c-11", { defaultValue: "50" }), inp("c-12")] },
+  ] };
+  const run = (source: Record<string, string>) => {
+    const values = buildInitialCellValues(layout, source);
+    const cells = lockFluteFixedCells(lockMetReadings(layout, values), source["production.flute"]).parameterRows;
+    return { std: values["c-7"].value, obs: values["c-8"].value, obsLocked: Boolean(cells[1].cells[3].locked), pct: [values["c-11"].value, values["c-12"].value], pctLocked: Boolean(cells[2].cells[3].locked) };
+  };
+  // All readings meet the minimum: the first is shown and frozen.
+  assert.deepEqual(run({ "production.flute": "B+C", "boardline.boardThickness": "6.9", "printing.boardThickness": "7.0", "printing.boardThicknessBefore": "7.2" }), { std: "Min 6.8 mm", obs: "6.9", obsLocked: true, pct: ["50", "50"], pctLocked: false });
+  // One reading is below the minimum: the lowest is shown and stays editable.
+  const low = run({ "production.flute": "B+A", "boardline.boardThickness": "7.7", "printing.boardThickness": "7.3", "printing.boardThicknessBefore": "7.5" });
+  assert.deepEqual([low.std, low.obs, low.obsLocked], ["Min 7.6 mm", "7.3", false]);
+  // No reading: blank, typed by QC.
+  assert.deepEqual([run({ "production.flute": "C" }).obs, run({ "production.flute": "C" }).obsLocked], ["", false]);
+  // Flute %: by flute, observation the same, both frozen.
+  assert.deepEqual([run({ "production.flute": "C" }).pct, run({ "production.flute": "C" }).pctLocked], [["42%", "42%"], true]);
+  assert.deepEqual(run({ "production.flute": "B" }).pct, ["35%", "35%"]);
+});
