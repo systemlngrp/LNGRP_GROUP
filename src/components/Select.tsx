@@ -88,7 +88,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
               ...base,
               backgroundColor: state.isSelected ? '#4f46e5' : state.isFocused ? '#f0f0ff' : 'white',
               color: state.isSelected ? 'white' : 'black',
-              fontSize: compact ? '12px' : '14px',
+              fontSize: minimal ? '14px' : compact ? '12px' : '14px',
               fontWeight: state.isSelected ? '700' : '500',
               padding: compact ? '7px 9px' : '10px 12px',
               cursor: 'pointer',
@@ -109,7 +109,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
               ...base,
               color: '#000000',
               fontWeight: '700',
-              fontSize: compact ? '12px' : '14px',
+              fontSize: minimal ? '14px' : compact ? '12px' : '14px',
               whiteSpace: wrapLabels ? 'normal' : base.whiteSpace,
               overflow: wrapLabels ? 'visible' : base.overflow,
               textOverflow: wrapLabels ? 'clip' : base.textOverflow,
@@ -119,7 +119,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
             placeholder: (base) => ({
               ...base,
               color: '#64748b',
-              fontSize: compact ? '12px' : '14px',
+              fontSize: minimal ? '14px' : compact ? '12px' : '14px',
               fontWeight: '600'
             }),
             input: (base) => ({
