@@ -35,6 +35,16 @@ export function CoaTemplateMaster() {
   const [pickParameter, setPickParameter] = useState("");
   const [newParameter, setNewParameter] = useState<null | { name: string; standard: string; source: string; rule: string; ruleNumber: string; rowIndex?: number; busy?: boolean; error?: string }>(null);
   const selected = templates.find((template) => template.id === selectedId);
+  // One visible template per company: prefer the active template, otherwise the latest non-archived one.
+  const latestTemplates = useMemo(() => {
+    const byCompany = new Map<string, CoaTemplate>();
+    [...templates].filter((template) => template.status !== "Archived").sort((a, b) =>
+      Number(b.status === "Active") - Number(a.status === "Active") ||
+      b.version - a.version ||
+      String(b.updateTimestamp || "").localeCompare(String(a.updateTimestamp || ""))
+    ).forEach((template) => { if (!byCompany.has(template.companyId)) byCompany.set(template.companyId, template); });
+    return [...byCompany.values()].sort((a, b) => a.companyName.localeCompare(b.companyName));
+  }, [templates]);
   const activeCompanyTemplates = useMemo(() => templates.filter((template) => template.status === "Active"), [templates]);
   const activeCompanies = companies.filter((company) => company.active !== "No").sort((a, b) => a.name.localeCompare(b.name));
   const companyOptions = [{ value: COMMON_COA_KEY, label: COMMON_COA_NAME }, ...activeCompanies.map((company) => ({ value: company.id, label: company.name }))];
@@ -53,13 +63,13 @@ export function CoaTemplateMaster() {
   const startFrom = (template?: CoaTemplate) => {
     if (!template) return reset();
     setEditorOpen(true);
-    setSelectedId(template.status === "Draft" ? template.id : "");
+    setSelectedId(template.id);
     setCompanyId(template.companyId);
-    setTemplateName(template.status === "Draft" ? template.templateName : `${template.templateName} - New Version`);
-    setEffectiveFrom(template.status === "Draft" ? template.effectiveFrom || "" : "");
+    setTemplateName(template.templateName);
+    setEffectiveFrom(template.effectiveFrom || "");
     setSelectedCellId("");
     setLayout(cloneLayout(template));
-    setMessage(template.status === "Active" ? "Active template copied into a new draft version." : "Draft loaded.");
+    setMessage("Template loaded for editing.");
   };
   const updateRow = (rowIndex: number, updater: (row: CoaTemplateRow) => CoaTemplateRow) => setLayout((current) => ({ ...current, parameterRows: current.parameterRows.map((row, index) => index === rowIndex ? updater(row) : row) }));
   const updateCell = (rowIndex: number, cellIndex: number, patch: Partial<CoaTemplateCell>) => updateRow(rowIndex, (row) => ({ ...row, cells: row.cells.map((cell, index) => index === cellIndex ? { ...cell, ...patch } : cell) }));
@@ -150,8 +160,9 @@ export function CoaTemplateMaster() {
     const company = companyId === COMMON_COA_KEY ? { id: COMMON_COA_KEY, name: COMMON_COA_NAME } : companies.find((value) => value.id === companyId);
     if (!company || !templateName.trim()) return setMessage("Company and template name are required.");
     const now = new Date().toISOString();
-    const payload: CoaTemplate = { id: selectedId || crypto.randomUUID(), templateKey: selected?.templateKey || company.id, companyId: company.id, companyName: company.name, templateName: templateName.trim(), version: selected?.version || (templates.filter((value) => value.templateKey === company.id).reduce((max, value) => Math.max(max, value.version), 0) + 1), status: selected?.status || "Draft", effectiveFrom: effectiveFrom || undefined, layout, createdBy: selected?.createdBy || actor(user), createdTimestamp: selected?.createdTimestamp || now, updatedBy: actor(user), updateTimestamp: now };
-    try { if (selectedId) await api.saveItem(payload); else await api.addItem(payload); setMessage("COA template draft saved."); setSelectedId(payload.id); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save template."); }
+    const existing = selected || latestTemplates.find((template) => template.companyId === company.id);
+    const payload: CoaTemplate = { id: existing?.id || crypto.randomUUID(), templateKey: existing?.templateKey || company.id, companyId: company.id, companyName: company.name, templateName: templateName.trim(), version: existing?.version || 1, status: existing?.status || "Draft", effectiveFrom: effectiveFrom || undefined, layout, createdBy: existing?.createdBy || actor(user), createdTimestamp: existing?.createdTimestamp || now, updatedBy: actor(user), updateTimestamp: now };
+    try { if (existing) await api.saveItem(payload); else await api.addItem(payload); await api.refresh({ force: true }); setMessage("COA template saved."); setSelectedId(payload.id); setEditorOpen(false); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save template."); }
   };
   const action = async (id: string, verb: "activate" | "archive") => { const response = await fetch(`/api/coa-templates/${id}/${verb}`, { method: "POST", headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` } }); const data = await response.json().catch(() => ({})); if (!response.ok) return setMessage(data.error || `Unable to ${verb} template.`); await api.refresh({ force: true }); setMessage(`Template ${verb}d.`); };
   const cellOptions = allCells.map((cell) => ({ value: cell.id, label: `${cell.id}${cell.label ? ` — ${cell.label}` : ""}` }));
@@ -162,24 +173,23 @@ export function CoaTemplateMaster() {
     <CoaSheetImport templates={templates} companies={companies} actor={actor(user)} onDone={async (text) => { await api.refresh({ force: true }); setMessage(text); }} />
     {!editorOpen ? <section className="overflow-hidden rounded border border-slate-300 bg-white">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
-        <h3 className="font-bold uppercase">Existing COA Templates <span className="text-slate-500">({templates.length})</span></h3>
+        <h3 className="font-bold uppercase">Existing COA Templates <span className="text-slate-500">({latestTemplates.length})</span></h3>
         <input className="w-full max-w-xs rounded border border-slate-300 px-3 py-2 text-sm" value={templateFilter} onChange={(event) => setTemplateFilter(event.target.value)} placeholder="Search company or template..." aria-label="Search COA templates" />
       </div>
       <div className="overflow-x-auto"><table className="w-full min-w-[850px] border-collapse text-left text-sm">
         <thead className="bg-slate-100 text-xs font-bold uppercase text-slate-700"><tr>
-          <th className="border-b px-3 py-3">Sl. No.</th><th className="border-b px-3 py-3">Customer Company</th><th className="border-b px-3 py-3">Template Name</th><th className="border-b px-3 py-3">Version</th><th className="border-b px-3 py-3">Effective From</th><th className="border-b px-3 py-3">Status</th><th className="border-b px-3 py-3 text-right">Actions</th>
+          <th className="border-b px-3 py-3">Sl. No.</th><th className="border-b px-3 py-3">Customer Company</th><th className="border-b px-3 py-3">Template Name</th><th className="border-b px-3 py-3">Effective From</th><th className="border-b px-3 py-3">Status</th><th className="border-b px-3 py-3 text-right">Actions</th>
         </tr></thead>
-        <tbody>{loading ? <tr><td colSpan={7} className="px-3 py-6 text-center">Loading templates...</td></tr> : templates.filter((template) => [template.companyName, template.templateName, template.status, String(template.version)].some((value) => String(value || "").toLowerCase().includes(templateFilter.toLowerCase().trim()))).sort((a, b) => a.companyName.localeCompare(b.companyName) || b.version - a.version).map((template, index) => <tr key={template.id} className="border-b border-slate-200 hover:bg-slate-50">
+        <tbody>{loading ? <tr><td colSpan={6} className="px-3 py-6 text-center">Loading templates...</td></tr> : latestTemplates.filter((template) => [template.companyName, template.templateName, template.status].some((value) => String(value || "").toLowerCase().includes(templateFilter.toLowerCase().trim()))).sort((a, b) => a.companyName.localeCompare(b.companyName)).map((template, index) => <tr key={template.id} className="border-b border-slate-200 hover:bg-slate-50">
           <td className="px-3 py-3">{index + 1}</td>
           <td className="px-3 py-3 font-semibold">{template.companyName}</td>
           <td className="px-3 py-3">{template.templateName}</td>
-          <td className="px-3 py-3">v{template.version}</td>
+          
           <td className="px-3 py-3">{template.effectiveFrom || "—"}</td>
           <td className="px-3 py-3"><span className={`rounded px-2 py-1 text-xs font-bold ${template.status === "Active" ? "bg-emerald-100 text-emerald-800" : template.status === "Draft" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>{template.status}</span></td>
           <td className="px-3 py-3"><div className="flex flex-wrap justify-end gap-2">
-            <button type="button" onClick={() => startFrom(template)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-100" title={template.status === "Draft" ? "Edit draft" : "Create new version"}><Edit size={14} /> {template.status === "Draft" ? "Edit" : "New Version"}</button>
+            <button type="button" onClick={() => startFrom(template)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-100" title="Edit template"><Edit size={14} /> Edit</button>
             {template.status === "Draft" && <button type="button" onClick={() => void action(template.id, "activate")} className="rounded border border-emerald-600 px-2 py-1 font-semibold text-emerald-700">Activate</button>}
-            {template.status !== "Archived" && <button type="button" onClick={() => void action(template.id, "archive")} className="rounded border border-red-600 px-2 py-1 font-semibold text-red-700">Archive</button>}
           </div></td>
         </tr>)}</tbody>
       </table></div>
