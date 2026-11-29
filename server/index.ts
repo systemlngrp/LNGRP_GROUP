@@ -14649,6 +14649,27 @@ const createHandlers = (tableName: string) => {
             }
           }
         }
+        if (tableName === "material_in" && data && !Array.isArray(data) && String(data.mrrType || "").trim() === "Direct Service") {
+          // An Expense (Direct Service) MRR cannot carry paper reels (they must be a Reel MRR).
+          const lineRows = Array.isArray(data.lines) ? data.lines : (() => { try { return JSON.parse(String(data.lines || "[]")); } catch { return []; } })();
+          const itemIds = Array.from(new Set((lineRows as any[]).map((line) => String(line?.itemId || "").trim()).filter(Boolean)));
+          if (itemIds.length) {
+            const [reelRows] = await db.query(`SELECT erpCode FROM \`materials\` WHERE type = 'Reel' AND id IN (${itemIds.map(() => "?").join(",")}) LIMIT 5`, itemIds);
+            if ((reelRows as any[]).length) {
+              return res.status(400).json({ error: `Paper reels (ERP ${(reelRows as any[]).map((row) => row.erpCode).join(", ")}) cannot be saved as an Expense MRR. Use Create MRR (type Reel).` });
+            }
+          }
+        }
+        if (tableName === "material_in_packing_slips" && data) {
+          const slipRows = (Array.isArray(data) ? data : [data]) as any[];
+          const mrrIds = Array.from(new Set(slipRows.map((row) => String(row?.materialInId || "").trim()).filter((id) => id && id.toUpperCase() !== "OPENING")));
+          if (mrrIds.length) {
+            const [expenseRows] = await db.query(`SELECT transactionNo FROM \`material_in\` WHERE mrrType = 'Direct Service' AND id IN (${mrrIds.map(() => "?").join(",")}) LIMIT 5`, mrrIds);
+            if ((expenseRows as any[]).length) {
+              return res.status(400).json({ error: `Reels cannot be added to an Expense MRR (${(expenseRows as any[]).map((row) => row.transactionNo).join(", ")}). Use Create MRR (type Reel).` });
+            }
+          }
+        }
         if (tableName === "material_in" && data && !Array.isArray(data)) {
           const invDate = String(data.invDate || "").slice(0, 10);
           const todayIndia = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);

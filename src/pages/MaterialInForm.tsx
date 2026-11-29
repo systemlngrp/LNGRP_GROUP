@@ -2285,7 +2285,13 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   };
   const handleSetAiData = () => {
     if (!aiDraft || !aiCanSetData || !aiMatchedSupplier) return;
-    const nextMrrType = aiSuggestedMrrType;
+    // Expense (Direct Service) MRR keeps its type: a paper / reel invoice must go
+    // through Create MRR (Reel), else reels are saved as 1 NOS expense lines.
+    if (isDirectService && aiSuggestedMrrType !== "Direct Service") {
+      alert(`This invoice looks like a ${aiSuggestedMrrType === "Reel" ? "paper reel" : String(aiSuggestedMrrType || "material")} purchase, not an expense. Use Create MRR from Pending Material Receipt for it.`);
+      return;
+    }
+    const nextMrrType = isDirectService ? "Direct Service" : aiSuggestedMrrType;
     const nextCurrency = normalizeInvoiceCurrency(aiDraft.invoiceCurrency);
     const nextExchangeRate = nextCurrency === "USD" ? Number(aiDraft.exchangeRate || 0) : "";
     if (nextCurrency === "USD" && (!nextExchangeRate || Number(nextExchangeRate) <= 0)) {
@@ -2404,6 +2410,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   };
   // Draws the MRR PDF from what is on the form right now (nothing is saved).
   const openMrrPreview = async () => {
+    if (isDirectService && (mrrType === "Reel" || Object.values(packingSlipDrafts).some((slips) => (slips || []).length > 0) || lines.some((line) => materials.find((material) => material.id === line.itemId)?.type === "Reel"))) {
+      alert("Paper reels cannot be saved as an Expense MRR. Use Create MRR (type Reel) from Pending Material Receipt.");
+      return;
+    }
     setPreviewChecked(false);
     setPreviewPdfError("");
     setPreviewPdfUrl((old) => { if (old) URL.revokeObjectURL(old); return ""; });
@@ -2557,6 +2567,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       return;
     }
     previewConfirmedRef.current = false;
+    if (isDirectService && (mrrType === "Reel" || Object.values(packingSlipDrafts).some((slips) => (slips || []).length > 0) || lines.some((line) => materials.find((material) => material.id === line.itemId)?.type === "Reel"))) {
+      alert("Paper reels cannot be saved as an Expense MRR. Use Create MRR (type Reel) from Pending Material Receipt.");
+      return;
+    }
     if (!firmId || !selectedFirm) {
       alert("Please select a valid Firm.");
       return;
