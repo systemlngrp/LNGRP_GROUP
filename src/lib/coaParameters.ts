@@ -35,6 +35,15 @@ export interface CoaParameter {
   targetByFlute?: Record<string, string>;
   /** Standard per customer company (company id -> standard text); wins over the template's standard. */
   companyStandards?: Record<string, string>;
+  /**
+   * The standard always comes from this source (e.g. "item.colours" = the item's printing
+   * colours in NPD), on every template. It wins over anything typed on the template.
+   */
+  standardBinding?: string;
+  /** How that source is shown on the Template Master, e.g. "From NPD". */
+  standardBindingLabel?: string;
+  /** Standard and Observation values of this parameter print in bold. */
+  boldValue?: boolean;
 }
 
 /** Flute code of a job: "A", "B", "C", "E", "B+C", "B+A" (accepts "BC", "C+B", "AB" …). */
@@ -49,7 +58,8 @@ export function normaliseFlute(value: unknown): string {
 
 export const COA_PARAMETERS: CoaParameter[] = [
   { code: "COL_CBB", name: "Colour of the CBB", standard: "AS PER STANDARD", observation: { check: "pdi.printingColorCheck" }, observationLabel: "PDI: Printing Colour check", plain: "none", passRule: "PDI check OK", labels: ["COLOUR OF THE CBB"] },
-  { code: "COL_PRINT", name: "Colour of Printing", standard: "Item Printing Colour 1 (& 2)", observation: { check: "pdi.printingColorCheck", okText: "AS PER STANDARD" }, observationLabel: "PDI: Printing Colour check", plain: "none", passRule: "PDI check OK", labels: ["COLOUR OF PRINTING"] },
+  // Standard = the item's printing colour(s) from NPD; Observation = the same value. PDI has no role in this row.
+  { code: "COL_PRINT", name: "Colour of Printing", standard: "From NPD: item Printing Colour 1 (and 2)", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "Same as standard", labels: ["COLOUR OF PRINTING"], standardBinding: "item.colours", standardBindingLabel: "From NPD", boldValue: true },
   { code: "QUAL_PRINT", name: "Quality of Printing", standard: "AS PER STANDARD", observation: { check: "pdi.printingArtworkCheck" }, observationLabel: "PDI: Printing Artwork check", plain: "none", passRule: "PDI check OK", labels: ["QUALITY OF PRINTING"] },
   { code: "APPEARANCE", name: "Appearance", standard: "AS PER SAMPLE", observation: { check: "pdi.printingArtworkCheck" }, observationLabel: "PDI: Printing Artwork check", plain: "none", passRule: "PDI check OK", labels: ["APPEARANCE"] },
   { code: "STACK", name: "Stack Norms", standard: "Item Stack Norms", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "—", labels: ["STACK NORMS"] },
@@ -212,6 +222,9 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
       byFlute: base?.byFlute,
       targetByFlute: base?.targetByFlute,
       companyStandards: parseCompanyStandards(record.companyStandards) || base?.companyStandards,
+      standardBinding: base?.standardBinding,
+      standardBindingLabel: base?.standardBindingLabel,
+      boldValue: base?.boldValue,
     };
   };
   const merged = COA_PARAMETERS.flatMap((base) => {

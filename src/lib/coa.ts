@@ -58,6 +58,22 @@ function latestValue(rows: AnyRecord[], field: string) {
     .find((value) => value.trim() !== "") || "";
 }
 
+/**
+ * Printing colours as written on the COA, in capitals: one colour -> its name, two ->
+ * "COLOUR 1 AND COLOUR 2", more -> "COLOUR 1, COLOUR 2 AND COLOUR 3". No colour -> "".
+ * Blank fields, dashes and NA / NIL / NONE are skipped; a repeated colour is written once.
+ */
+export function coaColoursText(colours: unknown[]): string {
+  const names: string[] = [];
+  colours.forEach((colour) => {
+    const name = text(colour).toUpperCase().replace(/\s+/g, " ");
+    if (!name || /^[-–—.\/\s]*$/.test(name) || /^(NA|N\/A|N\.A\.?|NIL|NONE)$/.test(name) || names.includes(name)) return;
+    names.push(name);
+  });
+  if (names.length <= 1) return names[0] || "";
+  return `${names.slice(0, -1).join(", ")} AND ${names[names.length - 1]}`;
+}
+
 export type CoaSourceContext = {
   production: Production;
   company?: Company;
@@ -164,7 +180,9 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
   const job = production as AnyRecord;
   const flute = text(job.flute || item?.flute);
   const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).join(" / ");
-  const colours = [text(item?.printingColour1 || job.color1), text(item?.printingColour2 || job.color2)].filter(Boolean).join(" & ");
+  // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
+  // cannot be found falls back to the colours copied onto the job from NPD.
+  const colours = coaColoursText(item ? [item.printingColour1, item.printingColour2] : [job.color1, job.color2]);
   return {
     coaDate,
     companyName: text(company?.name || (production as AnyRecord).companyName),
@@ -362,7 +380,14 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     // Standard: the company option (Parameter Master) wins; a blank template standard takes the flute standard.
     const templateStd = parts.std.map(valueOf).filter(Boolean).join(" X ");
     const resolved = coaStandardFor(parameter, templateStd, sourceMap.companyId || "", sourceMap["production.flute"] || "");
-    if (parts.std.length && resolved.from && resolved.from !== "template") {
+    if (parts.std.length && parameter.standardBinding) {
+      // Fixed source (e.g. printing colours from NPD): wins over the template and company option.
+      const fixed = sourceMap[parameter.standardBinding] || "";
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? fixed : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    } else if (parts.std.length && resolved.from && resolved.from !== "template") {
       parts.std.forEach((cell, index) => {
         const value = index === 0 ? resolved.text : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
@@ -372,6 +397,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     const stdText = stdValues.filter(Boolean).join(" X ");
     const spec = parameter.observation;
     const next: string[] = parts.obs.map((cell, index) => {
+      // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
+      if (parameter.standardBinding && "standard" in spec) return index === 0 ? stdText : "";
       // A source picked in the template wins (e.g. pdi.boxSize); otherwise the master's reading.
       // A PDI check picked as the source shows the standard wording when OK (not the bare "OK").
       if (cell.binding && /^pdi\.[A-Za-z]+Check$/.test(cell.binding)) return index === 0 ? checkText(sourceMap[cell.binding], ("check" in spec && spec.okText) || stdText || "OK") : "";
@@ -397,6 +424,26 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       parts.remark.forEach((cell) => { values[cell.id] = { value, sourceValue: value, source: value ? "auto" : "default" }; });
     }
   }
+}
+
+/**
+ * Layout for a new COA: Standard / Observation cells of fixed-source parameters (e.g. Colour
+ * of Printing, from NPD) are locked (filled by the app, not typed) and bold where the
+ * parameter says so. The marks are saved in the COA's template snapshot, so its print-out
+ * follows them; COAs saved earlier keep their own snapshot unchanged.
+ */
+export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (!parameter?.standardBinding) continue;
+    const bold = parameter.boldValue ? { bold: true } : {};
+    parts.std.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
+    if ("standard" in parameter.observation) parts.obs.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
+    else if (parameter.boldValue) parts.obs.forEach((cell) => marks.set(cell.id, bold));
+  }
+  if (!marks.size) return layout;
+  return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (marks.has(cell.id) ? { ...cell, ...marks.get(cell.id) } : cell)) })) };
 }
 
 /**

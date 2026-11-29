@@ -1447,6 +1447,8 @@ export interface CoaTemplateCell {
   align?: "left" | "center" | "right";
   /** Fills the cell automatically when a job is selected (COA sheet formulas). */
   auto?: CoaAutoRule;
+  /** Filled by the app and not typed on the COA Form (e.g. printing colours from NPD). */
+  locked?: boolean;
 }
 
 /**

@@ -109,6 +109,7 @@ export function buildCoaParameterRow(layout: CoaTemplateLayout, parameter: CoaPa
     if (column.kind === "label") return { id, label, kind: "static", bold: true, italic: true, colSpan: column.span };
     if (column.kind === "std") {
       const standard = text(options.standardText);
+      if (parameter.standardBinding) return { id, label: "", kind: "input", inputType: "text", binding: parameter.standardBinding, colSpan: column.span };
       if (standard) return { id, label: "", kind: "input", inputType: "text", defaultValue: standard, colSpan: column.span };
       if (isDims && oneStd) return { id, label: "", kind: "input", inputType: "text", binding: parameter.code === "DIM_OD" ? "item.boxSizeOd" : "production.boxSizeX", colSpan: column.span };
       if (sampleStd?.binding) return { id, label: "", kind: "input", inputType: "text", binding: sampleStd.binding, colSpan: column.span };

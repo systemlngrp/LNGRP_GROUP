@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { coaSheetTemplates } from "./coaSheetTemplates";
-import { buildInitialCellValues, evaluateCoaAutoRule } from "./coa";
+import { applyCoaParameterMarks, buildInitialCellValues, coaColoursText, evaluateCoaAutoRule } from "./coa";
 
 const source: Record<string, string> = {
   jobNo: "J/1", "production.length": "547.00", "production.breadth": "397.00", "production.height": "477.00",
@@ -93,13 +93,32 @@ test("joint width and flap gap come from the PDI (mm); a 0 mm flap gap is kept",
   assert.equal(obsOf("Gap between closing Flap"), "0");
 });
 
-test("observation linked to a PDI check shows the parameter wording (Colour of Printing: AS PER STANDARD), not the bare OK", () => {
+test("Colour of Printing: standard = NPD colours, observation = the same value, PDI has no role", () => {
   const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
   const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  // The template cells carry a typed standard and a PDI source: both are ignored for this parameter.
   const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
     { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
-    { id: "r", cells: [st("s-5", "1"), st("s-6", "COLOUR OF PRINTING", 2), inp("c-7", { binding: "item.colours" }), inp("c-8", { binding: "pdi.printingColorCheck" })] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "COLOUR OF PRINTING", 2), inp("c-7", { defaultValue: "AS PER STANDARD" }), inp("c-8", { binding: "pdi.printingColorCheck" })] },
   ] };
-  assert.equal(buildInitialCellValues(layout, { "item.colours": "RED & BLUE", "pdi.printingColorCheck": "OK" })["c-8"].value, "AS PER STANDARD");
-  assert.equal(buildInitialCellValues(layout, { "item.colours": "RED & BLUE", "pdi.printingColorCheck": "NOT OK" })["c-8"].value, "NOT OK");
+  for (const check of ["OK", "NOT OK", ""]) {
+    const values = buildInitialCellValues(layout, { "item.colours": "GREEN AND BLACK", "pdi.printingColorCheck": check });
+    assert.equal(values["c-7"].value, "GREEN AND BLACK");
+    assert.equal(values["c-8"].value, "GREEN AND BLACK");
+  }
+  // Item without a printing colour: both blank.
+  const blank = buildInitialCellValues(layout, { "item.colours": "", "pdi.printingColorCheck": "OK" });
+  assert.equal(blank["c-7"].value, "");
+  assert.equal(blank["c-8"].value, "");
+  // New COA: both cells locked and bold; the label cell is untouched.
+  const marked = applyCoaParameterMarks(layout).parameterRows[1].cells;
+  assert.deepEqual(marked.map((cell: any) => [Boolean(cell.locked), Boolean(cell.bold)]), [[false, false], [false, false], [true, true], [true, true]]);
+});
+
+test("printing colours text: capitals, joined with AND, blanks skipped", () => {
+  assert.equal(coaColoursText(["Red", ""]), "RED");
+  assert.equal(coaColoursText(["Red", "blue"]), "RED AND BLUE");
+  assert.equal(coaColoursText(["Red", "Blue", "Black"]), "RED, BLUE AND BLACK");
+  assert.equal(coaColoursText(["", null, "-", "NA"]), "");
+  assert.equal(coaColoursText([" pantone  485 c ", "Pantone 485 C"]), "PANTONE 485 C");
 });

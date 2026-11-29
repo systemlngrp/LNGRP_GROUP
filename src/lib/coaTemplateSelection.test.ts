@@ -24,7 +24,7 @@ test("fills standards from the job and NPD item", () => {
   const map = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], items), "2026-11-17");
   assert.equal(map["standard.boardThickness"], "Min 6.8 mm");
   assert.equal(map["item.csStandard"], "240");
-  assert.equal(map["item.colours"], "RED & BLUE");
+  assert.equal(map["item.colours"], "RED AND BLUE");
   assert.equal(map["production.layerGsm"], "150 / 120 / 120 / 150");
   assert.equal(map["production.height"], "300");
 });
