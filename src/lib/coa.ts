@@ -453,6 +453,9 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
         const value = index === 0 ? fixed : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
       });
+    } else if (parts.std.length && parameter.code === "JOINT_W" && !templateStd.trim()) {
+      const value = "Minimum 35 mm";
+      parts.std.forEach((cell, index) => { values[cell.id] = { value: index === 0 ? value : "", sourceValue: index === 0 ? value : "", source: "auto" }; });
     } else if (parts.std.length && resolved.from && resolved.from !== "template") {
       parts.std.forEach((cell, index) => {
         const value = index === 0 ? resolved.text : "";
@@ -466,6 +469,11 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       // Machine-fixed by flute: the flute's fixed value.
       // Paper BF always mirrors the displayed standard, regardless of template bindings.
       if (parameter.code === "PAPER_BF") return index === 0 ? stdText : "";
+      // Joint Width is a fixed derived value, not a PDI measurement; template/company minimum wins.
+      if (parameter.code === "JOINT_W") {
+        const match = stdText.match(/-?\d+(?:\.\d+)?/);
+        return index === 0 && match ? `${Number(match[0]) + 1} mm` : "";
+      }
       if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
       if ((parameter.standardBinding || forcedFluteStd) && "standard" in spec) return index === 0 ? stdText : "";
@@ -513,7 +521,7 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
-    if (parameter?.code === "PAPER_BF") {
+    if (parameter?.code === "PAPER_BF" || parameter?.code === "JOINT_W") {
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
     }
