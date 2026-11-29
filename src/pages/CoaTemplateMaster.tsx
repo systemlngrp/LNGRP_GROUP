@@ -96,7 +96,7 @@ export function CoaTemplateMaster() {
   const usedParameterCodes = new Set(coaParameterRowParts(layout).map((parts) => coaParameterForLabel(parts.label, parameters)?.code).filter(Boolean) as string[]);
   const parameterOptions = [...parameters]
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((parameter) => ({ value: parameter.code, label: `${parameter.name}${usedParameterCodes.has(parameter.code) ? "  (already in template)" : ""}` }));
+    .map((parameter) => ({ value: parameter.code, label: parameter.name }));
   // Choosing a parameter in a row's Parameter dropdown rebuilds that row from the master (SL No. kept).
   const setRowParameter = (rowIndex: number, parameter: CoaParameter, standardText?: string, list: CoaParameter[] = parameters) => {
     setLayout((current) => {
@@ -109,7 +109,7 @@ export function CoaTemplateMaster() {
       if (firstStatic && oldSl && /^\d+$/.test(String(oldSl).trim()) && /^\d+$/.test(String(firstStatic.label).trim())) firstStatic.label = oldSl;
       return { ...current, parameterRows: current.parameterRows.map((value, index) => (index === rowIndex ? row : value)) };
     });
-    setMessage(`Row set to ${parameter.name}. Check its Standard / Observation boxes, then save the draft.`);
+    setMessage(`Row set to ${parameter.name}. Check its Standard / Observation values, then save.`);
   };
   const isHeaderRow = (row: CoaTemplateRow) => row.cells.some((cell) => cell.kind === "static" && /OBSERVATION|TEST RESULT/i.test(String(cell.label || "")));
   const rowParameterOptions = (row: CoaTemplateRow) => {
