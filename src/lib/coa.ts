@@ -453,8 +453,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
         const value = index === 0 ? fixed : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
       });
-    } else if (parts.std.length && parameter.code === "JOINT_W" && !templateStd.trim()) {
-      const value = "Minimum 35 mm";
+    } else if (parts.std.length && (parameter.code === "JOINT_W" || parameter.code === "FLAP_GAP") && !templateStd.trim()) {
+      const value = parameter.code === "FLAP_GAP" ? "Maximum 3 mm" : "Minimum 35 mm";
       parts.std.forEach((cell, index) => { values[cell.id] = { value: index === 0 ? value : "", sourceValue: index === 0 ? value : "", source: "auto" }; });
     } else if (parts.std.length && resolved.from && resolved.from !== "template") {
       parts.std.forEach((cell, index) => {
@@ -473,6 +473,14 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       if (parameter.code === "JOINT_W") {
         const match = stdText.match(/-?\d+(?:\.\d+)?/);
         return index === 0 && match ? `${Number(match[0]) + 1} mm` : "";
+      }
+      // Choose once when the COA is first populated; the generated observation is saved with its values.
+      // Only positive whole millimetres strictly below the configured maximum are eligible.
+      if (parameter.code === "FLAP_GAP") {
+        const match = stdText.match(/-?\d+(?:\.\d+)?/);
+        const maximum = match ? Number(match[0]) : NaN;
+        const choices = Number.isFinite(maximum) ? Math.max(0, Math.ceil(maximum) - 1) : 0;
+        return index === 0 && choices > 0 ? `${1 + Math.floor(Math.random() * choices)} mm` : "";
       }
       if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
@@ -521,7 +529,7 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
-    if (parameter?.code === "PAPER_BF" || parameter?.code === "JOINT_W") {
+    if (parameter?.code === "PAPER_BF" || parameter?.code === "JOINT_W" || parameter?.code === "FLAP_GAP") {
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
     }
