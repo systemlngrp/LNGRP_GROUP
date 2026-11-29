@@ -320,7 +320,7 @@ export function SummarySheetReport() {
   }, []);
   const [firmFilter, setFirmFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [closedFilter, setClosedFilter] = useState(""); // default: all job statuses
+  const [closedFilter, setClosedFilter] = useState("Open"); // default: open jobs
   const [partyFilter, setPartyFilter] = useState("");
   const [itemFilter, setItemFilter] = useState("");
   const [erpFilter, setErpFilter] = useState("");
@@ -794,7 +794,7 @@ export function SummarySheetReport() {
       setExporting("");
     }
   };
-  const clearFilters = () => { setSearch(""); setFrom(""); setTo(""); setFirmFilter(""); setStatusFilter(""); setClosedFilter(""); setPartyFilter(""); setItemFilter(""); setErpFilter(""); setFgRangeFilter(""); };
+  const clearFilters = () => { setSearch(""); setFrom(""); setTo(""); setFirmFilter(""); setStatusFilter(""); setClosedFilter("Open"); setPartyFilter(""); setItemFilter(""); setErpFilter(""); setFgRangeFilter(""); };
   const toggleColumn = (columnIndex: number) => setVisibleColumns((current) => current.includes(columnIndex) ? current.filter((index) => index !== columnIndex) : [...current, columnIndex].sort((a, b) => a - b));
   // Freeze: sticky-left for the first shown columns up to the chosen one (header and rows).
   const tableWrapRef = useRef<HTMLDivElement>(null);
