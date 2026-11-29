@@ -1,7 +1,6 @@
 import { ArrowDown, ArrowUp, Archive, CheckCircle2, Copy, Edit, Plus, Save, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Select } from "../components/Select";
-import { CoaSheetImport } from "../components/CoaSheetImport";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
@@ -23,6 +22,8 @@ export function CoaTemplateMaster() {
   const [selectedId, setSelectedId] = useState("");
   const [editorOpen, setEditorOpen] = useState(false);
   const [templateFilter, setTemplateFilter] = useState("");
+  const [creationMode, setCreationMode] = useState<"blank" | "copy">("blank");
+  const [copyTemplateId, setCopyTemplateId] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [templateName, setTemplateName] = useState("");
   const [effectiveFrom, setEffectiveFrom] = useState("");
@@ -59,9 +60,11 @@ export function CoaTemplateMaster() {
 
   if (!canManage) return <div className="rounded border-2 border-red-700 bg-red-50 p-6 font-bold">Only Admin or QC Manager can manage COA templates.</div>;
 
-  const reset = () => { setEditorOpen(true); setSelectedId(""); setCompanyId(""); setTemplateName(""); setEffectiveFrom(""); setSelectedCellId(""); setLayout(defaultCoaLayout()); setMessage(""); };
+  const reset = () => { setCreationMode("blank"); setCopyTemplateId(""); setEditorOpen(true); setSelectedId(""); setCompanyId(""); setTemplateName(""); setEffectiveFrom(""); setSelectedCellId(""); setLayout(defaultCoaLayout()); setMessage(""); };
   const startFrom = (template?: CoaTemplate) => {
     if (!template) return reset();
+    setCreationMode("blank");
+    setCopyTemplateId("");
     setEditorOpen(true);
     setSelectedId(template.id);
     setCompanyId(template.companyId);
@@ -70,6 +73,16 @@ export function CoaTemplateMaster() {
     setSelectedCellId("");
     setLayout(cloneLayout(template));
     setMessage("Template loaded for editing.");
+  };
+  const copyFrom = (templateId: string) => {
+    setCopyTemplateId(templateId);
+    const source = latestTemplates.find((template) => template.id === templateId);
+    if (!source) { setLayout(defaultCoaLayout()); return; }
+    // Copy the structure and formatting, but do not copy cross-company assignments.
+    setLayout({ ...cloneLayout(source), applyToCompanyIds: [] });
+    setTemplateName(source.templateName);
+    setSelectedCellId("");
+    setMessage("Template copied into the new form. Select a customer and save to create a separate template.");
   };
   const updateRow = (rowIndex: number, updater: (row: CoaTemplateRow) => CoaTemplateRow) => setLayout((current) => ({ ...current, parameterRows: current.parameterRows.map((row, index) => index === rowIndex ? updater(row) : row) }));
   const updateCell = (rowIndex: number, cellIndex: number, patch: Partial<CoaTemplateCell>) => updateRow(rowIndex, (row) => ({ ...row, cells: row.cells.map((cell, index) => index === cellIndex ? { ...cell, ...patch } : cell) }));
@@ -159,8 +172,10 @@ export function CoaTemplateMaster() {
   const save = async () => {
     const company = companyId === COMMON_COA_KEY ? { id: COMMON_COA_KEY, name: COMMON_COA_NAME } : companies.find((value) => value.id === companyId);
     if (!company || !templateName.trim()) return setMessage("Company and template name are required.");
+    if (!selectedId && creationMode === "copy" && !copyTemplateId) return setMessage("Select an existing template to copy.");
     const now = new Date().toISOString();
     const existing = selected || latestTemplates.find((template) => template.companyId === company.id);
+    if (!selectedId && existing) return setMessage("This customer already has a template. Use Edit in the table to update it.");
     const payload: CoaTemplate = { id: existing?.id || crypto.randomUUID(), templateKey: existing?.templateKey || company.id, companyId: company.id, companyName: company.name, templateName: templateName.trim(), version: existing?.version || 1, status: existing?.status || "Draft", effectiveFrom: effectiveFrom || undefined, layout, createdBy: existing?.createdBy || actor(user), createdTimestamp: existing?.createdTimestamp || now, updatedBy: actor(user), updateTimestamp: now };
     try { if (existing) await api.saveItem(payload); else await api.addItem(payload); await api.refresh({ force: true }); setMessage("COA template saved."); setSelectedId(payload.id); setEditorOpen(false); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save template."); }
   };
@@ -175,7 +190,6 @@ export function CoaTemplateMaster() {
   return <div className="space-y-5 text-black">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-black pb-3"><div><h2 className="text-xl font-bold uppercase">COA Template Master</h2></div><button type="button" onClick={reset} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-2 font-bold"><Plus size={16} /> Add Template</button></div>
     {message && <div className="rounded border-2 border-indigo-700 bg-indigo-50 p-3 font-bold">{message}</div>}
-    <CoaSheetImport templates={templates} companies={companies} actor={actor(user)} onDone={async (text) => { await api.refresh({ force: true }); setMessage(text); }} />
     {!editorOpen ? <section className="overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2">
         <h3 className="font-bold uppercase">Existing COA Templates <span className="text-slate-500">({latestTemplates.length})</span></h3>
@@ -202,6 +216,14 @@ export function CoaTemplateMaster() {
     </section> : <div className="space-y-4">
       <div className="flex items-center justify-between"><h3 className="font-bold uppercase">{selectedId ? "Edit COA Template" : "Create COA Template"}</h3><button type="button" onClick={() => setEditorOpen(false)} className="rounded border border-slate-400 bg-white px-3 py-2 text-sm font-bold">Back to Templates</button></div>
       <section className="rounded border-2 border-black bg-white p-4">
+        {!selectedId && <div className="mb-4 rounded border border-slate-200 bg-slate-50 p-3">
+          <div className="mb-2 text-sm font-bold">Start with</div>
+          <div className="flex flex-wrap gap-4 text-sm">
+            <label className="flex items-center gap-2"><input type="radio" name="coa-creation-mode" checked={creationMode === "blank"} onChange={() => { setCreationMode("blank"); setCopyTemplateId(""); setLayout(defaultCoaLayout()); setTemplateName(""); setSelectedCellId(""); setMessage(""); }} /> Blank Template</label>
+            <label className="flex items-center gap-2"><input type="radio" name="coa-creation-mode" checked={creationMode === "copy"} onChange={() => { setCreationMode("copy"); setCopyTemplateId(""); setLayout(defaultCoaLayout()); setSelectedCellId(""); }} /> Copy Existing Template</label>
+          </div>
+          {creationMode === "copy" && <label className="mt-3 block space-y-1"><span className="text-sm font-semibold">Select Existing Template *</span><Select value={copyTemplateId} onChange={copyFrom} options={latestTemplates.map((template) => ({ value: template.id, label: `${template.companyName} — ${template.templateName}` }))} placeholder="Select template to copy" /></label>}
+        </div>}
         <div className="grid gap-3 md:grid-cols-2"><label className="space-y-1"><span className="font-bold">Customer Company *</span><Select value={companyId} onChange={setCompanyId} options={companyOptions} placeholder="Select company" /></label><label className="space-y-1"><span className="font-bold">Template Name *</span><input className={input} value={templateName} onChange={(event) => setTemplateName(event.target.value)} /></label><label className="space-y-1"><span className="font-bold">Firm Name (on COA)</span><Select value={layout.pdfFirmId || ""} onChange={(value) => { const firm = firms.find((row) => row.id === value); setLayout((current) => ({ ...current, pdfFirmId: value || "", pdfFirmName: firm?.firmName || "" })); }} options={[{ value: "", label: "Default (job firm)" }, ...[...firms].sort((a, b) => String(a.firmName).localeCompare(String(b.firmName))).map((firm) => ({ value: firm.id, label: firm.firmName }))]} placeholder="Default (job firm)" /></label><label className="space-y-1"><span className="font-bold">Effective From</span><input type="date" className={input} value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} /></label><label className="flex items-center gap-2 pt-6 font-bold"><input type="checkbox" checked={layout.logoEnabled !== false} onChange={(event) => setLayout((current) => ({ ...current, logoEnabled: event.target.checked }))} /> Show firm logo</label>{companyId && companyId !== COMMON_COA_KEY ? <div className="space-y-1 md:col-span-2"><span className="font-bold">Also applies to (other units of this customer)</span><input className={input} value={alsoFilter} onChange={(event) => setAlsoFilter(event.target.value)} placeholder="Search companies" /><div className="max-h-40 overflow-auto rounded border-2 border-slate-300 p-2">{activeCompanies.filter((company) => company.id !== companyId && (alsoApplyTo.includes(company.id) || (alsoFilter.trim() && company.name.toLowerCase().includes(alsoFilter.trim().toLowerCase())))).map((company) => <label key={company.id} className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={alsoApplyTo.includes(company.id)} onChange={() => toggleAlsoApply(company.id)} /> {company.name}</label>)}{alsoApplyTo.length === 0 && !alsoFilter.trim() ? <p className="text-xs font-semibold text-slate-500">Search to add other company records that should use this COA.</p> : null}</div></div> : null}<label className="space-y-1 md:col-span-2"><span className="font-bold">Certificate Title</span><input className={input} value={layout.title} onChange={(event) => setLayout((current) => ({ ...current, title: event.target.value }))} /></label><label className="space-y-1 md:col-span-2"><span className="font-bold">Subtitle</span><input className={input} value={layout.subtitle || ""} onChange={(event) => setLayout((current) => ({ ...current, subtitle: event.target.value }))} /></label></div>
         <div className="mt-5 flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">Parameter Rows</h3><div className="flex flex-wrap items-center gap-2"><div className="w-72"><Select compact value={pickParameter} options={parameterOptions} placeholder="Add parameter from master…" onChange={(code) => { const parameter = parameters.find((value) => value.code === code); if (parameter) addParameterRow(parameter); setPickParameter(""); }} /></div><button type="button" title="New parameter (adds it to COA Parameter Master)" onClick={() => setNewParameter({ name: "", standard: "", source: "manual", rule: "none", ruleNumber: "" })} className="inline-flex h-9 w-9 items-center justify-center rounded border-2 border-emerald-700 bg-emerald-50 font-bold text-emerald-800 hover:bg-emerald-100"><Plus size={16} /></button><button type="button" onClick={addRow} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-2 text-sm font-bold"><Plus size={15} /> Blank Row</button></div></div>
         <div className="mt-3 space-y-3">{layout.parameterRows.map((row, rowIndex) => <div key={row.id} className="rounded border-2 border-slate-300 p-2"><div className="grid gap-2 md:grid-cols-[50px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">{row.cells.slice(0, 4).map((cell, cellIndex) => cellIndex === 1 && !isHeaderRow(row) ? <div key={cell.id} className={selectedCellId === cell.id ? "rounded ring-2 ring-indigo-600" : ""} onClick={() => setSelectedCellId(cell.id)}><Select compact wrapLabels value={rowParameterValue(row)} options={rowParameterOptions(row)} placeholder="Parameter" onChange={(code) => { const parameter = parameters.find((value) => value.code === code); if (parameter) setRowParameter(rowIndex, parameter); }} onAdd={() => setNewParameter({ name: "", standard: "", source: "manual", rule: "none", ruleNumber: "", rowIndex })} /></div> : fixedCellText(row, cellIndex) ? <input key={cell.id} readOnly className={`${input.replace("bg-white", "bg-slate-200")} font-bold ${selectedCellId === cell.id ? "ring-2 ring-indigo-600" : ""}`} value={fixedCellText(row, cellIndex)} title="Filled by the app on the COA Form. Set in COA Parameter Master." onFocus={() => setSelectedCellId(cell.id)} onClick={() => setSelectedCellId(cell.id)} /> : <input key={cell.id} className={`${input} ${selectedCellId === cell.id ? "ring-2 ring-indigo-600" : ""}`} value={cell.label || ""} onFocus={() => setSelectedCellId(cell.id)} onClick={() => setSelectedCellId(cell.id)} onChange={(event) => updateCell(rowIndex, cellIndex, { label: event.target.value })} placeholder={cellIndex === 0 ? "No." : cellIndex === 1 ? "Parameter" : cellIndex === 2 ? "Standard" : "Observation"} />)}<div className="flex gap-1"><button type="button" onClick={() => moveRow(rowIndex, -1)} className="rounded border border-black p-2" title="Move up"><ArrowUp size={14} /></button><button type="button" onClick={() => moveRow(rowIndex, 1)} className="rounded border border-black p-2" title="Move down"><ArrowDown size={14} /></button><button type="button" onClick={() => removeRow(rowIndex)} className="rounded border border-red-700 p-2 text-red-700" title="Remove row">×</button></div></div></div>)}</div>
