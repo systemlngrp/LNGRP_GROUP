@@ -464,6 +464,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     const spec = parameter.observation;
     const next: string[] = parts.obs.map((cell, index) => {
       // Machine-fixed by flute: the flute's fixed value.
+      // Paper BF always mirrors the displayed standard, regardless of template bindings.
+      if (parameter.code === "PAPER_BF") return index === 0 ? stdText : "";
       if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
       if ((parameter.standardBinding || forcedFluteStd) && "standard" in spec) return index === 0 ? stdText : "";
@@ -511,6 +513,10 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
+    if (parameter?.code === "PAPER_BF") {
+      parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
+      continue;
+    }
     if (!parameter?.standardBinding) continue;
     const bold = parameter.boldValue ? { bold: true } : {};
     parts.std.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
