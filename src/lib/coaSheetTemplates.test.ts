@@ -194,3 +194,17 @@ test("Number of flutes: fixed by the NPD flute (A 30-36 / 35, C 35-42 / 40); oth
   assert.deepEqual(forFlute("C"), ["35-42", "40", true, true]);
   assert.deepEqual(forFlute("B"), ["35 (+-3)", "", false, false]);
 });
+
+test("Board Thickness: Boardline QC reading, else the Printing QC reading; standard by flute", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "BOARD THICKNESS", 2), inp("c-7"), inp("c-8")] },
+  ] };
+  const obs = (extra: Record<string, string>) => { const v = buildInitialCellValues(layout, { "production.flute": "B+C", ...extra }); return [v["c-7"].value, v["c-8"].value]; };
+  assert.deepEqual(obs({ "boardline.boardThickness": "6.9", "printing.boardThickness": "7.1" }), ["Min 6.8 mm", "6.9"]);
+  assert.deepEqual(obs({ "boardline.boardThickness": "", "printing.boardThickness": "7.1" }), ["Min 6.8 mm", "7.1"]);
+  assert.deepEqual(obs({}), ["Min 6.8 mm", ""]);
+  assert.equal(buildInitialCellValues(layout, { "production.flute": "B+A" })["c-7"].value, "Min 7.6 mm");
+});

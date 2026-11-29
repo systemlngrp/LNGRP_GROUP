@@ -276,6 +276,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "printing.heightId": sourceValue(printing?.heightId),
     "printing.csAchieved": sourceValue(printing?.csAchieved),
     "printing.bsAchieved": sourceValue(printing?.bsAchieved),
+    // Board thickness measured after printing (used when Boardline QC has none).
+    "printing.boardThickness": sourceValue(printing?.boardThickness),
     "printing.boxWeightGrams": sourceValue(printing?.boxWeightGrams),
     "printing.colour1Actual": sourceValue(printing?.colour1Actual),
     "printing.colour2Actual": sourceValue(printing?.colour2Actual),
