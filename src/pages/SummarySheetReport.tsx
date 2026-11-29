@@ -859,7 +859,7 @@ export function SummarySheetReport() {
     {isAdmin && userColumnsOpen ? <SummaryUserColumnsDialog onClose={() => setUserColumnsOpen(false)} /> : null}
     {isAdmin && columnOrderOpen ? <ColumnOrderDialog value={columnOrder} onClose={() => setColumnOrderOpen(false)} onSaved={(next) => { setColumnOrder(next); setColumnOrderOpen(false); }} /> : null}
     {isAdmin && addOpeningOpen ? <AddToOpeningDialog source="Summary Sheet" onClose={() => setAddOpeningOpen(false)} onSaved={(message) => alert(message)} /> : null}
-    {isAdmin && separatorsOpen ? <SeparatorsDialog value={separators} onClose={() => setSeparatorsOpen(false)} onSaved={(next) => { setSeparators(next); setSeparatorsOpen(false); }} /> : null}
+    {isAdmin && separatorsOpen ? <SeparatorsDialog value={separators} columnOrder={columnOrder} onClose={() => setSeparatorsOpen(false)} onSaved={(next) => { setSeparators(next); setSeparatorsOpen(false); }} /> : null}
     {isAdmin && correctJob ? <SummaryJobCorrection job={{ jobId: s(correctJob.__productionId), jobNo: s(correctJob["Job No."]), date: s(correctJob.Date), companyName: s(correctJob["Party Name"]), itemName: s(correctJob["Item Name"]), erp: s(correctJob.ERP), plannedQty: n(correctJob["Planned Qty"]) }} userName={String(user?.name || "Admin")} onClose={() => setCorrectJob(null)} /> : null}
 {isPhone && isAdmin ? <div className="flex items-center justify-between gap-2"><span className="text-xs font-bold text-slate-700">{rows.length.toLocaleString("en-IN")} jobs</span><div className="flex items-center gap-2"><button type="button" onClick={() => setPhoneTiles((value) => !value)} title={phoneTiles ? "Hide tiles" : "Show tiles"} aria-label={phoneTiles ? "Hide tiles" : "Show tiles"} aria-pressed={phoneTiles} className={`inline-flex h-8 w-8 items-center justify-center rounded border-2 border-black ${phoneTiles ? "bg-indigo-700 text-white" : "bg-white text-black"}`}>{phoneTiles ? <Eye size={16} /> : <EyeOff size={16} />}</button><button type="button" onClick={() => setPhoneTable((value) => !value)} className="rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-bold">{phoneTable ? "Short table" : "Show full table"}</button></div></div> : null}
 {isPhone && isAdmin && phoneTiles ? <div className="grid grid-cols-1 items-start gap-2">{tiles.map((section) => <SummaryTileGroup key={section.id} section={section} />)}</div> : null}
@@ -947,7 +947,7 @@ function SummaryTileGroup({ section }: { section: SummaryTileSection }) {
 
 /** Admin: choose which Summary Sheet columns each user sees on their "Dashboard". */
 // Admin: choose the black line (none / thin / thick) before each column, for everyone.
-function SeparatorsDialog({ value, onClose, onSaved }: { value: Record<string, SeparatorWidth>; onClose: () => void; onSaved: (next: Record<string, SeparatorWidth>) => void }) {
+function SeparatorsDialog({ value, columnOrder, onClose, onSaved }: { value: Record<string, SeparatorWidth>; columnOrder: string[] | null; onClose: () => void; onSaved: (next: Record<string, SeparatorWidth>) => void }) {
   const [draft, setDraft] = useState<Record<string, SeparatorWidth>>(value);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -965,7 +965,7 @@ function SeparatorsDialog({ value, onClose, onSaved }: { value: Record<string, S
       setSaving(false);
     }
   };
-  const columns = COLUMNS.slice(2); // a line before Sl No / Job No. is not useful
+  const columns = orderColumns(COLUMNS.map((_, index) => index), columnOrder).map((index) => COLUMNS[index]).filter((column) => column !== "Sl No" && column !== "Job No."); // match Summary Sheet display order, including Admin column reordering
   return (
     <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" onClick={() => { if (!saving) onClose(); }}>
       <div className="flex max-h-[88vh] w-full max-w-md flex-col rounded border-2 border-black bg-white text-black" role="dialog" aria-modal="true" aria-label="Separators" onClick={(event) => event.stopPropagation()}>
