@@ -222,9 +222,9 @@ export function CoaTemplateMaster() {
           
           <td className="border border-black px-2.5 py-1.5">{displayDate(template.effectiveFrom)}</td>
           
-          <td className="border border-black px-2.5 py-1.5"><div className="flex flex-col items-end gap-1">
-            <button type="button" onClick={() => startFrom(template)} className="inline-flex items-center gap-1 rounded border border-black px-2 py-1 font-medium hover:bg-slate-100" title="Edit template"><Edit size={14} /> Edit</button>
-            {isAdmin && <button type="button" onClick={() => void deleteTemplate(template)} className="inline-flex items-center gap-1 rounded border border-red-600 px-2 py-1 font-medium text-red-700 hover:bg-red-50" title="Delete template"><X size={14} /> Delete</button>}
+          <td className="border border-black px-2.5 py-1.5"><div className="flex items-center justify-between gap-2">
+            <button type="button" onClick={() => startFrom(template)} className="inline-flex h-7 w-7 items-center justify-center rounded border border-black text-slate-800 hover:bg-slate-100" title="Edit template" aria-label="Edit template"><Edit size={14} /></button>
+            {isAdmin && <button type="button" onClick={() => void deleteTemplate(template)} className="inline-flex h-7 w-7 items-center justify-center rounded border border-red-600 text-red-700 hover:bg-red-50" title="Delete template" aria-label="Delete template"><X size={14} /></button>}
             {template.status === "Draft" && <button type="button" onClick={() => void action(template.id, "activate")} className="rounded border border-emerald-600 px-2 py-1 font-medium text-emerald-700">Activate</button>}
           </div></td>
         </tr>)}</tbody>
