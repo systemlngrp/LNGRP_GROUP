@@ -14678,7 +14678,10 @@ const createHandlers = (tableName) => {
                     // Printing can never exceed the boxes corrugated on the same job
                     // (all Corrugation Liner entries, In Progress and Complete). A
                     // Corrugation Liner edit may not drop below what is already printed.
-                    if (jobRows[0].source === "FG" && (data.machineName === "Printing" || data.machineName === "Corrugation Liner")) {
+                    // Migration of old jobs (Admin, migrationNoAutomation): the sheet's
+                    // figures are kept as they were, so these balance checks do not apply.
+                    const migrationProcessing = data.migrationNoAutomation === true && requestUser?.role === "Admin";
+                    if (!migrationProcessing && jobRows[0].source === "FG" && (data.machineName === "Printing" || data.machineName === "Corrugation Liner")) {
                         const [totalRows] = await db.query(`SELECT
                  COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) IN ('corrugation liner', 'corrugation linear') THEN qty ELSE 0 END), 0) AS corrugatedQty,
                  COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) = 'printing' THEN qty ELSE 0 END), 0) AS printedQty,
