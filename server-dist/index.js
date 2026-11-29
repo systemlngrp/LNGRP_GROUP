@@ -20947,7 +20947,7 @@ app.post("/api/coa-records", async (req, res) => {
     try {
         const body = normalizeCoaPayload(req.body || {});
         const id = String(body.id || crypto.randomUUID()).trim();
-        const [existingRows] = await db.query("SELECT id, status, createdBy FROM `coa_records` WHERE id = ? LIMIT 1", [id]);
+        const [existingRows] = await db.query("SELECT id, status, createdBy, invoiceNo FROM `coa_records` WHERE id = ? LIMIT 1", [id]);
         const existing = existingRows[0];
         const manager = coaManager(user);
         const actor = coaActor(user);
@@ -20987,6 +20987,14 @@ app.post("/api/coa-records", async (req, res) => {
             if (!noCsStd)
                 return res.status(400).json({ error: "COA can be generated only after PDI PASS." });
         }
+        // One COA per job + invoice (a COA without an invoice counts as the job alone).
+        const invoiceKey = (value) => String(value ?? "").trim().toUpperCase().replace(/\s+/g, "");
+        const [sameJobRows] = await db.query("SELECT id, coaNo, invoiceNo FROM `coa_records` WHERE productionId = ? AND id <> ?", [String(body.productionId), id]);
+        // A COA saved earlier keeps saving while its invoice is unchanged (older data may hold repeats).
+        const invoiceUnchanged = Boolean(existing) && invoiceKey(existing.invoiceNo) === invoiceKey(body.invoiceNo);
+        const duplicate = invoiceUnchanged ? undefined : sameJobRows.find((row) => invoiceKey(row.invoiceNo) === invoiceKey(body.invoiceNo));
+        if (duplicate)
+            return res.status(409).json({ error: invoiceKey(body.invoiceNo) ? `COA ${duplicate.coaNo} is already made for job ${body.jobNo} and invoice ${body.invoiceNo}. Only one COA per job + invoice.` : `COA ${duplicate.coaNo} is already made for job ${body.jobNo} without an invoice. Open that COA, or pick an invoice.` });
         const now = new Date().toISOString();
         const values = [id, String(body.coaNo || `COA-${new Date().getFullYear()}-${Date.now()}`), body.templateId, Number(body.templateVersion || 1), JSON.stringify(body.templateSnapshot), body.companyId, body.companyName, body.firmId || null, body.firmName || null, body.productionId, body.jobNo, body.erpCode || null, body.itemName || null, body.invoiceNo || null, body.invoiceQty ?? null, body.batchNo || null, body.coaDate, JSON.stringify(body.headerData), JSON.stringify(body.cellValues), manager && body.status === "Final" ? "Final" : "Draft", existing?.createdBy || actor, body.createdTimestamp || existing?.createdTimestamp || now, actor, now];
         await db.query("INSERT INTO `coa_records` (id, coaNo, templateId, templateVersion, templateSnapshot, companyId, companyName, firmId, firmName, productionId, jobNo, erpCode, itemName, invoiceNo, invoiceQty, batchNo, coaDate, headerData, cellValues, status, createdBy, createdTimestamp, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE coaNo=VALUES(coaNo), templateId=VALUES(templateId), templateVersion=VALUES(templateVersion), templateSnapshot=VALUES(templateSnapshot), companyId=VALUES(companyId), companyName=VALUES(companyName), firmId=VALUES(firmId), firmName=VALUES(firmName), jobNo=VALUES(jobNo), erpCode=VALUES(erpCode), itemName=VALUES(itemName), invoiceNo=VALUES(invoiceNo), invoiceQty=VALUES(invoiceQty), batchNo=VALUES(batchNo), coaDate=VALUES(coaDate), headerData=VALUES(headerData), cellValues=VALUES(cellValues), status=VALUES(status), updatedBy=VALUES(updatedBy), updateTimestamp=VALUES(updateTimestamp)", values);
