@@ -453,6 +453,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
         const value = index === 0 ? fixed : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
       });
+    } else if (parts.std.length && parameter.code === "JOINT_ADH") {
+      parts.std.forEach((cell, index) => { const value = index === 0 ? "Fiber Tear Test" : ""; values[cell.id] = { value, sourceValue: value, source: "auto" }; });
     } else if (parts.std.length && (parameter.code === "JOINT_W" || parameter.code === "FLAP_GAP") && !templateStd.trim()) {
       const value = parameter.code === "FLAP_GAP" ? "Maximum 3 mm" : "Minimum 35 mm";
       parts.std.forEach((cell, index) => { values[cell.id] = { value: index === 0 ? value : "", sourceValue: index === 0 ? value : "", source: "auto" }; });
@@ -469,6 +471,7 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       // Machine-fixed by flute: the flute's fixed value.
       // Paper BF always mirrors the displayed standard, regardless of template bindings.
       if (parameter.code === "PAPER_BF") return index === 0 ? stdText : "";
+      if (parameter.code === "JOINT_ADH") return index === 0 ? "No fiber tear observed" : "";
       // Joint Width is a fixed derived value, not a PDI measurement; template/company minimum wins.
       if (parameter.code === "JOINT_W") {
         const match = stdText.match(/-?\d+(?:\.\d+)?/);
@@ -529,6 +532,11 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
+    if (parameter?.code === "JOINT_ADH") {
+      parts.std.forEach((cell) => marks.set(cell.id, { locked: true }));
+      parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
+      continue;
+    }
     if (parameter?.code === "PAPER_BF" || parameter?.code === "JOINT_W" || parameter?.code === "FLAP_GAP") {
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
