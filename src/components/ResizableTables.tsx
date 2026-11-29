@@ -354,6 +354,11 @@ function horizontalPadding(style: CSSStyleDeclaration) {
 }
 
 function applyColumnContentRules(table: HTMLTableElement, count: number, actionColumns: Set<number>) {
+  if (table.dataset.summaryResizable === "true") {
+    const minimums = Array.from({ length: count }, () => MIN_COLUMN_WIDTH);
+    columnMinimums.set(table, minimums);
+    return minimums;
+  }
   const headerRanges = getCellRanges(table.tHead ? Array.from(table.tHead.rows) : [], count);
   const bodyRows = getDirectTableRows(table).filter((row) => !isSpanningTableRow(row, count)).slice(0, MAX_MEASURED_ROWS);
   const bodyRanges = getCellRanges(bodyRows, count);
@@ -452,6 +457,7 @@ function ensureColGroup(table: HTMLTableElement, count: number) {
 
 function applyColumnWidths(table: HTMLTableElement, widths: number[], actionColumns = new Set<number>()) {
   const columns = ensureColGroup(table, widths.length);
+  if (table.dataset.summaryResizable === "true") table.style.tableLayout = "fixed";
   const checkboxColumns = getCheckboxColumnIndexes(table, widths.length);
   const widthAt = (index: number) => checkboxColumns.has(index) ? CHECKBOX_COLUMN_WIDTH : Math.max(MIN_COLUMN_WIDTH, widths[index] || MIN_COLUMN_WIDTH);
   columns.forEach((column, index) => {
@@ -464,6 +470,7 @@ function applyColumnWidths(table: HTMLTableElement, widths: number[], actionColu
 }
 
 function getActionColumnWidths(table: HTMLTableElement, widths: number[], actionColumns: Set<number>) {
+  if (table.dataset.summaryResizable === "true") return widths;
   const nextWidths = [...widths];
   const columns = ensureColGroup(table, widths.length);
   const ranges = [
@@ -896,7 +903,7 @@ function addResizeHandles(
   }
   table.dataset.enhanceSignature = enhanceSignature;
 
-  const actionColumns = getActionColumnIndexes(table, columnCount);
+  const actionColumns = table.dataset.summaryResizable === "true" ? new Set<number>() : getActionColumnIndexes(table, columnCount);
   markActionColumns(table, actionColumns, columnCount);
 
   if (table.dataset.tableResizeReady === "true") {
