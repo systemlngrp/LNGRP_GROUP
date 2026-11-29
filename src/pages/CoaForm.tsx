@@ -90,7 +90,10 @@ export function CoaForm() {
     const record = records.find((value) => value.id === id);
     if (!record) return setMessage("COA record not found.");
     if (!pdis.length || !productions.length) return; // wait for the PDIs before checking
-    if (!pdiPassed(record.productionId)) { setLoadedId(id); const status = pdiStatus.get(record.productionId) || "NONE"; setBlocked({ jobId: record.productionId, status, text: coaPdiBlockMessage(status, record.jobNo || "") }); setMessage(""); return; }
+    // Not PASS on the data loaded so far: show the message but keep checking, because the PDIs
+    // may still be arriving (the form used to stay on "PDI not recorded" for a job that had passed).
+    if (!pdiPassed(record.productionId)) { const status = pdiStatus.get(record.productionId) || "NONE"; setBlocked({ jobId: record.productionId, status, text: coaPdiBlockMessage(status, record.jobNo || "") }); setMessage(""); return; }
+    setBlocked(null);
     setLoadedId(id); setEditingRecord(record); setProductionId(record.productionId); setTemplateId(record.templateId); setLayout(record.templateSnapshot || defaultCoaLayout()); setHeaderData(record.headerData || {}); setCellValues(record.cellValues || {});
   }, [id, loadedId, records, pdis, productions, pdiStatus]);
 
@@ -124,6 +127,12 @@ export function CoaForm() {
     const nextSource = { ...buildCoaSourceMap(nextContext), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
     setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? applyCoaParameterMarks(nextTemplate.layout, coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {}); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
   };
+  // A new COA stopped for PDI opens by itself once that job's PDI shows as PASS (late-arriving PDIs).
+  useEffect(() => {
+    if (id || !blocked || pdiStatus.get(blocked.jobId) !== "PASS") return;
+    selectJob(blocked.jobId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, blocked, pdiStatus]);
   // ?productionId= (PDI Report → Generate COA) opens the form with that job selected.
   const [searchParams] = useSearchParams();
   const presetDone = useRef(false);
