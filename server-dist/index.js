@@ -20859,21 +20859,28 @@ app.post("/api/coa-templates", async (req, res) => {
         const requestedId = String(body.id || "").trim();
         const now = new Date().toISOString();
         const actor = coaActor(user);
+        const wantsActive = String(body.status || "").trim() === "Active";
         if (requestedId) {
             const [existingRows] = await db.query("SELECT id, status FROM `coa_templates` WHERE id = ? LIMIT 1", [requestedId]);
             const existing = existingRows[0];
             if (!existing)
                 return res.status(404).json({ error: "COA template not found." });
-            if (String(existing.status) === "Active")
-                return res.status(409).json({ error: "Active templates are immutable. Create a new version instead." });
-            await db.query("UPDATE `coa_templates` SET companyId = ?, companyName = ?, templateName = ?, layout = ?, effectiveFrom = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [companyId, companyName, templateName, JSON.stringify(body.layout), body.effectiveFrom || null, actor, now, requestedId]);
+            // Templates are edited in place (Template Master has no separate Activate step).
+            // COAs already made keep their own copy of the layout, so they do not change.
+            const makeActive = wantsActive || String(existing.status) === "Active";
+            if (makeActive)
+                await db.query("UPDATE `coa_templates` SET status = 'Archived', updatedBy = ?, updateTimestamp = ? WHERE companyId = ? AND status = 'Active' AND id <> ?", [actor, now, companyId, requestedId]);
+            await db.query("UPDATE `coa_templates` SET companyId = ?, companyName = ?, templateName = ?, layout = ?, effectiveFrom = ?, status = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [companyId, companyName, templateName, JSON.stringify(body.layout), body.effectiveFrom || null, makeActive ? "Active" : String(existing.status || "Draft"), actor, now, requestedId]);
             const [savedRows] = await db.query("SELECT * FROM `coa_templates` WHERE id = ? LIMIT 1", [requestedId]);
             return res.json(normalizeFetchedRow("coa_templates", savedRows[0]));
         }
         const [versionRows] = await db.query("SELECT COALESCE(MAX(version), 0) AS version FROM `coa_templates` WHERE templateKey = ?", [templateKey]);
         const version = Number(versionRows[0]?.version || 0) + 1;
         const id = crypto.randomUUID();
-        await db.query("INSERT INTO `coa_templates` (id, templateKey, companyId, companyName, templateName, version, status, effectiveFrom, layout, createdBy, createdTimestamp, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?)", [id, templateKey, companyId, companyName, templateName, version, body.effectiveFrom || null, JSON.stringify(body.layout), actor, now, actor, now]);
+        // A template saved as Active replaces the company's current Active template.
+        if (wantsActive)
+            await db.query("UPDATE `coa_templates` SET status = 'Archived', updatedBy = ?, updateTimestamp = ? WHERE companyId = ? AND status = 'Active'", [actor, now, companyId]);
+        await db.query("INSERT INTO `coa_templates` (id, templateKey, companyId, companyName, templateName, version, status, effectiveFrom, layout, createdBy, createdTimestamp, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [id, templateKey, companyId, companyName, templateName, version, wantsActive ? "Active" : "Draft", body.effectiveFrom || (wantsActive ? now.slice(0, 10) : null), JSON.stringify(body.layout), actor, now, actor, now]);
         const [savedRows] = await db.query("SELECT * FROM `coa_templates` WHERE id = ? LIMIT 1", [id]);
         return res.status(201).json(normalizeFetchedRow("coa_templates", savedRows[0]));
     }
