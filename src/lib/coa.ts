@@ -190,7 +190,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
   const { production, company, firm, order, invoice, jobInvoices, jobInvoiceQty, pdi, boardline, printing, item, phpItem } = context;
   const job = production as AnyRecord;
   const flute = text(job.flute || item?.flute);
-  const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).join(" / ");
+  // GSM values are written as whole numbers on the COA: 170.00 -> 170.
+  const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).map(wholeNumber).join(" / ");
   // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
   // cannot be found falls back to the colours copied onto the job from NPD.
   const ply = wholeNumber(item ? item.ply || job.ply : job.ply);
@@ -215,7 +216,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "production.ply": ply,
     "item.ply": ply,
     "production.flute": flute,
-    "production.gsm": sourceValue(job.gsm),
+    "production.gsm": wholeNumber(job.gsm),
     "production.layerGsm": layerGsm,
     "production.date": text(job.date).slice(0, 10),
     "item.colours": colours,
@@ -230,7 +231,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     ].filter(Boolean).join(" · ") : "",
     "item.bsPhp": sourceValue(phpItem?.brustingStrengthReq),
     "item.weightPack": text(item?.weightPackDetails || item?.weightAndPackDetails || item?.materialWeightInsideInOneBox),
-    "item.compositeGsm": sourceValue(item?.gsmLeastCost || job.gsm),
+    "item.compositeGsm": wholeNumber(item?.gsmLeastCost || job.gsm),
     "standard.boardThickness": boardThicknessStandard(flute),
     "item.boxWeight": (() => {
       const standard = Number(item?.standardWeightGms);
@@ -244,7 +245,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
         .map(([, value]) => String(Number(value))))];
       return values.length === 1 ? `ALL ${values[0]} BF` : values.join(" / ");
     })(),
-    "item.boxSizeOd": [item?.lengthOd || item?.lOd, item?.breadthOd || item?.wOd, item?.heightOd || item?.hOd].map(text).filter(Boolean).join(" X "),
+    "item.boxSizeOd": [item?.lengthOd || item?.lOd, item?.breadthOd || item?.wOd, item?.heightOd || item?.hOd].map(wholeNumber).filter(Boolean).join(" X "),
     "production.boxSizeX": [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" X "),
     "pdi.flapGapCheck": sourceValue((pdi as AnyRecord)?.flapGapCheck),
     "pdi.jointCheck": sourceValue((pdi as AnyRecord)?.jointPastingDelaminationCheck),

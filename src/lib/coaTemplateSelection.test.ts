@@ -88,3 +88,13 @@ test("Ply of CFB comes from the NPD item, not the job", () => {
   const lone = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], []), "2026-11-29");
   assert.equal(lone["item.ply"], "5");
 });
+
+test("GSM and external dimensions are whole numbers on the COA", () => {
+  const production = { id: "p7", transactionNo: "JOB/7", itemId: "i7", gsm: "595.00", l1: "170.00", f1: "170.00", l2: "170.00" } as any;
+  const items = [{ id: "i7", gsmLeastCost: "595.40", lengthOd: "341.00", breadthOd: "316.00", heightOd: "281.00" }];
+  const map = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], items), "2026-11-29");
+  assert.equal(map["production.gsm"], "595");
+  assert.equal(map["item.compositeGsm"], "595");
+  assert.equal(map["production.layerGsm"], "170 / 170 / 170");
+  assert.equal(map["item.boxSizeOd"], "341 X 316 X 281");
+});
