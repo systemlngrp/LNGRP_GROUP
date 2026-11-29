@@ -7,6 +7,13 @@ type AnyRecord = Record<string, any>;
 const text = (value: unknown) => String(value ?? "").trim();
 const id = (value: unknown) => text(value);
 
+/** A number without decimals ("335.00" -> "335", "335.6" -> "336"); text that is not a number stays as it is. */
+export function wholeNumber(value: unknown) {
+  const raw = text(value);
+  const number = Number(raw);
+  return raw && Number.isFinite(number) ? String(Math.round(number)) : raw;
+}
+
 export function sourceValue(value: unknown) {
   if (value === null || value === undefined) return "";
   return String(value);
@@ -197,10 +204,11 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     jobNo: text(production.transactionNo || production.jobCardNo),
     erpCode: text(production.erpCode || production.masterErp || order?.erpCode),
     itemName: text(job.itemName || item?.itemName || item?.name || (order as AnyRecord)?.itemName),
-    "production.length": sourceValue((production as AnyRecord).length),
-    "production.breadth": sourceValue((production as AnyRecord).breadth),
-    "production.height": sourceValue(job.height),
-    "production.boxSize": [job.length, job.breadth, job.height].map(text).filter(Boolean).join(" x "),
+    // Box dimensions (mm) are written as whole numbers on the COA: 335.00 -> 335.
+    "production.length": wholeNumber((production as AnyRecord).length),
+    "production.breadth": wholeNumber((production as AnyRecord).breadth),
+    "production.height": wholeNumber(job.height),
+    "production.boxSize": [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" x "),
     "pdi.boxSize": [pdi?.lengthId, pdi?.widthId, pdi?.heightId].map(text).filter(Boolean).join(" x "),
     "production.ply": sourceValue(job.ply || item?.ply),
     "production.flute": flute,
@@ -234,7 +242,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
       return values.length === 1 ? `ALL ${values[0]} BF` : values.join(" / ");
     })(),
     "item.boxSizeOd": [item?.lengthOd || item?.lOd, item?.breadthOd || item?.wOd, item?.heightOd || item?.hOd].map(text).filter(Boolean).join(" X "),
-    "production.boxSizeX": [job.length, job.breadth, job.height].map((value) => text(value).replace(/\.0+$/, "")).filter(Boolean).join(" X "),
+    "production.boxSizeX": [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" X "),
     "pdi.flapGapCheck": sourceValue((pdi as AnyRecord)?.flapGapCheck),
     "pdi.jointCheck": sourceValue((pdi as AnyRecord)?.jointPastingDelaminationCheck),
     "pdi.printingColorCheck": sourceValue((pdi as AnyRecord)?.printingColorCheck),

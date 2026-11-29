@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activeTemplateForCompany, buildCoaSourceMap, coaInvoiceChoices, coaJobInvoiceKey, defaultCoaLayout, resolveCoaSourceContext } from "./coa";
+import { activeTemplateForCompany, buildCoaSourceMap, wholeNumber, coaInvoiceChoices, coaJobInvoiceKey, defaultCoaLayout, resolveCoaSourceContext } from "./coa";
 
 const template = (id: string, companyId: string, extra: Record<string, unknown> = {}) => ({
   id, templateKey: companyId, companyId, companyName: companyId, templateName: id, version: 1, status: "Active",
@@ -66,4 +66,14 @@ test("one COA per job + invoice: same key for the picked invoice, the job alone 
   assert.equal(coaJobInvoiceKey({ productionId: "p9", invoiceNo: "INV-101", headerData: { invoiceId: "inv1" } }), "p9|inv1");
   assert.equal(coaJobInvoiceKey({ productionId: "p9", invoiceNo: " inv-101 " }), "p9|INV-101");
   assert.equal(coaJobInvoiceKey({ productionId: "p9", invoiceNo: "", headerData: {} }), "p9|");
+});
+
+test("box dimensions are whole numbers on the COA", () => {
+  const production = { id: "p5", transactionNo: "JOB/5", length: "335.00", breadth: "310.00", height: 275.4 } as any;
+  const map = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], []), "2026-11-29");
+  assert.equal(map["production.length"], "335");
+  assert.equal(map["production.breadth"], "310");
+  assert.equal(map["production.height"], "275");
+  assert.equal(map["production.boxSizeX"], "335 X 310 X 275");
+  assert.equal(wholeNumber(""), "");
 });
