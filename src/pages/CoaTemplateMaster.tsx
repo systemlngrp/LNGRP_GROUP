@@ -11,7 +11,15 @@ import type { Company, CoaTemplate, CoaTemplateCell, CoaTemplateRow, Firm } from
 
 const input = "w-full rounded border-2 border-black bg-white px-2 py-2 text-sm";
 const actor = (user: any) => String(user?.userId || user?.name || "System User");
-const cloneLayout = (template: CoaTemplate) => JSON.parse(JSON.stringify(template.layout));
+const cleanParameterName = (name: string) => String(name || "").replace(/\\s*\\(already in template\\)\\s*/gi, "").trim();
+const cloneLayout = (template: CoaTemplate) => {
+  const layout = JSON.parse(JSON.stringify(template.layout));
+  layout.parameterRows = (layout.parameterRows || []).map((row: CoaTemplateRow) => ({
+    ...row,
+    cells: row.cells.map((cell, index) => index === 1 ? { ...cell, label: cleanParameterName(cell.label || "") } : cell),
+  }));
+  return layout;
+};
 
 export function CoaTemplateMaster() {
   const { user } = useAuth();
@@ -96,7 +104,7 @@ export function CoaTemplateMaster() {
   const usedParameterCodes = new Set(coaParameterRowParts(layout).map((parts) => coaParameterForLabel(parts.label, parameters)?.code).filter(Boolean) as string[]);
   const parameterOptions = [...parameters]
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((parameter) => ({ value: parameter.code, label: parameter.name }));
+    .map((parameter) => ({ value: parameter.code, label: cleanParameterName(parameter.name) }));
   // Choosing a parameter in a row's Parameter dropdown rebuilds that row from the master (SL No. kept).
   const setRowParameter = (rowIndex: number, parameter: CoaParameter, standardText?: string, list: CoaParameter[] = parameters) => {
     setLayout((current) => {
@@ -109,16 +117,16 @@ export function CoaTemplateMaster() {
       if (firstStatic && oldSl && /^\d+$/.test(String(oldSl).trim()) && /^\d+$/.test(String(firstStatic.label).trim())) firstStatic.label = oldSl;
       return { ...current, parameterRows: current.parameterRows.map((value, index) => (index === rowIndex ? row : value)) };
     });
-    setMessage(`Row set to ${parameter.name}. Check its Standard / Observation values, then save.`);
+    setMessage(`Row set to ${cleanParameterName(parameter.name)}. Check its Standard / Observation values, then save.`);
   };
   const isHeaderRow = (row: CoaTemplateRow) => row.cells.some((cell) => cell.kind === "static" && /OBSERVATION|TEST RESULT/i.test(String(cell.label || "")));
   const rowParameterOptions = (row: CoaTemplateRow) => {
-    const label = String(row.cells[1]?.label || "").trim();
+    const label = cleanParameterName(row.cells[1]?.label || "");
     const matched = coaParameterForLabel(label, parameters);
-    return matched || !label ? parameterOptions : [{ value: "__custom__", label: `${label} (not in master)` }, ...parameterOptions];
+    return matched || !label ? parameterOptions : [{ value: "__custom__", label: label }, ...parameterOptions];
   };
   const rowParameterValue = (row: CoaTemplateRow) => {
-    const label = String(row.cells[1]?.label || "").trim();
+    const label = cleanParameterName(row.cells[1]?.label || "");
     return coaParameterForLabel(label, parameters)?.code || (label ? "__custom__" : "");
   };
   // A parameter whose standard has a fixed source (e.g. Colour of Printing, from NPD): the
