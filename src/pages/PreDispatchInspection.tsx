@@ -13,6 +13,8 @@ import { inspectionNumberMessage, invalidInspectionNumberField, isPositiveDecima
 import { normalizeQcResult, pdiResultCellClass } from "../lib/jobCellColors";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { derivePdiResult, parsePdiCsMarginPercent, resolveCsStandard } from "../lib/pdiResult";
+import { pdiStatusByProduction } from "../lib/coaPdiGate";
+import { pdiCompanionJobs } from "../lib/pdiCompanionJobs";
 
 const input = "w-full rounded border-2 border-black bg-white px-3 py-2";
 const jobInformationInput = "w-full rounded border-2 border-black px-3 py-2 text-gray-900";
@@ -86,11 +88,10 @@ export function PreDispatchInspectionForm() {
   const jobOptions = productions.filter(p => isOpenJob(p) || p.id === form.productionId).map(p => ({ value: p.id, label: displayJobNo(text(p.transactionNo || p.jobCardNo)), searchText: `${text(p.transactionNo || p.jobCardNo)} ${displayJobNo(text(p.transactionNo || p.jobCardNo))} ${text(p.companyName)} ${text(p.erpCode || p.masterErp)}` }));
   const personOptions = qcPersonOptions(people, [text(form.qcPerson)]);
   const update = (key: string, value: unknown) => setForm(current => ({ ...current, [key]: value }));
-  const selectJob = (id: string) => {
-    const production = productions.find(p => p.id === id);
-    if (!production) { setUnlockedNumericJobFields(new Set()); return setForm(blank); }
+  // Job details of a PDI (firm, ERP, party, item, planned qty), taken from the job.
+  const jobFieldsFor = (production: Production) => {
+    const id = production.id;
     const jobNo = text(production.transactionNo || production.jobCardNo);
-    const old = pdisForJob(id, jobNo)[0];
     const item = (items as Item[]).find(i => String(i.id) === String(production.itemId || production.npdId) || String(i.erp) === String(production.erpCode || production.masterErp));
     const schedule = schedules.find(value => String(value.id) === String(production.scheduleId));
     const orderId = schedule?.orderId || (production as any).orderId;
@@ -109,6 +110,17 @@ export function PreDispatchInspectionForm() {
       itemName: text((production as any).itemName || item?.name),
       plannedQty: Number(production.plannedQty || production.qty) || 0,
     };
+    return { jobFields, resolvedFirm };
+  };
+  // Other jobs of the same ERP ticked to get this same PDI.
+  const [extraJobIds, setExtraJobIds] = useState<string[]>([]);
+  const selectJob = (id: string) => {
+    setExtraJobIds([]);
+    const production = productions.find(p => p.id === id);
+    if (!production) { setUnlockedNumericJobFields(new Set()); return setForm(blank); }
+    const jobNo = text(production.transactionNo || production.jobCardNo);
+    const old = pdisForJob(id, jobNo)[0];
+    const { jobFields, resolvedFirm } = jobFieldsFor(production);
     // A new PDI each time: the last PDI's measurements are copied in to start from.
     const copied = old ? Object.fromEntries(measurementKeys.filter(key => text((old as any)[key])).map(key => [key, (old as any)[key]])) : {};
     const selectedForm: Form = { ...jobFields, ...copied } as Form;
@@ -151,14 +163,54 @@ export function PreDispatchInspectionForm() {
       String(value.erp) === String(production?.erpCode || production?.masterErp || form.erpCode),
     );
     const csStandard = resolveCsStandard(selectedItem?.csKgStd, form.csRequired);
-    const item: Inspection = { ...form, id: `PDI-${Date.now()}`, result: derivePdiResult(form, csStandard, csMarginPercent), inspectionDate: new Date().toISOString(), updatedBy: "System User", updateTimestamp: new Date().toISOString() } as Inspection; setSaving(true); try { await api.addItem(item); navigate("/quality/pre-dispatch-inspection", { state: { message: "Pre-Dispatch Inspection saved successfully." } }); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save inspection."); } finally { setSaving(false); }
+    const stamp = Date.now();
+    const now = new Date(stamp).toISOString();
+    const item: Inspection = { ...form, id: `PDI-${stamp}`, result: derivePdiResult(form, csStandard, csMarginPercent), inspectionDate: now, updatedBy: "System User", updateTimestamp: now } as Inspection;
+    // The same PDI for the other ticked jobs of this ERP: same readings, checks, photos and result,
+    // each with its own job details.
+    const extras: Inspection[] = [];
+    for (const [index, job] of extraJobs.entries()) {
+      const { jobFields: own } = jobFieldsFor(job);
+      const jobLabel = displayJobNo(own.jobNo);
+      const missingOwn = ([["Firm", own.firmName], ["ERP", own.erpCode], ["Party Name", own.partyName], ["Item Name", own.itemName]] as Array<[string, unknown]>).find(([, value]) => !text(value));
+      if (missingOwn) return setMessage(`Job ${jobLabel}: ${missingOwn[0]} is missing on the job. Untick it and do its PDI separately.`);
+      if (!isPositiveDecimal(own.plannedQty)) return setMessage(`Job ${jobLabel}: Planned Quantity is missing on the job. Untick it and do its PDI separately.`);
+      const record = { ...form, ...own };
+      extras.push({ ...record, id: `PDI-${stamp}-${index + 2}`, result: derivePdiResult(record, csStandardForJob(job, form.csRequired), csMarginPercent), inspectionDate: now, updatedBy: "System User", updateTimestamp: now } as Inspection);
+    }
+    setSaving(true);
+    const saved: string[] = [];
+    try {
+      for (const record of [item, ...extras]) { await api.addItem(record); saved.push(displayJobNo(text(record.jobNo))); }
+      navigate("/quality/pre-dispatch-inspection", { state: { message: saved.length > 1 ? `Pre-Dispatch Inspection saved for ${saved.length} jobs: ${saved.join(", ")}.` : "Pre-Dispatch Inspection saved successfully." } });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Unable to save inspection.";
+      setMessage(saved.length ? `Saved for job ${saved.join(", ")} only. The next job was not saved: ${reason} Do the remaining jobs again.` : reason);
+      // Jobs already saved are unticked so a second Save does not repeat them.
+      if (saved.length) setExtraJobIds((current) => current.filter((id) => !extras.slice(0, Math.max(0, saved.length - 1)).some((record) => record.productionId === id)));
+    } finally { setSaving(false); }
   };
+  // PDI status of every job (same rule as the COA Form), to offer the other jobs of this ERP.
+  const csStandardForJob = (job: Production | undefined, csRequired: unknown) => {
+    const item = (items as PdiItem[]).find(value => String(value.id) === String(job?.itemId || job?.npdId) || (text(value.erp) && text(value.erp) === text(job?.erpCode || job?.masterErp)));
+    return resolveCsStandard(item?.csKgStd, csRequired as any);
+  };
+  const pdiStatus = useMemo(() => {
+    const byId = new Map(productions.map(job => [job.id, job]));
+    return pdiStatusByProduction(productions, records, (jobId, inspection) => csStandardForJob(byId.get(jobId), (inspection as Inspection).csRequired));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productions, records, items]);
+  const primaryJob = productions.find(job => job.id === form.productionId);
+  const companionJobs = useMemo(() => pdiCompanionJobs(primaryJob, productions, id => pdiStatus.get(id)), [primaryJob, productions, pdiStatus]);
+  const extraJobs = companionJobs.filter(job => extraJobIds.includes(job.id));
+  const toggleExtraJob = (id: string) => setExtraJobIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
+  const pdiStatusLabel = (id: string) => { const status = pdiStatus.get(id); return status === "FAIL" ? "PDI FAIL" : status === "PENDING" ? "PDI not PASS" : "PDI not done"; };
   // Earlier PDIs of the selected job (latest first). Save always adds a new PDI.
   const earlierPdis = form.productionId ? pdisForJob(form.productionId, form.jobNo) : [];
   const existingForJob = earlierPdis[0];
   const readOnlyFields = [["Firm *", "firmName"], ["ERP *", "erpCode"], ["Party Name *", "partyName"], ["Item Name *", "itemName"], ["Planned Quantity *", "plannedQty"]] as const;
   const editableFields = [["Length (ID) *", "lengthId"], ["Width (ID) *", "widthId"], ["Height (ID) *", "heightId"], ["CS Achieved *", "csAchieved"], ["GSM Achieved *", "gsmAchieved"], ["Box Weight (Grams) *", "boxWeightGrams"], ["Joint Width (mm)", "jointWidthMm"], ["Flap Gap (mm)", "flapGapMm"]] as const;
-  return <div className="mx-auto max-w-7xl space-y-5 pb-8 text-black"><div className="flex items-center justify-between border-b border-black pb-3"><div><h2 className="text-xl font-bold uppercase">PDI Form</h2></div></div>{message && <div className="rounded border-2 border-black bg-amber-100 p-3 font-bold">{message}</div>}{existingForJob ? <div className="rounded border-2 border-cyan-700 bg-cyan-50 p-3 text-sm font-bold text-cyan-900">This job has {earlierPdis.length} earlier PDI{earlierPdis.length === 1 ? "" : "s"}; last on {formatTimestamp(existingForJob.inspectionDate || existingForJob.updateTimestamp)}{existingForJob.result ? ` (${existingForJob.result})` : ""}. Its measurements are copied in — check them before saving. Saving adds a new PDI.</div> : null}<section className="rounded border-2 border-black bg-white p-4"><h3 className="mb-4 bg-cyan-800 p-3 font-bold uppercase text-white">Job Information</h3><div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"><label className="flex h-full flex-col gap-1"><b>Job No. *</b><Select value={form.productionId} onChange={selectJob} options={jobOptions} placeholder="Select Job No." compact={false} /></label>{readOnlyFields.map(([label, key]) => <label key={key} className="flex h-full flex-col gap-1"><b>{label}</b><input className={`${jobInformationInput} bg-gray-400`} type="text" inputMode={numericJobFields.has(key) ? "decimal" : undefined} aria-invalid={numericJobFields.has(key) && !isPositiveDecimal(form[key])} readOnly={!unlockedNumericJobFields.has(key)} value={String(form[key] ?? "")} onChange={event => update(key, event.target.value)} /></label>)}</div></section><section className="rounded border-2 border-black bg-white p-4"><h3 className="mb-4 bg-cyan-800 p-3 font-bold uppercase text-white">PDI Form Columns</h3><div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">{editableFields.map(([label, key]) => <label key={key} className="flex h-full flex-col gap-1"><b>{label}</b><input className={input} type="text" inputMode="decimal" aria-invalid={text(form[key]) ? !(key === "jointWidthMm" || key === "flapGapMm" ? isZeroOrPositiveDecimal(form[key]) : isPositiveDecimal(form[key])) : undefined} value={String(form[key] ?? "")} onChange={event => update(key, event.target.value)} /></label>)}{checks.map(key => <label key={key} className="flex h-full flex-col gap-1"><b>{checkLabels[key]}</b><Select value={text(form[key])} onChange={value => update(key, value)} options={[{ value: "OK", label: "OK" }, { value: "NOT OK", label: "NOT OK" }]} placeholder="Select result" compact={false} /></label>)}<label className="flex h-full flex-col gap-1"><b>QC Person *</b><Select value={text(form.qcPerson)} onChange={value => update("qcPerson", value)} options={personOptions} placeholder="Select QC Person" compact={false} /></label><PhotoUploadField label="Box Photo Front" required value={text(form.frontPhoto)} onChange={filename => update("frontPhoto", filename)} onUploadingChange={busy => setPhotoUploading(current => (current["front"] === busy ? current : { ...current, front: busy }))} /><PhotoUploadField label="Box Photo Back" required value={text(form.backPhoto)} onChange={filename => update("backPhoto", filename)} onUploadingChange={busy => setPhotoUploading(current => (current["back"] === busy ? current : { ...current, back: busy }))} />{idPhotos.map(([key, label]) => <PhotoUploadField key={key} label={label} required value={text((form as any)[key])} onChange={filename => update(key, filename)} onUploadingChange={busy => setPhotoUploading(current => (current[key] === busy ? current : { ...current, [key]: busy }))} />)}<label className="flex h-full flex-col gap-1"><b>Remarks</b><textarea className={`${input} min-h-16`} value={text(form.remarks)} onChange={event => update("remarks", event.target.value)} /></label></div></section><div className="flex w-full items-center justify-end gap-3 border-t-2 border-black pt-4"><button type="button" onClick={() => navigate("/quality/pre-dispatch-inspection")} className="inline-flex h-12 min-w-32 items-center justify-center gap-2 rounded border-2 border-black bg-white px-5 font-bold"><X size={17} />Cancel</button><button type="button" disabled={saving || photosUploading} onClick={() => void save()} title={photosUploading ? "Wait for the photo upload to finish" : undefined} className="inline-flex h-12 min-w-40 items-center justify-center gap-2 rounded bg-cyan-700 px-5 font-bold disabled:opacity-60">{saving ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" aria-hidden="true" />Saving…</> : photosUploading ? "Uploading photo…" : "Save"}</button></div></div>;
+  return <div className="mx-auto max-w-7xl space-y-5 pb-8 text-black"><div className="flex items-center justify-between border-b border-black pb-3"><div><h2 className="text-xl font-bold uppercase">PDI Form</h2></div></div>{message && <div className="rounded border-2 border-black bg-amber-100 p-3 font-bold">{message}</div>}{existingForJob ? <div className="rounded border-2 border-cyan-700 bg-cyan-50 p-3 text-sm font-bold text-cyan-900">This job has {earlierPdis.length} earlier PDI{earlierPdis.length === 1 ? "" : "s"}; last on {formatTimestamp(existingForJob.inspectionDate || existingForJob.updateTimestamp)}{existingForJob.result ? ` (${existingForJob.result})` : ""}. Its measurements are copied in — check them before saving. Saving adds a new PDI.</div> : null}<section className="rounded border-2 border-black bg-white p-4"><h3 className="mb-4 bg-cyan-800 p-3 font-bold uppercase text-white">Job Information</h3><div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4"><label className="flex h-full flex-col gap-1"><b>Job No. *</b><Select value={form.productionId} onChange={selectJob} options={jobOptions} placeholder="Select Job No." compact={false} /></label>{readOnlyFields.map(([label, key]) => <label key={key} className="flex h-full flex-col gap-1"><b>{label}</b><input className={`${jobInformationInput} bg-gray-400`} type="text" inputMode={numericJobFields.has(key) ? "decimal" : undefined} aria-invalid={numericJobFields.has(key) && !isPositiveDecimal(form[key])} readOnly={!unlockedNumericJobFields.has(key)} value={String(form[key] ?? "")} onChange={event => update(key, event.target.value)} /></label>)}</div>{companionJobs.length ? <div className="mt-4 rounded border-2 border-cyan-700 bg-cyan-50 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><b>Same PDI for other jobs of ERP {text(form.erpCode)} (PDI not passed yet)</b><span className="flex gap-2 text-sm"><button type="button" className="rounded border border-black bg-white px-2 py-1 font-bold" onClick={() => setExtraJobIds(companionJobs.map(job => job.id))}>Tick all</button><button type="button" className="rounded border border-black bg-white px-2 py-1 font-bold" onClick={() => setExtraJobIds([])}>Clear</button></span></div><p className="mb-2 text-sm font-semibold text-cyan-900">Tick the jobs that this inspection also covers. The same readings, checks, photos and result are saved as a PDI on each ticked job.</p><div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">{companionJobs.map(job => <label key={job.id} className="flex items-start gap-2 rounded border border-black bg-white p-2 text-sm"><input type="checkbox" className="mt-1 h-4 w-4" checked={extraJobIds.includes(job.id)} onChange={() => toggleExtraJob(job.id)} /><span><b>{displayJobNo(text(job.transactionNo || job.jobCardNo))}</b> · Qty {Number(job.plannedQty || job.qty) || 0}<br /><span className="text-slate-700">{text(job.companyName) || "-"} · {pdiStatusLabel(job.id)}</span></span></label>)}</div></div> : null}</section><section className="rounded border-2 border-black bg-white p-4"><h3 className="mb-4 bg-cyan-800 p-3 font-bold uppercase text-white">PDI Form Columns</h3><div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">{editableFields.map(([label, key]) => <label key={key} className="flex h-full flex-col gap-1"><b>{label}</b><input className={input} type="text" inputMode="decimal" aria-invalid={text(form[key]) ? !(key === "jointWidthMm" || key === "flapGapMm" ? isZeroOrPositiveDecimal(form[key]) : isPositiveDecimal(form[key])) : undefined} value={String(form[key] ?? "")} onChange={event => update(key, event.target.value)} /></label>)}{checks.map(key => <label key={key} className="flex h-full flex-col gap-1"><b>{checkLabels[key]}</b><Select value={text(form[key])} onChange={value => update(key, value)} options={[{ value: "OK", label: "OK" }, { value: "NOT OK", label: "NOT OK" }]} placeholder="Select result" compact={false} /></label>)}<label className="flex h-full flex-col gap-1"><b>QC Person *</b><Select value={text(form.qcPerson)} onChange={value => update("qcPerson", value)} options={personOptions} placeholder="Select QC Person" compact={false} /></label><PhotoUploadField label="Box Photo Front" required value={text(form.frontPhoto)} onChange={filename => update("frontPhoto", filename)} onUploadingChange={busy => setPhotoUploading(current => (current["front"] === busy ? current : { ...current, front: busy }))} /><PhotoUploadField label="Box Photo Back" required value={text(form.backPhoto)} onChange={filename => update("backPhoto", filename)} onUploadingChange={busy => setPhotoUploading(current => (current["back"] === busy ? current : { ...current, back: busy }))} />{idPhotos.map(([key, label]) => <PhotoUploadField key={key} label={label} required value={text((form as any)[key])} onChange={filename => update(key, filename)} onUploadingChange={busy => setPhotoUploading(current => (current[key] === busy ? current : { ...current, [key]: busy }))} />)}<label className="flex h-full flex-col gap-1"><b>Remarks</b><textarea className={`${input} min-h-16`} value={text(form.remarks)} onChange={event => update("remarks", event.target.value)} /></label></div></section><div className="flex w-full items-center justify-end gap-3 border-t-2 border-black pt-4"><button type="button" onClick={() => navigate("/quality/pre-dispatch-inspection")} className="inline-flex h-12 min-w-32 items-center justify-center gap-2 rounded border-2 border-black bg-white px-5 font-bold"><X size={17} />Cancel</button><button type="button" disabled={saving || photosUploading} onClick={() => void save()} title={photosUploading ? "Wait for the photo upload to finish" : undefined} className="inline-flex h-12 min-w-40 items-center justify-center gap-2 rounded bg-cyan-700 px-5 font-bold disabled:opacity-60">{saving ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" aria-hidden="true" />Saving…</> : photosUploading ? "Uploading photo…" : extraJobs.length ? `Save for ${extraJobs.length + 1} jobs` : "Save"}</button></div></div>;
 }
 
 export function PreDispatchInspection() {
