@@ -187,7 +187,24 @@ export function CoaTemplateMaster() {
     const existing = selected || latestTemplates.find((template) => template.companyId === company.id);
     if (!selectedId && existing) return setMessage("This customer already has a template. Use Edit in the table to update it.");
     const payload: CoaTemplate = { id: existing?.id || crypto.randomUUID(), templateKey: existing?.templateKey || company.id, companyId: company.id, companyName: company.name, templateName: templateName.trim(), version: existing?.version || 1, status: "Active", effectiveFrom: effectiveFrom, layout: { ...layout, title: "CERTIFICATE OF ANALYSIS (COA)", subtitle: "", logoEnabled: true, parameterRows: layout.parameterRows.map((row, index) => ({ ...row, cells: row.cells.map((cell, cellIndex) => cellIndex === 0 ? { ...cell, label: String(index + 1) } : cell) })) }, createdBy: existing?.createdBy || actor(user), createdTimestamp: existing?.createdTimestamp || now, updatedBy: actor(user), updateTimestamp: now };
-    try { if (existing) await api.saveItem(payload); else await api.addItem(payload); setEditorOpen(false); setSelectedId(""); setMessage("COA template saved."); void api.refresh({ force: true }); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save template."); }
+    try {
+      // The COA API interprets a supplied id as an UPDATE. A new template must
+      // be posted without an id so the server can create its own record.
+      const body = existing ? payload : { ...payload, id: undefined };
+      const response = await fetch("/api/coa-templates", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` },
+        body: JSON.stringify(body),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || `Unable to save template (HTTP ${response.status}).`);
+      setEditorOpen(false);
+      setSelectedId("");
+      setCreationMode("blank");
+      setCopyTemplateId("");
+      setMessage("COA template saved successfully.");
+      void api.refresh({ force: true });
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save template."); }
   };
   const displayDate = (value?: string) => {
     const raw = String(value || "").trim();
