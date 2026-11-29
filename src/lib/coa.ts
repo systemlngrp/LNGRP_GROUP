@@ -193,8 +193,10 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
   const npd = (...keys: string[]) => { for (const key of keys) { const value = text(item?.[key] ?? item?.raw?.[key]); if (value) return value; } return ""; };
   // Flute comes from the item in NPD; the job's own flute is used only when NPD has none.
   const flute = npd("flute", "fluteType") || text(job.flute);
+  // Layer GSM comes from the item in NPD; the job's own layers are used only when NPD has none.
+  const npdLayers = ["l1", "f1", "l2", "f2", "l3"].some((key) => Number(item?.[key] ?? item?.raw?.[key]) > 0);
   // GSM values are written as whole numbers on the COA: 170.00 -> 170.
-  const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).map(wholeNumber).join(" / ");
+  const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(npdLayers ? item?.[key] ?? item?.raw?.[key] : job[key])).filter((value) => value && Number(value) !== 0).map(wholeNumber).join(" / ");
   // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
   // cannot be found falls back to the colours copied onto the job from NPD.
   const ply = wholeNumber(item ? item.ply || job.ply : job.ply);
@@ -236,7 +238,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     ].filter(Boolean).join(" · ") : "",
     "item.bsPhp": sourceValue(phpItem?.brustingStrengthReq),
     "item.weightPack": text(item?.weightPackDetails || item?.weightAndPackDetails || item?.materialWeightInsideInOneBox),
-    "item.compositeGsm": wholeNumber(item?.gsmLeastCost || job.gsm),
+    // Composite (board) GSM of the item in NPD; the job's GSM is used only when NPD has none.
+    "item.compositeGsm": wholeNumber(item?.gsmLeastCost || item?.raw?.gsmLeastCost || job.gsm),
     "standard.boardThickness": boardThicknessStandard(flute),
     "item.boxWeight": (() => {
       const standard = Number(item?.standardWeightGms);
@@ -511,7 +514,7 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
     if (!parameter?.standardBinding) continue;
     const bold = parameter.boldValue ? { bold: true } : {};
     parts.std.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
-    if ("standard" in parameter.observation) parts.obs.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
+    if ("standard" in parameter.observation && !parameter.observationEditable) parts.obs.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
     else if (parameter.boldValue) parts.obs.forEach((cell) => marks.set(cell.id, bold));
   }
   if (!marks.size) return layout;

@@ -29,7 +29,7 @@ test("observations come from readings; nothing is generated", () => {
   };
   const values = buildInitialCellValues(coaSheetTemplates()["Britannia / ITC"], readings);
   assert.deepEqual(["p8-o1", "p8-o2", "p8-o3"].map((id) => values[id].value), ["548", "396", "479"]);
-  assert.equal(values["p10-o"].value, "530");
+  assert.equal(values["p10-o"].value, "525");                    // composite GSM: same as the NPD standard (editable)
   assert.deepEqual(["p12-o1", "p12-o2", "p12-o3"].map((id) => values[id].value), ["236", "231", ""]);
   assert.equal(values["p17-o1"].value, "8");
   assert.equal(values["p18-o1"].value, "6.7");
@@ -38,7 +38,7 @@ test("observations come from readings; nothing is generated", () => {
   // Flutes / 30 cm is fixed by the machine for the item's flute (A = 35); flute height has no reading: left for QC to type.
   assert.equal(values["p15-o"].value, "35"); assert.equal(values["p16-o"].value, "");
   const empty = buildInitialCellValues(coaSheetTemplates()["Britannia / ITC"], source);
-  for (const id of ["p8-o1", "p10-o", "p12-o1", "p17-o1", "p18-o1"]) assert.equal(empty[id].value, "", id);
+  for (const id of ["p8-o1", "p12-o1", "p17-o1", "p18-o1"]) assert.equal(empty[id].value, "", id);
 });
 
 test("test-result layout: remark is OK / NOT OK from the check", () => {
@@ -232,4 +232,30 @@ test("Flute Height and Flute %: standard by the NPD flute; height from the thick
   // Flute %: by flute, observation the same, both frozen.
   assert.deepEqual([run({ "production.flute": "C" }).pct, run({ "production.flute": "C" }).pctLocked], [["42%", "42%"], true]);
   assert.deepEqual(run({ "production.flute": "B" }).pct, ["35%", "35%"]);
+});
+
+test("Composite GSM: standard from NPD, observation starts as the standard and stays editable", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "COMPOSITE GSM (+- 3%) (g)", 2), inp("c-7", { binding: "item.compositeGsm" }), inp("c-8", { binding: "pdi.gsmAchieved" })] },
+  ] };
+  const values = buildInitialCellValues(layout, { "item.compositeGsm": "595", "pdi.gsmAchieved": "602" });
+  assert.deepEqual([values["c-7"].value, values["c-8"].value], ["595", "595"]);
+  const cells = applyCoaParameterMarks(layout).parameterRows[1].cells;
+  assert.deepEqual([Boolean(cells[2].locked), Boolean(cells[3].locked)], [true, false]);
+});
+
+test("Individual Layer GSM: standard from NPD, observation starts as the standard and stays editable", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "INDIVIDUAL LAYER GSM (Gm)", 2), inp("c-7", { defaultValue: "ALL 150" }), inp("c-8")] },
+  ] };
+  const values = buildInitialCellValues(layout, { "production.layerGsm": "170 / 170 / 170" });
+  assert.deepEqual([values["c-7"].value, values["c-8"].value], ["170 / 170 / 170", "170 / 170 / 170"]);
+  const cells = applyCoaParameterMarks(layout).parameterRows[1].cells;
+  assert.deepEqual([Boolean(cells[2].locked), Boolean(cells[3].locked)], [true, false]);
 });
