@@ -109,7 +109,7 @@ export const COA_PARAMETERS: CoaParameter[] = [
   { code: "COMP_GSM", name: "Composite / Board GSM", standard: "From NPD: item Composite GSM (±3%)", observation: { standard: true }, observationLabel: "Same as standard (editable)", plain: { percent: 3 }, passRule: "Within standard ± 3%", labels: ["COMPOSITE GSM (+- 3%) (G)", "BOARD GSM"], standardBinding: "item.compositeGsm", standardBindingLabel: "From NPD", observationEditable: true },
   // Standard = the item's layer GSM from NPD; Observation starts as the same value and can be typed over by QC.
   { code: "LAYER_GSM", name: "Individual Layer GSM", standard: "From NPD: item layer GSM (L1 / F1 / L2 …)", observation: { standard: true }, observationLabel: "Same as standard (editable)", plain: "none", passRule: "Same as standard", labels: ["INDIVIDUAL LAYER GSM (GM)", "GSM", "PAPER GSM"], standardBinding: "production.layerGsm", standardBindingLabel: "From NPD", observationEditable: true },
-  { code: "PAPER_BF", name: "Paper BF", standard: "Item BF", observation: { manual: true }, target: "As item", observationLabel: "Typed by QC", plain: "equal", passRule: "Equal to standard", labels: ["PAPER BF", "BF OF PAPER"] },
+  { code: "PAPER_BF", name: "Paper BF", standard: "Item BF", observation: { standard: true }, target: "As item", observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Equal to standard", labels: ["PAPER BF", "BF OF PAPER"] },
   { code: "BOX_WT", name: "Box Weight (g)", standard: "Item Standard Weight", observation: { readings: ["pdi.boxWeightGrams"] }, observationLabel: "PDI: Box Weight (grams)", plain: { percent: 10 }, passRule: "Within standard ± 10%", labels: ["BOX WEIGHT (GRAMS)", "BOX WEIGHT", "WEIGHT OF CB", "WEIGHT OF CFB"], target: "Std to Std + 10%" },
   { code: "JOINT_W", name: "Manufacturing Joint Width (mm)", standard: "Min 35 mm (company option)", observation: { readings: ["pdi.jointWidthMm"] }, observationLabel: "PDI: Joint Width (mm)", plain: "min", passRule: "Within range / ≥ minimum", labels: ["MANUFACTURING JOINT WIDTH", "JOINT FLAP WIDTH", "MANUFACTURING JOINT GLUE"], target: "36-38" },
   { code: "FLAP_GAP", name: "Gap between Closing Flap (mm)", standard: "Maximum 3 mm (company option)", observation: { readings: ["pdi.flapGapMm"] }, observationLabel: "PDI: Flap Gap (mm)", plain: "max", passRule: "≤ maximum", labels: ["GAP BETWEEN CLOSING FLAP", "FLAP GAP"], target: "1-3" },
@@ -235,7 +235,7 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
   if (!records?.length) return COA_PARAMETERS;
   const byCode = new Map(records.map((record) => [String(record.code || record.id).trim().toUpperCase(), record]));
   const apply = (base: CoaParameter | undefined, record: CoaParameterRecord): CoaParameter => {
-    const observation = observationSourceFromText(record.observationSource, base?.observation || { manual: true });
+    const observation = base?.code === "PAPER_BF" ? { standard: true } as const : observationSourceFromText(record.observationSource, base?.observation || { manual: true });
     const labels = String(record.labels ?? "").split("|").map((label) => label.trim()).filter(Boolean);
     return {
       code: String(record.code || record.id).trim().toUpperCase(),
