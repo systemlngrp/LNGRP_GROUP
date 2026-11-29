@@ -190,24 +190,24 @@ export function CoaTemplateMaster() {
   return <div className="space-y-5 text-black">
     <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-black pb-3"><div><h2 className="text-xl font-bold uppercase">COA Template Master</h2></div><button type="button" onClick={reset} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-2 font-bold"><Plus size={16} /> Add Template</button></div>
     {message && <div className="rounded border-2 border-indigo-700 bg-indigo-50 p-3 font-bold">{message}</div>}
-    {!editorOpen ? <section className="overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-indigo-50 via-white to-sky-50 px-3 py-3">
+    {!editorOpen ? <section className="overflow-hidden rounded-md border border-black bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black bg-gradient-to-r from-indigo-50 via-white to-sky-50 px-3 py-3">
         <div className="flex items-center gap-3 rounded-lg border border-indigo-200 bg-white px-3 py-2 shadow-sm"><div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white"><Copy size={17} /></div><div><div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">COA Templates</div><div className="text-xl font-bold leading-tight text-slate-900">{latestTemplates.length}</div></div></div>
-        <input className="w-full max-w-xs rounded border border-slate-300 px-2.5 py-1.5 text-xs" value={templateFilter} onChange={(event) => setTemplateFilter(event.target.value)} placeholder="Search company or template..." aria-label="Search COA templates" />
+        <input className="w-full max-w-xs rounded border border-black px-2.5 py-1.5 text-xs" value={templateFilter} onChange={(event) => setTemplateFilter(event.target.value)} placeholder="Search company or template..." aria-label="Search COA templates" />
       </div>
-      <div className="overflow-x-auto"><table className="w-full min-w-[680px] border-collapse border border-slate-300 text-left text-xs">
+      <div className="overflow-x-auto"><table className="w-full min-w-[680px] border-collapse border border-black text-left text-xs">
         <thead className="bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-700"><tr>
-          <th className="border border-slate-300 px-2.5 py-2">Sl. No.</th><th className="border border-slate-300 px-2.5 py-2">Customer Company</th><th className="border border-slate-300 px-2.5 py-2">Template Name</th><th className="border border-slate-300 px-2.5 py-2">Effective From</th><th className="border border-slate-300 px-2.5 py-2 text-right">Actions</th>
+          <th className="border border-black px-2.5 py-2">Sl. No.</th><th className="border border-black px-2.5 py-2">Customer Company</th><th className="border border-black px-2.5 py-2">Template Name</th><th className="border border-black px-2.5 py-2">Effective From</th><th className="border border-black px-2.5 py-2 text-right">Actions</th>
         </tr></thead>
         <tbody>{loading ? <tr><td colSpan={5} className="px-3 py-6 text-center">Loading templates...</td></tr> : latestTemplates.filter((template) => [template.companyName, template.templateName].some((value) => String(value || "").toLowerCase().includes(templateFilter.toLowerCase().trim()))).sort((a, b) => a.companyName.localeCompare(b.companyName)).map((template, index) => <tr key={template.id} className="even:bg-slate-50/60 hover:bg-sky-50">
-          <td className="border border-slate-200 px-2.5 py-1.5">{index + 1}</td>
-          <td className="border border-slate-200 px-2.5 py-1.5 font-semibold">{template.companyName}</td>
-          <td className="border border-slate-200 px-2.5 py-1.5">{template.templateName}</td>
+          <td className="border border-black px-2.5 py-1.5">{index + 1}</td>
+          <td className="border border-black px-2.5 py-1.5 font-semibold">{template.companyName}</td>
+          <td className="border border-black px-2.5 py-1.5">{template.templateName}</td>
           
-          <td className="border border-slate-200 px-2.5 py-1.5">{displayDate(template.effectiveFrom)}</td>
+          <td className="border border-black px-2.5 py-1.5">{displayDate(template.effectiveFrom)}</td>
           
-          <td className="border border-slate-200 px-2.5 py-1.5"><div className="flex flex-wrap justify-end gap-1.5">
-            <button type="button" onClick={() => startFrom(template)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-medium hover:bg-slate-100" title="Edit template"><Edit size={14} /> Edit</button>
+          <td className="border border-black px-2.5 py-1.5"><div className="flex flex-wrap justify-end gap-1.5">
+            <button type="button" onClick={() => startFrom(template)} className="inline-flex items-center gap-1 rounded border border-black px-2 py-1 font-medium hover:bg-slate-100" title="Edit template"><Edit size={14} /> Edit</button>
             {template.status === "Draft" && <button type="button" onClick={() => void action(template.id, "activate")} className="rounded border border-emerald-600 px-2 py-1 font-medium text-emerald-700">Activate</button>}
           </div></td>
         </tr>)}</tbody>
