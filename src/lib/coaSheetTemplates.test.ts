@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { coaSheetTemplates } from "./coaSheetTemplates";
-import { applyCoaParameterMarks, buildInitialCellValues, coaColoursText, evaluateCoaAutoRule } from "./coa";
+import { applyCoaParameterMarks, lockMetReadings, buildInitialCellValues, coaColoursText, evaluateCoaAutoRule } from "./coa";
 
 const source: Record<string, string> = {
   jobNo: "J/1", "production.length": "547.00", "production.breadth": "397.00", "production.height": "477.00",
@@ -121,4 +121,59 @@ test("printing colours text: capitals, joined with AND, blanks skipped", () => {
   assert.equal(coaColoursText(["Red", "Blue", "Black"]), "RED, BLUE AND BLACK");
   assert.equal(coaColoursText(["", null, "-", "NA"]), "");
   assert.equal(coaColoursText([" pantone  485 c ", "Pantone 485 C"]), "PANTONE 485 C");
+});
+
+test("Compression Strength: a PDI reading that meets the standard is locked, one below it stays editable", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "COMPRESSION STRENGTH (KGF)", 2), inp("c-7", { binding: "item.csStandard" }), inp("c-8")] },
+  ] };
+  const lockedFor = (reading: string) => {
+    const values = buildInitialCellValues(layout, { "item.csStandard": "245", "pdi.csAchieved": reading });
+    return [values["c-8"].value, Boolean(lockMetReadings(layout, values).parameterRows[1].cells[3].locked)];
+  };
+  assert.deepEqual(lockedFor("345"), ["345", true]);   // above the standard: shown, locked
+  assert.deepEqual(lockedFor("245"), ["245", true]);   // equal: locked
+  assert.deepEqual(lockedFor("230"), ["230", false]);  // below: shown, editable
+  assert.deepEqual(lockedFor(""), ["", false]);        // no reading: editable
+});
+
+test("External Dimension: standard = NPD outer size, observation = the same value", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "EXTERNAL DIMENSION (L*W*H)", 2), inp("c-7"), inp("c-8")] },
+  ] };
+  const values = buildInitialCellValues(layout, { "item.boxSizeOd": "341 X 316 X 281" });
+  assert.equal(values["c-7"].value, "341 X 316 X 281");
+  assert.equal(values["c-8"].value, "341 X 316 X 281");
+});
+
+test("Type of Flute and Staple / Glued: standard from NPD, observation the same; glued falls back to the template wording", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r1", cells: [st("s-5", "1"), st("s-6", "TYPE OF FLUTE", 2), inp("c-7", { binding: "production.flute" }), inp("c-8", { binding: "boardline.typeOfFlute" })] },
+    { id: "r2", cells: [st("s-9", "2"), st("s-10", "STAPLE/GLUED", 2), inp("c-11", { defaultValue: "GLUED" }), inp("c-12")] },
+  ] };
+  const withNpd = buildInitialCellValues(layout, { "production.flute": "B", "boardline.typeOfFlute": "C", "item.jointType": "STITCHED" });
+  assert.deepEqual(["c-7", "c-8", "c-11", "c-12"].map((id) => withNpd[id].value), ["B", "B", "STITCHED", "STITCHED"]);
+  const noJoint = buildInitialCellValues(layout, { "production.flute": "B", "item.jointType": "" });
+  assert.deepEqual(["c-11", "c-12"].map((id) => noJoint[id].value), ["GLUED", "GLUED"]);
+});
+
+test("BS of CFB: a reading that meets the standard is locked, one below it stays editable", () => {
+  const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
+  const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
+  const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
+    { id: "h", cells: [st("s-1", "SL. NO."), st("s-2", "PARAMETERS", 2), st("s-3", "STANDARD", 3), st("s-4", "OBSERVATION", 3)] },
+    { id: "r", cells: [st("s-5", "1"), st("s-6", "BS OF CFB (KG/CM2)", 2), inp("c-7", { binding: "item.bsStandard" }), inp("c-8")] },
+  ] };
+  const lockedFor = (reading: string) => { const values = buildInitialCellValues(layout, { "item.bsStandard": "9", "printing.bsAchieved": reading }); return Boolean(lockMetReadings(layout, values).parameterRows[1].cells[3].locked); };
+  assert.equal(lockedFor("9.6"), true);
+  assert.equal(lockedFor("8.4"), false);
 });

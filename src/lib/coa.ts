@@ -189,7 +189,10 @@ export function resolveCoaSourceContext(production: Production, companies: Compa
 export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date().toISOString().slice(0, 10)): Record<string, string> {
   const { production, company, firm, order, invoice, jobInvoices, jobInvoiceQty, pdi, boardline, printing, item, phpItem } = context;
   const job = production as AnyRecord;
-  const flute = text(job.flute || item?.flute);
+  // NPD item fields can sit on the item or under its raw sheet row.
+  const npd = (...keys: string[]) => { for (const key of keys) { const value = text(item?.[key] ?? item?.raw?.[key]); if (value) return value; } return ""; };
+  // Flute comes from the item in NPD; the job's own flute is used only when NPD has none.
+  const flute = npd("flute", "fluteType") || text(job.flute);
   // GSM values are written as whole numbers on the COA: 170.00 -> 170.
   const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).map(wholeNumber).join(" / ");
   // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
@@ -220,6 +223,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "production.layerGsm": layerGsm,
     "production.date": text(job.date).slice(0, 10),
     "item.colours": colours,
+    // Stitching / Gluing of the item in NPD, in capitals (e.g. GLUED).
+    "item.jointType": npd("stitchingGluing").toUpperCase(),
     "item.csStandard": sourceValue(item?.csKgStd),
     "item.bsStandard": sourceValue(item?.bsKgCm2Std),
     "item.stackNorms": sourceValue(item?.stackHeight),
@@ -423,7 +428,7 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
     const resolved = coaStandardFor(parameter, templateStd, sourceMap.companyId || "", sourceMap["production.flute"] || "");
     if (parts.std.length && parameter.standardBinding) {
       // Fixed source (e.g. printing colours from NPD): wins over the template and company option.
-      const fixed = sourceMap[parameter.standardBinding] || "";
+      const fixed = sourceMap[parameter.standardBinding] || (parameter.standardFallbackToTemplate ? templateStd : "");
       parts.std.forEach((cell, index) => {
         const value = index === 0 ? fixed : "";
         values[cell.id] = { value, sourceValue: value, source: "auto" };
@@ -485,6 +490,26 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   }
   if (!marks.size) return layout;
   return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (marks.has(cell.id) ? { ...cell, ...marks.get(cell.id) } : cell)) })) };
+}
+
+/**
+ * For parameters marked lockWhenMet (Compression Strength): an observation filled from a real
+ * reading that meets the standard is locked on the new COA; a reading below the standard, or a
+ * blank one, stays editable. The lock is saved in the COA's template snapshot.
+ */
+export function lockMetReadings(layout: CoaTemplateLayout, values: Record<string, CoaCellValue>, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const locked = new Set<string>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (!parameter?.lockWhenMet) continue;
+    const standard = parts.std.map((cell) => text(values[cell.id]?.value)).filter(Boolean).join(" ");
+    parts.obs.forEach((cell) => {
+      const reading = text(values[cell.id]?.value);
+      if (reading && values[cell.id]?.source === "auto" && checkCoaObservation(parameter, standard, reading) === "PASS") locked.add(cell.id);
+    });
+  }
+  if (!locked.size) return layout;
+  return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (locked.has(cell.id) ? { ...cell, locked: true } : cell)) })) };
 }
 
 /**

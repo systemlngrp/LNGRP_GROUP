@@ -98,3 +98,12 @@ test("GSM and external dimensions are whole numbers on the COA", () => {
   assert.equal(map["production.layerGsm"], "170 / 170 / 170");
   assert.equal(map["item.boxSizeOd"], "341 X 316 X 281");
 });
+
+test("flute and stitching / gluing come from the NPD item", () => {
+  const production = { id: "p8", transactionNo: "JOB/8", itemId: "i8", flute: "C" } as any;
+  const map = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], [{ id: "i8", raw: { fluteType: "B", stitchingGluing: "Glued" } }]), "2026-11-29");
+  assert.equal(map["production.flute"], "B");
+  assert.equal(map["item.jointType"], "GLUED");
+  const noNpdFlute = buildCoaSourceMap(resolveCoaSourceContext(production, [], [], [], [], [], [], [], [], [], [{ id: "i8" }]), "2026-11-29");
+  assert.equal(noNpdFlute["production.flute"], "C");
+});

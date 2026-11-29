@@ -44,6 +44,10 @@ export interface CoaParameter {
   standardBindingLabel?: string;
   /** Standard and Observation values of this parameter print in bold. */
   boldValue?: boolean;
+  /** A reading that meets its standard cannot be typed over on the COA Form; one below it stays editable. */
+  lockWhenMet?: boolean;
+  /** When the fixed source has no value for the item, the template's own standard is used instead of a blank. */
+  standardFallbackToTemplate?: boolean;
 }
 
 /** Flute code of a job: "A", "B", "C", "E", "B+C", "B+A" (accepts "BC", "C+B", "AB" …). */
@@ -67,15 +71,18 @@ export const COA_PARAMETERS: CoaParameter[] = [
   { code: "ADDRESS", name: "Address of Regd Office & Mfg Location", standard: "AS PER ARTWORK", observation: { check: "pdi.printingArtworkCheck" }, observationLabel: "PDI: Printing Artwork check", plain: "none", passRule: "PDI check OK", labels: ["ADDRESS OF REGD OFFICE & MFG LOCATION"] },
   { code: "TAPPING", name: "Marked Tapping Area", standard: "AS PER STANDARD", observation: { check: "pdi.printingArtworkCheck" }, observationLabel: "PDI: Printing Artwork check", plain: "none", passRule: "PDI check OK", labels: ["MARKED TAPPING AREA"] },
   { code: "DIM_ID", name: "Internal Box Dimension L×B×H (mm)", standard: "Job / Item Length × Breadth × Height", observation: { readings: ["pdi.lengthId", "pdi.widthId", "pdi.heightId"] }, observationLabel: "PDI: Achieved Length / Width / Height", plain: { tolerance: 3 }, passRule: "Each within standard ± 3 mm", labels: ["INTERNAL BOX DIMENSION (LXBXH) (MM) (+-3 MM)", "INTERNAL DIMENSION (L*W*H)"] },
-  { code: "DIM_OD", name: "External Dimension L×W×H (mm)", standard: "Item Length × Breadth × Height (OD)", observation: { manual: true }, observationLabel: "Typed by QC (PDI records internal size)", plain: { tolerance: 2 }, passRule: "Each within standard ± 2 mm", labels: ["EXTERNAL DIMENSION (L*W*H)"] },
+  // Standard = the item's outer size (OD) from NPD; Observation = the same value (not measured in PDI).
+  { code: "DIM_OD", name: "External Dimension L×W×H (mm)", standard: "From NPD: item outer size (OD) L × W × H", observation: { standard: true }, observationLabel: "Same as standard", plain: { tolerance: 2 }, passRule: "Same as standard", labels: ["EXTERNAL DIMENSION (L*W*H)"], standardBinding: "item.boxSizeOd", standardBindingLabel: "From NPD" },
   // Standard = the item's ply from NPD; Observation = the same value.
   { code: "PLY", name: "Ply of CFB", standard: "From NPD: item Ply", observation: { standard: true }, observationLabel: "Same as standard", plain: "equal", passRule: "Same as standard", labels: ["PLY OF CFB"], standardBinding: "production.ply", standardBindingLabel: "From NPD" },
   { code: "PHP", name: "PHP", standard: "PHP Item Master (ERP · size · ply)", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "—", labels: ["PHP"] },
   { code: "BS_PHP", name: "BS of PHP", standard: "PHP Item Master BS (req)", observation: { manual: true }, observationLabel: "Typed by QC", plain: "min", passRule: "≥ standard", labels: ["BS OF PHP"], target: "Req + 0.5 to 1.0" },
-  { code: "CS", name: "Compression Strength (kgf)", standard: "Item CS Std", observation: { readings: ["pdi.csAchieved", "printing.csAchieved"] }, observationLabel: "PDI: CS Achieved · Printing QC: CS Achieved", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["COMPRESSION STRENGTH (KGF)", "COMPRESSION STRENGTH"], target: "Std + 30" },
-  { code: "BS_CFB", name: "Bursting Strength of CFB (kg/cm²)", standard: "Item BS Std", observation: { readings: ["printing.bsAchieved"] }, observationLabel: "Printing QC: BS Achieved", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["BS OF CFB (KG/CM2)", "BURSTING STRENGTH"], target: "Std + 0.5" },
-  { code: "GLUED", name: "Staple / Glued", standard: "GLUED", observation: { check: "pdi.jointCheck" }, observationLabel: "PDI: Joint Pasting check", plain: "none", passRule: "PDI check OK", labels: ["STAPLE/GLUED"] },
-  { code: "FLUTE", name: "Type of Flute", standard: "Job / Item Flute (as per standard)", observation: { readings: ["boardline.typeOfFlute"] }, observationLabel: "Boardline QC: Type of Flute", plain: "equal", passRule: "Equal to standard", labels: ["TYPE OF FLUTE", "FLUTE TYPE"] },
+  { code: "CS", name: "Compression Strength (kgf)", standard: "Item CS Std", observation: { readings: ["pdi.csAchieved", "printing.csAchieved"] }, observationLabel: "PDI: CS Achieved · Printing QC: CS Achieved", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["COMPRESSION STRENGTH (KGF)", "COMPRESSION STRENGTH"], target: "Std + 30", lockWhenMet: true },
+  { code: "BS_CFB", name: "Bursting Strength of CFB (kg/cm²)", standard: "Item BS Std", observation: { readings: ["printing.bsAchieved"] }, observationLabel: "Printing QC: BS Achieved", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["BS OF CFB (KG/CM2)", "BURSTING STRENGTH"], target: "Std + 0.5", lockWhenMet: true },
+  // Standard = the item's Stitching/Gluing from NPD (the template's wording when NPD has none); Observation = the same value.
+  { code: "GLUED", name: "Staple / Glued", standard: "From NPD: item Stitching/Gluing", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "Same as standard", labels: ["STAPLE/GLUED"], standardBinding: "item.jointType", standardBindingLabel: "From NPD", standardFallbackToTemplate: true },
+  // Standard = the item's flute from NPD; Observation = the same value.
+  { code: "FLUTE", name: "Type of Flute", standard: "From NPD: item Flute", observation: { standard: true }, observationLabel: "Same as standard", plain: "equal", passRule: "Same as standard", labels: ["TYPE OF FLUTE", "FLUTE TYPE"], standardBinding: "production.flute", standardBindingLabel: "From NPD" },
   { code: "FLUTE_COUNT", name: "Number of Flutes / 30 cm (or / ft)", standard: "By flute: A 30-36 · C 35-42", observation: { manual: true }, observationLabel: "Typed by QC", plain: "none", passRule: "Within range", labels: ["NUMBER OF FLUTES / 30CM (BROAD FLUTE/NARRO FLUTE)", "NUMBER OF FLUTES / FT", "NUMBER OF FLUTES"], byFlute: { A: "30-36", C: "35-42" }, targetByFlute: { A: "35", C: "40" } },
   { code: "FLUTE_HT", name: "Flute Height (mm)", standard: "By flute: A Min 4.8 · C Min 4.0 · B Min 2.8 · E Min 1.8 · B+C Min 6.8 · B+A Min 7.6", observation: { manual: true }, observationLabel: "Typed by QC", plain: "min", passRule: "≥ minimum", labels: ["FLUTE HEIGHT (MM)", "FLUTE HEIGHT"], byFlute: { A: "Min 4.8 mm", C: "Min 4.0 mm", B: "Min 2.8 mm", E: "Min 1.8 mm", "B+C": "Min 6.8 mm", "B+A": "Min 7.6 mm" }, targetByFlute: { A: "5.1-5.3", C: "4.2-4.6", B: "2.9-3.1", E: "1.9-2.1", "B+C": "6.8-7.0", "B+A": "7.6-7.8" } },
   { code: "FLUTE_PCT", name: "Flute %", standard: "By flute: A 50 · C 42 · B 35", observation: { manual: true }, observationLabel: "Typed by QC", plain: "min", passRule: "≥ standard", labels: ["FLUTE %"], byFlute: { A: "Min 50%", C: "Min 42%", B: "Min 35%" }, targetByFlute: { A: "52-55%", C: "43-45%", B: "36-38%" } },
@@ -226,6 +233,8 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
       standardBinding: base?.standardBinding,
       standardBindingLabel: base?.standardBindingLabel,
       boldValue: base?.boldValue,
+      lockWhenMet: base?.lockWhenMet,
+      standardFallbackToTemplate: base?.standardFallbackToTemplate,
     };
   };
   const merged = COA_PARAMETERS.flatMap((base) => {
