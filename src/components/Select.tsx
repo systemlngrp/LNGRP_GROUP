@@ -20,10 +20,11 @@ interface SelectProps {
   disabled?: boolean;
   compact?: boolean;
   wrapLabels?: boolean;
+  minimal?: boolean;
   noOptionsMessage?: string;
 }
 
-export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, noOptionsMessage = "No items found" }: SelectProps) {
+export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, minimal = false, noOptionsMessage = "No items found" }: SelectProps) {
   const selectedOption = options.find(opt => opt.value === value) || null;
 
   const handleChange = (newValue: SingleValue<OptionType>, actionMeta: ActionMeta<OptionType>) => {
@@ -63,17 +64,17 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
           styles={{
             control: (base, state) => ({
               ...base,
-              borderWidth: '2px',
-              borderColor: state.isFocused ? '#4f46e5' : '#000000',
-              boxShadow: state.isFocused ? '0 0 0 1px #4f46e5' : 'none',
+              borderWidth: minimal ? '0px' : '2px',
+              borderColor: minimal ? 'transparent' : state.isFocused ? '#4f46e5' : '#000000',
+              boxShadow: minimal ? 'none' : state.isFocused ? '0 0 0 1px #4f46e5' : 'none',
               '&:hover': {
-                borderColor: state.isFocused ? '#4f46e5' : '#000000'
+                borderColor: minimal ? 'transparent' : state.isFocused ? '#4f46e5' : '#000000'
               },
               padding: compact ? '0px' : '2px',
               borderRadius: '0.25rem',
               color: '#000000',
               backgroundColor: state.isDisabled ? '#e5e7eb' : '#ffffff',
-              minHeight: compact ? '34px' : '42px',
+              minHeight: minimal ? '27px' : compact ? '34px' : '42px',
               height: wrapLabels ? 'auto' : base.height
             }),
             valueContainer: (base) => ({
