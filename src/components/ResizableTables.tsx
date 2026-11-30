@@ -1130,9 +1130,10 @@ function positionFloatingHeader(state: FloatingHeader, viewTop: number) {
   // Frozen (sticky-left) header cells: keep them in place in the floating copy too.
   const shift = Math.max(0, Math.round(frame.left - tableRect.left));
   clone.querySelectorAll<HTMLElement>("[data-frozen]").forEach((cell) => {
+    // Chrome ignores a transform on a collapsed-border table cell, so move it with left.
     cell.style.position = "relative";
-    cell.style.left = "0px";
-    cell.style.transform = `translateX(${shift}px)`;
+    cell.style.left = `${shift}px`;
+    cell.style.transform = "";
     cell.style.zIndex = "41";
   });
   if (box.hidden) box.hidden = false;
