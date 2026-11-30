@@ -249,7 +249,9 @@ export function CoaForm() {
   const preview = () => {
     const record = buildRecord();
     if (!record) return setMessage("Select a Job No. with a customer that has an active COA template.");
-    printCoaRecord(record, { name: record.firmName || activeFirm?.firmName || "", logo: getOrganizationLogoUrl(settings[0]) });
+    // Heading as on the app's other PDFs: logo, firm name, address and GSTIN of the PDF firm (else the job firm).
+    const firm = firms.find((value) => value.id === (record.headerData?.pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+    printCoaRecord(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) });
   };
   const save = async () => {
     if (!production || !context?.company || !templateId) return setMessage("Select a Job No. with a customer that has an active COA template.");

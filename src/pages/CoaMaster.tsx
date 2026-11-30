@@ -76,8 +76,9 @@ export function CoaMaster() {
   });
 
   const issuer = (record: CoaRecord) => {
-    const firm = firms.find((value) => value.id === record.firmId);
-    return { name: record.firmName || firm?.firmName || activeFirm?.firmName || "", logo: getOrganizationLogoUrl(settings[0]) };
+    const pdfFirmId = String(record.headerData?.pdfFirmId || "");
+    const firm = firms.find((value) => value.id === (pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+    return { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
   };
 
   const changeStatus = async (record: CoaRecord, action: "finalize" | "reopen") => {
