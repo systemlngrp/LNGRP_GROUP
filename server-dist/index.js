@@ -12170,6 +12170,103 @@ async function processPrintingWhatsappDelivery(db, checkId) {
         return delivery;
     }
 }
+// Loading slip PDF for WhatsApp: the same template as the Loading Master download
+// (src/lib/loadingSlipPdf.ts, bundled as server-dist/loading-slip-pdf.mjs). Falls back
+// to the plain server PDF only if the shared module cannot be loaded.
+let loadingSlipPdfModulePromise = null;
+function loadLoadingSlipPdfModule() {
+    if (!loadingSlipPdfModulePromise) {
+        loadingSlipPdfModulePromise = (async () => {
+            let lastError;
+            for (const candidate of [new URL("./loading-slip-pdf.mjs", import.meta.url), new URL("../server-dist/loading-slip-pdf.mjs", import.meta.url)]) {
+                try {
+                    return await import(candidate.href);
+                }
+                catch (error) {
+                    lastError = error;
+                }
+            }
+            loadingSlipPdfModulePromise = null;
+            throw lastError;
+        })();
+    }
+    return loadingSlipPdfModulePromise;
+}
+async function loadPdfLogoDataUrl(db) {
+    try {
+        const [settingRows] = await db.query("SELECT organizationLogo FROM `settings` WHERE organizationLogo IS NOT NULL AND organizationLogo <> '' ORDER BY updateTimestamp DESC LIMIT 1");
+        const filename = String(settingRows?.[0]?.organizationLogo || "").trim();
+        if (!filename)
+            return "";
+        const [rows] = await db.query("SELECT mimeType, data FROM `uploaded_files` WHERE filename = ? LIMIT 1", [filename]);
+        const row = rows?.[0];
+        let data = row?.data ? uploadedFileBuffer(row.data) : undefined;
+        let mime = String(row?.mimeType || "").toLowerCase();
+        if (!data) {
+            const uploadsDir = path.join(process.cwd(), "uploads");
+            const filePath = path.resolve(uploadsDir, filename);
+            if (!filePath.startsWith(uploadsDir + path.sep) || !fs.existsSync(filePath))
+                return "";
+            data = fs.readFileSync(filePath);
+        }
+        if (!mime)
+            mime = /\.jpe?g$/i.test(filename) ? "image/jpeg" : /\.webp$/i.test(filename) ? "image/webp" : "image/png";
+        if (!/png|jpe?g/.test(mime))
+            return ""; // jsPDF on the server reads PNG / JPEG only
+        return `data:${mime.includes("png") ? "image/png" : "image/jpeg"};base64,${data.toString("base64")}`;
+    }
+    catch (error) {
+        console.warn("[LOADING_PDF] Logo could not be loaded:", error.message);
+        return "";
+    }
+}
+async function writeSharedLoadingSlipPdf(db, rawSlip, pdfPath) {
+    try {
+        const mod = await loadLoadingSlipPdfModule();
+        const parse = (value) => {
+            if (Array.isArray(value))
+                return value;
+            try {
+                const parsed = JSON.parse(String(value || "[]"));
+                return Array.isArray(parsed) ? parsed : [];
+            }
+            catch {
+                return [];
+            }
+        };
+        const parseDetails = (value) => parse(value).map((detail) => ({ ...detail, packingDetails: parse(detail?.packingDetails) }));
+        const slip = {
+            ...rawSlip,
+            lines: parse(rawSlip.lines || rawSlip.items),
+            packingDetails: parse(rawSlip.packingDetails),
+            phpDetails: parseDetails(rawSlip.phpDetails),
+            plateDetails: parseDetails(rawSlip.plateDetails),
+        };
+        const planIds = [...new Set(slip.lines.map((line) => String(line?.dispatchPlanId || "").trim()).filter(Boolean))];
+        const [planRows] = planIds.length ? await db.query("SELECT * FROM `dispatch_plans` WHERE id IN (?)", [planIds]) : [[]];
+        const plans = planRows;
+        const orderIds = [...new Set(plans.map((plan) => String(plan.orderId || "").trim()).filter(Boolean))];
+        const [orderRows] = orderIds.length ? await db.query("SELECT * FROM `orders` WHERE id IN (?)", [orderIds]) : [[]];
+        const orders = orderRows;
+        const itemIds = [...new Set([...orders.map((order) => order.itemId), ...slip.lines.map((line) => line?.itemId)].map((id) => String(id || "").trim()).filter(Boolean))];
+        const [npdRows] = itemIds.length ? await db.query("SELECT * FROM `npd` WHERE id IN (?)", [itemIds]) : [[]];
+        const companyIds = [...new Set([...orders.map((order) => order.companyId), ...slip.lines.map((line) => line?.companyId), slip.companyId].map((id) => String(id || "").trim()).filter(Boolean))];
+        const [companyRows] = companyIds.length ? await db.query("SELECT * FROM `companies` WHERE id IN (?)", [companyIds]) : [[]];
+        const truckId = String(slip.truckId || "").trim();
+        const [truckRows] = truckId ? await db.query("SELECT * FROM `trucks` WHERE id = ? LIMIT 1", [truckId]) : [[]];
+        const firmId = String(slip.firmId || slip.orderFirmId || plans[0]?.firmId || orders[0]?.firmId || "").trim();
+        const [firmRows] = firmId ? await db.query("SELECT firmName, address, gstDetails FROM `firms` WHERE id = ? LIMIT 1", [firmId]) : [[]];
+        const firm = firmRows[0] || {};
+        const header = { logoDataUrl: await loadPdfLogoDataUrl(db), name: firm.firmName || "", address: firm.address || "", gstDetails: firm.gstDetails || "" };
+        const buffer = mod.buildLoadingSlipPdfBuffer({ slip, trucks: truckRows, plans, orders, npdItems: npdRows, companies: companyRows, header });
+        fs.writeFileSync(pdfPath, Buffer.from(buffer));
+        return true;
+    }
+    catch (error) {
+        console.error("[LOADING_PDF] Shared loading slip PDF failed, using the plain PDF:", error.message);
+        return false;
+    }
+}
 async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
     const nowIso = new Date().toISOString();
     const staleBeforeIso = new Date(Date.now() - 60_000).toISOString();
@@ -12219,7 +12316,9 @@ async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
         if (!fs.existsSync(uploadsDir))
             fs.mkdirSync(uploadsDir, { recursive: true });
         const pdfPath = path.join(uploadsDir, filename);
-        if (!fs.existsSync(pdfPath)) {
+        // Rebuilt on every send, so an edited slip never goes out with an old PDF.
+        const sharedPdf = tableName === "loading_slips" && await writeSharedLoadingSlipPdf(db, slip, pdfPath);
+        if (!sharedPdf && (tableName === "loading_slips" || !fs.existsSync(pdfPath))) {
             await writeLoadingSlipPdf({ ...slip, lines, totalQty, itemName: resolvedLine.itemName, erpCode: resolvedLine.erpCode || resolvedLine.itemErp }, pdfPath);
         }
         const publicUrl = `${(process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "")}/uploads/${encodeURIComponent(filename)}`;
@@ -13248,7 +13347,8 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
                 if (!fs.existsSync(uploadsDir))
                     fs.mkdirSync(uploadsDir, { recursive: true });
                 const pdfPath = path.join(uploadsDir, filename);
-                if (!fs.existsSync(pdfPath))
+                const sharedPdf = latest.tableName === "loading_slips" && await writeSharedLoadingSlipPdf(db, slip, pdfPath);
+                if (!sharedPdf && !fs.existsSync(pdfPath))
                     await writeLoadingSlipPdf({ ...slip, lines, totalQty, itemName: firstLine.itemName, erpCode: firstLine.erpCode }, pdfPath);
                 const publicBase = (process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "");
                 currentAttachmentUrls = [`${publicBase}/uploads/${encodeURIComponent(filename)}`];
