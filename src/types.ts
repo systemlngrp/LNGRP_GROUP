@@ -717,6 +717,8 @@ export interface Company {
   /** "Yes" when TCS u/s 206C is collected on sales to this company. */
   tcsApplicable?: "Yes" | "No" | string;
   tcsRate?: number | null;
+  /** When set, new orders for this customer can be taken only by this firm. */
+  orderFirmId?: string | null;
   deviationAllowed?: number;
   toleranceAllowed?: number;
   pin?: string;

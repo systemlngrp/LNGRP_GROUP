@@ -16,6 +16,7 @@ import { shouldExcludeFirmWiseNpdReceipt } from "./npdReceipt.js";
 import { buildNpdIndexes, computeInvoicedByItem, computeInvoiceOutputs, computeProcessedOutputs, ck as npdCk, round2 as npdRound2 } from "./npdStockFast.js";
 import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processingMachineRoute.js";
 import { registerSalesOrderSync } from "./salesOrderSync.js";
+import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -11073,6 +11074,7 @@ await db.query(`
         { table: "companies", column: "gstSupplyType", type: "VARCHAR(20) DEFAULT 'INTRA_STATE'" },
         { table: "companies", column: "tcsApplicable", type: "VARCHAR(10) DEFAULT 'No'" },
         { table: "companies", column: "tcsRate", type: "DECIMAL(5,2) NULL DEFAULT NULL" },
+        { table: "companies", column: "orderFirmId", type: "VARCHAR(100) NULL DEFAULT NULL" },
         { table: "material_in", column: "accTimestamp", type: "VARCHAR(255)" },
         { table: "material_in", column: "accEmailId", type: "VARCHAR(255)" },
         { table: "orders", column: "approvedTimestamp", type: "VARCHAR(255)" },
@@ -14635,6 +14637,20 @@ const createHandlers = (tableName: string) => {
         // existing record for approvals is never blocked.
         // Orders: the order date cannot be in the future (same rule, only when
         // the date is new or changed).
+        // Orders: a customer locked to one firm (Company master) takes new orders only
+        // from that firm. An existing order that keeps its firm and customer is allowed.
+        if (tableName === "orders" && data && !Array.isArray(data)) {
+          const lockError = await companyOrderFirmError(db, data.companyId, data.firmId);
+          if (lockError) {
+            const recordId = String(data.id || "").trim();
+            const [storedRows] = recordId
+              ? await db.query("SELECT firmId, companyId FROM `orders` WHERE id = ? LIMIT 1", [recordId])
+              : [[]];
+            const stored = (storedRows as any[])[0];
+            const unchanged = stored && String(stored.firmId || "") === String(data.firmId || "") && String(stored.companyId || "") === String(data.companyId || "");
+            if (!unchanged) return res.status(400).json({ error: lockError });
+          }
+        }
         if (tableName === "orders" && data && !Array.isArray(data)) {
           const orderDate = String(data.orderDate || "").slice(0, 10);
           const todayIndia = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -21778,6 +21794,11 @@ app.post("/api/orders/bulk-upload", requireAuth, async (req, res) => {
       if (!String(row.companyId || "").trim() || !String(row.itemId || "").trim()) throw new Error(`Row ${rowNo}: Company and item are required.`);
       return { ...row, rowNo, orderNo, qty, rate, amount: Number((qty * rate).toFixed(2)) };
     });
+
+    for (const companyId of [...new Set(normalized.map((row: any) => String(row.companyId).trim()))]) {
+      const lockError = await companyOrderFirmError(conn, companyId, firmId);
+      if (lockError) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: ${lockError}` }); }
+    }
 
     const placeholders = normalized.map(() => "?").join(",");
     const [existingRows] = await conn.query(`SELECT id, orderNo, firmId FROM \`orders\` WHERE LOWER(TRIM(orderNo)) IN (${placeholders}) FOR UPDATE`, normalized.map((row: any) => row.orderNo.toLowerCase()));

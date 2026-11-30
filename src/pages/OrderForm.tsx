@@ -165,13 +165,15 @@ export function OrderForm() {
   const companyOptions = useMemo(() => {
     return companies
       .filter((company) => isCompanyActive(company) || (editingId && company.id === companyId))
+      // A customer locked to one firm is offered only for that firm.
+      .filter((company) => !company.orderFirmId || !firmId || company.orderFirmId === firmId || (editingId && company.id === companyId))
       .slice()
       .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
       .map((company) => ({
         value: company.id,
         label: `${company.name}${isCompanyActive(company) ? "" : " (Inactive)"}`,
       }));
-  }, [companies, companyId, editingId]);
+  }, [companies, companyId, editingId, firmId]);
 
   const normalizeCompanyName = (value: string | null | undefined) =>
     String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -581,6 +583,13 @@ export function OrderForm() {
       return;
     }
     if (!companyId || !itemId || !qty) return;
+    const lockedFirmId = String(companies.find((company) => company.id === companyId)?.orderFirmId || "");
+    const editingOrder = editingId ? orders.find((order) => order.id === editingId) : undefined;
+    const unchangedOrder = editingOrder && editingOrder.firmId === firmId && editingOrder.companyId === companyId;
+    if (lockedFirmId && lockedFirmId !== firmId && !unchangedOrder) {
+      alert(`Orders for this customer can be taken only by ${getFirmName(lockedFirmId) || "its assigned firm"}.`);
+      return;
+    }
     if (!orderBy) {
       alert("Order By is mandatory.");
       return;

@@ -3,7 +3,7 @@ import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { Plus, Edit, Trash2, Upload, Download } from "lucide-react";
-import { Company } from "../types";
+import { Company, Firm } from "../types";
 import { Spinner } from "../components/Spinner";
 import { MasterHeader } from "../components/MasterHeader";
 import { ReportFilterBox, SelectFilter, toFilterOptions } from "../components/ReportFilterBox";
@@ -19,6 +19,8 @@ export function Companies() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const [companies, setCompanies, isLoading] = useData<Company>("companies", []);
+  const [firms] = useData<Firm>("firms", []);
+  const [orderFirmId, setOrderFirmId] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -55,6 +57,7 @@ export function Companies() {
 
   const resetForm = () => {
     setName("");
+    setOrderFirmId("");
     setContactPerson("");
     setContactNumber("");
     setEmail("");
@@ -266,6 +269,7 @@ export function Companies() {
         gstSupplyType: gstSupplyType || undefined,
         tcsApplicable,
         tcsRate: tcsApplicable === "Yes" && Number(tcsRate) > 0 ? Number(tcsRate) : null,
+        orderFirmId: orderFirmId || null,
         deviationAllowed: deviationAllowed === "" ? undefined : Number(deviationAllowed),
         toleranceAllowed: toleranceAllowed === "" ? undefined : Number(toleranceAllowed),
         pin: pin.trim() || undefined,
@@ -331,6 +335,7 @@ export function Companies() {
     setGstSupplyType((company.gstSupplyType as any) || "INTRA_STATE");
     setTcsApplicable(String(company.tcsApplicable || "").toLowerCase() === "yes" ? "Yes" : "No");
     setTcsRate(Number(company.tcsRate) > 0 ? Number(company.tcsRate) : "");
+    setOrderFirmId(String(company.orderFirmId || ""));
     setDeviationAllowed(company.deviationAllowed ?? "");
     setToleranceAllowed(company.toleranceAllowed ?? "");
     setPin(company.pin || "");
@@ -511,6 +516,20 @@ export function Companies() {
                 onChange={(e) => setTcsRate(e.target.value === "" ? "" : Number(e.target.value))}
                 className="border-2 border-black rounded p-2 text-black disabled:bg-slate-100 focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
               />
+            </div>
+
+            <div className="flex flex-col space-y-1">
+              <label className="font-bold text-black">Orders Only By Firm</label>
+              <select
+                value={orderFirmId}
+                onChange={(e) => setOrderFirmId(e.target.value)}
+                className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
+              >
+                <option value="">All firms</option>
+                {firms.map((firm) => (
+                  <option key={firm.id} value={firm.id}>{firm.firmName}</option>
+                ))}
+              </select>
             </div>
 
             <div className="flex flex-col space-y-1">
