@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY } from "../lib/specialPermissions";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { Firm, Order, OrderSchedule } from "../types";
@@ -29,7 +30,7 @@ export function OrdersPendingScheduling() {
   const [groupByCompany, setGroupByCompany] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const { user } = useAuth();
-  const canCancel = user?.role === "Admin";
+  const canCancel = hasSpecialPermission(user as any, PERMISSION_CANCEL_ORDER_QTY);
 
   const [orders, setOrders] = useData<Order>("orders", [], { firmScope: "all" });
   const [schedules, setSchedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { SPECIAL_PERMISSIONS, isSpecialPermissionKey } from "../lib/specialPermissions";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
@@ -371,11 +372,12 @@ export function Users() {
 
   const setAllMenus = () => {
     const keys = allMenuItems.flatMap(getGrandParentKeys);
-    setFormData((prev) => ({ ...prev, menuAccess: Array.from(new Set(keys)) }));
+    // Special permissions are kept; they are ticked on their own.
+    setFormData((prev) => ({ ...prev, menuAccess: Array.from(new Set([...keys, ...prev.menuAccess.filter(isSpecialPermissionKey)])) }));
   };
 
   const clearAllMenus = () => {
-    setFormData((prev) => ({ ...prev, menuAccess: [] }));
+    setFormData((prev) => ({ ...prev, menuAccess: prev.menuAccess.filter(isSpecialPermissionKey) }));
   };
 
   useEffect(() => {
@@ -569,6 +571,23 @@ export function Users() {
               </div>
             </div>
 
+
+            <div className="border-2 border-black rounded p-3 bg-slate-50">
+              <div className="font-black text-black text-sm uppercase">Special Permissions</div>
+              <div className="mt-2 flex flex-wrap gap-4">
+                {SPECIAL_PERMISSIONS.map((permission) => (
+                  <label key={permission.key} className="flex items-center gap-2 text-sm font-semibold text-black">
+                    <input
+                      type="checkbox"
+                      disabled={isViewMode}
+                      checked={selectedMenuAccess.has(permission.key)}
+                      onChange={(e) => toggleMenuKeys([permission.key], e.target.checked)}
+                    />
+                    {permission.label}
+                  </label>
+                ))}
+              </div>
+            </div>
 
             <div className="border-2 border-black rounded p-3 bg-slate-50">
               <div className="flex items-center justify-between">

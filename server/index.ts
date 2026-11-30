@@ -14722,6 +14722,21 @@ const createHandlers = (tableName: string) => {
         // existing record for approvals is never blocked.
         // Orders: the order date cannot be in the future (same rule, only when
         // the date is new or changed).
+        // Pending Scheduling "Cancel Qty" adds a new schedule row that is fully cancelled.
+        // Owner's rule (30-Nov-2026): only users given the Cancel Qty permission in Users
+        // Master can do it (any role). Changes to existing schedule rows are not affected.
+        if (tableName === "orders_schedule" && data) {
+          const candidates = (Array.isArray(data) ? data : [data]).filter((row: any) => Number(row?.canceledQty || 0) > 0);
+          const allowed = requestUser?.status === "Active" && (requestUser?.menuAccess || []).includes("permission:orders-cancel-qty");
+          if (candidates.length && !allowed) {
+            const ids = candidates.map((row: any) => String(row?.id || "").trim()).filter(Boolean);
+            const [existingRows] = ids.length ? await db.query("SELECT id FROM `orders_schedule` WHERE id IN (?)", [ids]) : [[]];
+            const existingIds = new Set((existingRows as any[]).map((row) => String(row.id)));
+            if (candidates.some((row: any) => !existingIds.has(String(row?.id || "").trim()))) {
+              return res.status(403).json({ error: "You do not have permission to cancel order quantity. Ask Admin to give you the Cancel Qty permission in Users Master." });
+            }
+          }
+        }
         // Orders: a customer locked to one firm (Company master) takes new orders only
         // from that firm. An existing order that keeps its firm and customer is allowed.
         if (tableName === "orders" && data && !Array.isArray(data)) {
