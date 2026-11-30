@@ -804,10 +804,15 @@ export function SummarySheetReport() {
     const at = selectedColumns.indexOf(limit);
     return at >= 0 ? at + 1 : selectedColumns.filter((index) => index <= limit).length;
   }, [freezeColumn, selectedColumns]);
+  // Applied only when the freeze choice, shown columns, drawn rows or column widths change
+  // (it used to rerun over every drawn row after every screen update, and re-trigger itself).
   useEffect(() => {
     const table = tableWrapRef.current?.querySelector("table");
     if (!table) return;
-    const apply = () => {
+    let lastSignature = "";
+    let done = new WeakSet<HTMLTableRowElement>();
+    let lefts: number[] = [];
+    const clear = () => {
       table.querySelectorAll<HTMLTableColElement>("col[data-frozen-width]").forEach((col) => {
         col.style.width = col.dataset.frozenWidth || "";
         delete col.dataset.frozenWidth;
@@ -817,50 +822,79 @@ export function SummarySheetReport() {
         if (cell.dataset.frozen === "bg") cell.style.backgroundColor = "";
         delete cell.dataset.frozen;
       });
-      const headRow = table.tHead?.rows[table.tHead.rows.length - 1];
-      if (!frozenCount || !headRow) return;
-      // Narrow frozen Party / Item Name columns (names wrap) before measuring.
-      const cols = Array.from(table.querySelectorAll<HTMLTableColElement>(":scope > colgroup col"));
-      selectedColumns.slice(0, frozenCount).forEach((columnIndex, i) => {
-        const col = cols[i];
-        if (!col || !FROZEN_NARROW.has(COLUMNS[columnIndex]) || headRow.cells[i]?.getBoundingClientRect().width <= FROZEN_NARROW_WIDTH) return;
-        col.dataset.frozenWidth = col.style.width;
-        col.style.width = `${FROZEN_NARROW_WIDTH}px`;
-      });
-      const lefts: number[] = [];
-      let x = 0;
-      for (let i = 0; i < frozenCount && headRow.cells[i]; i += 1) { lefts.push(x); x += headRow.cells[i].getBoundingClientRect().width; }
-      const rows = [headRow, ...Array.from(table.tBodies[0]?.rows || [])];
-      rows.forEach((row) => {
-        if (row.cells.length < lefts.length) return; // e.g. the "no records" row
-        lefts.forEach((left, i) => {
-          const cell = row.cells[i];
-          // A frozen cell needs a solid background, or the scrolled columns show through it.
-          // Header cells take the colour of their row (the row carries the header colour).
-          const transparent = getComputedStyle(cell).backgroundColor === "rgba(0, 0, 0, 0)";
-          cell.dataset.frozen = transparent ? "bg" : "1";
-          if (transparent) {
+      done = new WeakSet();
+      lefts = [];
+    };
+    const freezeRow = (row: HTMLTableRowElement, headRow: HTMLTableRowElement) => {
+      if (done.has(row) || row.cells.length < lefts.length) return; // e.g. the "no records" row
+      done.add(row);
+      let rowFill = "";
+      lefts.forEach((left, i) => {
+        const cell = row.cells[i];
+        // A frozen cell needs a solid background, or the scrolled columns show through it.
+        const transparent = getComputedStyle(cell).backgroundColor === "rgba(0, 0, 0, 0)";
+        cell.dataset.frozen = transparent ? "bg" : "1";
+        if (transparent) {
+          if (!rowFill) {
             let parent: HTMLElement | null = cell.parentElement;
-            let fill = "";
             while (parent && parent !== table.parentElement) {
               const colour = getComputedStyle(parent).backgroundColor;
-              if (colour && colour !== "rgba(0, 0, 0, 0)" && colour !== "transparent") { fill = colour; break; }
+              if (colour && colour !== "rgba(0, 0, 0, 0)" && colour !== "transparent") { rowFill = colour; break; }
               parent = parent.parentElement;
             }
-            cell.style.backgroundColor = fill || "#ffffff";
+            rowFill = rowFill || "#ffffff";
           }
-          cell.style.position = "sticky";
-          cell.style.left = `${left}px`;
-          cell.style.zIndex = row === headRow ? "41" : "2"; // header cells sit at z-index 31 (index.css)
-          if (i === lefts.length - 1) cell.style.boxShadow = "2px 0 0 #000";
-        });
+          cell.style.backgroundColor = rowFill;
+        }
+        cell.style.position = "sticky";
+        cell.style.left = `${left}px`;
+        cell.style.zIndex = row === headRow ? "41" : "2"; // header cells sit at z-index 31 (index.css)
+        if (i === lefts.length - 1) cell.style.boxShadow = "2px 0 0 #000";
       });
     };
+    const apply = () => {
+      const headRow = table.tHead?.rows[table.tHead.rows.length - 1];
+      const bodyRows = Array.from(table.tBodies[0]?.rows || []);
+      const widths = headRow ? Array.from(headRow.cells).slice(0, Math.max(frozenCount, 1)).map((cell) => Math.round(cell.getBoundingClientRect().width)).join(",") : "";
+      const wrapWidth = tableWrapRef.current?.clientWidth || 0;
+      const signature = `${frozenCount}|${selectedColumns.join(",")}|${wrapWidth}|${widths}`;
+      if (signature !== lastSignature) {
+        clear();
+        if (!frozenCount || !headRow) { lastSignature = signature; return; }
+        // Narrow frozen Party / Item Name columns (names wrap) before measuring.
+        const cols = Array.from(table.querySelectorAll<HTMLTableColElement>(":scope > colgroup col"));
+        selectedColumns.slice(0, frozenCount).forEach((columnIndex, i) => {
+          const col = cols[i];
+          if (!col || !FROZEN_NARROW.has(COLUMNS[columnIndex]) || headRow.cells[i]?.getBoundingClientRect().width <= FROZEN_NARROW_WIDTH) return;
+          col.dataset.frozenWidth = col.style.width;
+          col.style.width = `${FROZEN_NARROW_WIDTH}px`;
+        });
+        // The frozen part never covers more than half the table's visible width, or nothing
+        // could scroll sideways; freezing stops at the last chosen column that fits.
+        const maxFrozen = Math.max(wrapWidth * 0.5, 200);
+        let x = 0;
+        for (let i = 0; i < frozenCount && headRow.cells[i]; i += 1) {
+          const width = headRow.cells[i].getBoundingClientRect().width;
+          if (i > 0 && x + width > maxFrozen) break;
+          lefts.push(x); x += width;
+        }
+        // Signature after our own narrowing, so the size change we cause does not loop.
+        lastSignature = `${frozenCount}|${selectedColumns.join(",")}|${wrapWidth}|${Array.from(headRow.cells).slice(0, Math.max(frozenCount, 1)).map((cell) => Math.round(cell.getBoundingClientRect().width)).join(",")}`;
+        freezeRow(headRow, headRow);
+      }
+      if (!lefts.length || !headRow) return;
+      bodyRows.forEach((row) => freezeRow(row, headRow)); // only rows not yet frozen
+    };
+    let frame: number | null = null;
+    const schedule = () => { if (frame === null) frame = requestAnimationFrame(() => { frame = null; apply(); }); };
     apply();
-    const observer = new ResizeObserver(() => apply());
+    const observer = new ResizeObserver(schedule);
     observer.observe(table);
-    return () => observer.disconnect();
-  });
+    if (tableWrapRef.current) observer.observe(tableWrapRef.current);
+    const rowsObserver = new MutationObserver(schedule);
+    if (table.tBodies[0]) rowsObserver.observe(table.tBodies[0], { childList: true });
+    return () => { observer.disconnect(); rowsObserver.disconnect(); if (frame !== null) cancelAnimationFrame(frame); };
+  }, [frozenCount, selectedColumns, pagedRows, showCards]);
   if (!isAdmin && (userSetup.loaded && !userColumnNames || serverReport.failed)) {
     return <div className="space-y-4 pb-8">
       <h2 className="border-b border-black pb-3 text-xl font-bold uppercase">{pageTitle}</h2>
