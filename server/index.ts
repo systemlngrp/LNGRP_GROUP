@@ -12856,7 +12856,9 @@ async function processLoadingSlipWhatsappDelivery(db: mysql.Pool, tableName: Loa
     return delivery;
   } catch (error) {
     console.warn(`[WHATSAPP] ${tableName} delivery failed:`, (error as Error).message);
-    const delivery: WhatsappComplaintDelivery = { status: "Failed", error: "Loading Slip WhatsApp message could not be sent." };
+    // Keep the real reason on the slip (no credentials are in it) so failures can be traced.
+    const reason = String((error as Error)?.message || "").replace(/\s+/g, " ").slice(0, 300);
+    const delivery: WhatsappComplaintDelivery = { status: "Failed", error: `Loading Slip WhatsApp message could not be sent.${reason ? ` (${reason})` : ""}` };
     try {
       await db.query(`UPDATE \`${tableName}\` SET whatsappSendStatus = 'Failed', whatsappSendError = ?, whatsappSentAt = NULL, whatsappSendStartedAt = NULL WHERE id = ?`, [delivery.error, slipId]);
     } catch (statusError) {
