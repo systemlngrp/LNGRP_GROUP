@@ -325,6 +325,36 @@ export async function buildMaterialInPdf({
   doc.text(formatMoney(Number(mrr.totalAmount || 0)), summaryBoxX + summaryBoxWidth - 4, totalY + 4, { align: "right" });
   footerY = summaryBoxY + summaryBoxHeight + 8;
 
+  // Print the MRR narration below material details and above approval remarks.
+  const narration = String(mrr.narration || "").trim();
+  if (narration) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    const narrationLines: string[] = narration.split(/\r?\n/).flatMap((line) =>
+      line.trim() ? doc.splitTextToSize(line, printableWidth) : [""]
+    );
+    const lineHeight = 5;
+    if (footerY + 7 + lineHeight > pageSize.height - margin.bottom) {
+      doc.addPage();
+      footerY = margin.top;
+    }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.text("Narration:", margin.left, footerY);
+    footerY += 7;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    narrationLines.forEach((line) => {
+      if (footerY + lineHeight > pageSize.height - margin.bottom) {
+        doc.addPage();
+        footerY = margin.top;
+      }
+      if (line) doc.text(line, margin.left, footerY);
+      footerY += lineHeight;
+    });
+    footerY += 4;
+  }
+
   if (mrr.plant_head_remark || mrr.accounts_remark || mrr.md_approval_remark) {
     const remarks: Array<[string, string]> = [];
     if (mrr.plant_head_remark) remarks.push(["PH", mrr.plant_head_remark]);
