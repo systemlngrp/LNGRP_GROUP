@@ -52,21 +52,17 @@ export function MaterialGroups() {
     }
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      const audit = {
-        updatedBy: "System User",
-        updateTimestamp: new Date().toISOString(),
-      };
-
-      if (editingId) {
-        setGroups(groups.map((group) => (group.id === editingId ? { ...group, name: normalizedName, ...audit } : group)));
-      } else {
-        setGroups([...groups, { id: crypto.randomUUID(), name: normalizedName, ...audit }]);
-      }
-
-      setIsSubmitting(false);
-      resetForm();
-    }, 300);
+    const audit = {
+      updatedBy: "System User",
+      updateTimestamp: new Date().toISOString(),
+    };
+    const save = editingId
+      ? setGroups(groups.map((group) => (group.id === editingId ? { ...group, name: normalizedName, ...audit } : group)))
+      : setGroups([...groups, { id: crypto.randomUUID(), name: normalizedName, ...audit }]);
+    Promise.resolve(save)
+      .then(() => resetForm())
+      .catch((error) => alert(`Material group could not be saved: ${(error as Error)?.message || "please try again."}`))
+      .finally(() => setIsSubmitting(false));
   };
 
   const filteredGroups = groups

@@ -957,6 +957,7 @@ export function Materials() {
       setNewGroupName("");
     } catch (error) {
       console.error("Failed to save material group:", error);
+      alert(`Material group could not be saved: ${(error as Error)?.message || "please try again."}`);
     } finally {
       setSavingGroup(false);
     }

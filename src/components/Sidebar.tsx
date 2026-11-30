@@ -475,6 +475,7 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-indigo-700",
     items: [
       { name: "Material Master", href: "/masters/materials", icon: Boxes },
+      { name: "Material Groups", href: "/masters/material-groups", icon: Database },
       { name: "Suppliers", href: "/masters/suppliers", icon: UserCog },
       { name: "States", href: "/masters/states", icon: Database },
       { name: "Units", href: "/masters/units", icon: Database },

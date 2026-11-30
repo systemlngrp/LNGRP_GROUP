@@ -22681,6 +22681,10 @@ entities.forEach(entity => {
         if (!hasPermission(user, "/production/php-plate/in-out") && !hasPermission(user, "/quality/php-plate/in-out")) return res.status(403).json({ error: "Forbidden" });
         return next();
       }
+      // Material groups are also created from Material Master ("Create Material Group").
+      if (entity === "material_groups" && (hasPermission(user, "/masters/material-groups") || hasPermission(user, "/masters/materials"))) {
+        return next();
+      }
       if (entity === "php_job_master" || entity === "plate_job_master") {
         // PHP / Plate jobs are created and updated from the PHP & Plate production screens.
         const phpPlateMenus = entity === "php_job_master"
