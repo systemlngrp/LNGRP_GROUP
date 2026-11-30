@@ -1,0 +1,1 @@
+const n="permission:orders-cancel-qty",e=[{key:n,label:"Cancel Qty on Pending Scheduling"}],c=s=>String(s||"").startsWith("permission:");function a(s,i){return!s||s.status&&s.status!=="Active"?!1:(Array.isArray(s.menuAccess)?s.menuAccess:[]).includes(i)}export{n as P,e as S,a as h,c as i};
