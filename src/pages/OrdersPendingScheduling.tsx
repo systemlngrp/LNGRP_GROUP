@@ -383,7 +383,15 @@ export function OrdersPendingScheduling() {
         setModalError('Total scheduled quantity exceeds order quantity');
         return false;
       }
-      if (rows.some((r) => (r.scheduledDate || "") < today)) {
+      // Only a new row, or a saved row whose date is being changed, must be
+      // today or later. Saved rows keep their past dates (an order can get a
+      // new schedule row after its earlier rows' dates have passed).
+      const savedDateById = new Map(rowsFor(orderId).map((saved) => [saved.id, String(saved.scheduledDate || "")]));
+      if (rows.some((r) => {
+        const date = String(r.scheduledDate || "");
+        const savedDate = savedDateById.get(r.id);
+        return date < today && (savedDate === undefined || savedDate !== date);
+      })) {
         setModalError("Previous date scheduling is not allowed.");
         return false;
       }
