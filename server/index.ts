@@ -12812,7 +12812,7 @@ async function processLoadingSlipWhatsappDelivery(db: mysql.Pool, tableName: Loa
     let resolvedLine = firstLine;
     if ((!resolvedLine.itemName || !resolvedLine.erpCode || !slip.companyName) && resolvedLine.dispatchPlanId) {
       const [contextRows] = await db.query(
-        `SELECT c.name AS companyName, o.erpCode, n.name AS itemName, n.erp AS itemErp
+        `SELECT c.name AS companyName, o.erpCode, n.itemName AS itemName, n.erp AS itemErp
          FROM dispatch_plans p
          LEFT JOIN orders o ON o.id = p.orderId
          LEFT JOIN companies c ON c.id = o.companyId
