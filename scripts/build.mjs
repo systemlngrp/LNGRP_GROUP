@@ -45,6 +45,18 @@ try {
     logLevel: "warning",
   });
 
+  // Loading slip PDF for WhatsApp: same template as the Loading Master download.
+  await esbuild({
+    entryPoints: [join(root, "src/lib/loadingSlipPdf.ts")],
+    outfile: join(root, "server-dist/loading-slip-pdf.mjs"),
+    bundle: true,
+    external: ["jspdf", "jspdf-autotable"],
+    platform: "node",
+    format: "esm",
+    target: "node18",
+    logLevel: "warning",
+  });
+
   const backupPath = `${distPath}.previous`;
   rmSync(backupPath, { recursive: true, force: true });
   let previousMoved = false;

@@ -33,39 +33,31 @@ export function resolvePdfFirm(options: Pick<OrganizationHeaderOptions, "firm" |
   return resolvedFirm;
 }
 
-export async function renderOrganizationHeader(
+export type OrganizationHeaderBlock = {
+  logoDataUrl?: string;
+  name?: string;
+  address?: string;
+  gstDetails?: string;
+};
+
+/** Draws the logo / firm name / address / GSTIN block. No browser APIs, so the server
+ * (WhatsApp PDFs) draws exactly the same header as the downloads. */
+export function drawOrganizationHeaderBlock(
   doc: jsPDF,
-  setting?: Setting | null,
-  {
-    startY = 16,
-    requireAnyContent = false,
-    drawDivider = true,
-    dividerStartX = 14,
-    dividerEndX = 196,
-    firm,
-    firmId,
-    firms,
-  }: OrganizationHeaderOptions = {}
+  block: OrganizationHeaderBlock,
+  { startY = 16, drawDivider = true, dividerStartX = 14, dividerEndX = 196 }: Pick<OrganizationHeaderOptions, "startY" | "drawDivider" | "dividerStartX" | "dividerEndX"> = {}
 ) {
   let currentY = startY;
+  const organizationName = String(block.name || "").trim();
+  const organizationAddress = String(block.address || "").trim();
+  const organizationGstDetails = String(block.gstDetails || "").trim();
 
-  const resolvedFirm = resolvePdfFirm({ firm, firmId, firms });
-  const organizationName = resolvedFirm.firmName?.trim() || "";
-  const organizationAddress = resolvedFirm.address?.trim() || "";
-  const organizationGstDetails = resolvedFirm.gstDetails?.trim() || "";
-  const organizationLogoUrl = getOrganizationLogoUrl(setting);
-
-  const hasAnyContent = Boolean(organizationLogoUrl || organizationName || organizationAddress || organizationGstDetails);
-  if (requireAnyContent && !hasAnyContent) {
-    return { currentY: startY, hasAnyContent: false };
-  }
-
-  if (organizationLogoUrl) {
+  if (block.logoDataUrl) {
     try {
-      const imageDataUrl = await loadPdfLogo(setting);
+      const imageDataUrl = block.logoDataUrl;
       const props = doc.getImageProperties(imageDataUrl);
       const imageFormat = imageDataUrl.match(/^data:image\/([^;]+)/i)?.[1]?.toUpperCase() || "PNG";
-      
+
       // Target width 32mm (~90px), height auto
       const targetWidth = 32;
       const targetHeight = (props.height * targetWidth) / props.width;
@@ -74,12 +66,12 @@ export async function renderOrganizationHeader(
       // Ensure white background behind the logo
       doc.setFillColor(255, 255, 255);
       doc.rect(x, currentY, targetWidth, targetHeight, "F");
-      
+
       // Add image with transparency support (PNG)
-      doc.addImage(imageDataUrl, imageFormat as "PNG" | "JPEG" | "WEBP", x, currentY, targetWidth, targetHeight, undefined, "FAST");
+      doc.addImage(imageDataUrl, (imageFormat === "JPG" ? "JPEG" : imageFormat) as "PNG" | "JPEG" | "WEBP", x, currentY, targetWidth, targetHeight, undefined, "FAST");
       currentY += targetHeight + 5;
     } catch (error) {
-      console.warn("[PDF] Organization logo could not be loaded from the deployed uploads path:", organizationLogoUrl, error);
+      console.warn("[PDF] Organization logo could not be drawn:", error);
     }
   }
 
@@ -113,5 +105,47 @@ export async function renderOrganizationHeader(
     currentY += 8;
   }
 
+  return { currentY };
+}
+
+export async function renderOrganizationHeader(
+  doc: jsPDF,
+  setting?: Setting | null,
+  {
+    startY = 16,
+    requireAnyContent = false,
+    drawDivider = true,
+    dividerStartX = 14,
+    dividerEndX = 196,
+    firm,
+    firmId,
+    firms,
+  }: OrganizationHeaderOptions = {}
+) {
+  const resolvedFirm = resolvePdfFirm({ firm, firmId, firms });
+  const organizationName = resolvedFirm.firmName?.trim() || "";
+  const organizationAddress = resolvedFirm.address?.trim() || "";
+  const organizationGstDetails = resolvedFirm.gstDetails?.trim() || "";
+  const organizationLogoUrl = getOrganizationLogoUrl(setting);
+
+  const hasAnyContent = Boolean(organizationLogoUrl || organizationName || organizationAddress || organizationGstDetails);
+  if (requireAnyContent && !hasAnyContent) {
+    return { currentY: startY, hasAnyContent: false };
+  }
+
+  let logoDataUrl = "";
+  if (organizationLogoUrl) {
+    try {
+      logoDataUrl = await loadPdfLogo(setting);
+    } catch (error) {
+      console.warn("[PDF] Organization logo could not be loaded from the deployed uploads path:", organizationLogoUrl, error);
+    }
+  }
+
+  const { currentY } = drawOrganizationHeaderBlock(
+    doc,
+    { logoDataUrl, name: organizationName, address: organizationAddress, gstDetails: organizationGstDetails },
+    { startY, drawDivider, dividerStartX, dividerEndX }
+  );
   return { currentY, hasAnyContent };
 }
