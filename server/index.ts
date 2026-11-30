@@ -12812,9 +12812,10 @@ async function processLoadingSlipWhatsappDelivery(db: mysql.Pool, tableName: Loa
     let resolvedLine = firstLine;
     if ((!resolvedLine.itemName || !resolvedLine.erpCode || !slip.companyName) && resolvedLine.dispatchPlanId) {
       const [contextRows] = await db.query(
-        `SELECT p.companyName, o.erpCode, n.name AS itemName, n.erp AS itemErp
+        `SELECT c.name AS companyName, o.erpCode, n.name AS itemName, n.erp AS itemErp
          FROM dispatch_plans p
          LEFT JOIN orders o ON o.id = p.orderId
+         LEFT JOIN companies c ON c.id = o.companyId
          LEFT JOIN npd n ON n.id = o.itemId
          WHERE p.id = ? LIMIT 1`,
         [String(resolvedLine.dispatchPlanId)]
@@ -13169,7 +13170,10 @@ async function retryPendingWhatsappComplaints() {
       }
     }
     for (const tableName of ["loading_slips", "php_loading_slips", "plate_loading_slips"] as LoadingTableName[]) {
-      const [loadingRows] = await db.query(`SELECT id FROM \`${tableName}\` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' ORDER BY updateTimestamp ASC LIMIT 50`);
+      // Only slips saved in the last 30 minutes are retried, so older unsent slips are
+      // never pushed to the WhatsApp group in a burst.
+      const loadingSince = new Date(Date.now() - 30 * 60_000).toISOString();
+      const [loadingRows] = await db.query(`SELECT id FROM \`${tableName}\` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(updateTimestamp, '') >= ? ORDER BY updateTimestamp ASC LIMIT 50`, [loadingSince]);
       for (const row of loadingRows as any[]) {
         const result = await processLoadingSlipWhatsappDelivery(db, tableName, String(row.id || "").trim());
         if (result.status === "Failed" || result.status === "Not Configured") console.warn(`[WHATSAPP] Automatic ${tableName} retry pending for loading slip ${String(row.id || "")}: ${result.status}`);
