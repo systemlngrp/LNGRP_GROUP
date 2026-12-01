@@ -10,6 +10,7 @@ export function fileNoOptions(rows: QcFileNoMaster[], currentFileNo = ""): QcFil
     .map(row => text(row.fileNo))
     .filter(Boolean)
     .filter((value, index, values) => values.findIndex(candidate => candidate.toLowerCase() === value.toLowerCase()) === index)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
     .map(value => ({ value, label: value, searchText: value }));
   const current = text(currentFileNo);
   if (!current || activeOptions.some(option => option.value.toLowerCase() === current.toLowerCase())) return activeOptions;
