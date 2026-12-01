@@ -43,6 +43,7 @@ import { parsePoMandatoryMrrTypes, supportsPoMandatorySetting } from "../lib/mat
 import { buildMaterialInPdf, downloadMaterialInPdf } from "../lib/materialInPdf";
 import { formatOurReelNo as formatReelNo, getNextReelNumber } from "../lib/materialNumbering";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
+import { canManageMasterRecords } from "../lib/masterPermissions";
 import { CREATED_MATERIAL_STORAGE_KEY } from "../lib/createdMaterialSignal";
 import { MATERIAL_IN_SUB_TYPES, mrrTypeLabel, getMaterialInSubTypeLedger, isValidMaterialInSubType, normalizeMaterialInSubType } from "../lib/materialInSubTypes";
 
@@ -2560,6 +2561,11 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // After Plant Head approval only Admin / QC Manager may change an MRR.
+    if (editingEntry && !canManageMasterRecords(user?.role) && String(editingEntry.status || "") !== "Pending PH") {
+      alert("This MRR is already approved by Plant Head. Only Admin or QC Manager can edit it now.");
+      return;
+    }
     // Saving needs the preview ticked "Checked & Found Correct" (Enter in a field opens the preview instead).
     if (!previewConfirmedRef.current) {
       if (formRef.current && !formRef.current.reportValidity()) return;
