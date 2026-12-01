@@ -22,6 +22,9 @@ import { findUnitOneFirm } from "../lib/unitOneFirm";
 import { CREATED_MATERIAL_STORAGE_KEY } from "../lib/createdMaterialSignal";
 import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort, type SortState } from "../lib/tableSort";
+import { hasSpecialPermission, PERMISSION_APPROVE_VENDOR } from "../lib/specialPermissions";
+import { isApprovedVendor, parseApprovedVendors } from "../lib/approvedVendors";
+import { PhotoUploadField } from "../components/PhotoUploadField";
 
 type MaterialType = Material["type"];
 type ActiveValue = NonNullable<Material["active"]>;
@@ -145,12 +148,20 @@ function createInitialFormState(materials: Material[], reelGroupId = "", reelSta
     hsnCode: "",
     remarks: "",
     active: "Yes" as ActiveValue,
+    approvalRequired: "No" as "Yes" | "No",
+    approvedVendors: [] as Array<{ supplierId: string; rate: string }>,
+    make: "",
+    specifications: "",
+    photo: "",
+    drawing: "",
   };
 }
 
 export function Materials() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  const canApproveVendors = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
+  const [materialUploadBusy, setMaterialUploadBusy] = useState(false);
   const confirm = useConfirm();
   const navigate = useNavigate();
   const returnToRef = useRef("");
@@ -908,6 +919,12 @@ export function Materials() {
       hsnCode: String(material.hsnCode || ""),
       remarks: material.remarks || "",
       active: material.active === "No" ? "No" : "Yes",
+      approvalRequired: material.approvalRequired === "Yes" ? "Yes" : "No",
+      approvedVendors: parseApprovedVendors(material.approvedVendors).map((entry) => ({ supplierId: entry.supplierId, rate: String(entry.rate) })),
+      make: material.make || "",
+      specifications: material.specifications || "",
+      photo: material.photo || "",
+      drawing: material.drawing || "",
     });
     setOpeningReels([]);
     setOpeningReelSupplierId("");
@@ -1158,6 +1175,21 @@ export function Materials() {
     const savedOpeningRate = !firmId ? undefined : useFirmReelBalance ? reelOpeningRate : openingRate === "" ? undefined : Number(openingRate);
     const savedOpeningValue = !firmId ? undefined : useFirmReelBalance ? reelOpeningValue : openingValue;
 
+    if (materialUploadBusy) {
+      alert("Please wait until the photo / drawing finishes uploading.");
+      return;
+    }
+    if (canApproveVendors && formData.approvalRequired === "Yes") {
+      const picked = formData.approvedVendors.filter((row) => row.supplierId);
+      if (picked.length === 0) {
+        alert("Approval Required is Yes: add at least one approved vendor with its rate.");
+        return;
+      }
+      if (picked.some((row) => !(Number(row.rate) > 0))) {
+        alert("Enter an approved rate greater than 0 for every approved vendor.");
+        return;
+      }
+    }
     setIsSubmitting(true);
     try {
       let reelGroupId = reelGroup?.id || "";
@@ -1186,6 +1218,18 @@ export function Materials() {
         hsnCode: String(formData.hsnCode || "").trim() || null,
         remarks: String(formData.remarks || "").trim() || undefined,
         active: formData.active,
+        make: String(formData.make || "").trim() || undefined,
+        specifications: String(formData.specifications || "").trim() || undefined,
+        photo: formData.photo || undefined,
+        drawing: formData.drawing || undefined,
+        ...(canApproveVendors
+          ? {
+              approvalRequired: formData.approvalRequired,
+              approvedVendors: formData.approvedVendors
+                .filter((row) => row.supplierId)
+                .map((row) => ({ supplierId: row.supplierId, rate: Math.round(Number(row.rate || 0) * 100) / 100 })),
+            }
+          : {}),
         updatedBy: "System User",
         updateTimestamp: timestamp,
       };
@@ -1982,6 +2026,107 @@ export function Materials() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">Make</label>
+                <input
+                  value={formData.make}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, make: e.target.value }))}
+                  placeholder="Brand / manufacturer"
+                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">Specifications</label>
+                <textarea
+                  value={formData.specifications}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, specifications: e.target.value }))}
+                  rows={2}
+                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                />
+              </div>
+              <PhotoUploadField label="Photo" value={formData.photo} onChange={(filename) => setFormData((prev) => ({ ...prev, photo: filename }))} onUploadingChange={setMaterialUploadBusy} />
+              <PhotoUploadField label="Drawing" value={formData.drawing} onChange={(filename) => setFormData((prev) => ({ ...prev, drawing: filename }))} onUploadingChange={setMaterialUploadBusy} />
+            </div>
+
+            <div className="space-y-3 rounded border-2 border-black p-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-blue-700 font-bold">Approval Required</label>
+                  <select
+                    value={formData.approvalRequired}
+                    disabled={!canApproveVendors}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, approvalRequired: e.target.value === "Yes" ? "Yes" : "No" }))}
+                    className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+                  >
+                    <option value="No">No</option>
+                    <option value="Yes">Yes</option>
+                  </select>
+                </div>
+                <div className="text-xs font-semibold text-slate-600 self-end">
+                  When Yes, a PO for this material can use only the approved vendors below, at their approved rate.
+                  {!canApproveVendors ? " Only users with Approve Vendors permission can change these." : ""}
+                </div>
+              </div>
+              {formData.approvalRequired === "Yes" ? (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-black uppercase tracking-wider text-indigo-700">Approved Vendors and Rates</h3>
+                  <table className="w-full border-2 border-black text-sm">
+                    <thead className="bg-slate-100">
+                      <tr>
+                        <th className="border border-black px-2 py-1 text-left">Approved Vendor</th>
+                        <th className="border border-black px-2 py-1 text-right w-40">Approved Rate</th>
+                        {canApproveVendors ? <th className="border border-black px-2 py-1 w-16" /> : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {formData.approvedVendors.length === 0 ? (
+                        <tr><td colSpan={3} className="border border-black px-2 py-2 text-center text-slate-500">No approved vendors yet.</td></tr>
+                      ) : formData.approvedVendors.map((row, index) => (
+                        <tr key={index}>
+                          <td className="border border-black px-2 py-1">
+                            {canApproveVendors ? (
+                              <Select
+                                value={row.supplierId}
+                                onChange={(value) => setFormData((prev) => ({ ...prev, approvedVendors: prev.approvedVendors.map((entry, i) => (i === index ? { ...entry, supplierId: String(value || "") } : entry)) }))}
+                                options={suppliers
+                                  .filter((supplier) => (supplier.active !== "No" && isApprovedVendor(supplier)) || supplier.id === row.supplierId)
+                                  .filter((supplier) => supplier.id === row.supplierId || !formData.approvedVendors.some((entry) => entry.supplierId === supplier.id))
+                                  .sort((a, b) => a.name.localeCompare(b.name))
+                                  .map((supplier) => ({ value: supplier.id, label: supplier.name }))}
+                                placeholder="Select approved vendor"
+                              />
+                            ) : (suppliers.find((supplier) => supplier.id === row.supplierId)?.name || row.supplierId)}
+                          </td>
+                          <td className="border border-black px-2 py-1 text-right">
+                            {canApproveVendors ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={row.rate}
+                                onChange={(e) => setFormData((prev) => ({ ...prev, approvedVendors: prev.approvedVendors.map((entry, i) => (i === index ? { ...entry, rate: e.target.value } : entry)) }))}
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-right"
+                              />
+                            ) : Number(row.rate || 0).toFixed(2)}
+                          </td>
+                          {canApproveVendors ? (
+                            <td className="border border-black px-2 py-1 text-center">
+                              <button type="button" onClick={() => setFormData((prev) => ({ ...prev, approvedVendors: prev.approvedVendors.filter((_, i) => i !== index) }))} className="text-red-600 font-bold">Remove</button>
+                            </td>
+                          ) : null}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {canApproveVendors ? (
+                    <button type="button" onClick={() => setFormData((prev) => ({ ...prev, approvedVendors: [...prev.approvedVendors, { supplierId: "", rate: "" }] }))} className="rounded border-2 border-black px-3 py-1 text-xs font-black uppercase hover:bg-indigo-50">+ Add Approved Vendor</button>
+                  ) : null}
+                  <div className="text-[11px] text-slate-500">Only vendors marked approved (Vendors &gt; Approved By) can be picked. Every change is kept in Approval History.</div>
+                </div>
+              ) : null}
             </div>
 
             <div className="space-y-4">

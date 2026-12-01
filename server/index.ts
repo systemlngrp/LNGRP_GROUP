@@ -17,6 +17,7 @@ import { buildNpdIndexes, computeInvoicedByItem, computeInvoiceOutputs, computeP
 import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processingMachineRoute.js";
 import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
+import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -1364,6 +1365,16 @@ app.get("/api/vendor-approvers", requireAuth, async (_req, res) => {
       .filter((row) => row.name)
       .sort((a, b) => a.name.localeCompare(b.name));
     res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: String((error as any)?.message || error) });
+  }
+});
+
+app.get("/api/approval-logs", requireAuth, async (_req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    res.json(await listApprovalLogs(db));
   } catch (error) {
     res.status(500).json({ error: String((error as any)?.message || error) });
   }
@@ -3337,7 +3348,7 @@ function normalizeNpdRowForItemConsumers(row: any) {
 function normalizeFetchedRow(tableName: string, row: any) {
   const newRow = normalizeWorkflowStatus(tableName, row);
 
-  const jsonColumns = new Set(["lines", "jobWastage", "jobConfirmations", "packingDetails", "phpDetails", "plateDetails", "capaData", "filledFields", "layout", "templateSnapshot", "headerData", "cellValues"]);
+  const jsonColumns = new Set(["lines", "jobWastage", "jobConfirmations", "packingDetails", "phpDetails", "plateDetails", "capaData", "filledFields", "layout", "templateSnapshot", "headerData", "cellValues", "approvedVendors"]);
   Object.keys(newRow).forEach((key) => {
     if (jsonColumns.has(key) && typeof newRow[key] === "string") {
       try {
@@ -10724,6 +10735,12 @@ await db.query(`
         { table: "materials", column: "tallyMaterialId", type: "VARCHAR(255)" },
         { table: "materials", column: "tallySyncRemark", type: "TEXT" },
         { table: "materials", column: "hsnCode", type: "VARCHAR(20)" },
+        { table: "materials", column: "approvalRequired", type: "VARCHAR(10) DEFAULT 'No'" },
+        { table: "materials", column: "approvedVendors", type: "LONGTEXT" },
+        { table: "materials", column: "make", type: "VARCHAR(255)" },
+        { table: "materials", column: "specifications", type: "TEXT" },
+        { table: "materials", column: "photo", type: "VARCHAR(255)" },
+        { table: "materials", column: "drawing", type: "VARCHAR(255)" },
         { table: "indents", column: "firmId", type: "VARCHAR(36)" },
         { table: "indents", column: "firmName", type: "VARCHAR(255)" },
         { table: "indents", column: "indentNo", type: "VARCHAR(30)" },
@@ -14763,19 +14780,19 @@ const createHandlers = (tableName: string) => {
             }
           }
         }
-        // Vendors: only users given "Approve Vendors" in Users Master may change who
-        // approved a vendor (Approved By). Saving a vendor with the same Approved By is fine.
-        if (tableName === "suppliers" && data) {
-          const rows = (Array.isArray(data) ? data : [data]).filter((row: any) => row && "approvedBy" in row);
-          const allowed = requestUser?.status === "Active" && (requestUser?.menuAccess || []).includes(VENDOR_APPROVE_PERMISSION);
-          if (rows.length && !allowed) {
-            const norm = (value: unknown) => String(value ?? "").split(",").map((v) => v.trim()).filter(Boolean).sort().join(",");
-            const ids = rows.map((row: any) => String(row?.id || "").trim()).filter(Boolean);
-            const [existingRows] = ids.length ? await db.query("SELECT id, approvedBy FROM `suppliers` WHERE id IN (?)", [ids]) : [[]];
-            const stored = new Map((existingRows as any[]).map((row) => [String(row.id), norm(row.approvedBy)]));
-            if (rows.some((row: any) => norm(row.approvedBy) !== (stored.get(String(row?.id || "").trim()) ?? ""))) {
-              return res.status(403).json({ error: "You do not have permission to approve vendors. Ask Admin to give you Approve Vendors in Users Master." });
+        // Vendors and materials: approval fields (vendor Approved By, material Approval
+        // Required and approved vendors / rates) may be changed only by users given
+        // "Approve Vendors" in Users Master. Every change is kept in approval_logs.
+        if ((tableName === "suppliers" || tableName === "materials") && data) {
+          const approvalChanges = await computeApprovalChanges(db, tableName, Array.isArray(data) ? data : [data]);
+          if (approvalChanges.length) {
+            const allowed = requestUser?.status === "Active" && (requestUser?.menuAccess || []).includes(VENDOR_APPROVE_PERMISSION);
+            if (!allowed) {
+              return res.status(403).json({ error: "You do not have permission to change approvals (Approved By, Approval Required, approved vendors or rates). Ask Admin to give you Approve Vendors in Users Master." });
             }
+            res.on("finish", () => {
+              if (res.statusCode < 400) insertApprovalLogs(db, approvalChanges, requestUser).catch((error) => console.error("[APPROVAL LOG] insert failed", error));
+            });
           }
         }
         // Orders: a customer locked to one firm (Company master) takes new orders only

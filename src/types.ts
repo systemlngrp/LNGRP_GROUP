@@ -31,6 +31,15 @@ export interface Material {
   hsnCode?: string | null;
   remarks?: string;
   active?: "Yes" | "No";
+  make?: string;
+  specifications?: string;
+  /** Uploaded file names (optimised images). */
+  photo?: string;
+  drawing?: string;
+  /** Yes: buy only from approvedVendors at their approved rate. Default No. */
+  approvalRequired?: "Yes" | "No";
+  /** [{ supplierId, rate }] kept as JSON. */
+  approvedVendors?: Array<{ supplierId: string; rate: number }> | string | null;
   tallyStock?: number | null;
   tallyTimestamp?: string;
   tallyMaterialId?: string;

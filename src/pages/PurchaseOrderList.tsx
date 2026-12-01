@@ -1,3 +1,4 @@
+import { poLineApprovalError } from "../lib/approvedVendors";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import jsPDF from "jspdf";
 import { poTermsForOrder, type PoTerms } from "../lib/poTerms";
@@ -689,6 +690,12 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         }
         if (!Number.isFinite(gstRate) || gstRate < 0) {
           throw new Error(`Please enter a valid GST Rate for ${itemName}.`);
+        }
+        // Approval Required materials: approved vendor and approved rate only (checked when
+        // the supplier or rate changes, so older POs can still be edited otherwise).
+        if (supplierChanged || Math.abs(rate - Number(line.rate || 0)) > 0.004) {
+          const approvalError = poLineApprovalError(materialMap.get(line.materialId), nextSupplierId, rate, supplierMap.get(nextSupplierId)?.name);
+          if (approvalError) throw new Error(approvalError);
         }
 
         const activeQty = Math.max(0, qty - getLineCancelledQty(line));

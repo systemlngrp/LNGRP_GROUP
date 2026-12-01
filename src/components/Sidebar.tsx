@@ -477,6 +477,8 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Vendors", href: "/masters/suppliers", icon: UserCog },
       { name: "Approved Vendors", href: "/vendors/approved", icon: UserCog },
       { name: "Unapproved Vendors", href: "/vendors/unapproved", icon: UserCog },
+      { name: "Rate List", href: "/vendors/rate-list", icon: Database },
+      { name: "Approval History", href: "/vendors/approval-history", icon: Database },
     ],
   },
   {
