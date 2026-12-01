@@ -36,6 +36,7 @@ import { Select } from "../components/Select";
 import { FirmTabs, countByFirm } from "../components/FirmTabs";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+import * as XLSX from "xlsx";
 
 type InvoiceDetailRow = {
   id: string;
@@ -492,6 +493,53 @@ export function InvoicesMaster() {
   const DATE_INPUT = "h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold";
   const TALLY_OPTIONS = [{ value: "posted", label: "Posted" }, { value: "pending", label: "Pending" }];
   const hasFilters = Boolean(searchTerm.trim() || companyFilter || itemFilter || tallyFilter || fromDate || toDate);
+  // Excel export at item level: one row per invoice line, for the invoices the
+  // current tab, filters and search show (all pages). Invoice-level figures
+  // (other charges, round off, grand total) are on the invoice's first row only.
+  const exportItemLevel = () => {
+    const firmName = new Map(firms.map((firm) => [firm.id, firm.firmName || firm.shortName || ""]));
+    const rows: Record<string, string | number>[] = [];
+    for (const invoice of sortedInvoices) {
+      const details = invoice.details.length ? invoice.details : [null];
+      details.forEach((line, index) => {
+        const first = index === 0;
+        rows.push({
+          "Invoice No.": invoice.invoiceNo || "",
+          "Tally Inv No.": invoice.tallyInvNo || "",
+          "Invoice Date": invoiceDayKey(invoice.date),
+          Firm: firmName.get(String(invoice.firmId || "")) || "",
+          Customer: invoice.companyName || "",
+          "Customer GSTIN": invoice.gstNo === "N/A" ? "" : invoice.gstNo || "",
+          Destination: invoice.destination || "",
+          "Loading Slip": line?.slipNo || "",
+          "Truck No.": line?.truckNo || "",
+          ERP: line?.erp || "",
+          Item: line?.itemName || "",
+          Qty: line ? line.qty : "",
+          Rate: line ? line.rate : "",
+          "Taxable Amount": line ? Math.round(line.amount * 100) / 100 : "",
+          "GST %": line ? line.gstRate : "",
+          CGST: line ? line.cgst : "",
+          SGST: line ? line.sgst : "",
+          IGST: line ? line.igst : "",
+          "Line Total": line ? Math.round((line.amount + line.cgst + line.sgst + line.igst) * 100) / 100 : "",
+          "Other Charges": first ? getOtherCharges(invoice) : "",
+          "Round Off": first ? getRoundOff(invoice) : "",
+          "Invoice Total": first ? invoice.grandTotal : "",
+          "Tally Posted": invoice.tallyTimestamp ? "Yes" : "No",
+        });
+      });
+    }
+    if (!rows.length) {
+      alert("No invoices to export for the current filters.");
+      return;
+    }
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "Billing (item level)");
+    XLSX.writeFile(book, `Billing_Master_Item_Level_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   const clearFilters = () => { setSearchTerm(""); setCompanyFilter(""); setItemFilter(""); setTallyFilter(""); setFromDate(""); setToDate(""); };
   const money = (value: number) => value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -499,11 +547,12 @@ export function InvoicesMaster() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Billing Master</h2>
-        {isAdminUser ? (
-          <div data-header-action="true">
+        <div data-header-action="true" className="flex items-center gap-2">
+          <button type="button" onClick={exportItemLevel} title="Excel, one row per invoice item, for the invoices shown by the current filters" className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold hover:bg-slate-100">Export Excel (Item Level)</button>
+          {isAdminUser ? (
             <button type="button" onClick={() => setShowUndoneInvoices(true)} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold hover:bg-slate-100">Undone Invoices</button>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
       {undoNotice ? (
         <div role="status" className="flex items-center justify-between gap-3 rounded border-2 border-emerald-600 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-800">
