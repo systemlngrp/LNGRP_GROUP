@@ -174,7 +174,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const [materialIn, setMaterialIn] = useData<MaterialIn>("material-in", []);
+  // All firms: an MRR opened for editing must be found whatever firm is selected at the top.
+  const [materialIn, setMaterialIn] = useData<MaterialIn>("material-in", [], { firmScope: "all", storageKey: "material-in-all-firms-form" });
   const [packingSlips, setPackingSlips] = useData<MaterialInPackingSlip>("material-in-packing-slips", []);
   // All firms: Pending Material Receipt lists every firm's gate entries, so the one opened here may not be the active firm's.
   const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", [], { firmScope: "all" });
@@ -2746,7 +2747,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       const timestamp = new Date().toISOString();
       let savedEntry: MaterialIn | null = null;
 
-      await setMaterialIn((prev) => {
+      const saveResult: any = await setMaterialIn((prev) => {
         if (!editingEntry) {
           transactionNo = generateTransactionNo("MI", prev, date);
         }
@@ -2815,6 +2816,13 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           ? prev.map((entry) => (entry.id === editingEntry.id ? nextEntry : entry))
           : [...prev, nextEntry];
       });
+      // The server gives a new MRR its real firm number (e.g. LNCB-2/MRR/26-27/04007);
+      // the number made above is only temporary. Use the real one for the message, PDF and gate entry.
+      const serverMrrNo = String(saveResult?.documentNo || "").trim();
+      if (!editingEntry && serverMrrNo) {
+        transactionNo = serverMrrNo;
+        if (savedEntry) savedEntry = { ...(savedEntry as MaterialIn), transactionNo: serverMrrNo };
+      }
 
       let savedPackingSlips = packingSlips.filter((row) => row.materialInId !== materialInId);
       if (mrrType === "Reel") {
