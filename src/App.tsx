@@ -289,6 +289,8 @@ export default function App() {
           <Route path="masters/items" element={<LegacyItemsMaster />} />
           <Route path="masters/materials" element={<Materials />} />
           <Route path="masters/suppliers" element={<Suppliers />} />
+          <Route path="vendors/approved" element={<Suppliers view="approved" />} />
+          <Route path="vendors/unapproved" element={<Suppliers view="unapproved" />} />
           <Route path="masters/states" element={<States />} />
           <Route path="masters/units" element={<Units />} />
           <Route path="masters/colors" element={<ColorMasters />} />

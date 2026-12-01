@@ -3,8 +3,13 @@
 // per user in Users Master, for every role (Admins too).
 export const PERMISSION_CANCEL_ORDER_QTY = "permission:orders-cancel-qty";
 
+// Owner's rule (1-Dec-2026): only users given this permission appear in a vendor's
+// Approved By list and may change it.
+export const PERMISSION_APPROVE_VENDOR = "permission:vendor-approve";
+
 export const SPECIAL_PERMISSIONS: Array<{ key: string; label: string }> = [
   { key: PERMISSION_CANCEL_ORDER_QTY, label: "Cancel Qty on Pending Scheduling" },
+  { key: PERMISSION_APPROVE_VENDOR, label: "Approve Vendors (Approved By)" },
 ];
 
 export const isSpecialPermissionKey = (key: string) => String(key || "").startsWith("permission:");

@@ -1,6 +1,8 @@
-import React, { useMemo, useState, useRef } from "react";
+import React, { useEffect, useMemo, useState, useRef } from "react";
 import { Supplier, StateMaster } from "../types";
-import { useData } from "../hooks/useData";
+import { useData, getDataAuthHeaders } from "../hooks/useData";
+import { MultiSelect } from "../components/MultiSelect";
+import { hasSpecialPermission, PERMISSION_APPROVE_VENDOR } from "../lib/specialPermissions";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { Spinner } from "../components/Spinner";
@@ -29,6 +31,7 @@ type SupplierFormState = {
   address: string;
   tallyGroup: string;
   gstRegistrationType: string;
+  approvedBy: string;
   active: "Yes" | "No";
 };
 
@@ -45,12 +48,32 @@ const createInitialFormState = (): SupplierFormState => ({
   address: "",
   tallyGroup: "",
   gstRegistrationType: "",
+  approvedBy: "",
   active: "Yes",
 });
 
-export function Suppliers() {
+// Approved By is kept as names joined with ", ". A vendor with at least one name is approved.
+const splitApprovers = (value?: string) => String(value || "").split(",").map((name) => name.trim()).filter(Boolean);
+const joinApprovers = (names: string[]) => names.map((name) => name.trim()).filter(Boolean).join(", ");
+
+export type VendorView = "all" | "approved" | "unapproved";
+const VIEW_TITLES: Record<VendorView, string> = { all: "Vendors", approved: "Approved Vendors", unapproved: "Unapproved Vendors" };
+
+export function Suppliers({ view = "all" }: { view?: VendorView }) {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  const canApprove = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
+  const [approvers, setApprovers] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/vendor-approvers", { headers: getDataAuthHeaders(false) })
+      .then((response) => (response.ok ? response.json() : []))
+      .then((rows) => { if (!cancelled && Array.isArray(rows)) setApprovers(rows.map((row: any) => String(row?.name || "")).filter(Boolean)); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  const approverOptions = (current: string[]) =>
+    [...approvers, ...current.filter((name) => !approvers.includes(name))].map((name) => ({ value: name, label: name }));
   const [suppliers, setSuppliers, suppliersLoading] = useData<Supplier>("suppliers", []);
   const [states] = useData<StateMaster>("states", []);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -90,6 +113,7 @@ export function Suppliers() {
       supplier.pinCode,
       supplier.tallyGroup,
       supplier.gstRegistrationType,
+      supplier.approvedBy,
       supplier.active || "Yes",
     ],
     [stateNameById],
@@ -101,10 +125,11 @@ export function Suppliers() {
           (!stateFilter || supplier.stateId === stateFilter) &&
           (!supplyFilter || (supplier.gstSupplyType || "INTRA_STATE") === supplyFilter) &&
           (!activeFilter || (supplier.active || "Yes") === activeFilter) &&
-          (!tallyGroupFilter || (supplier.tallyGroup || "") === tallyGroupFilter)
+          (!tallyGroupFilter || (supplier.tallyGroup || "") === tallyGroupFilter) &&
+          (view === "all" || (view === "approved") === (splitApprovers(supplier.approvedBy).length > 0))
         )
         .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" })),
-    [searchedSuppliers, stateFilter, supplyFilter, activeFilter, tallyGroupFilter]
+    [searchedSuppliers, stateFilter, supplyFilter, activeFilter, tallyGroupFilter, view]
   );
   const SUPPLIER_SORT_KEYS: Record<string, string> = {
     "Supplier Name": "name",
@@ -118,6 +143,7 @@ export function Suppliers() {
     "PIN Code": "pinCode",
     "Tally Group": "tallyGroup",
     "GST Registration Type": "gstRegistrationType",
+    "Approved By": "approvedBy",
     Active: "active",
   };
   const { sorted: sortedSuppliers, sort, toggle: toggleSort } = useTableSort(filteredSuppliers, (supplier, key) => {
@@ -164,6 +190,7 @@ export function Suppliers() {
       address: supplier.address || "",
       tallyGroup: supplier.tallyGroup || "",
       gstRegistrationType: supplier.gstRegistrationType || "",
+      approvedBy: supplier.approvedBy || "",
       active: supplier.active === "No" ? "No" : "Yes",
     });
     setIsFormOpen(true);
@@ -242,6 +269,7 @@ export function Suppliers() {
             address: String(row["Address"] || "").trim() || undefined,
             tallyGroup: String(row["Tally Group"] || "").trim() || undefined,
             gstRegistrationType: String(row["GST Registration Type"] || "").trim() || undefined,
+            approvedBy: String(row["Approved By"] || "").trim() || undefined,
             active: row["Active"] === "No" ? "No" : "Yes" as "Yes" | "No",
             ...audit,
           };
@@ -289,6 +317,7 @@ export function Suppliers() {
       "Address": s.address || "",
       "Tally Group": s.tallyGroup || "",
       "GST Registration Type": s.gstRegistrationType || "",
+      "Approved By": s.approvedBy || "",
       "Active": s.active || "Yes"
     }));
 
@@ -296,6 +325,17 @@ export function Suppliers() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Suppliers");
     XLSX.writeFile(wb, "Suppliers_Master_Export.xlsx");
+  };
+
+  const saveApprovedBy = async (supplier: Supplier, names: string[]) => {
+    const approvedBy = joinApprovers(names);
+    if (approvedBy === joinApprovers(splitApprovers(supplier.approvedBy))) return;
+    try {
+      const next: Supplier = { ...supplier, approvedBy, updatedBy: user?.name || "System User", updateTimestamp: new Date().toISOString() };
+      await setSuppliers(suppliers.map((row) => (row.id === supplier.id ? next : row)));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not save Approved By.");
+    }
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -332,6 +372,7 @@ export function Suppliers() {
         address: formData.address.trim() || undefined,
         tallyGroup: formData.tallyGroup.trim() || undefined,
         gstRegistrationType: formData.gstRegistrationType.trim() || undefined,
+        approvedBy: formData.approvedBy.trim(),
         active: formData.active,
         updatedBy: "System User",
         updateTimestamp: timestamp,
@@ -484,6 +525,21 @@ export function Suppliers() {
                   {formData.gstRegistrationType && !["Regular", "Unregistered/Consumer", "Composition", "Unknown"].includes(formData.gstRegistrationType) ? <option value={formData.gstRegistrationType}>{formData.gstRegistrationType}</option> : null}
                 </select>
               </Field>
+              <Field label="Approved By">
+                {canApprove ? (
+                  <MultiSelect
+                    options={approverOptions(splitApprovers(formData.approvedBy))}
+                    value={splitApprovers(formData.approvedBy)}
+                    onChange={(names) => setFormData((prev) => ({ ...prev, approvedBy: joinApprovers(names) }))}
+                    placeholder="Not approved"
+                  />
+                ) : (
+                  <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-5 py-4 text-lg text-slate-700">
+                    {formData.approvedBy || "Not approved"}
+                    <div className="text-xs text-slate-500">Only users with Approve Vendors permission can change this.</div>
+                  </div>
+                )}
+              </Field>
               <Field label="Active">
                 <select
                   value={formData.active}
@@ -499,7 +555,7 @@ export function Suppliers() {
         </div>
       ) : (
         <div className="space-y-5">
-          <MasterHeader title="Suppliers Master" addLabel="Add Supplier" onAdd={openCreate} />
+          <MasterHeader title={VIEW_TITLES[view]} addLabel="Add Vendor" onAdd={openCreate} />
 
           <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || stateFilter || supplyFilter || activeFilter || tallyGroupFilter)} onClear={() => { setSearchTerm(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); setTallyGroupFilter(""); }}>
             <SelectFilter label="State" value={stateFilter} onChange={setStateFilter} options={stateOptions} wide />
@@ -540,7 +596,7 @@ export function Suppliers() {
             <table className="min-w-max divide-y divide-black border-collapse border border-black">
               <thead className="sticky top-0 z-30 bg-slate-100 divide-x divide-black">
                 <tr className="divide-x divide-black">
-                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "Active", "Actions"].map((heading) => (
+                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "Approved By", "Active", "Actions"].map((heading) => (
                     <th key={heading} className="px-4 py-3 text-left text-sm font-bold text-black uppercase border border-black whitespace-nowrap">
                       {SUPPLIER_SORT_KEYS[heading] ? (
                         <SortHeader label={heading} sortKey={SUPPLIER_SORT_KEYS[heading]} sort={sort} onToggle={toggleSort} align="left" />
@@ -554,7 +610,7 @@ export function Suppliers() {
               <tbody className="divide-y divide-black bg-white">
                 {filteredSuppliers.length === 0 ? (
                   <tr>
-                    <td colSpan={14} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                    <td colSpan={15} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                       {suppliersLoading || isSubmitting ? "Loading…" : "No suppliers found."}
                     </td>
                   </tr>
@@ -573,6 +629,16 @@ export function Suppliers() {
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.pinCode || ""}</td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.tallyGroup || ""}</td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.gstRegistrationType || ""}</td>
+                      <td className="px-2 py-1 text-sm text-black border border-black min-w-[220px]">
+                        {canApprove ? (
+                          <MultiSelect
+                            options={approverOptions(splitApprovers(supplier.approvedBy))}
+                            value={splitApprovers(supplier.approvedBy)}
+                            onChange={(names) => void saveApprovedBy(supplier, names)}
+                            placeholder="Not approved"
+                          />
+                        ) : (supplier.approvedBy || "")}
+                      </td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.active || "Yes"}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-right text-sm font-medium border border-black">
                         {canManage ? <button onClick={() => openEdit(supplier)} className="text-indigo-600 hover:text-indigo-900 mr-4">

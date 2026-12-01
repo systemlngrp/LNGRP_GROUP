@@ -1350,6 +1350,25 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
   }
 });
 
+// Vendors: the people who may approve a vendor (Users Master special permission
+// "Approve Vendors"). Their names fill the Approved By multi-select.
+const VENDOR_APPROVE_PERMISSION = "permission:vendor-approve";
+app.get("/api/vendor-approvers", requireAuth, async (_req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    const [rows] = await db.query("SELECT id, name, status, menuAccess FROM `users`");
+    const list = (rows as any[])
+      .filter((row) => String(row.status || "Active") === "Active" && normalizeMenuAccess(row.menuAccess).includes(VENDOR_APPROVE_PERMISSION))
+      .map((row) => ({ id: String(row.id), name: String(row.name || "").trim() }))
+      .filter((row) => row.name)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json(list);
+  } catch (error) {
+    res.status(500).json({ error: String((error as any)?.message || error) });
+  }
+});
+
 app.post("/api/auth/logout", requireAuth, async (_req, res) => {
   res.clearCookie(AUTH_COOKIE_NAME, { path: "/" });
   res.json({ success: true });
@@ -4220,6 +4239,7 @@ async function ensureInternalFirmSuppliers(db: mysql.Pool, database: string) {
   // Tally ledger details (Under group, GST registration type, opening balance).
   await ensureColumnExists(db, database, "suppliers", "tallyGroup", "VARCHAR(191)");
   await ensureColumnExists(db, database, "suppliers", "gstRegistrationType", "VARCHAR(64)");
+  await ensureColumnExists(db, database, "suppliers", "approvedBy", "TEXT");
   await ensureColumnExists(db, database, "suppliers", "openingBalance", "DECIMAL(15,2)");
   const [firmRows] = await db.query("SELECT id, firmName FROM `firms` WHERE LOWER(firmName) LIKE '%unit%' ORDER BY firmName");
   const firms = (firmRows as any[]).filter((firm) => {
@@ -14740,6 +14760,21 @@ const createHandlers = (tableName: string) => {
             const existingIds = new Set((existingRows as any[]).map((row) => String(row.id)));
             if (candidates.some((row: any) => !existingIds.has(String(row?.id || "").trim()))) {
               return res.status(403).json({ error: "You do not have permission to cancel order quantity. Ask Admin to give you the Cancel Qty permission in Users Master." });
+            }
+          }
+        }
+        // Vendors: only users given "Approve Vendors" in Users Master may change who
+        // approved a vendor (Approved By). Saving a vendor with the same Approved By is fine.
+        if (tableName === "suppliers" && data) {
+          const rows = (Array.isArray(data) ? data : [data]).filter((row: any) => row && "approvedBy" in row);
+          const allowed = requestUser?.status === "Active" && (requestUser?.menuAccess || []).includes(VENDOR_APPROVE_PERMISSION);
+          if (rows.length && !allowed) {
+            const norm = (value: unknown) => String(value ?? "").split(",").map((v) => v.trim()).filter(Boolean).sort().join(",");
+            const ids = rows.map((row: any) => String(row?.id || "").trim()).filter(Boolean);
+            const [existingRows] = ids.length ? await db.query("SELECT id, approvedBy FROM `suppliers` WHERE id IN (?)", [ids]) : [[]];
+            const stored = new Map((existingRows as any[]).map((row) => [String(row.id), norm(row.approvedBy)]));
+            if (rows.some((row: any) => norm(row.approvedBy) !== (stored.get(String(row?.id || "").trim()) ?? ""))) {
+              return res.status(403).json({ error: "You do not have permission to approve vendors. Ask Admin to give you Approve Vendors in Users Master." });
             }
           }
         }

@@ -567,6 +567,7 @@ export interface Supplier {
   tallyGroup?: string;
   /** Tally GST Registration Type: Regular, Unregistered/Consumer, Composition... */
   gstRegistrationType?: string;
+  approvedBy?: string;
   openingBalance?: number | string | null;
   active?: "Yes" | "No";
   updatedBy?: string;

@@ -118,6 +118,8 @@ function isDirectlyAllowed(user: AuthUser | null, href: string) {
   const list = getEffectiveMenuAccess(user);
   if (list.includes("*")) return true;
   if (href === "/material-movement/reel-transfer" && list.includes("/material-movement/issue")) return true;
+  // Vendors: the Approved / Unapproved views open for whoever may open Vendors (Suppliers).
+  if (["/vendors/approved", "/vendors/unapproved"].includes(href) && list.includes("/masters/suppliers")) return true;
   // Tally Posting page = MRR / credit note / debit note tally posting tabs.
   if (href === "/material-receipt/tally-posting" && TALLY_POSTING_TAB_PATHS.some((path) => list.includes(path))) return true;
   if (TALLY_POSTING_TAB_PATHS.includes(href) && list.includes("/material-receipt/tally-posting")) return true;

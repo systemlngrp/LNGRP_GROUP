@@ -471,12 +471,20 @@ export const NAVIGATION: NavGroup[] = [
     ],
   },
   {
+    section: "Vendors",
+    color: "bg-teal-700",
+    items: [
+      { name: "Vendors", href: "/masters/suppliers", icon: UserCog },
+      { name: "Approved Vendors", href: "/vendors/approved", icon: UserCog },
+      { name: "Unapproved Vendors", href: "/vendors/unapproved", icon: UserCog },
+    ],
+  },
+  {
     section: "Master",
     color: "bg-indigo-700",
     items: [
       { name: "Material Master", href: "/masters/materials", icon: Boxes },
       { name: "Material Groups", href: "/masters/material-groups", icon: Database },
-      { name: "Suppliers", href: "/masters/suppliers", icon: UserCog },
       { name: "States", href: "/masters/states", icon: Database },
       { name: "Units", href: "/masters/units", icon: Database },
       { name: "Colors", href: "/masters/colors", icon: Plus },
