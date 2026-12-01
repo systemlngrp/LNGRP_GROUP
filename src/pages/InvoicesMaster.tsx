@@ -473,7 +473,7 @@ export function InvoicesMaster() {
       case "grandTotal": return getGrandTotal(invoice);
       default: return "";
     }
-  });
+  }, [], { key: "date", direction: "desc" }); // opens newest invoice date first
 
   const {
     page,
