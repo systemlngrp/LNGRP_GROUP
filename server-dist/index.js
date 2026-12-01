@@ -16288,7 +16288,9 @@ const createHandlers = (tableName) => {
                     const [savedIssueRows] = await db.query("SELECT * FROM `material_issues` WHERE id = ? LIMIT 1", [data.id]);
                     return res.json({ success: true, issue: normalizeFetchedRow("material_issues", savedIssueRows[0]), ...(whatsappDelivery ? { whatsapp: whatsappDelivery } : {}) });
                 }
-                res.json({ success: true, ...(whatsappDelivery ? { whatsapp: whatsappDelivery } : {}) });
+                // documentNo: the number the server gave this record (e.g. an MRR's firm number), so forms show and print the real one.
+                const savedDocumentNo = firmDocument ? String(data[firmDocument.field] || "").trim() : "";
+                res.json({ success: true, ...(savedDocumentNo ? { documentNo: savedDocumentNo } : {}), ...(whatsappDelivery ? { whatsapp: whatsappDelivery } : {}) });
             }
             catch (error) {
                 if (tableName === "whatsapp_configs") {
