@@ -267,7 +267,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     // All invoices of this job; qty = total invoiced for this job. Blank when not invoiced yet.
     invoiceNo: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map((value) => text(value.invoiceNo || (value as AnyRecord).tallyInvNo)).filter(Boolean).join(", "),
     invoiceQty: jobInvoiceQty ? String(Number(jobInvoiceQty.toFixed(2))) : "",
-    batchNo: text((production as AnyRecord).batchNo || (production as AnyRecord).lotNo),
+    // Owner's rule (1-Dec-2026): the COA Batch No. is the job number.
+    batchNo: text(production.transactionNo || production.jobCardNo || (production as AnyRecord).batchNo || (production as AnyRecord).lotNo),
     "pdi.lengthId": sourceValue(pdi?.lengthId),
     "pdi.widthId": sourceValue(pdi?.widthId),
     "pdi.heightId": sourceValue(pdi?.heightId),
