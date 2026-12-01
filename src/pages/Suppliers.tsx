@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState, useRef } from "react";
 import { Supplier, StateMaster } from "../types";
 import { useData, getDataAuthHeaders } from "../hooks/useData";
 import { MultiSelect } from "../components/MultiSelect";
+import { PhotoUploadField } from "../components/PhotoUploadField";
 import { hasSpecialPermission, PERMISSION_APPROVE_VENDOR } from "../lib/specialPermissions";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
@@ -32,6 +33,15 @@ type SupplierFormState = {
   tallyGroup: string;
   gstRegistrationType: string;
   approvedBy: string;
+  panNo: string;
+  udyamNo: string;
+  gstCertificate: string;
+  bankAccountHolder: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
+  bankBranch: string;
+  cancelledCheque: string;
   active: "Yes" | "No";
 };
 
@@ -49,6 +59,15 @@ const createInitialFormState = (): SupplierFormState => ({
   tallyGroup: "",
   gstRegistrationType: "",
   approvedBy: "",
+  panNo: "",
+  udyamNo: "",
+  gstCertificate: "",
+  bankAccountHolder: "",
+  bankName: "",
+  bankAccountNo: "",
+  bankIfsc: "",
+  bankBranch: "",
+  cancelledCheque: "",
   active: "Yes",
 });
 
@@ -63,6 +82,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const canApprove = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
+  const [docUploadBusy, setDocUploadBusy] = useState(false);
   const [approvers, setApprovers] = useState<string[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -114,6 +134,8 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
       supplier.tallyGroup,
       supplier.gstRegistrationType,
       supplier.approvedBy,
+      supplier.panNo,
+      supplier.udyamNo,
       supplier.active || "Yes",
     ],
     [stateNameById],
@@ -191,6 +213,15 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
       tallyGroup: supplier.tallyGroup || "",
       gstRegistrationType: supplier.gstRegistrationType || "",
       approvedBy: supplier.approvedBy || "",
+      panNo: supplier.panNo || "",
+      udyamNo: supplier.udyamNo || "",
+      gstCertificate: supplier.gstCertificate || "",
+      bankAccountHolder: supplier.bankAccountHolder || "",
+      bankName: supplier.bankName || "",
+      bankAccountNo: supplier.bankAccountNo || "",
+      bankIfsc: supplier.bankIfsc || "",
+      bankBranch: supplier.bankBranch || "",
+      cancelledCheque: supplier.cancelledCheque || "",
       active: supplier.active === "No" ? "No" : "Yes",
     });
     setIsFormOpen(true);
@@ -270,6 +301,13 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
             tallyGroup: String(row["Tally Group"] || "").trim() || undefined,
             gstRegistrationType: String(row["GST Registration Type"] || "").trim() || undefined,
             approvedBy: String(row["Approved By"] || "").trim() || undefined,
+            panNo: String(row["PAN"] || "").trim() || undefined,
+            udyamNo: String(row["Udyam No."] || "").trim() || undefined,
+            bankAccountHolder: String(row["Account Holder Name"] || "").trim() || undefined,
+            bankName: String(row["Bank Name"] || "").trim() || undefined,
+            bankAccountNo: String(row["Bank Account No."] || "").trim() || undefined,
+            bankIfsc: String(row["IFSC"] || "").trim() || undefined,
+            bankBranch: String(row["Bank Branch"] || "").trim() || undefined,
             active: row["Active"] === "No" ? "No" : "Yes" as "Yes" | "No",
             ...audit,
           };
@@ -318,6 +356,13 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
       "Tally Group": s.tallyGroup || "",
       "GST Registration Type": s.gstRegistrationType || "",
       "Approved By": s.approvedBy || "",
+      "PAN": s.panNo || "",
+      "Udyam No.": s.udyamNo || "",
+      "Account Holder Name": s.bankAccountHolder || "",
+      "Bank Name": s.bankName || "",
+      "Bank Account No.": s.bankAccountNo || "",
+      "IFSC": s.bankIfsc || "",
+      "Bank Branch": s.bankBranch || "",
       "Active": s.active || "Yes"
     }));
 
@@ -353,6 +398,20 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
       alert("A supplier with this name already exists.");
       return;
     }
+    const pan = formData.panNo.trim().toUpperCase();
+    if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      alert("PAN should look like ABCDE1234F.");
+      return;
+    }
+    const ifsc = formData.bankIfsc.trim().toUpperCase();
+    if (ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) {
+      alert("IFSC should be 11 characters, like PUNB0319000.");
+      return;
+    }
+    if (docUploadBusy) {
+      alert("Please wait until the upload finishes.");
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -373,6 +432,15 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
         tallyGroup: formData.tallyGroup.trim() || undefined,
         gstRegistrationType: formData.gstRegistrationType.trim() || undefined,
         approvedBy: formData.approvedBy.trim(),
+        panNo: formData.panNo.trim() || undefined,
+        udyamNo: formData.udyamNo.trim() || undefined,
+        gstCertificate: formData.gstCertificate.trim() || undefined,
+        bankAccountHolder: formData.bankAccountHolder.trim() || undefined,
+        bankName: formData.bankName.trim() || undefined,
+        bankAccountNo: formData.bankAccountNo.trim() || undefined,
+        bankIfsc: formData.bankIfsc.trim() || undefined,
+        bankBranch: formData.bankBranch.trim() || undefined,
+        cancelledCheque: formData.cancelledCheque.trim() || undefined,
         active: formData.active,
         updatedBy: "System User",
         updateTimestamp: timestamp,
@@ -525,6 +593,66 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
                   {formData.gstRegistrationType && !["Regular", "Unregistered/Consumer", "Composition", "Unknown"].includes(formData.gstRegistrationType) ? <option value={formData.gstRegistrationType}>{formData.gstRegistrationType}</option> : null}
                 </select>
               </Field>
+              <div className="md:col-span-2 border-b-2 border-black pb-1 text-sm font-black uppercase tracking-wider text-indigo-700">Documents and Bank Details</div>
+              <Field label="PAN">
+                <input
+                  value={formData.panNo}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, panNo: e.target.value.toUpperCase() }))}
+                  placeholder={/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]/.test(formData.gstNo.toUpperCase()) ? `From GST: ${formData.gstNo.toUpperCase().slice(2, 12)}` : "ABCDE1234F"}
+                  onFocus={() => { const g = formData.gstNo.trim().toUpperCase(); if (!formData.panNo && /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]/.test(g)) setFormData((prev) => ({ ...prev, panNo: g.slice(2, 12) })); }}
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Udyam (MSME) No.">
+                <input
+                  value={formData.udyamNo}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, udyamNo: e.target.value.toUpperCase() }))}
+                  placeholder="UDYAM-AS-00-0000000"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <PhotoUploadField allowPdf label="GST Certificate" value={formData.gstCertificate} onChange={(filename) => setFormData((prev) => ({ ...prev, gstCertificate: filename }))} onUploadingChange={setDocUploadBusy} />
+              <PhotoUploadField allowPdf label="Cancelled Cheque" value={formData.cancelledCheque} onChange={(filename) => setFormData((prev) => ({ ...prev, cancelledCheque: filename }))} onUploadingChange={setDocUploadBusy} />
+              <Field label="Account Holder Name">
+                <input
+                  value={formData.bankAccountHolder}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankAccountHolder: e.target.value }))}
+                  placeholder="As on the cheque"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Bank Name">
+                <input
+                  value={formData.bankName}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankName: e.target.value }))}
+                  placeholder=""
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Bank Account No.">
+                <input
+                  value={formData.bankAccountNo}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankAccountNo: e.target.value }))}
+                  placeholder=""
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="IFSC">
+                <input
+                  value={formData.bankIfsc}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankIfsc: e.target.value.toUpperCase() }))}
+                  placeholder="PUNB0319000"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Bank Branch">
+                <input
+                  value={formData.bankBranch}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankBranch: e.target.value }))}
+                  placeholder=""
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
               <Field label="Approved By">
                 {canApprove ? (
                   <MultiSelect
@@ -596,7 +724,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
             <table className="min-w-max divide-y divide-black border-collapse border border-black">
               <thead className="sticky top-0 z-30 bg-slate-100 divide-x divide-black">
                 <tr className="divide-x divide-black">
-                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "Approved By", "Active", "Actions"].map((heading) => (
+                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "PAN", "Udyam No.", "Documents", "Approved By", "Active", "Actions"].map((heading) => (
                     <th key={heading} className="px-4 py-3 text-left text-sm font-bold text-black uppercase border border-black whitespace-nowrap">
                       {SUPPLIER_SORT_KEYS[heading] ? (
                         <SortHeader label={heading} sortKey={SUPPLIER_SORT_KEYS[heading]} sort={sort} onToggle={toggleSort} align="left" />
@@ -610,7 +738,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
               <tbody className="divide-y divide-black bg-white">
                 {filteredSuppliers.length === 0 ? (
                   <tr>
-                    <td colSpan={15} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                    <td colSpan={18} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                       {suppliersLoading || isSubmitting ? "Loading…" : "No suppliers found."}
                     </td>
                   </tr>
@@ -629,6 +757,12 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.pinCode || ""}</td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.tallyGroup || ""}</td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.gstRegistrationType || ""}</td>
+                      <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.panNo || ""}</td>
+                      <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.udyamNo || ""}</td>
+                      <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">
+                        {supplier.gstCertificate ? <a className="mr-2 font-bold text-indigo-700 underline" href={`/uploads/${encodeURIComponent(supplier.gstCertificate)}`} target="_blank" rel="noopener noreferrer">GST Cert</a> : null}
+                        {supplier.cancelledCheque ? <a className="font-bold text-indigo-700 underline" href={`/uploads/${encodeURIComponent(supplier.cancelledCheque)}`} target="_blank" rel="noopener noreferrer">Cheque</a> : null}
+                      </td>
                       <td className="px-2 py-1 text-sm text-black border border-black min-w-[220px]">
                         {canApprove ? (
                           <MultiSelect

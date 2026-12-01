@@ -577,6 +577,15 @@ export interface Supplier {
   /** Tally GST Registration Type: Regular, Unregistered/Consumer, Composition... */
   gstRegistrationType?: string;
   approvedBy?: string;
+  panNo?: string;
+  udyamNo?: string;
+  gstCertificate?: string;
+  bankAccountHolder?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  cancelledCheque?: string;
   openingBalance?: number | string | null;
   active?: "Yes" | "No";
   updatedBy?: string;

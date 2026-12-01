@@ -2048,7 +2048,7 @@ export function Materials() {
                 />
               </div>
               <PhotoUploadField label="Photo" value={formData.photo} onChange={(filename) => setFormData((prev) => ({ ...prev, photo: filename }))} onUploadingChange={setMaterialUploadBusy} />
-              <PhotoUploadField label="Drawing" value={formData.drawing} onChange={(filename) => setFormData((prev) => ({ ...prev, drawing: filename }))} onUploadingChange={setMaterialUploadBusy} />
+              <PhotoUploadField allowPdf label="Drawing" value={formData.drawing} onChange={(filename) => setFormData((prev) => ({ ...prev, drawing: filename }))} onUploadingChange={setMaterialUploadBusy} />
             </div>
 
             <div className="space-y-3 rounded border-2 border-black p-4">

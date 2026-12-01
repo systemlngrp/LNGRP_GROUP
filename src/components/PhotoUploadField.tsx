@@ -12,7 +12,19 @@ type Props = {
   onUploadingChange?: (uploading: boolean) => void;
   disabled?: boolean;
   className?: string;
+  /** Also take PDF files (uploaded as they are, up to 5 MB). Images are always optimised. */
+  allowPdf?: boolean;
 };
+
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
+const isPdfName = (value: string) => /\.pdf$/i.test(value);
+const readAsDataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Could not read the file."));
+    reader.readAsDataURL(file);
+  });
 
 const photoUrl = (value: string) => (/^https?:\/\//i.test(value) || value.startsWith("/uploads/") ? value : `/uploads/${value.replace(/^\/?uploads\//i, "")}`);
 
@@ -21,7 +33,7 @@ const photoUrl = (value: string) => (/^https?:\/\//i.test(value) || value.starts
  * "Optimising / Uploading…", then a thumbnail with ✓ Uploaded (tap to open),
  * or a red error with Retry.
  */
-export function PhotoUploadField({ label, required, value, onChange, onUploadingChange, disabled, className = "" }: Props) {
+export function PhotoUploadField({ label, required, value, onChange, onUploadingChange, disabled, className = "", allowPdf = false }: Props) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [stage, setStage] = useState<"idle" | "optimising" | "uploading" | "error">("idle");
   const [error, setError] = useState("");
@@ -41,10 +53,15 @@ export function PhotoUploadField({ label, required, value, onChange, onUploading
     lastFileRef.current = file;
     setError("");
     setSizeNote("");
-    setLocalPreview((old) => { if (old) URL.revokeObjectURL(old); return URL.createObjectURL(file); });
+    const isPdf = file.type === "application/pdf" || isPdfName(file.name);
+    setLocalPreview((old) => { if (old) URL.revokeObjectURL(old); return isPdf ? "" : URL.createObjectURL(file); });
     try {
+      if (isPdf && !allowPdf) throw new Error("Only photos can be uploaded here.");
+      if (isPdf && file.size > MAX_PDF_BYTES) throw new Error(`PDF is ${formatBytes(file.size)}; the limit is 5 MB. Upload a smaller PDF or a photo.`);
       setStage("optimising");
-      const optimized = await optimizeImageForUpload(file);
+      const optimized = isPdf
+        ? { dataUrl: await readAsDataUrl(file), filename: file.name, bytes: file.size, originalBytes: file.size, optimized: false }
+        : await optimizeImageForUpload(file);
       setStage("uploading");
       const response = await fetch("/api/upload-artwork", {
         method: "POST",
@@ -70,7 +87,7 @@ export function PhotoUploadField({ label, required, value, onChange, onUploading
       <input
         ref={inputRef}
         type="file"
-        accept="image/*"
+        accept={allowPdf ? "image/*,application/pdf" : "image/*"}
         className="hidden"
         disabled={disabled || busy}
         onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void uploadFile(file); }}
@@ -86,8 +103,12 @@ export function PhotoUploadField({ label, required, value, onChange, onUploading
           </>
         ) : value ? (
           <>
-            <a href={shownImage} target="_blank" rel="noopener noreferrer" title="Open photo">
-              <img src={shownImage} alt={label} className="h-14 w-14 shrink-0 rounded border border-slate-300 object-cover" />
+            <a href={shownImage} target="_blank" rel="noopener noreferrer" title="Open file">
+              {isPdfName(value) ? (
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded border border-slate-300 bg-red-50 text-xs font-black text-red-700">PDF</span>
+              ) : (
+                <img src={shownImage} alt={label} className="h-14 w-14 shrink-0 rounded border border-slate-300 object-cover" />
+              )}
             </a>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1 text-sm font-black text-emerald-700"><CheckCircle2 size={16} /> Uploaded</div>
@@ -103,7 +124,7 @@ export function PhotoUploadField({ label, required, value, onChange, onUploading
           </>
         ) : (
           <button type="button" disabled={disabled} onClick={() => inputRef.current?.click()} className="inline-flex w-full items-center justify-center gap-2 rounded border-2 border-dashed border-slate-400 bg-slate-50 px-3 py-4 text-sm font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50">
-            <Upload size={18} /> Take / choose photo
+            <Upload size={18} /> {allowPdf ? "Take photo / choose photo or PDF" : "Take / choose photo"}
           </button>
         )}
       </div>

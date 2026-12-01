@@ -4251,6 +4251,15 @@ async function ensureInternalFirmSuppliers(db: mysql.Pool, database: string) {
   await ensureColumnExists(db, database, "suppliers", "tallyGroup", "VARCHAR(191)");
   await ensureColumnExists(db, database, "suppliers", "gstRegistrationType", "VARCHAR(64)");
   await ensureColumnExists(db, database, "suppliers", "approvedBy", "TEXT");
+  await ensureColumnExists(db, database, "suppliers", "panNo", "VARCHAR(20)");
+  await ensureColumnExists(db, database, "suppliers", "udyamNo", "VARCHAR(40)");
+  await ensureColumnExists(db, database, "suppliers", "gstCertificate", "VARCHAR(255)");
+  await ensureColumnExists(db, database, "suppliers", "bankAccountHolder", "VARCHAR(255)");
+  await ensureColumnExists(db, database, "suppliers", "bankName", "VARCHAR(255)");
+  await ensureColumnExists(db, database, "suppliers", "bankAccountNo", "VARCHAR(255)");
+  await ensureColumnExists(db, database, "suppliers", "bankIfsc", "VARCHAR(20)");
+  await ensureColumnExists(db, database, "suppliers", "bankBranch", "VARCHAR(255)");
+  await ensureColumnExists(db, database, "suppliers", "cancelledCheque", "VARCHAR(255)");
   await ensureColumnExists(db, database, "suppliers", "openingBalance", "DECIMAL(15,2)");
   const [firmRows] = await db.query("SELECT id, firmName FROM `firms` WHERE LOWER(firmName) LIKE '%unit%' ORDER BY firmName");
   const firms = (firmRows as any[]).filter((firm) => {
