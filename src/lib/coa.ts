@@ -152,10 +152,25 @@ export function resolveCoaSourceContext(production: Production, companies: Compa
   // Invoices of this job only: the invoice lines raised against this job's loading slips
   // (same rule as the Summary Sheet). No invoice yet -> Invoice No. / Qty stay blank.
   const slipItems = new Map((loadingRecords || []).map((record) => [id(record.slip.id), record.itemIds.map((value) => id(value).toLowerCase())]));
+  // A slip carries only this job when every line on it points to this job (by allocation or job no.).
+  const ownJobKeys = new Set([production.id, production.transactionNo, production.jobCardNo].map((value) => id(value).toLowerCase()).filter(Boolean));
+  const lineJobKeys = (line: AnyRecord) => [
+    ...((line.allocations || []) as AnyRecord[]).filter((allocation) => allocation.sourceType === "job").flatMap((allocation) => [allocation.jobId, allocation.jobNo]),
+    ...((line.jobNos || []) as unknown[]),
+  ].map((value) => id(value).toLowerCase()).filter(Boolean);
+  const onlyThisJob = new Map((loadingRecords || []).map((record) => {
+    const lines = ((record.slip as AnyRecord).lines || []) as AnyRecord[];
+    const single = lines.length <= 1 || lines.every((line) => lineJobKeys(line).some((key) => ownJobKeys.has(key)));
+    return [id(record.slip.id), single];
+  }));
   const jobLines = invoiceLines.filter((line) => {
     const itemIds = slipItems.get(id(line.loadingSlipId));
     if (!itemIds || !line.invoiceId) return false;
-    return !itemIds.length || !id(line.itemId) || itemIds.includes(id(line.itemId).toLowerCase());
+    // Line names its item: it must be one of this job's items on that slip.
+    if (id(line.itemId) && itemIds.length) return itemIds.includes(id(line.itemId).toLowerCase());
+    // No item to match on: count it only when the slip carries this job alone,
+    // so it never shows under every job of a shared slip.
+    return onlyThisJob.get(id(line.loadingSlipId)) === true;
   });
   const invoiceById = new Map(invoices.map((value) => [id(value.id), value]));
   const jobInvoices = [...new Set(jobLines.map((line) => id(line.invoiceId)))]
