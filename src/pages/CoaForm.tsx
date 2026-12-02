@@ -127,7 +127,7 @@ export function CoaForm() {
     const nextContext = contextFor(nextProduction);
     const nextTemplate = nextContext.company ? activeTemplateForCompany(templates, nextContext.company.id) : undefined;
     // One COA per job + invoice: a single free invoice is picked by itself; with several the user picks one.
-    const free = coaInvoiceChoices(nextContext).filter((choice) => !usedKeys.has(`${nextProductionId}|${choice.invoiceId}`) && !usedKeys.has(`${nextProductionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`));
+    const free = coaInvoiceChoices(nextContext).filter((choice) => !usedKeys.has(`${nextProductionId}|${choice.invoiceId}`) && !usedKeys.has(`${nextProductionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) && !usedKeys.has(`${nextProductionId}|${choice.appInvoiceNo.toUpperCase().replace(/\s+/g, "")}`));
     const picked = free.length === 1 ? free[0] : undefined;
     const nextSource = { ...buildCoaSourceMap(nextContext), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
     const nextValues = nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {};
@@ -202,7 +202,7 @@ export function CoaForm() {
   const updateCell = (cellId: string, value: string) => setCellValues((current) => ({ ...current, [cellId]: { ...(current[cellId] || {}), value, source: "manual" } }));
   // Invoices of the selected job; Invoice No. is picked from these, never typed.
   const invoiceChoices = useMemo(() => coaInvoiceChoices(context), [context]);
-  const usedCoaFor = (choice: { invoiceId: string; invoiceNo: string }) => usedKeys.get(`${productionId}|${choice.invoiceId}`) || usedKeys.get(`${productionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) || "";
+  const usedCoaFor = (choice: { invoiceId: string; invoiceNo: string; appInvoiceNo?: string }) => usedKeys.get(`${productionId}|${choice.invoiceId}`) || usedKeys.get(`${productionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) || (choice.appInvoiceNo ? usedKeys.get(`${productionId}|${choice.appInvoiceNo.toUpperCase().replace(/\s+/g, "")}`) : "") || "";
   const invoiceOptions = [
     // Shown only as a way to clear a pick; an unpicked box shows how many invoices the job has.
     ...(invoiceChoices.length ? [{ value: "__none__", label: "No invoice (blank)" }] : []),

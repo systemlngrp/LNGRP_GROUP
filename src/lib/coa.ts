@@ -280,7 +280,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "pdi.jointCheck": sourceValue((pdi as AnyRecord)?.jointPastingDelaminationCheck),
     "pdi.printingColorCheck": sourceValue((pdi as AnyRecord)?.printingColorCheck),
     // All invoices of this job; qty = total invoiced for this job. Blank when not invoiced yet.
-    invoiceNo: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map((value) => text(value.invoiceNo || (value as AnyRecord).tallyInvNo)).filter(Boolean).join(", "),
+    // Owner's rule (2-Dec-2026): the Tally invoice number once posted, else the app's number.
+    invoiceNo: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map(coaInvoiceNumber).filter(Boolean).join(", "),
     invoiceQty: jobInvoiceQty ? String(Number(jobInvoiceQty.toFixed(2))) : "",
     // Owner's rule (1-Dec-2026): the COA Batch No. is the job number.
     batchNo: text(production.transactionNo || production.jobCardNo || (production as AnyRecord).batchNo || (production as AnyRecord).lotNo),
@@ -322,7 +323,12 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
 }
 
 /** One invoice of a job, as offered on the COA Form (a COA is made per job + invoice). */
-export interface CoaInvoiceChoice { invoiceId: string; invoiceNo: string; invoiceQty: string; date: string }
+export interface CoaInvoiceChoice { invoiceId: string; invoiceNo: string; invoiceQty: string; date: string; appInvoiceNo: string }
+
+/** Number printed on the COA: the Tally invoice number once posted, else the app's invoice number. */
+export function coaInvoiceNumber(invoice: AnyRecord | null | undefined) {
+  return text(invoice?.tallyInvNo || invoice?.invoiceNo);
+}
 
 /** The job's invoices (oldest first) with the quantity each one carries for this job. */
 export function coaInvoiceChoices(context: Pick<CoaSourceContext, "jobInvoices" | "jobInvoiceQtyById"> | undefined): CoaInvoiceChoice[] {
@@ -330,7 +336,9 @@ export function coaInvoiceChoices(context: Pick<CoaSourceContext, "jobInvoices" 
     const qty = context?.jobInvoiceQtyById?.[id(invoice.id)] || 0;
     return {
       invoiceId: id(invoice.id),
-      invoiceNo: text(invoice.invoiceNo || (invoice as AnyRecord).tallyInvNo),
+      invoiceNo: coaInvoiceNumber(invoice as AnyRecord),
+      // App number too: COAs saved before 2-Dec-2026 may hold it instead of the Tally number.
+      appInvoiceNo: text(invoice.invoiceNo),
       invoiceQty: qty ? String(Number(qty.toFixed(2))) : "",
       date: text(invoice.date).slice(0, 10),
     };
