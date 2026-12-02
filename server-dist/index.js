@@ -19,6 +19,7 @@ import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
+import { mrrItemChangeStockError } from "./mrrStockGuard.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -14407,6 +14408,13 @@ const createHandlers = (tableName) => {
                         if (blocked)
                             return res.status(403).json({ error: "Only the System Admin can change the ERP code or HSN/SAC of a Reel material." });
                     }
+                }
+                // Owner's rule (2-Dec-2026): changing or removing an item on a saved MRR must not
+                // leave the old item's stock below zero (already issued material is returned first).
+                if (tableName === "material_in" && data && !Array.isArray(data)) {
+                    const stockError = await mrrItemChangeStockError(db, data);
+                    if (stockError)
+                        return res.status(409).json({ error: stockError });
                 }
                 // Orders: a customer locked to one firm (Company master) takes new orders only
                 // from that firm. An existing order that keeps its firm and customer is allowed.
