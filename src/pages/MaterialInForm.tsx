@@ -1550,6 +1550,46 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     );
   };
 
+  // Change the item on an existing line in place (wrong item picked). Qty, rates and GST stay;
+  // a PO link that does not fit the new item is cleared. The server blocks the save if the old
+  // item was already issued and its stock would go below zero.
+  const getLineItemOptions = (line: MaterialLine) => {
+    if (mrrType === "Reel" || isServiceReturn || isDirectService || line.lineType === "Service") return null;
+    const source = String(line.itemSource || "").toUpperCase();
+    let options: { value: string; label: string; searchText?: string }[];
+    if (isFgType && (source === "PHP" || source === "PLATE")) {
+      options = phpPlateItems[source]
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((item) => ({ value: item.id, label: `${item.name}${item.erp ? ` (${item.erp})` : ""}`, searchText: `${item.name} ${item.erp}` }));
+    } else if (isFgType && mrrType === "FG Purchase" && currentItemSource !== "FG") {
+      options = npdItems
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((item) => ({ value: item.id, label: `${item.name}${item.erp ? ` (${item.erp})` : ""}` }));
+    } else {
+      options = materialOptions;
+    }
+    if (line.itemId && !options.some((option) => option.value === line.itemId)) {
+      options = [{ value: line.itemId, label: getLineDisplayName(line) }, ...options];
+    }
+    return options;
+  };
+
+  const changeLineItem = (line: MaterialLine, newItemId: string) => {
+    if (!newItemId || newItemId === line.itemId) return;
+    const material: any = getMaterial(newItemId, line.itemSource);
+    if (!material) return;
+    const keepPo = Boolean(line.poLineId) && getApprovedPoOptionsForMaterial(newItemId, line.itemSource).some((option) => option.value === line.poLineId);
+    updateLine(line.id, {
+      itemId: newItemId,
+      itemName: material.name,
+      ...(String(line.itemSource || "").toUpperCase() === "FG" ? { npdId: newItemId } : {}),
+      ...("uom" in material && material.uom ? { uom: material.uom } : {}),
+      ...(keepPo ? {} : { poLineId: "", poId: undefined, poNo: undefined, poRate: 0 }),
+    });
+  };
+
   const updateDirectServiceGstRate = (lineId: string, value: string) => {
     const gstRate = Number(value || 0);
     setLines((prev) =>
@@ -2954,9 +2994,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       }
 
       navigate("/material-receipt/approvals");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save Material In:", err);
-      alert("Failed to save Material In.");
+      const message = String(err?.message || "");
+      alert(message && !/^Failed to sync/i.test(message) ? message : "Failed to save Material In.");
     } finally {
       setIsSubmitting(false);
     }
@@ -3590,7 +3631,18 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                                 onChange={(value) => updateLine(line.id, { itemId: value, serviceId: value })}
                                 placeholder="Select Service..."
                               />
-                            ) : materialName}
+                            ) : (() => {
+                              const itemOptions = editingEntry ? getLineItemOptions(line) : null;
+                              if (!itemOptions) return materialName;
+                              return (
+                                <Select
+                                  options={itemOptions}
+                                  value={line.itemId || ""}
+                                  onChange={(value) => changeLineItem(line, value)}
+                                  placeholder="Select Material..."
+                                />
+                              );
+                            })()}
                           </td>
                           {isServiceReturn ? <td className="px-4 py-3 text-sm text-black border border-black">{isJobWorkReturn && linkedSourceGatePass?.jobNo ? <div className="text-xs font-black text-indigo-800">Job {linkedSourceGatePass.jobNo}</div> : null}{line.sourceGatePassItemDescription || "-"}</td> : null}
                           {showPoLineSelection ? (
