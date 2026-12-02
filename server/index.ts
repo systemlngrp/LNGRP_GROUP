@@ -20,6 +20,7 @@ import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
 import { mrrItemChangeStockError } from "./mrrStockGuard.js";
+import { changeParty, PartyChangeError, partyMismatchError } from "./partyChange.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -1369,6 +1370,22 @@ app.post("/api/firm-change", requireAuth, async (req, res) => {
     if (error instanceof FirmChangeError) return res.status(error.status).json({ error: error.message });
     console.error("[FIRM CHANGE] failed", error);
     res.status(500).json({ error: error?.message || "Firm change failed" });
+  }
+});
+
+// Correct a wrong party on a gate entry and its MRR(s) together (rules in partyChange.ts).
+app.post("/api/party-change", requireAuth, async (req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    const user = await getRequestUser(req);
+    const body = req.body || {};
+    const result = await changeParty(db, { gateEntryId: body.gateEntryId, materialInId: body.materialInId, newPartyId: body.newPartyId }, user as any);
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    if (error instanceof PartyChangeError) return res.status(error.status).json({ error: error.message });
+    console.error("[PARTY CHANGE] failed", error);
+    res.status(500).json({ error: error?.message || "Party change failed" });
   }
 });
 
@@ -4272,6 +4289,8 @@ async function ensureInternalFirmSuppliers(db: mysql.Pool, database: string) {
   await ensureColumnExists(db, database, "suppliers", "panNo", "VARCHAR(20)");
   await ensureColumnExists(db, database, "gate_entries", "firmChangeNote", "TEXT");
   await ensureColumnExists(db, database, "material_in", "firmChangeNote", "TEXT");
+  await ensureColumnExists(db, database, "material_in", "partyChangeNote", "TEXT");
+  await ensureColumnExists(db, database, "gate_entries", "partyChangeNote", "TEXT");
   await ensureColumnExists(db, database, "suppliers", "udyamNo", "VARCHAR(40)");
   await ensureColumnExists(db, database, "suppliers", "gstCertificate", "VARCHAR(255)");
   await ensureColumnExists(db, database, "suppliers", "bankAccountHolder", "VARCHAR(255)");
@@ -14844,6 +14863,10 @@ const createHandlers = (tableName: string) => {
         if (tableName === "material_in" && data && !Array.isArray(data)) {
           const stockError = await mrrItemChangeStockError(db, data);
           if (stockError) return res.status(409).json({ error: stockError });
+        }
+        if ((tableName === "material_in" || tableName === "gate_entries") && data && !Array.isArray(data)) {
+          const partyError = await partyMismatchError(db, tableName, data);
+          if (partyError) return res.status(409).json({ error: partyError });
         }
         // Orders: a customer locked to one firm (Company master) takes new orders only
         // from that firm. An existing order that keeps its firm and customer is allowed.

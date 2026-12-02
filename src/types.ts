@@ -513,6 +513,7 @@ export interface PurchaseOrderLine {
 
 export interface GateEntry {
   firmChangeNote?: string;
+  partyChangeNote?: string;
   id: string;
   firmId?: string;
   firmName?: string;
@@ -813,6 +814,7 @@ export interface OrderSchedule {
 
 export interface MaterialIn {
   firmChangeNote?: string;
+  partyChangeNote?: string;
   id: string;
   firmId?: string;
   firmName?: string;
