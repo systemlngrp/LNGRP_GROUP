@@ -160,6 +160,8 @@ function createInitialFormState(materials: Material[], reelGroupId = "", reelSta
 export function Materials() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  // Owner's rule (2-Dec-2026): ERP code and HSN/SAC of an existing Reel material: System Admin only.
+  const isSystemAdmin = user?.role === "Admin" && [user?.userId, (user as any)?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
   const canApproveVendors = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
   const [materialUploadBusy, setMaterialUploadBusy] = useState(false);
   const confirm = useConfirm();
@@ -202,6 +204,7 @@ export function Materials() {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const reelCodesLocked = Boolean(editingId) && !isSystemAdmin && materials.find((material) => material.id === editingId)?.type === "Reel";
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -1859,14 +1862,16 @@ export function Materials() {
                   maxLength={formData.type === "Other" ? 8 : undefined}
                   required
                   value={formData.erpCode}
+                  readOnly={reelCodesLocked}
                   onFocus={(e) => e.currentTarget.select()}
                   title="Suggested next ERP code. You can type your own."
                   onChange={(e) => setFormData((prev) => ({
                     ...prev,
                     erpCode: prev.type === "Other" ? e.target.value.replace(/\D/g, "").slice(0, 8) : e.target.value,
                   }))}
-                  className="w-full rounded border-2 border-black bg-yellow-50 px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${reelCodesLocked ? "bg-slate-100" : "bg-yellow-50"}`}
                 />
+                {reelCodesLocked ? <p className="text-xs text-slate-600">Only the System Admin can change the ERP code of a Reel material.</p> : null}
               </div>
 
               <div className="space-y-2">
@@ -1883,8 +1888,9 @@ export function Materials() {
                 <label className="text-blue-700 font-bold">HSN/SAC</label>
                 <input
                   value={formData.hsnCode}
+                  readOnly={reelCodesLocked}
                   onChange={(e) => setFormData((prev) => ({ ...prev, hsnCode: e.target.value.slice(0, 20) }))}
-                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black ${reelCodesLocked ? "bg-slate-100" : ""} focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600`}
                   placeholder="e.g. 32151990"
                 />
               </div>

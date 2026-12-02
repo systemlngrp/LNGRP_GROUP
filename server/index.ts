@@ -18,6 +18,7 @@ import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processi
 import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
+import { changeFirm, FirmChangeError } from "./firmChange.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -1354,6 +1355,22 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
 // Vendors: the people who may approve a vendor (Users Master special permission
 // "Approve Vendors"). Their names fill the Approved By multi-select.
 const VENDOR_APPROVE_PERMISSION = "permission:vendor-approve";
+// Move a gate entry and its MRR(s) saved in the wrong firm to the right firm (rules in firmChange.ts).
+app.post("/api/firm-change", requireAuth, async (req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    const user = await getRequestUser(req);
+    const body = req.body || {};
+    const result = await changeFirm(db, { gateEntryId: body.gateEntryId, materialInId: body.materialInId, newFirmId: body.newFirmId }, user as any, { generateFirmDocumentNo });
+    res.json({ success: true, ...result });
+  } catch (error: any) {
+    if (error instanceof FirmChangeError) return res.status(error.status).json({ error: error.message });
+    console.error("[FIRM CHANGE] failed", error);
+    res.status(500).json({ error: error?.message || "Firm change failed" });
+  }
+});
+
 app.get("/api/vendor-approvers", requireAuth, async (_req, res) => {
   const db = await getPool();
   if (!db) return res.status(500).json({ error: "DB connection not available" });
@@ -4252,6 +4269,8 @@ async function ensureInternalFirmSuppliers(db: mysql.Pool, database: string) {
   await ensureColumnExists(db, database, "suppliers", "gstRegistrationType", "VARCHAR(64)");
   await ensureColumnExists(db, database, "suppliers", "approvedBy", "TEXT");
   await ensureColumnExists(db, database, "suppliers", "panNo", "VARCHAR(20)");
+  await ensureColumnExists(db, database, "gate_entries", "firmChangeNote", "TEXT");
+  await ensureColumnExists(db, database, "material_in", "firmChangeNote", "TEXT");
   await ensureColumnExists(db, database, "suppliers", "udyamNo", "VARCHAR(40)");
   await ensureColumnExists(db, database, "suppliers", "gstCertificate", "VARCHAR(255)");
   await ensureColumnExists(db, database, "suppliers", "bankAccountHolder", "VARCHAR(255)");
@@ -14802,6 +14821,21 @@ const createHandlers = (tableName: string) => {
             res.on("finish", () => {
               if (res.statusCode < 400) insertApprovalLogs(db, approvalChanges, requestUser).catch((error) => console.error("[APPROVAL LOG] insert failed", error));
             });
+          }
+        }
+        // Owner's rule (2-Dec-2026): the ERP code and HSN/SAC of a Reel material are changed only by the System Admin.
+        if (tableName === "materials" && data) {
+          const rows = (Array.isArray(data) ? data : [data]).filter((row: any) => String(row?.id || "").trim());
+          if (rows.length && !isSystemAdminUser(requestUser)) {
+            const [existing] = await db.query("SELECT id, type, erpCode, hsnCode FROM `materials` WHERE id IN (?)", [rows.map((row: any) => String(row.id))]);
+            const byId = new Map((existing as any[]).map((row) => [String(row.id), row]));
+            const blocked = rows.find((row: any) => {
+              const old = byId.get(String(row.id));
+              if (!old || String(old.type || "") !== "Reel") return false;
+              const changed = (key: string) => Object.prototype.hasOwnProperty.call(row, key) && String(row[key] ?? "").trim() !== String(old[key] ?? "").trim();
+              return changed("erpCode") || changed("hsnCode");
+            });
+            if (blocked) return res.status(403).json({ error: "Only the System Admin can change the ERP code or HSN/SAC of a Reel material." });
           }
         }
         // Orders: a customer locked to one firm (Company master) takes new orders only

@@ -4,7 +4,8 @@ import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Su
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
-import { Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X } from "lucide-react";
+import { Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X, Building2 } from "lucide-react";
+import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
 import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader } from "../lib/tableSort";
@@ -166,6 +167,22 @@ export function MrrApprovals() {
 
   const toggleExpanded = (id: string) => {
     setExpandedIds(prev => prev.includes(id) ? prev.filter(expandedId => expandedId !== id) : [...prev, id]);
+  };
+
+  // Owner's rule (2-Dec-2026): Admin, Accounts and MD may move an MRR saved in the wrong firm
+  // (with its gate entry) at any stage until Tally posting; the server checks the rules.
+  const changeMrrFirm = async (mrr: MaterialIn) => {
+    const choices = firms.filter((firm) => firm.id !== mrr.firmId);
+    const pick = window.prompt(`Move ${mrr.transactionNo || "this MRR"}${mrr.gateEntryNo ? ` and gate entry ${mrr.gateEntryNo}` : ""} to which firm?\n${choices.map((firm, index) => `${index + 1}. ${getFirmDisplayName(firm)}`).join("\n")}\n\nType the number:`);
+    const chosen = choices[Number(String(pick || "").trim()) - 1];
+    if (!chosen) return;
+    try {
+      const result = await requestFirmChange({ materialInId: mrr.id }, chosen.id);
+      alert(firmChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Firm change failed.");
+    }
   };
 
   const handleAction = async (mrrId: string, action: "Approve" | "Reject") => {
@@ -419,6 +436,18 @@ export function MrrApprovals() {
               <MessageSquareText size={icon} />
               {remarks[m.id]?.trim() ? <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border border-white bg-indigo-600" /> : null}
             </button>
+            {m.mrrType !== "Reel" ? (
+              <button
+                type="button"
+                disabled={!!isSubmitting}
+                onClick={() => void changeMrrFirm(m)}
+                className={cn(button, "inline-flex items-center justify-center rounded-md border-2 border-amber-600 bg-white text-amber-700 hover:bg-amber-50 disabled:opacity-50")}
+                title="Change firm (wrong firm)"
+                aria-label="Change firm"
+              >
+                <Building2 size={icon} />
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={!!isSubmitting}

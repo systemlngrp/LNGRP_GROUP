@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { Camera, Loader2, Trash2 } from "lucide-react";
 import { Select } from "../components/Select";
 import { getDataAuthHeaders, useData } from "../hooks/useData";
+import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
 import { Company, Firm, GateEntry, GateEntryPhoto, GatePass, Supplier } from "../types";
 import { useAuth } from "../auth/AuthContext";
 import { getPendingQtyForGatePass, hasSavedReturnableReceiptGateEntry, isReturnableGatePass } from "../lib/gatePassState";
@@ -46,7 +47,8 @@ export function GateEntryForm() {
   const sourceGatePassId = searchParams.get("sourceGatePassId") || "";
   const purposeFromQuery = searchParams.get("purpose") === "Returnable Receipt" ? "Returnable Receipt" : "Material Receipt";
 
-  const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", []);
+  // All firms: a gate entry opened for editing must be found whatever firm is selected at the top.
+  const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", [], { firmScope: "all", storageKey: "gate-entries-all-firms-form" });
   const [gateEntryPhotos, setGateEntryPhotos, gateEntryPhotosLoading] = useData<GateEntryPhoto>("gate-entry-photos", []);
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [companies] = useData<Company>("companies", []);
@@ -78,6 +80,25 @@ export function GateEntryForm() {
   const initializedContextRef = useRef("");
   const initializedPhotosEntryRef = useRef("");
   const selectedFirm = firms.find((firm) => firm.id === firmId);
+  const [firmChanging, setFirmChanging] = useState(false);
+  // Owner's rule (2-Dec-2026): a saved gate entry in the wrong firm is moved here (new number in
+  // the new firm's series, old number kept as a note). Once an MRR exists it is moved from the MRR.
+  const moveToFirm = async (newFirmId: string) => {
+    if (!editingEntry || !newFirmId || newFirmId === editingEntry.firmId) return;
+    const target = firms.find((firm) => firm.id === newFirmId);
+    if (!window.confirm(`Move gate entry ${editingEntry.gateEntryNo || ""} to ${target ? getFirmDisplayName(target) : "the selected firm"}?\nIt gets a new number in that firm's series; the old number is kept as a note.`)) return;
+    setFirmChanging(true);
+    try {
+      const result = await requestFirmChange({ gateEntryId: editingEntry.id }, newFirmId);
+      if (target) setActiveFirm(target);
+      alert(firmChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Firm change failed.");
+    } finally {
+      setFirmChanging(false);
+    }
+  };
 
   const eligibleReturnableRecipientIds = useMemo(() => {
     return new Set(
@@ -313,10 +334,11 @@ export function GateEntryForm() {
             </Field>
 
             <Field label="Firm" required>
-              <select value={firmId} disabled={purposeLocked} onChange={(e) => { setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg disabled:bg-slate-50">
+              <select value={firmId} disabled={isEditing ? Boolean(effectiveSourceGatePassId) || firmChanging : purposeLocked} onChange={(e) => { if (isEditing && editingEntry) { void moveToFirm(e.target.value); return; } setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg disabled:bg-slate-50">
                 <option value=""></option>
                 {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
               </select>
+              {editingEntry?.firmChangeNote ? <p className="mt-1 whitespace-pre-line text-xs text-slate-600">{editingEntry.firmChangeNote}</p> : null}
             </Field>
 
             <Field label="Party Name" required>

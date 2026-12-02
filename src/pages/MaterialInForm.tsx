@@ -44,6 +44,7 @@ import { buildMaterialInPdf, downloadMaterialInPdf } from "../lib/materialInPdf"
 import { formatOurReelNo as formatReelNo, getNextReelNumber } from "../lib/materialNumbering";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
 import { canManageMasterRecords } from "../lib/masterPermissions";
+import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
 import { CREATED_MATERIAL_STORAGE_KEY } from "../lib/createdMaterialSignal";
 import { MATERIAL_IN_SUB_TYPES, mrrTypeLabel, getMaterialInSubTypeLedger, isValidMaterialInSubType, normalizeMaterialInSubType } from "../lib/materialInSubTypes";
 
@@ -214,7 +215,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const [settings] = useData<Setting>("settings", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const unitOneFirm = useMemo(() => findUnitOneFirm(firms), [firms]);
-  const { activeFirm, setActiveFirm, user } = useAuth();
+  const { activeFirm, setActiveFirm, user, hasAccess } = useAuth();
   const ourReelNoStartNumber = settings[0]?.ourReelNoStartNumber || 1;
 
   const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
@@ -285,7 +286,31 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     [editId, materialIn]
   );
   const selectedFirm = firms.find((firm) => firm.id === firmId);
-  const firmLocked = Boolean(linkedGateEntry);
+  // Owner's rule (2-Dec-2026): an MRR saved in the wrong firm is moved from here, with its gate entry
+  // (new numbers in the new firm's series). Pending PH: whoever edits MRRs; later, until Tally
+  // posting: Admin / MRR approvers (Accounts, MD). Reel MRRs always stay in Unit-I.
+  const mrrPostedToTally = Boolean(editingEntry?.tallyTimestamp) || editingEntry?.status === "Completed";
+  const canMoveFirm = Boolean(editingEntry) && editingEntry?.mrrType !== "Reel" && !mrrPostedToTally
+    && (editingEntry?.status === "Pending PH" || user?.role === "Admin" || hasAccess("/material-receipt/approvals"));
+  const firmLocked = Boolean(linkedGateEntry) && !canMoveFirm;
+  const [firmChanging, setFirmChanging] = useState(false);
+  const moveToFirm = async (newFirmId: string) => {
+    if (!editingEntry || !newFirmId || newFirmId === editingEntry.firmId) return;
+    const target = firms.find((firm) => firm.id === newFirmId);
+    const gateText = linkedGateEntry?.gateEntryNo ? ` and gate entry ${linkedGateEntry.gateEntryNo}` : "";
+    if (!window.confirm(`Move MRR ${editingEntry.transactionNo || ""}${gateText} to ${target ? getFirmDisplayName(target) : "the selected firm"}?\nThey get new numbers in that firm's series; the old numbers are kept as a note.`)) return;
+    setFirmChanging(true);
+    try {
+      const result = await requestFirmChange({ materialInId: editingEntry.id }, newFirmId);
+      if (target) setActiveFirm(target);
+      alert(firmChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Firm change failed.");
+    } finally {
+      setFirmChanging(false);
+    }
+  };
 
   const linkedSupplierName = useMemo(() => {
     const s = suppliers.find((supplier) => supplier.id === supplierId);
@@ -3280,10 +3305,11 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             <label htmlFor="mrr-firm" className="font-bold text-black">
               {mrrType === "Reel" ? "Inventory Owner" : "Firm"} <span className="text-red-500">*</span>
             </label>
-            <select id="mrr-firm" value={firmId} disabled={firmLocked || mrrType === "Reel"} onChange={(e) => { setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded border-2 border-black bg-white p-2 text-black focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600 disabled:bg-slate-100">
+            <select id="mrr-firm" value={firmId} disabled={firmLocked || mrrType === "Reel" || firmChanging} onChange={(e) => { if (editingEntry && canMoveFirm) { void moveToFirm(e.target.value); return; } setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded border-2 border-black bg-white p-2 text-black focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600 disabled:bg-slate-100">
               <option value="">Select Firm...</option>
               {(mrrType === "Reel" ? firms.filter((firm) => firm.id === unitOneFirm?.id) : firms).map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
             </select>
+            {editingEntry?.firmChangeNote ? <p className="whitespace-pre-line text-xs text-slate-600">{editingEntry.firmChangeNote}</p> : null}
           </div>
           {/* The Direct Service form's title already says Direct Service. */}
           {isDirectService ? null : (
