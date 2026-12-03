@@ -4,7 +4,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { MAIL_AI_ENABLED, MAIL_AI_MODEL, MAIL_TASKS_ENABLED } from "./config.js";
+import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { ensureMailIntakeSchema, mailFilesDir, setMailSavedHook } from "./mailIntake.js";
 const LOG = "[MAIL_TASKS]";
@@ -318,7 +318,7 @@ export function registerMailTasks(app, deps) {
             const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, ai.\`summary\`, ai.\`noAction\`
          FROM \`tasks\` t ${join} LEFT JOIN \`mail_messages\` m ON m.\`id\` = t.\`firstMailId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
          ${where.length ? "WHERE " + where.join(" AND ") : ""}
-         ORDER BY (t.\`status\` = 'Done'), t.\`lastUpdateAt\` DESC LIMIT 300`, params);
+         ORDER BY (t.\`status\` = 'Done'), t.\`lastMailAt\` DESC LIMIT 300`, params);
             const tasks = rows;
             const people = new Map();
             if (tasks.length) {
@@ -578,9 +578,36 @@ export function registerMailTasks(app, deps) {
             if (!ctx)
                 return;
             const [rows] = await ctx.db.query("SELECT g.`id`, g.`name`, g.`description`, g.`otherNames`, g.`createdBy`, g.`createdReason`, g.`isNew`, g.`createdAt`, (SELECT COUNT(*) FROM `task_tag_links` l WHERE l.`tagId` = g.`id`) AS usedIn FROM `task_tags` g WHERE g.`status` = 'Active' ORDER BY g.`name`");
+            // How far the AI has got, for the System Admin.
+            let aiStatus = null;
+            if (isSuper(ctx.user)) {
+                const since = MAIL_AI_FROM ? "AND t.`lastMailAt` >= ?" : "";
+                const sinceParams = MAIL_AI_FROM ? [MAIL_AI_FROM] : [];
+                const [countRows] = await ctx.db.query(`SELECT COUNT(*) AS total,
+             SUM(CASE WHEN ai.\`aiStatus\` = 'Done' THEN 1 ELSE 0 END) AS readCount,
+             SUM(CASE WHEN ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` >= 3 THEN 1 ELSE 0 END) AS failed,
+             SUM(CASE WHEN ai.\`taskId\` IS NULL OR (ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` < 3) THEN 1 ELSE 0 END) AS waiting
+           FROM \`tasks\` t LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\` WHERE 1 = 1 ${since}`, sinceParams);
+                const [lastRows] = await ctx.db.query("SELECT MAX(`updatedAt`) AS lastReadAt FROM `task_ai` WHERE `aiStatus` = 'Done'");
+                const [errorRows] = await ctx.db.query("SELECT `refsJson`, `updatedAt` FROM `task_ai` WHERE `aiStatus` = 'Error' ORDER BY `updatedAt` DESC LIMIT 1");
+                let lastError = "";
+                try {
+                    lastError = String(JSON.parse(String(errorRows[0]?.refsJson || "{}")).error || "");
+                }
+                catch {
+                    lastError = "";
+                }
+                const counts = countRows[0] || {};
+                aiStatus = {
+                    total: Number(counts.total || 0), read: Number(counts.readCount || 0), failed: Number(counts.failed || 0), waiting: Number(counts.waiting || 0),
+                    lastReadAt: lastRows[0]?.lastReadAt || null, lastError, lastErrorAt: errorRows[0]?.updatedAt || null,
+                    from: MAIL_AI_FROM || null, perMinute: MAIL_AI_BATCH,
+                };
+            }
             return res.json({
                 canManage: isSuper(ctx.user),
                 aiOn: MAIL_AI_ENABLED,
+                aiStatus,
                 tags: rows.map((row) => ({ ...row, otherNames: parseOtherNames(row.otherNames), isNew: Number(row.isNew || 0) === 1, usedIn: Number(row.usedIn || 0) })),
             });
         }
