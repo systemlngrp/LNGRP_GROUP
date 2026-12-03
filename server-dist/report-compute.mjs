@@ -1096,7 +1096,11 @@ function computeJobwiseReelConsumptionRows(lists) {
   };
   const issuedByProduction = sumByProduction(issueReelLines);
   const returnedByProduction = sumByProduction(returnReelLines);
-  return productions.filter((production) => production.status !== "Cancelled" && !production.cancelTimestamp && Number(production.prodFromFFG || 0) > 0).map((production) => {
+  return productions.filter((production) => {
+    if (production.status === "Cancelled" || production.cancelTimestamp) return false;
+    if (Number(production.prodFromFFG || 0) > 0) return true;
+    return Number(issuedByProduction.get(production.id)?.weight || 0) > 0;
+  }).map((production) => {
     const issued = issuedByProduction.get(production.id) || { weight: 0, value: 0 };
     const returned = returnedByProduction.get(production.id) || { weight: 0, value: 0 };
     const jobFfg = Number(production.prodFromFFG || 0);
