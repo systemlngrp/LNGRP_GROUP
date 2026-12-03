@@ -8,7 +8,7 @@ import type { Express, Request, Response } from "express";
 import type mysql from "mysql2/promise";
 import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
-import { ensureMailIntakeSchema, mailFilesDir, setMailSavedHook } from "./mailIntake.js";
+import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 
 const LOG = "[MAIL_TASKS]";
 export const TASK_STATUSES = ["Assigned", "In Progress", "Done"] as const;
@@ -146,7 +146,37 @@ export async function ensureMailTaskSchema(db: Db) {
     PRIMARY KEY (\`taskId\`, \`tagId\`),
     KEY \`idx_task_tag_links_tagId\` (\`tagId\`)
   ) DEFAULT CHARSET=utf8mb4`);
+  // Which Google Drive copies have been shared with which user (done by the Google script).
+  await db.query(`CREATE TABLE IF NOT EXISTS \`mail_file_shares\` (
+    \`driveFileId\` VARCHAR(100) NOT NULL,
+    \`email\` VARCHAR(191) NOT NULL,
+    \`status\` VARCHAR(20) NOT NULL DEFAULT 'Done',
+    \`note\` VARCHAR(300),
+    \`updatedAt\` VARCHAR(30),
+    PRIMARY KEY (\`driveFileId\`, \`email\`)
+  ) DEFAULT CHARSET=utf8mb4`);
   schemaReady = true;
+}
+
+/**
+ * Drive copies that should be viewable by a task's assignees and trackers but are not
+ * shared with them yet. The Google script reads this list, shares each file silently
+ * and reports back.
+ */
+export async function pendingDriveShares(db: Db, limit = 50): Promise<{ driveFileId: string; email: string }[]> {
+  const [rows] = await db.query(
+    `SELECT DISTINCT a.\`driveFileId\`, LOWER(u.\`email\`) AS email
+     FROM \`mail_attachments\` a
+     JOIN \`task_mails\` tm ON tm.\`mailId\` = a.\`mailId\`
+     JOIN \`task_people\` p ON p.\`taskId\` = tm.\`taskId\`
+     JOIN \`users\` u ON u.\`id\` = p.\`userId\`
+     LEFT JOIN \`mail_file_shares\` s ON s.\`driveFileId\` = a.\`driveFileId\` AND s.\`email\` = LOWER(u.\`email\`)
+     WHERE a.\`driveFileId\` IS NOT NULL AND a.\`driveFileId\` <> '' AND u.\`status\` = 'Active'
+       AND u.\`email\` IS NOT NULL AND u.\`email\` LIKE '%@%' AND s.\`driveFileId\` IS NULL
+     LIMIT ?`,
+    [limit],
+  );
+  return (rows as any[]).map((row) => ({ driveFileId: String(row.driveFileId), email: String(row.email) }));
 }
 
 const nowIso = () => new Date().toISOString();
@@ -652,6 +682,41 @@ export function registerMailTasks(app: Express, deps: Deps) {
       await db.query("DELETE FROM `task_tags` WHERE `id` = ?", [fromId]);
       return res.json({ ok: true });
     } catch (error) { return fail(res, "Merging the tags", error); }
+  });
+
+  // Google script: which Drive copies to share with which task people, and its report back.
+  app.get("/api/mail-intake/shares", async (req, res) => {
+    if (mailIntakeSecretError(req, res)) return;
+    try {
+      const db = await deps.getPool();
+      if (!db) return res.status(503).json({ error: "Database unavailable" });
+      await ensureMailTaskSchema(db);
+      return res.json({ ok: true, shares: await pendingDriveShares(db) });
+    } catch (error) { return fail(res, "Listing Drive shares", error); }
+  });
+
+  app.post("/api/mail-intake/shares", async (req, res) => {
+    if (mailIntakeSecretError(req, res)) return;
+    try {
+      const db = await deps.getPool();
+      if (!db) return res.status(503).json({ error: "Database unavailable" });
+      await ensureMailTaskSchema(db);
+      const results = Array.isArray(req.body?.results) ? req.body.results.slice(0, 200) : [];
+      let saved = 0;
+      for (const result of results) {
+        const driveFileId = String(result?.driveFileId || "").trim().slice(0, 100);
+        const email = String(result?.email || "").trim().toLowerCase().slice(0, 191);
+        if (!driveFileId || !email) continue;
+        // A refused share is recorded too, so the same pair is not tried every minute.
+        await db.query("DELETE FROM `mail_file_shares` WHERE `driveFileId` = ? AND `email` = ?", [driveFileId, email]);
+        await db.query(
+          "INSERT INTO `mail_file_shares` (`driveFileId`, `email`, `status`, `note`, `updatedAt`) VALUES (?, ?, ?, ?, ?)",
+          [driveFileId, email, result?.ok === true ? "Done" : "Refused", String(result?.note || "").slice(0, 300), nowIso()],
+        );
+        saved += 1;
+      }
+      return res.json({ ok: true, saved });
+    } catch (error) { return fail(res, "Saving Drive shares", error); }
   });
 
   if (!MAIL_TASKS_ENABLED) return;

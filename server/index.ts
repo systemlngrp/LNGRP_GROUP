@@ -2104,7 +2104,7 @@ app.use("/api", (req, res, next) => {
     // Sales Analysis Apps Script push; checked against the sync secret in the handler.
     (req.method === "POST" && req.path === "/sales-targets") ||
     // Email to Task Apps Script push; checked against the mail intake secret in the handler.
-    req.path === "/mail-intake" || req.path === "/mail-intake/status" ||
+    req.path === "/mail-intake" || req.path.startsWith("/mail-intake/") ||
     req.path.startsWith("/tally-sync")
   ) return next();
   return requireAuth(req, res, next);
@@ -2121,7 +2121,7 @@ app.use("/api", (req, res, next) => {
   const isReadOnlyPost = req.path === "/get-pending-job-closure";
   // Mail intake arrives every minute and writes only its own tables; it must not
   // make every open screen refresh.
-  const isMailIntake = req.path === "/mail-intake";
+  const isMailIntake = req.path === "/mail-intake" || req.path.startsWith("/mail-intake/");
   if (!isMutation || isReadOnlyPost || isMailIntake || req.path.startsWith("/auth/") || req.path.startsWith("/realtime/")) return next();
 
   runWithChangeTracking(() => {

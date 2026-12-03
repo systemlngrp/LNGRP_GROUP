@@ -245,6 +245,23 @@ describe("tasks from mails, end to end", () => {
     res = await call("GET /api/tasks/:id", { params: { id: taskId } });
     assert.equal(res.body.task.lastUpdateBy, "System Admin");
 
+    // Drive copies are to be shared with each task's assignees and trackers, once.
+    sqlite.prepare("UPDATE mail_attachments SET driveFileId = 'DRIVE1' WHERE filename = 'PO.pdf'").run();
+    let shares = await tasks.pendingDriveShares(db);
+    assert.deepEqual(shares.map((share: any) => share.email).sort(), ["accountant@lngrp.in", "misdesk@lngrp.in", "npd@lngrp.in", "operations@lngrp.in", "vivekagarwal@lngrp.in"]);
+    assert.ok(shares.every((share: any) => share.driveFileId === "DRIVE1"));
+    const noSecret = await call("GET /api/mail-intake/shares", { headers: {} });
+    assert.equal(noSecret.statusCode, 401);
+    const secret = { "x-mail-intake-secret": "test-secret" };
+    assert.equal((await call("GET /api/mail-intake/shares", { headers: secret })).body.shares.length, 5);
+    res = await call("POST /api/mail-intake/shares", { headers: secret, body: { results: [
+      { driveFileId: "DRIVE1", email: "NPD@lngrp.in", ok: true }, { driveFileId: "DRIVE1", email: "misdesk@lngrp.in", ok: true },
+      { driveFileId: "DRIVE1", email: "accountant@lngrp.in", ok: false, note: "Drive refused" }, { driveFileId: "", email: "x@lngrp.in", ok: true },
+    ] } });
+    assert.equal(res.body.saved, 3);
+    shares = await tasks.pendingDriveShares(db);
+    assert.deepEqual(shares.map((share: any) => share.email).sort(), ["operations@lngrp.in", "vivekagarwal@lngrp.in"]);
+
     // No menu access, no tasks.
     current.user = { id: "u-noaccess", name: "No", role: "Employee", status: "Active" };
     assert.equal((await call("GET /api/tasks", { query: { view: "my" } })).statusCode, 403);

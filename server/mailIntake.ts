@@ -326,6 +326,10 @@ export async function cleanMailWorkingFiles(db: Pick<mysql.Pool, "query"> | null
   return { files: files.length, deleted };
 }
 
+export function mailIntakeSecretError(req: Request, res: Response): boolean {
+  return secretError(req, res);
+}
+
 function secretError(req: Request, res: Response): boolean {
   if (!MAIL_TASKS_ENABLED) { res.status(503).json({ error: "Mail intake is switched off." }); return true; }
   if (!MAIL_INTAKE_SECRET) { res.status(503).json({ error: "MAIL_INTAKE_SECRET is not configured." }); return true; }
