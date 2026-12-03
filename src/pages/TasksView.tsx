@@ -17,6 +17,7 @@ type TaskRow = {
 type TaskDetail = {
   task: TaskRow & { reassigned?: number };
   myRole: "assignee" | "tracker" | null;
+  canManage?: boolean;
   people: { userId: string; userName: string; role: string }[];
   remarks: { id: string; userName: string; kind: string; remark: string; createdAt: string }[];
   mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
@@ -216,8 +217,9 @@ function TaskPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
     }
   };
 
-  const isAssignee = detail?.myRole === "assignee";
-  const canRemark = Boolean(detail?.myRole);
+  // The System Admin can act on any task, like an assignee.
+  const isAssignee = detail?.myRole === "assignee" || Boolean(detail?.canManage);
+  const canRemark = Boolean(detail?.myRole) || Boolean(detail?.canManage);
   const assignees = useMemo(() => (detail?.people || []).filter((person) => person.role === "assignee"), [detail]);
   const trackers = useMemo(() => (detail?.people || []).filter((person) => person.role === "tracker"), [detail]);
 
@@ -258,7 +260,7 @@ function TaskPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
                 </div>
                 <div><span className="text-xs font-black uppercase">Assigned to: </span>{assignees.map((person) => person.userName).join(", ") || "Nobody matched"}</div>
                 <div><span className="text-xs font-black uppercase">Trackers: </span>{trackers.map((person) => person.userName).join(", ") || "None"}</div>
-                {!detail.myRole ? <div className="text-xs font-bold text-slate-600">You are viewing this task only. Assignees and trackers can act on it.</div> : null}
+                {!detail.myRole ? <div className="text-xs font-bold text-slate-600">{detail.canManage ? "You are not on this task. As System Admin you can change its status, add remarks and reassign it." : "You are viewing this task only. Assignees and trackers can act on it."}</div> : null}
                 {detail.myRole === "tracker" ? <div className="text-xs font-bold text-slate-600">You are tracking this task. You can add remarks.</div> : null}
 
                 {isAssignee && detail.task.status !== "Done" ? (

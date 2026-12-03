@@ -226,7 +226,7 @@ describe("tasks from mails, end to end", () => {
     assert.equal(res.body[0].title, "Hello");
     assert.equal((await call("GET /api/tasks/:id", { params: { id: res.body[0].id } })).statusCode, 200);
 
-    // The System Admin sees every task and can open any of them, but cannot act on them.
+    // The System Admin sees every task and can act on any of them.
     current.user = users.boss;
     assert.equal((await call("GET /api/tasks", { query: { view: "all" } })).statusCode, 403);
     assert.equal((await call("GET /api/tasks/:id", { params: { id: taskId } })).statusCode, 200);
@@ -236,7 +236,14 @@ describe("tasks from mails, end to end", () => {
     res = await call("GET /api/tasks/:id", { params: { id: taskId } });
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.myRole, null);
-    assert.equal((await call("POST /api/tasks/:id/status", { params: { id: taskId }, body: { status: "Done" } })).statusCode, 403);
+    assert.equal(res.body.canManage, true);
+    assert.equal((await call("POST /api/tasks/:id/remarks", { params: { id: taskId }, body: { remark: "Admin note" } })).statusCode, 200);
+    assert.equal((await call("POST /api/tasks/:id/status", { params: { id: taskId }, body: { status: "In Progress" } })).statusCode, 200);
+    assert.equal((await call("POST /api/tasks/:id/reassign", { params: { id: taskId }, body: { userId: users.npd.id } })).statusCode, 200);
+    assert.deepEqual(people().filter((entry) => entry.endsWith(":assignee")), ["u-npd:assignee"]);
+    assert.equal(people().some((entry) => entry.startsWith("u-super")), false);
+    res = await call("GET /api/tasks/:id", { params: { id: taskId } });
+    assert.equal(res.body.task.lastUpdateBy, "System Admin");
 
     // No menu access, no tasks.
     current.user = { id: "u-noaccess", name: "No", role: "Employee", status: "Active" };

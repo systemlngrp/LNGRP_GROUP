@@ -240,7 +240,7 @@ type Deps = {
   getPool: () => Promise<mysql.Pool | null>;
   getRequestUser: (req: Request) => Promise<AppUser | null>;
   hasPermission: (user: any, required: string) => boolean;
-  // The System Admin (super admin) may see every task, read-only unless they are on it.
+  // The System Admin (super admin) may see every task and act on it like an assignee.
   isSuperAdmin?: (user: any) => boolean;
 };
 
@@ -379,7 +379,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
         const [files] = await db.query("SELECT `id`, `mailId`, `filename`, `sizeBytes`, `localPath` FROM `mail_attachments` WHERE `mailId` IN (?) ORDER BY `filename`", [mailIds]);
         attachments = (files as any[]).map((file) => ({ id: file.id, mailId: file.mailId, filename: file.filename, sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath) }));
       }
-      return res.json({ task, myRole: role, people, remarks, mails, attachments });
+      return res.json({ task, myRole: role, canManage: isSuper(user), people, remarks, mails, attachments });
     } catch (error) { return fail(res, "Loading the task", error); }
   });
 
@@ -391,7 +391,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       const taskId = String(req.params.id);
       const status = String(req.body?.status || "") as TaskStatus;
       if (!TASK_STATUSES.includes(status)) return res.status(400).json({ error: "Status must be Assigned, In Progress or Done." });
-      if ((await myRole(db, taskId, user.id)) !== "assignee") return res.status(403).json({ error: "Only an assignee can change the status." });
+      if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee") return res.status(403).json({ error: "Only an assignee can change the status." });
       const now = nowIso();
       await db.query("UPDATE `tasks` SET `status` = ?, `statusByName` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [status, user.name, now, user.name, taskId]);
       await addSystemRemark(db, taskId, `Status changed to ${status}.`, user);
@@ -407,7 +407,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       const taskId = String(req.params.id);
       const remark = String(req.body?.remark || "").trim().slice(0, 4000);
       if (!remark) return res.status(400).json({ error: "Write a remark first." });
-      if (!(await myRole(db, taskId, user.id))) return res.status(403).json({ error: "Only assignees and trackers can add remarks." });
+      if (!isSuper(user) && !(await myRole(db, taskId, user.id))) return res.status(403).json({ error: "Only assignees and trackers can add remarks." });
       await db.query(
         "INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, ?, ?, 'remark', ?, ?)",
         [crypto.randomUUID(), taskId, user.id, user.name, remark, nowIso()],
@@ -426,7 +426,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       const toUserId = String(req.body?.userId || "").trim();
       const remark = String(req.body?.remark || "").trim().slice(0, 1000);
       if (!toUserId) return res.status(400).json({ error: "Choose a user." });
-      if ((await myRole(db, taskId, user.id)) !== "assignee") return res.status(403).json({ error: "Only an assignee can reassign." });
+      if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee") return res.status(403).json({ error: "Only an assignee can reassign." });
       const [taskRows] = await db.query("SELECT `status` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
       if (String((taskRows as any[])[0]?.status) === "Done") return res.status(400).json({ error: "A Done task cannot be reassigned." });
       const [userRows] = await db.query("SELECT `id`, `name` FROM `users` WHERE `id` = ? AND `status` = 'Active' LIMIT 1", [toUserId]);
