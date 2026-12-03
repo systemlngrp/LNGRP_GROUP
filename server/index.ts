@@ -1444,6 +1444,26 @@ app.get("/api/schedule-cancel-logs", requireAuth, async (req, res) => {
 // COA Edit Rights (COA menu, Admin only): which users may edit the COA Form's fetched values.
 // Stored as the special permission "permission:coa-edit-fetched" in each user's menuAccess.
 const COA_EDIT_PERMISSION = "permission:coa-edit-fetched";
+// Vendor -> Tally ledger sync status, written by TallyCodes/sundrycreditor/sundry_creditor_sync.py
+// (one row per vendor per Tally port 9001-9004). No row = Pending.
+let supplierTallySyncTableReady = false;
+app.get("/api/supplier-tally-sync", requireAuth, async (req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  const user = await getRequestUser(req);
+  if (!user || !["/masters/suppliers", "/vendors/approved", "/vendors/unapproved"].some((path) => hasPermission(user, path))) return res.status(403).json({ error: "Not allowed." });
+  try {
+    if (!supplierTallySyncTableReady) {
+      await db.query("CREATE TABLE IF NOT EXISTS `supplier_tally_sync` (supplierId VARCHAR(64) NOT NULL, port VARCHAR(8) NOT NULL, status VARCHAR(20) NOT NULL, remark VARCHAR(500) NULL, tallyLedgerName VARCHAR(255) NULL, syncedAt VARCHAR(40) NULL, PRIMARY KEY (supplierId, port))");
+      supplierTallySyncTableReady = true;
+    }
+    const [rows] = await db.query("SELECT supplierId, port, status, remark, tallyLedgerName, syncedAt FROM `supplier_tally_sync`");
+    res.setHeader("Cache-Control", "no-store");
+    res.json(rows);
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : "Could not read vendor Tally sync status." });
+  }
+});
 app.get("/api/coa-edit-rights", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(500).json({ error: "DB connection not available" });

@@ -74,6 +74,9 @@ const createInitialFormState = (): SupplierFormState => ({
 // Approved By is kept as names joined with ", ". A vendor with at least one name is approved.
 const splitApprovers = (value?: string) => String(value || "").split(",").map((name) => name.trim()).filter(Boolean);
 const joinApprovers = (names: string[]) => names.map((name) => name.trim()).filter(Boolean).join(", ");
+// Tally ports the Sundry Creditor sync (TallyCodes/sundrycreditor) posts vendors to.
+const TALLY_SYNC_PORTS = ["9001", "9002", "9003", "9004"] as const;
+type TallySyncCell = { status: string; remark: string; syncedAt: string };
 
 export type VendorView = "all" | "approved" | "unapproved";
 const VIEW_TITLES: Record<VendorView, string> = { all: "Vendors", approved: "Approved Vendors", unapproved: "Unapproved Vendors" };
@@ -103,6 +106,33 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
   const [supplyFilter, setSupplyFilter] = useState("");
   const [activeFilter, setActiveFilter] = useState("");
   const [tallyGroupFilter, setTallyGroupFilter] = useState("");
+  const [tallySyncFilter, setTallySyncFilter] = useState("");
+  const [tallySync, setTallySync] = useState<Record<string, Record<string, TallySyncCell>>>({});
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/supplier-tally-sync", { headers: getDataAuthHeaders(false) })
+      .then((response) => (response.ok ? response.json() : []))
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const next: Record<string, Record<string, TallySyncCell>> = {};
+        rows.forEach((row: any) => {
+          const id = String(row?.supplierId || "");
+          if (!id) return;
+          (next[id] ||= {})[String(row.port || "")] = { status: String(row.status || ""), remark: String(row.remark || ""), syncedAt: String(row.syncedAt || "") };
+        });
+        setTallySync(next);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  const tallyCell = (supplierId: string, port: string): TallySyncCell => tallySync[supplierId]?.[port] || { status: "Pending", remark: "Not yet updated in Tally", syncedAt: "" };
+  const tallyCellText = (cell: TallySyncCell) => cell.status === "Successful" ? "Successful" : cell.status === "Failed" ? `Failed: ${cell.remark}` : "Pending";
+  const tallySyncState = (supplierId: string) => {
+    const statuses = TALLY_SYNC_PORTS.map((port) => tallyCell(supplierId, port).status);
+    if (statuses.some((status) => status === "Failed")) return "Failed";
+    if (statuses.some((status) => status !== "Successful")) return "Pending";
+    return "Successful";
+  };
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -148,10 +178,11 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
           (!supplyFilter || (supplier.gstSupplyType || "INTRA_STATE") === supplyFilter) &&
           (!activeFilter || (supplier.active || "Yes") === activeFilter) &&
           (!tallyGroupFilter || (supplier.tallyGroup || "") === tallyGroupFilter) &&
+          (!tallySyncFilter || tallySyncState(supplier.id) === tallySyncFilter) &&
           (view === "all" || (view === "approved") === (splitApprovers(supplier.approvedBy).length > 0))
         )
         .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" })),
-    [searchedSuppliers, stateFilter, supplyFilter, activeFilter, tallyGroupFilter, view]
+    [searchedSuppliers, stateFilter, supplyFilter, activeFilter, tallyGroupFilter, tallySyncFilter, tallySync, view]
   );
   const SUPPLIER_SORT_KEYS: Record<string, string> = {
     "Supplier Name": "name",
@@ -363,6 +394,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
       "Bank Account No.": s.bankAccountNo || "",
       "IFSC": s.bankIfsc || "",
       "Bank Branch": s.bankBranch || "",
+      ...Object.fromEntries(TALLY_SYNC_PORTS.map((port) => [`Tally ${port}`, tallyCellText(tallyCell(s.id, port))])),
       "Active": s.active || "Yes"
     }));
 
@@ -685,11 +717,12 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
         <div className="space-y-5">
           <MasterHeader title={VIEW_TITLES[view]} addLabel="Add Vendor" onAdd={openCreate} />
 
-          <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || stateFilter || supplyFilter || activeFilter || tallyGroupFilter)} onClear={() => { setSearchTerm(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); setTallyGroupFilter(""); }}>
+          <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || stateFilter || supplyFilter || activeFilter || tallyGroupFilter || tallySyncFilter)} onClear={() => { setSearchTerm(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); setTallyGroupFilter(""); setTallySyncFilter(""); }}>
             <SelectFilter label="State" value={stateFilter} onChange={setStateFilter} options={stateOptions} wide />
             <SelectFilter label="GST Supply Type" value={supplyFilter} onChange={setSupplyFilter} options={toFilterOptions(suppliers.map((supplier) => supplier.gstSupplyType || "INTRA_STATE"))} />
             <SelectFilter label="Tally Group" value={tallyGroupFilter} onChange={setTallyGroupFilter} options={toFilterOptions(suppliers.map((supplier) => supplier.tallyGroup || ""))} wide />
             <SelectFilter label="Active" value={activeFilter} onChange={setActiveFilter} options={[{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }]} />
+            <SelectFilter label="Tally Sync" value={tallySyncFilter} onChange={setTallySyncFilter} options={[{ value: "Successful", label: "Successful in all ports" }, { value: "Pending", label: "Pending in a port" }, { value: "Failed", label: "Failed in a port" }]} />
           </ReportFilterBox>
 
           <div className="text-xs font-bold text-slate-700">{filteredSuppliers.length.toLocaleString()} {filteredSuppliers.length === 1 ? "supplier" : "suppliers"}</div>
@@ -724,7 +757,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
             <table className="min-w-max divide-y divide-black border-collapse border border-black">
               <thead className="sticky top-0 z-30 bg-slate-100 divide-x divide-black">
                 <tr className="divide-x divide-black">
-                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "PAN", "Udyam No.", "Documents", "Approved By", "Active", "Actions"].map((heading) => (
+                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "PAN", "Udyam No.", "Documents", "Approved By", ...TALLY_SYNC_PORTS.map((port) => `Tally ${port}`), "Active", "Actions"].map((heading) => (
                     <th key={heading} className="px-4 py-3 text-left text-sm font-bold text-black uppercase border border-black whitespace-nowrap">
                       {SUPPLIER_SORT_KEYS[heading] ? (
                         <SortHeader label={heading} sortKey={SUPPLIER_SORT_KEYS[heading]} sort={sort} onToggle={toggleSort} align="left" />
@@ -738,7 +771,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
               <tbody className="divide-y divide-black bg-white">
                 {filteredSuppliers.length === 0 ? (
                   <tr>
-                    <td colSpan={18} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                    <td colSpan={18 + TALLY_SYNC_PORTS.length} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                       {suppliersLoading || isSubmitting ? "Loading…" : "No suppliers found."}
                     </td>
                   </tr>
@@ -773,6 +806,15 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
                           />
                         ) : (supplier.approvedBy || "")}
                       </td>
+                      {TALLY_SYNC_PORTS.map((port) => {
+                        const cell = tallyCell(supplier.id, port);
+                        return (
+                          <td key={port} title={[cell.remark, cell.syncedAt].filter(Boolean).join(" · ")} className={`max-w-[200px] px-3 py-2 text-xs font-bold border border-black ${cell.status === "Successful" ? "bg-emerald-50 text-emerald-800" : cell.status === "Failed" ? "bg-red-50 text-red-700" : "text-slate-500"}`}>
+                            <div>{cell.status === "Successful" ? "Successful" : cell.status === "Failed" ? "Failed" : "Pending"}</div>
+                            {cell.status === "Failed" || (cell.status === "Successful" && cell.remark && cell.remark !== "Already in Tally" && cell.remark !== "Created") ? <div className="line-clamp-2 text-[10px] font-semibold">{cell.remark}</div> : null}
+                          </td>
+                        );
+                      })}
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.active || "Yes"}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-right text-sm font-medium border border-black">
                         {canManage ? <button onClick={() => openEdit(supplier)} className="text-indigo-600 hover:text-indigo-900 mr-4">
