@@ -297,6 +297,9 @@ export async function cleanMailWorkingFiles(db, nowMs = Date.now()) {
     }
     return { files: files.length, deleted };
 }
+export function mailIntakeSecretError(req, res) {
+    return secretError(req, res);
+}
 function secretError(req, res) {
     if (!MAIL_TASKS_ENABLED) {
         res.status(503).json({ error: "Mail intake is switched off." });
