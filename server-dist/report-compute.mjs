@@ -1070,17 +1070,18 @@ function getReelRateForSlip({
   return Number(line?.invoiceRate ?? line?.poRate ?? line?.rate ?? material?.openingRate ?? 0);
 }
 function computeJobwiseReelConsumptionRows(lists) {
-  const { productions, processing, materials, materialIn, packingSlips, issueReelLines, returnReelLines } = lists;
+  const { productions, materialIssues, materials, materialIn, packingSlips, issueReelLines, returnReelLines } = lists;
   const materialMap = new Map(materials.map((material) => [material.id, material]));
   const materialInMap = new Map(materialIn.map((entry) => [entry.id, entry]));
   const packingSlipMap = new Map(packingSlips.map((slip) => [slip.id, slip]));
-  const corrugationDateMap = /* @__PURE__ */ new Map();
-  processing.forEach((entry) => {
-    if (!normalizeMachineName(entry.machineName).startsWith("Corrugation")) return;
-    const existing = corrugationDateMap.get(entry.productionId);
-    if (!existing || new Date(entry.date).getTime() > new Date(existing).getTime()) {
-      corrugationDateMap.set(entry.productionId, entry.date);
-    }
+  const issueDateMap = new Map((materialIssues || []).map((issue) => [issue.id, String(issue.date || "").slice(0, 10)]));
+  const reelIssueDateMap = /* @__PURE__ */ new Map();
+  issueReelLines.forEach((line) => {
+    if (!(Number(line.weightKg || 0) > 0)) return;
+    const date = issueDateMap.get(line.materialIssueId);
+    if (!date) return;
+    const existing = reelIssueDateMap.get(line.productionId);
+    if (!existing || date < existing) reelIssueDateMap.set(line.productionId, date);
   });
   const sumByProduction = (lines) => {
     const totals = /* @__PURE__ */ new Map();
@@ -1115,7 +1116,7 @@ function computeJobwiseReelConsumptionRows(lists) {
     return {
       productionId: production.id,
       jobNo: String(production.transactionNo || production.jobCardNo || ""),
-      corrugationDate: corrugationDateMap.get(production.id) || "",
+      reelIssueDate: reelIssueDateMap.get(production.id) || "",
       jobFfg,
       jobRate,
       jobValue: Number(jobValue.toFixed(2)),
@@ -4273,7 +4274,7 @@ REPORT_DEFINITIONS["jobwise-reel-consumption"] = {
   permission: "/reports/jobwise-reel-consumption",
   lists: [
     { key: "productions", entity: "productions", scope: "firm" },
-    { key: "processing", entity: "production_processing", scope: "firm" },
+    { key: "materialIssues", entity: "material_issues", scope: "firm" },
     { key: "materials", entity: "materials", scope: "firm" },
     { key: "materialIn", entity: "material_in", scope: "firm" },
     { key: "packingSlips", entity: "material_in_packing_slips", scope: "firm" },
