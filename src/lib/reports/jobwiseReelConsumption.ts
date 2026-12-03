@@ -76,7 +76,12 @@ export function computeJobwiseReelConsumptionRows(lists: JobwiseReelConsumptionL
   const returnedByProduction = sumByProduction(returnReelLines);
 
   return productions
-    .filter((production) => production.status !== "Cancelled" && !production.cancelTimestamp && Number(production.prodFromFFG || 0) > 0)
+    // A job shows once it has production (Prod. from FFG) or once a reel is issued to it.
+    .filter((production) => {
+      if (production.status === "Cancelled" || production.cancelTimestamp) return false;
+      if (Number(production.prodFromFFG || 0) > 0) return true;
+      return Number(issuedByProduction.get(production.id)?.weight || 0) > 0;
+    })
     .map((production) => {
       const issued = issuedByProduction.get(production.id) || { weight: 0, value: 0 };
       const returned = returnedByProduction.get(production.id) || { weight: 0, value: 0 };
