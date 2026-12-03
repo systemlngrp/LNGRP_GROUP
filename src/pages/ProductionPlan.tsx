@@ -16,6 +16,7 @@ import { MultiSelect } from "../components/MultiSelect";
 import { buildReportPdf, computeProductionPlanRows, productionPlanPdfSpec } from "../lib/reports/whatsappReports";
 import { SendReportWhatsappButton } from "../components/SendReportWhatsappButton";
 import { useAuth } from "../auth/AuthContext";
+import { useServerReport } from "../hooks/useServerReport";
 
 export function ProductionPlan() {
   const { activeFirm } = useAuth();
@@ -77,7 +78,19 @@ export function ProductionPlan() {
     format2(p.sheetWeight), format2(p.leastGsm), p.fluteBatches || "-", formatDate(p.date), format2(p.rate),
     format2((Number(p.qty || 0) || 0) * (Number(p.rate || 0) || 0)), p.isSample ? "Yes" : "No",
   ]);
-  const sortedList = statusRows;
+  // Job stage, reel consumed, loaded and invoiced qty (screen only: not in the PDF / Excel / WhatsApp).
+  type JobProgress = { id: string; status: string; consumed: number; loading: number; invoice: number };
+  const progressReport = useServerReport<JobProgress[]>("production-plan-status", {}, ["productions", "production_processing", "orders", "orders_schedule", "dispatch_plans", "loading_slips", "invoices", "invoice_line_items"], true, { minRefreshMs: 60_000 });
+  const progressById = useMemo(() => new Map((progressReport.result || []).map((row) => [row.id, row])), [progressReport.result]);
+  const progressOf = (id: string) => progressById.get(String(id));
+  const consumedOf = (p: any) => Number(progressOf(p.id)?.consumed ?? p.actualPaperUsed ?? 0) || 0;
+  const [statusFilter, setStatusFilter] = useState<string[]>([]);
+  const statusOptions = useMemo(() => ["Pending Material Issue", "Pending Corrugation", "Pending Printing", "Printed but Not Loaded", "Printed but Never Dispatched", "Pending Loading", "Pending Job Closure", "Job Closed"]
+    .filter((stage) => statusRows.some((row) => progressOf(row.id)?.status === stage))
+    .map((stage) => ({ value: stage, label: stage })), [statusRows, progressById]);
+  // Status filter applies to the table, tiles and downloads (columns of the downloads unchanged).
+  const filteredRows = useMemo(() => (statusFilter.length ? statusRows.filter((row) => statusFilter.includes(progressOf(row.id)?.status || "")) : statusRows), [statusRows, statusFilter, progressById]);
+  const sortedList = filteredRows;
 
   // Company list = every company planned on the selected date (not narrowed by the company filter itself).
   const companyOptions = useMemo(() => {
@@ -93,8 +106,12 @@ export function ProductionPlan() {
   }, [productions, selectedDate, schedules, orders, companies]);
   const itemOptions = useMemo(() => Array.from(new Map(statusRows.map((row) => { const item = npdItems.find((i) => i.id === String(row.itemId || "").trim()); const erp = String(row.erpCode || ""); const name = item?.name || ""; const key = item?.id || `${name}::${erp}`; return [key, { value: key, label: erp && name && !name.toLowerCase().includes(erp.toLowerCase()) ? `${name} - ${erp}` : name || erp, searchText: `${name} ${erp}` }]; })).values()).filter((option) => option.value && option.label).sort((a, b) => a.label.localeCompare(b.label)), [statusRows, npdItems]);
   // Column sort over every searched row before paging; no sort keeps the plan's own order.
-  const { sorted: columnSortedRows, sort, toggle: toggleSort } = useTableSort(statusRows, (p, key) => {
+  const { sorted: columnSortedRows, sort, toggle: toggleSort } = useTableSort(filteredRows, (p, key) => {
     switch (key) {
+      case "jobStatus": return progressOf(p.id)?.status || "";
+      case "consumed": return consumedOf(p);
+      case "loading": return Number(progressOf(p.id)?.loading || 0);
+      case "invoice": return Number(progressOf(p.id)?.invoice || 0);
       case "transactionNo": return p.transactionNo;
       case "company": return p.productionPlanCompanyName;
       case "itemName": return p.itemName || "";
@@ -115,9 +132,13 @@ export function ProductionPlan() {
     (sum, p) => ({
       paperWeight: sum.paperWeight + (Number(p.totalPaperWeight || 0) || 0),
       value: sum.value + (Number(p.qty || 0) || 0) * (Number(p.rate || 0) || 0),
+      planQty: sum.planQty + (Number(p.qty || 0) || 0),
+      consumed: sum.consumed + consumedOf(p),
+      loading: sum.loading + Number(progressOf(p.id)?.loading || 0),
+      invoice: sum.invoice + Number(progressOf(p.id)?.invoice || 0),
     }),
-    { paperWeight: 0, value: 0 }
-  ), [columnSortedRows]);
+    { paperWeight: 0, value: 0, planQty: 0, consumed: 0, loading: 0, invoice: 0 }
+  ), [columnSortedRows, progressById]);
 
   // Excel uses the same columns as the printed plan sheet / PDF, numbers as numbers.
   const getExportData = (data: Production[]) => {
@@ -160,9 +181,9 @@ export function ProductionPlan() {
   };
 
   const handleExportExcel = async () => {
-    if (statusRows.length === 0) return;
+    if (filteredRows.length === 0) return;
     const XLSX = await import("xlsx-js-style");
-    const rows = getExportData(statusRows);
+    const rows = getExportData(filteredRows);
     const headers = Object.keys(rows[0]);
     const lastCol = headers.length - 1;
     const valueCol = headers.indexOf("Value");
@@ -196,20 +217,20 @@ export function ProductionPlan() {
     setStyle(0, 0, { font: { name: "Arial", sz: 14, bold: true }, alignment: { horizontal: "center" } });
     setStyle(1, 0, { font: { name: "Arial", sz: 10, bold: true }, alignment: { horizontal: "center" } });
     for (let c = 0; c <= lastCol; c += 1) setStyle(2, c, cellStyle(true));
-    statusRows.forEach((production, index) => {
+    filteredRows.forEach((production, index) => {
       // Same colour as on screen: realization below 98% of the target and not a sample.
       const fill = production.shouldHighlight ? "FF9999" : undefined;
       for (let c = 0; c <= lastCol; c += 1) setStyle(3 + index, c, cellStyle(false, fill));
     });
-    for (let c = 0; c <= lastCol; c += 1) setStyle(3 + statusRows.length, c, cellStyle(true));
+    for (let c = 0; c <= lastCol; c += 1) setStyle(3 + filteredRows.length, c, cellStyle(true));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Production Plan");
     XLSX.writeFile(wb, `Production_Plan_${selectedDate}.xlsx`);
   };
 
   const handleExportPDF = () => {
-    if (statusRows.length === 0) return;
-    buildReportPdf(productionPlanPdfSpec(statusRows, selectedDate)).save(`Production_Plan_${selectedDate}.pdf`);
+    if (filteredRows.length === 0) return;
+    buildReportPdf(productionPlanPdfSpec(filteredRows, selectedDate)).save(`Production_Plan_${selectedDate}.pdf`);
   };
 
   return (
@@ -232,7 +253,7 @@ export function ProductionPlan() {
                 type="button"
                 data-export="excel"
                 onClick={() => void handleExportExcel()}
-                disabled={statusRows.length === 0}
+                disabled={filteredRows.length === 0}
                 title="Download Excel"
                 className="inline-flex items-center gap-2 rounded border border-emerald-700 px-3 py-1.5 text-sm font-bold uppercase tracking-tight text-emerald-700 transition-colors hover:bg-emerald-50 disabled:opacity-40"
               >
@@ -243,7 +264,7 @@ export function ProductionPlan() {
                 type="button"
                 data-export="pdf"
                 onClick={handleExportPDF}
-                disabled={statusRows.length === 0}
+                disabled={filteredRows.length === 0}
                 title="Download PDF"
                 className="inline-flex items-center gap-2 rounded border border-red-700 px-3 py-1.5 text-sm font-bold uppercase tracking-tight text-red-700 transition-colors hover:bg-red-50 disabled:opacity-40"
               >
@@ -252,15 +273,19 @@ export function ProductionPlan() {
               </button>
             </>
           ) : null}
-          <SendReportWhatsappButton report="production-plan" title="Production Plan" loading={isLoading} disabled={statusRows.length === 0} buildRequest={() => ({ date: selectedDate, filters: { companies: companyFilter, item: itemFilter }, label: `${formatDate(selectedDate)}${activeFirm?.firmName ? `, ${activeFirm.firmName}` : ""}` })} />
+          <SendReportWhatsappButton report="production-plan" title="Production Plan" loading={isLoading} disabled={filteredRows.length === 0} buildRequest={() => ({ date: selectedDate, filters: { companies: companyFilter, item: itemFilter }, label: `${formatDate(selectedDate)}${activeFirm?.firmName ? `, ${activeFirm.firmName}` : ""}` })} />
         </div>
       </div>
 
       {/* Total tiles (same totals as the TOTAL row and downloads). */}
-      <div className="grid grid-cols-3 gap-2 md:gap-4">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-5 md:gap-4">
         <div className="bg-gradient-to-br from-indigo-500 to-indigo-700 rounded-xl border-2 border-black p-3 text-white md:p-4">
           <div className="text-[10px] font-black uppercase opacity-80 tracking-widest">Jobs</div>
           <div className="text-xl font-black md:text-3xl">{columnSortedRows.length}</div>
+        </div>
+        <div className="bg-gradient-to-br from-sky-500 to-sky-700 rounded-xl border-2 border-black p-3 text-white md:p-4">
+          <div className="text-[10px] font-black uppercase opacity-80 tracking-widest">Plan Qty</div>
+          <div className="text-xl font-black md:text-3xl">{viewTotals.planQty.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
         </div>
         <div className="bg-gradient-to-br from-emerald-500 to-emerald-700 rounded-xl border-2 border-black p-3 text-white md:p-4">
           <div className="text-[10px] font-black uppercase opacity-80 tracking-widest">Total Paper Weight</div>
@@ -270,18 +295,23 @@ export function ProductionPlan() {
           <div className="text-[10px] font-black uppercase opacity-80 tracking-widest">Total Value</div>
           <div className="text-xl font-black md:text-3xl">{viewTotals.value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
         </div>
+        <div className="bg-gradient-to-br from-rose-500 to-rose-700 rounded-xl border-2 border-black p-3 text-white md:p-4" title="Reel issued − reel returned (kg) for these jobs">
+          <div className="text-[10px] font-black uppercase opacity-80 tracking-widest">Consumed Weight</div>
+          <div className="text-xl font-black md:text-3xl">{viewTotals.consumed.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+        </div>
       </div>
 
       {/* On phones the filters fold behind the filter icon (FilterBox). */}
       <FilterBox
         searchTerm={searchTerm}
         onSearchChange={setSearchTerm}
-        active={Boolean(searchTerm || companyFilter.length || itemFilter)}
-        onClear={() => { setSearchTerm(""); setCompanyFilter([]); setItemFilter(""); }}
-        columns="grid-cols-1 md:grid-cols-2"
+        active={Boolean(searchTerm || companyFilter.length || itemFilter || statusFilter.length)}
+        onClear={() => { setSearchTerm(""); setCompanyFilter([]); setItemFilter(""); setStatusFilter([]); }}
+        columns="grid-cols-1 md:grid-cols-3"
       >
         <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Company</span><MultiSelect value={companyFilter} onChange={setCompanyFilter} options={companyOptions} placeholder="All" /></div>
         <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Item</span><Select compact value={itemFilter} onChange={setItemFilter} options={itemOptions} placeholder="All" /></div>
+        <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Status</span><MultiSelect value={statusFilter} onChange={setStatusFilter} options={statusOptions} placeholder="All" /></div>
       </FilterBox>
 
       <div className="bg-white rounded shadow-sm overflow-hidden border border-black">
@@ -301,6 +331,10 @@ export function ProductionPlan() {
                 <th className="px-4 py-3 text-left text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap"><SortHeader label="ERP CODE" sortKey="erpCode" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap"><SortHeader label="UPS" sortKey="ups" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap"><SortHeader label="Plan QTY" sortKey="qty" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-4 py-3 text-left text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap bg-sky-50"><SortHeader label="Status" sortKey="jobStatus" sort={sort} onToggle={toggleSort} align="left" /></th>
+                <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap bg-sky-50"><SortHeader label="Consumed Weight" sortKey="consumed" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap bg-sky-50"><SortHeader label="Loading" sortKey="loading" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap bg-sky-50"><SortHeader label="Invoice" sortKey="invoice" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap"><SortHeader label="Reel As Per Calculation" sortKey="reelAsPerCalc" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap"><SortHeader label="REEL Actual with TRIMMING" sortKey="reelActualWithTrimming" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-4 py-3 text-right text-[10px] font-bold text-black uppercase border border-black whitespace-nowrap"><SortHeader label="CUTTING with TRIMMING" sortKey="cuttingWithTrimming" sort={sort} onToggle={toggleSort} align="right" /></th>
@@ -328,7 +362,7 @@ export function ProductionPlan() {
             <tbody className="divide-y divide-black bg-white">
               {sortedList.length === 0 ? (
                 <tr>
-                  <td colSpan={30} className="px-6 py-8 text-center text-black font-medium">No productions found for this date.</td>
+                  <td colSpan={34} className="px-6 py-8 text-center text-black font-medium">No productions found for this date.</td>
                 </tr>
               ) : (
                 paginatedList.map((p, index) => {
@@ -353,6 +387,10 @@ export function ProductionPlan() {
                       <td className="px-4 py-3 text-[11px] text-black border border-black whitespace-nowrap">{p.erpCode || "-"}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(p.ups)}</td>
                       <td className="px-4 py-3 text-right text-[11px] font-bold text-emerald-700 border border-black whitespace-nowrap">{format2(p.qty)}</td>
+                      <td className="px-4 py-3 text-[11px] font-semibold text-black border border-black whitespace-nowrap">{progressOf(p.id)?.status || (progressReport.result ? "-" : "…")}</td>
+                      <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(consumedOf(p))}</td>
+                      <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{progressOf(p.id) ? format2(progressOf(p.id)!.loading) : "-"}</td>
+                      <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{progressOf(p.id) ? format2(progressOf(p.id)!.invoice) : "-"}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(p.reelAsPerCalc)}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(p.reelActualWithTrimming)}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(p.cuttingWithTrimming)}</td>
@@ -383,7 +421,13 @@ export function ProductionPlan() {
             {paginatedList.length > 0 ? (
               <tfoot className="bg-slate-100">
                 <tr>
-                  <td colSpan={18} className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-left">TOTAL</td>
+                  <td colSpan={6} className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-left">TOTAL</td>
+                  <td className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-right">{viewTotals.planQty.toFixed(2)}</td>
+                  <td className="px-4 py-3 border border-black"></td>
+                  <td className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-right">{viewTotals.consumed.toFixed(2)}</td>
+                  <td className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-right">{viewTotals.loading.toFixed(2)}</td>
+                  <td className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-right">{viewTotals.invoice.toFixed(2)}</td>
+                  <td colSpan={11} className="px-4 py-3 border border-black"></td>
                   <td className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-right">{viewTotals.paperWeight.toFixed(2)}</td>
                   <td colSpan={7} className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap"></td>
                   <td className="px-4 py-3 text-[11px] font-bold text-black border border-black whitespace-nowrap text-right">{viewTotals.value.toFixed(2)}</td>

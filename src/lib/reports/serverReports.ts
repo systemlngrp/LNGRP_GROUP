@@ -168,6 +168,23 @@ REPORT_DEFINITIONS["summary-sheet"] = {
     .map((row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== "" && value !== null && value !== undefined))),
 };
 
+// Production Plan screen: each job's stage (same rules as the Summary Sheet Status), reel
+// consumed (kg), loaded qty and invoiced qty. Only these four figures are sent.
+REPORT_DEFINITIONS["production-plan-status"] = {
+  permission: "/production/plan",
+  npdItems: true,
+  lists: REPORT_DEFINITIONS["summary-sheet"].lists,
+  compute: (lists, _params, helpers) => computeSummarySheetRows(lists as any, (helpers.npdItems || []).map(normalizeNpdItem))
+    .map((row: any) => ({
+      id: String(row.__productionId || ""),
+      status: String(row.Status || ""),
+      consumed: Number(row["PPR Used"] || 0) || 0,
+      loading: Number(row["Total Loading"] || 0) || 0,
+      invoice: Number(row["Total Dispatch"] || 0) || 0,
+    }))
+    .filter((row) => row.id),
+};
+
 REPORT_DEFINITIONS["summary-sheet-tiles"] = {
   permission: "/reports/summary-sheet",
   npdItems: true,
