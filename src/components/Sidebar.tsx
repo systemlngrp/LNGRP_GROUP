@@ -205,6 +205,7 @@ const qualityItems: NavEntry[] = [
       { name: "COA Master", href: "/quality/coa/master", icon: Database },
       { name: "COA Template Master", href: "/quality/coa/templates", icon: Database },
       { name: "COA Parameter Master", href: "/quality/coa/parameters", icon: Database },
+      { name: "COA Edit Rights", href: "/quality/coa/edit-rights", icon: Database },
     ],
   },
   {

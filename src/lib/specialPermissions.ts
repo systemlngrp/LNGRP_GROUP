@@ -9,12 +9,12 @@ export const PERMISSION_APPROVE_VENDOR = "permission:vendor-approve";
 
 // Owner's rule (3-Dec-2026): besides Admin, users given this permission may edit the values
 // the COA Form fetches (ERP, Item, Invoice No./Qty, Batch No., locked parameter cells).
+// Managed only from COA menu > COA Edit Rights (not listed in Users).
 export const PERMISSION_COA_EDIT_FETCHED = "permission:coa-edit-fetched";
 
 export const SPECIAL_PERMISSIONS: Array<{ key: string; label: string }> = [
   { key: PERMISSION_CANCEL_ORDER_QTY, label: "Cancel Qty on Pending Scheduling" },
   { key: PERMISSION_APPROVE_VENDOR, label: "Approve Vendors (Approved By)" },
-  { key: PERMISSION_COA_EDIT_FETCHED, label: "Edit COA fetched values" },
 ];
 
 export const isSpecialPermissionKey = (key: string) => String(key || "").startsWith("permission:");
