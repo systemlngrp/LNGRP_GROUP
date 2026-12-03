@@ -480,6 +480,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "My Tasks", href: "/tasks/my", icon: ClipboardList },
       { name: "Tracking", href: "/tasks/tracking", icon: Activity },
       { name: "Unmatched Mails", href: "/tasks/unmatched", icon: Database },
+      { name: "All Tasks", href: "/tasks/all", icon: Database },
     ],
   },
   {

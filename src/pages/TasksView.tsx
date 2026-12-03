@@ -5,8 +5,9 @@ import { MasterHeader } from "../components/MasterHeader";
 
 // Tasks View: every mail collected from the staff mailboxes is a task here.
 // "my" = I am an assignee (I was in To), "tracking" = I am a tracker (CC, BCC, or I reassigned it),
-// "unmatched" = Admin only, mails that could not be matched to any app user.
-export type TasksViewKind = "my" | "tracking" | "unmatched";
+// "unmatched" = Admin only, mails that could not be matched to any app user,
+// "all" = System Admin only, every task.
+export type TasksViewKind = "my" | "tracking" | "unmatched" | "all";
 
 type TaskRow = {
   id: string; title: string; status: string; statusByName?: string; sender?: string;
@@ -24,7 +25,7 @@ type TaskDetail = {
 type UserOption = { id: string; name: string; designation?: string };
 
 const STATUSES = ["Assigned", "In Progress", "Done"] as const;
-const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails" };
+const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks" };
 
 const fmtDateTime = (iso?: string) => {
   if (!iso) return "";
@@ -117,6 +118,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
               <th className="border-b-2 border-black px-3 py-2">Subject</th>
               <th className="border-b-2 border-black px-3 py-2">From</th>
               <th className="border-b-2 border-black px-3 py-2">Assigned To</th>
+              {view === "all" ? <th className="border-b-2 border-black px-3 py-2">Trackers</th> : null}
               <th className="border-b-2 border-black px-3 py-2">Status</th>
               <th className="border-b-2 border-black px-3 py-2">Last Update</th>
               <th className="border-b-2 border-black px-3 py-2 text-right">Files</th>
@@ -128,6 +130,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
                 <td className="max-w-md px-3 py-2 font-bold"><div className="truncate" title={row.title}>{row.title}</div></td>
                 <td className="px-3 py-2"><div className="max-w-[14rem] truncate" title={row.sender}>{senderName(row.sender)}</div></td>
                 <td className="px-3 py-2">{row.assignees.join(", ") || <span className="text-slate-400">Nobody matched</span>}</td>
+                {view === "all" ? <td className="px-3 py-2 text-xs">{row.trackers.join(", ")}</td> : null}
                 <td className="px-3 py-2">
                   <span className={`inline-block rounded border px-2 py-0.5 text-xs font-black ${statusClass(row.status)}`}>{row.status}</span>
                   {row.status !== "Assigned" && row.statusByName ? <span className="ml-1 text-xs text-slate-600">by {row.statusByName}</span> : null}
@@ -140,7 +143,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
               </tr>
             ))}
             {!rows.length ? (
-              <tr><td colSpan={6} className="px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tasks here."}</td></tr>
+              <tr><td colSpan={view === "all" ? 7 : 6} className="px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tasks here."}</td></tr>
             ) : null}
           </tbody>
         </table>
@@ -255,7 +258,7 @@ function TaskPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
                 </div>
                 <div><span className="text-xs font-black uppercase">Assigned to: </span>{assignees.map((person) => person.userName).join(", ") || "Nobody matched"}</div>
                 <div><span className="text-xs font-black uppercase">Trackers: </span>{trackers.map((person) => person.userName).join(", ") || "None"}</div>
-                {!detail.myRole ? <div className="text-xs font-bold text-slate-600">You are viewing this as Admin. Only assignees and trackers can act on it.</div> : null}
+                {!detail.myRole ? <div className="text-xs font-bold text-slate-600">You are viewing this task only. Assignees and trackers can act on it.</div> : null}
                 {detail.myRole === "tracker" ? <div className="text-xs font-bold text-slate-600">You are tracking this task. You can add remarks.</div> : null}
 
                 {isAssignee && detail.task.status !== "Done" ? (

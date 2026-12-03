@@ -74,6 +74,7 @@ function makeApp(db: any, current: { user: any }) {
     getPool: async () => db,
     getRequestUser: async () => current.user,
     hasPermission: (user: any) => user.role === "Admin" || user.id !== "u-noaccess",
+    isSuperAdmin: (user: any) => user.id === "u-super",
   });
   const call = async (key: string, req: any = {}) => {
     const res: any = { statusCode: 200, body: null, headers: {} };
@@ -224,6 +225,18 @@ describe("tasks from mails, end to end", () => {
     assert.equal(res.body.length, 1);
     assert.equal(res.body[0].title, "Hello");
     assert.equal((await call("GET /api/tasks/:id", { params: { id: res.body[0].id } })).statusCode, 200);
+
+    // The System Admin sees every task and can open any of them, but cannot act on them.
+    current.user = users.boss;
+    assert.equal((await call("GET /api/tasks", { query: { view: "all" } })).statusCode, 403);
+    assert.equal((await call("GET /api/tasks/:id", { params: { id: taskId } })).statusCode, 200);
+    current.user = { id: "u-super", name: "System Admin", role: "Admin", status: "Active" };
+    res = await call("GET /api/tasks", { query: { view: "all", status: "all" } });
+    assert.equal(res.body.length, 2);
+    res = await call("GET /api/tasks/:id", { params: { id: taskId } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.myRole, null);
+    assert.equal((await call("POST /api/tasks/:id/status", { params: { id: taskId }, body: { status: "Done" } })).statusCode, 403);
 
     // No menu access, no tasks.
     current.user = { id: "u-noaccess", name: "No", role: "Employee", status: "Active" };

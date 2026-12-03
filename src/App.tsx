@@ -299,6 +299,7 @@ export default function App() {
           <Route path="tasks/my" element={<TasksView key="my" view="my" />} />
           <Route path="tasks/tracking" element={<TasksView key="tracking" view="tracking" />} />
           <Route path="tasks/unmatched" element={<TasksView key="unmatched" view="unmatched" />} />
+          <Route path="tasks/all" element={<TasksView key="all" view="all" />} />
           <Route path="vendors/rate-list" element={<VendorRateList />} />
           <Route path="vendors/approval-history" element={<ApprovalHistory />} />
           <Route path="masters/states" element={<States />} />
