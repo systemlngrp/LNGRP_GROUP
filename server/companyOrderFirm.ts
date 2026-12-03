@@ -18,7 +18,25 @@ export async function companyOrderFirmError(db: Queryable, companyId: unknown, f
     return null; // column not there yet: no lock
   }
   const lockedFirm = String(rows[0]?.orderFirmId || "").trim();
+  // Owner's rule (3-Dec-2026): LNKI takes orders only for customers whose Allowed Firm
+  // (Orders Only By Firm) is LNKI.
+  if (fid && lockedFirm !== fid && await isLnkiFirm(db, fid)) {
+    return `LNKI takes orders only for customers with Allowed Firm = LNKI in Companies Master. ${rows[0]?.name || "This customer"} is not one of them.`;
+  }
   if (!lockedFirm || lockedFirm === fid) return null;
   const firmName = String(rows[0]?.firmName || "the assigned firm");
   return `Orders for ${rows[0]?.name || "this customer"} can be taken only by ${firmName}.`;
+}
+
+/** LNKI (Laxmi Narayan Kraft Industries), by short name or firm name. */
+export async function isLnkiFirm(db: Queryable, firmId: string): Promise<boolean> {
+  try {
+    const [result] = await db.query("SELECT shortName, firmName FROM `firms` WHERE id = ? LIMIT 1", [firmId]);
+    const firm = (result as any[])[0];
+    const short = String(firm?.shortName || "").trim().toUpperCase();
+    const name = String(firm?.firmName || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    return short === "LNKI" || name === "laxminarayankraftindustries";
+  } catch {
+    return false;
+  }
 }

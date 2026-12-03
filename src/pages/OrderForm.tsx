@@ -162,18 +162,25 @@ export function OrderForm() {
 
   const getFirmName = (id: string) => firms.find((firm) => firm.id === id)?.firmName || "";
 
+  // LNKI takes orders only for customers whose Allowed Firm is LNKI (owner's rule, 3-Dec-2026).
+  const isLnkiSelected = useMemo(() => {
+    const firm: any = firms.find((entry) => entry.id === firmId);
+    const short = String(firm?.shortName || firm?.code || "").trim().toUpperCase();
+    return short === "LNKI" || String(firm?.firmName || "").toLowerCase().replace(/[^a-z0-9]+/g, "") === "laxminarayankraftindustries";
+  }, [firms, firmId]);
+
   const companyOptions = useMemo(() => {
     return companies
       .filter((company) => isCompanyActive(company) || (editingId && company.id === companyId))
-      // A customer locked to one firm is offered only for that firm.
-      .filter((company) => !company.orderFirmId || !firmId || company.orderFirmId === firmId || (editingId && company.id === companyId))
+      // A customer locked to one firm is offered only for that firm; LNKI shows only its own customers.
+      .filter((company) => (isLnkiSelected ? company.orderFirmId === firmId : !company.orderFirmId || !firmId || company.orderFirmId === firmId) || (editingId && company.id === companyId))
       .slice()
       .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
       .map((company) => ({
         value: company.id,
         label: `${company.name}${isCompanyActive(company) ? "" : " (Inactive)"}`,
       }));
-  }, [companies, companyId, editingId, firmId]);
+  }, [companies, companyId, editingId, firmId, isLnkiSelected]);
 
   const normalizeCompanyName = (value: string | null | undefined) =>
     String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -588,6 +595,10 @@ export function OrderForm() {
     const unchangedOrder = editingOrder && editingOrder.firmId === firmId && editingOrder.companyId === companyId;
     if (lockedFirmId && lockedFirmId !== firmId && !unchangedOrder) {
       alert(`Orders for this customer can be taken only by ${getFirmName(lockedFirmId) || "its assigned firm"}.`);
+      return;
+    }
+    if (isLnkiSelected && lockedFirmId !== firmId && !unchangedOrder) {
+      alert("LNKI takes orders only for customers with Allowed Firm = LNKI in Companies Master.");
       return;
     }
     if (!orderBy) {
