@@ -76,6 +76,9 @@ interface PendingPlan extends DispatchPlan {
   companyName: string;
   itemSource: OrderItemSource;
   orderNo: string;
+  orderDate: string;
+  poNo: string;
+  erp: string;
   pendingQty: number;
 }
 
@@ -171,6 +174,8 @@ export function PendingLoading() {
   const [sourceFilter, setSourceFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
   const [itemFilter, setItemFilter] = useState("");
+  const [orderFromDate, setOrderFromDate] = useState("");
+  const [orderToDate, setOrderToDate] = useState("");
   const [loadingModal, setLoadingModal] = useState<LoadingModalState | null>(null);
   // Live stock per item (physical count + movements since), refreshed each time the loading popup opens.
   const [liveStockLevels, setLiveStockLevels] = useState<Record<string, number>>({});
@@ -267,6 +272,9 @@ export function PendingLoading() {
       if (sourceFilter && projection.itemSource !== sourceFilter) return false;
       if (companyFilter && (projection.company?.name || "Company unavailable") !== companyFilter) return false;
       if (itemFilter && (projection.item?.name || "Item unavailable") !== itemFilter) return false;
+      const orderDateKey = String(projection.order?.orderDate || "").slice(0, 10);
+      if (orderFromDate && (!orderDateKey || orderDateKey < orderFromDate)) return false;
+      if (orderToDate && (!orderDateKey || orderDateKey > orderToDate)) return false;
       // Shown for each plan: company / item group headings (company, item, source)
       // and the columns Order No, Firm, Plan No, Planned, Loaded, Pending.
       return matchesTableSearch([
@@ -274,6 +282,8 @@ export function PendingLoading() {
         projection.item?.name || "Item unavailable",
         projection.itemSource,
         projection.order?.orderNo || "N/A",
+        formatDate(projection.order?.orderDate || ""),
+        projection.order?.poNumber || "",
         getFirmDisplayNameById(projection.firmId, firms),
         projection.plan.planNo,
         formatDate(projection.plan.date),
@@ -319,6 +329,9 @@ export function PendingLoading() {
         companyName: company?.name || "Company unavailable",
         itemSource,
         orderNo: order?.orderNo || "N/A",
+        orderDate: String(order?.orderDate || ""),
+        poNo: String(order?.poNumber || "").trim(),
+        erp: String(item?.erp || order?.erpCode || "").trim(),
         pendingQty,
       });
     });
@@ -340,7 +353,7 @@ export function PendingLoading() {
     });
 
     return final;
-  }, [firms, firmFilter, sourceFilter, companyFilter, itemFilter, planProjections, searchTerm]);
+  }, [firms, firmFilter, sourceFilter, companyFilter, itemFilter, orderFromDate, orderToDate, planProjections, searchTerm]);
 
   // Filter choices from all pending plans (not narrowed by the other filters).
   const filterOptions = useMemo(() => {
@@ -370,6 +383,9 @@ export function PendingLoading() {
       case "date": return String(plan.date || "").slice(0, 10);
       case "planNo": return plan.planNo || "";
       case "orderNo": return plan.orderNo;
+      case "orderDate": return plan.orderDate.slice(0, 10);
+      case "poNo": return plan.poNo;
+      case "erp": return plan.erp;
       case "firmName": return plan.firmName;
       case "companyName": return group.companyName;
       case "itemName": return group.itemName;
@@ -984,8 +1000,8 @@ export function PendingLoading() {
   };
 
   const FILTER_LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
-  const listFiltered = Boolean(searchTerm.trim() || firmFilter || sourceFilter || companyFilter || itemFilter);
-  const clearListFilters = () => { setSearchTerm(""); setFirmFilter(""); setSourceFilter(""); setCompanyFilter(""); setItemFilter(""); };
+  const listFiltered = Boolean(searchTerm.trim() || firmFilter || sourceFilter || companyFilter || itemFilter || orderFromDate || orderToDate);
+  const clearListFilters = () => { setSearchTerm(""); setFirmFilter(""); setSourceFilter(""); setCompanyFilter(""); setItemFilter(""); setOrderFromDate(""); setOrderToDate(""); };
   const listTotals = useMemo(() => {
     let items = 0; let plans = 0; let pending = 0; let planned = 0; let loaded = 0;
     const companyNames = new Set<string>();
@@ -1062,6 +1078,8 @@ export function PendingLoading() {
           <div className="min-w-0"><span className={FILTER_LABEL}>Source</span><Select compact value={sourceFilter} onChange={setSourceFilter} options={filterOptions.sources} placeholder="All" /></div>
           <div className="col-span-2 min-w-0 md:col-span-1"><span className={FILTER_LABEL}>Company</span><Select compact value={companyFilter} onChange={setCompanyFilter} options={filterOptions.companies} placeholder="All" /></div>
           <div className="col-span-2 min-w-0 md:col-span-1"><span className={FILTER_LABEL}>Item</span><Select compact value={itemFilter} onChange={setItemFilter} options={filterOptions.items} placeholder="All" /></div>
+          <label className="min-w-0"><span className={FILTER_LABEL}>Order From Date</span><input type="date" value={orderFromDate} max={orderToDate || undefined} onChange={(e) => setOrderFromDate(e.target.value)} className="h-[34px] w-full rounded border border-slate-300 px-2 text-xs font-semibold text-black" /></label>
+          <label className="min-w-0"><span className={FILTER_LABEL}>Order To Date</span><input type="date" value={orderToDate} min={orderFromDate || undefined} onChange={(e) => setOrderToDate(e.target.value)} className="h-[34px] w-full rounded border border-slate-300 px-2 text-xs font-semibold text-black" /></label>
         </div>
         <div data-mf-actions="true" className="flex justify-end gap-2">
           {listFiltered ? <button type="button" onClick={clearListFilters} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button> : null}
@@ -1094,6 +1112,7 @@ export function PendingLoading() {
                   <span className="font-black text-black">{plan.planNo || "-"} · {formatDate(plan.date)}</span>
                   <span className="font-semibold text-slate-600">{plan.orderNo} · {plan.firmName}</span>
                 </div>
+                <div className="text-[11px] font-semibold text-slate-600">Order Date: {plan.orderDate ? formatDate(plan.orderDate) : "-"} · PO No: {plan.poNo || "-"} · ERP: {plan.erp || "-"}</div>
                 <div className="text-xs font-black uppercase leading-tight text-black">{group.companyName}</div>
                 <div className="text-[11px] font-bold text-slate-600">{group.itemName}{group.erp ? <span className="text-slate-400"> · {group.erp}</span> : null} <span className="ml-1 rounded border border-indigo-300 px-1 text-[9px] font-black text-indigo-700">{group.itemSource}</span></div>
                 <div className="grid grid-cols-3 gap-1 text-center">
@@ -1119,9 +1138,12 @@ export function PendingLoading() {
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Plan Date" sortKey="date" sort={planSort} onToggle={togglePlanSort} /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Plan No" sortKey="planNo" sort={planSort} onToggle={togglePlanSort} /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Order No" sortKey="orderNo" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Order Date" sortKey="orderDate" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="PO No" sortKey="poNo" sort={planSort} onToggle={togglePlanSort} /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Firm" sortKey="firmName" sort={planSort} onToggle={togglePlanSort} /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Company" sortKey="companyName" sort={planSort} onToggle={togglePlanSort} /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Item" sortKey="itemName" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="ERP" sortKey="erp" sort={planSort} onToggle={togglePlanSort} /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Planned" sortKey="plannedQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Loaded" sortKey="loadedQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
                   <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Pending" sortKey="pendingQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
@@ -1135,9 +1157,12 @@ export function PendingLoading() {
                     <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-bold text-black">{formatDate(plan.date)}</td>
                     <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-bold text-black" title={plan.planNo}>{shortDocNo(plan.planNo)}</td>
                     <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs text-black" title={plan.orderNo}>{shortDocNo(plan.orderNo)}</td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs text-black">{plan.orderDate ? formatDate(plan.orderDate) : "-"}</td>
+                    <td className="max-w-[140px] border border-slate-300 px-2 py-2 text-xs text-black" title={plan.poNo}><span className="line-clamp-2 break-all">{plan.poNo || "-"}</span></td>
                     <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs text-black">{plan.firmName}</td>
                     <td className="min-w-[120px] max-w-[160px] border border-slate-300 px-2 py-2 text-xs font-bold text-black" title={group.companyName}><span className="line-clamp-2">{group.companyName}</span></td>
-                    <td className="min-w-[180px] max-w-[260px] border border-slate-300 px-2 py-2 text-xs text-black" title={group.itemName}><span className="line-clamp-2">{group.itemSource !== "FG" ? <span className="mr-1 rounded border border-indigo-300 bg-indigo-50 px-1 text-[9px] font-black uppercase text-indigo-700">{group.itemSource}</span> : null}{group.itemName}{group.erp ? <span className="font-semibold text-slate-400"> · {group.erp}</span> : null}</span></td>
+                    <td className="min-w-[180px] max-w-[260px] border border-slate-300 px-2 py-2 text-xs text-black" title={group.itemName}><span className="line-clamp-2">{group.itemSource !== "FG" ? <span className="mr-1 rounded border border-indigo-300 bg-indigo-50 px-1 text-[9px] font-black uppercase text-indigo-700">{group.itemSource}</span> : null}{group.itemName}</span></td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-semibold text-black">{plan.erp || "-"}</td>
                     <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs text-black">{Number(plan.plannedQty || 0).toLocaleString()}</td>
                     <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-bold text-emerald-700">{Number(plan.loadedQty || 0).toLocaleString()}</td>
                     <td className="whitespace-nowrap border border-slate-300 bg-indigo-50/40 px-3 py-2 text-right text-xs font-black text-indigo-700">{plan.pendingQty.toLocaleString()}</td>
@@ -1152,7 +1177,7 @@ export function PendingLoading() {
               </tbody>
               <tfoot className="bg-slate-100">
                 <tr>
-                  <td colSpan={6} className="border border-slate-300 px-3 py-2 text-right text-[10px] font-black uppercase tracking-wider text-slate-700">Total</td>
+                  <td colSpan={9} className="border border-slate-300 px-3 py-2 text-right text-[10px] font-black uppercase tracking-wider text-slate-700">Total</td>
                   <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-black text-black">{listTotals.planned.toLocaleString()}</td>
                   <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-black text-emerald-700">{listTotals.loaded.toLocaleString()}</td>
                   <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-black text-indigo-700">{listTotals.pending.toLocaleString()}</td>
