@@ -481,6 +481,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Tracking", href: "/tasks/tracking", icon: Activity },
       { name: "Unmatched Mails", href: "/tasks/unmatched", icon: Database },
       { name: "All Tasks", href: "/tasks/all", icon: Database },
+      { name: "Task Tags Master", href: "/tasks/tags", icon: Database },
     ],
   },
   {

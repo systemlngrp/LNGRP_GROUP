@@ -23536,7 +23536,7 @@ app.post("/api/table-column-widths", async (req, res) => {
 
 registerSalesOrderSync(app, getPool);
 registerMailIntake(app, getPool);
-registerMailTasks(app, { getPool, getRequestUser, hasPermission, isSuperAdmin: (user) => isSystemAdminUser(user) });
+registerMailTasks(app, { getPool, getRequestUser, hasPermission, isSuperAdmin: (user) => isSystemAdminUser(user), geminiModel: resolveGeminiModel });
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 
 async function startServer() {

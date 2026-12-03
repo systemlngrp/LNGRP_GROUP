@@ -13,7 +13,10 @@ type TaskRow = {
   id: string; title: string; status: string; statusByName?: string; sender?: string;
   lastMailAt?: string; createdAt?: string; lastUpdateAt?: string; lastUpdateBy?: string;
   attachmentCount: number; assignees: string[]; trackers: string[];
+  summary?: string; noAction?: boolean; tags?: TagRef[];
 };
+type TagRef = { id: string; name: string };
+type TagMaster = { id: string; name: string; description?: string };
 type TaskDetail = {
   task: TaskRow & { reassigned?: number };
   myRole: "assignee" | "tracker" | null;
@@ -22,7 +25,11 @@ type TaskDetail = {
   remarks: { id: string; userName: string; kind: string; remark: string; createdAt: string }[];
   mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
   attachments: { id: string; mailId: string; filename: string; sizeBytes: number; onServer: boolean }[];
+  tags?: TagRef[];
+  ai?: { summary: string; noAction: boolean; references: Record<string, string>; read: boolean } | null;
 };
+const MAX_TAGS = 3;
+const REFERENCE_LABELS: Record<string, string> = { customer: "Customer", poNumber: "PO Number", poDate: "PO Date", invoiceNumber: "Invoice Number", item: "Item", quantity: "Quantity", dueDate: "Due Date" };
 type UserOption = { id: string; name: string; designation?: string };
 
 const STATUSES = ["Assigned", "In Progress", "Done"] as const;
@@ -57,14 +64,16 @@ export function TasksView({ view }: { view: TasksViewKind }) {
   const [rows, setRows] = useState<TaskRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [status, setStatus] = useState<"open" | "done" | "all">("open");
+  const [status, setStatus] = useState<"open" | "done" | "noaction" | "all">("open");
+  const [tag, setTag] = useState("");
+  const [tagOptions, setTagOptions] = useState<TagMaster[]>([]);
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState("");
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      const query = new URLSearchParams({ view, status, search: search.trim() });
+      const query = new URLSearchParams({ view, status, search: search.trim(), tag });
       setRows(await api<TaskRow[]>(`/api/tasks?${query.toString()}`));
       setError("");
     } catch (e) {
@@ -72,7 +81,12 @@ export function TasksView({ view }: { view: TasksViewKind }) {
     } finally {
       setLoading(false);
     }
-  }, [view, status, search]);
+  }, [view, status, search, tag]);
+
+  const loadTags = useCallback(() => {
+    api<{ tags: TagMaster[] }>("/api/task-tags").then((data) => setTagOptions(data.tags || [])).catch(() => undefined);
+  }, []);
+  useEffect(() => { loadTags(); }, [loadTags]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load(); }, search ? 350 : 0);
@@ -92,14 +106,14 @@ export function TasksView({ view }: { view: TasksViewKind }) {
       </MasterHeader>
 
       <div className="flex flex-wrap items-center gap-2">
-        {(["open", "done", "all"] as const).map((key) => (
+        {(["open", "done", "noaction", "all"] as const).map((key) => (
           <button
             key={key}
             type="button"
             onClick={() => setStatus(key)}
             className={`rounded border-2 border-black px-3 py-1 text-xs font-black uppercase ${status === key ? "bg-indigo-600 text-white" : "bg-white text-black hover:bg-slate-100"}`}
           >
-            {key === "open" ? "Open" : key === "done" ? "Done" : "All"}
+            {key === "open" ? "Open" : key === "done" ? "Done" : key === "noaction" ? "No action" : "All"}
           </button>
         ))}
         <input
@@ -108,6 +122,12 @@ export function TasksView({ view }: { view: TasksViewKind }) {
           placeholder="Search subject or sender"
           className="h-8 w-64 max-w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm"
         />
+        {tagOptions.length ? (
+          <select value={tag} onChange={(event) => setTag(event.target.value)} className="h-8 rounded border-2 border-black bg-yellow-50 px-2 text-sm">
+            <option value="">All tags</option>
+            {tagOptions.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+          </select>
+        ) : null}
       </div>
 
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
@@ -128,7 +148,16 @@ export function TasksView({ view }: { view: TasksViewKind }) {
           <tbody>
             {rows.map((row) => (
               <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer border-b border-slate-200 hover:bg-indigo-50">
-                <td className="max-w-md px-3 py-2 font-bold"><div className="truncate" title={row.title}>{row.title}</div></td>
+                <td className="max-w-md px-3 py-2">
+                  <div className="truncate font-bold" title={row.title}>{row.title}</div>
+                  {row.summary ? <div className="truncate text-xs text-slate-600" title={row.summary}>{row.summary}</div> : null}
+                  {row.tags?.length || row.noAction ? (
+                    <div className="mt-0.5 flex flex-wrap gap-1">
+                      {(row.tags || []).map((entry) => <span key={entry.id} className="rounded border border-slate-500 bg-slate-100 px-1.5 text-[11px] font-bold">{entry.name}</span>)}
+                      {row.noAction ? <span className="rounded border border-slate-400 bg-white px-1.5 text-[11px] font-bold text-slate-500">No action</span> : null}
+                    </div>
+                  ) : null}
+                </td>
                 <td className="px-3 py-2"><div className="max-w-[14rem] truncate" title={row.sender}>{senderName(row.sender)}</div></td>
                 <td className="px-3 py-2">{row.assignees.join(", ") || <span className="text-slate-400">Nobody matched</span>}</td>
                 {view === "all" ? <td className="px-3 py-2 text-xs">{row.trackers.join(", ")}</td> : null}
@@ -150,12 +179,13 @@ export function TasksView({ view }: { view: TasksViewKind }) {
         </table>
       </div>
 
-      {openId ? <TaskPanel id={openId} onClose={() => setOpenId("")} onChanged={() => void load(true)} /> : null}
+      {openId ? <TaskPanel id={openId} tagOptions={tagOptions} onClose={() => setOpenId("")} onChanged={() => { void load(true); loadTags(); }} /> : null}
     </div>
   );
 }
 
-function TaskPanel({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOptions: TagMaster[]; onClose: () => void; onChanged: () => void }) {
+  const [editTags, setEditTags] = useState<string[] | null>(null);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -289,6 +319,60 @@ function TaskPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
                     <button type="button" onClick={() => void openReassign()} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Reassign</button>
                   )
                 ) : null}
+              </section>
+
+              <section className="space-y-2 rounded border-2 border-black p-3">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-xs font-black uppercase">Tags</span>
+                  {editTags === null ? (
+                    <>
+                      {(detail.tags || []).map((entry) => <span key={entry.id} className="rounded border border-slate-500 bg-slate-100 px-1.5 text-xs font-bold">{entry.name}</span>)}
+                      {!detail.tags?.length ? <span className="text-xs text-slate-500">{detail.ai?.read ? "None" : "Not read by AI yet"}</span> : null}
+                      {isAssignee && tagOptions.length ? <button type="button" onClick={() => setEditTags((detail.tags || []).map((entry) => entry.id))} className="ml-1 text-xs font-black text-indigo-700 underline">Change</button> : null}
+                    </>
+                  ) : (
+                    <div className="w-full space-y-2">
+                      <div className="flex flex-wrap gap-1">
+                        {tagOptions.map((option) => {
+                          const on = editTags.includes(option.id);
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              title={option.description || ""}
+                              onClick={() => setEditTags(on ? editTags.filter((value) => value !== option.id) : editTags.length >= MAX_TAGS ? editTags : [...editTags, option.id])}
+                              className={`rounded border-2 px-2 py-0.5 text-xs font-bold ${on ? "border-black bg-indigo-600 text-white" : "border-slate-400 bg-white hover:bg-slate-100"}`}
+                            >
+                              {option.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="text-xs text-slate-600">Choose up to {MAX_TAGS}. New tags are added in the Task Tags Master.</div>
+                      <div className="flex gap-2">
+                        <button type="button" disabled={busy} onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/tags`, { tagIds: editTags }, () => setEditTags(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Save tags</button>
+                        <button type="button" onClick={() => setEditTags(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                {detail.ai?.summary ? <div><span className="text-xs font-black uppercase">Summary: </span>{detail.ai.summary}</div> : null}
+                {detail.ai && Object.keys(detail.ai.references || {}).length ? (
+                  <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
+                    {Object.entries(detail.ai.references).map(([key, value]) => <span key={key}><span className="font-black">{REFERENCE_LABELS[key] || key}:</span> {value}</span>)}
+                  </div>
+                ) : null}
+                {detail.ai?.summary || detail.tags?.length ? <div className="text-[11px] text-slate-500">Tags, summary and details are read by AI and can be wrong. Check the mail before acting.</div> : null}
+                {isAssignee ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/no-action`, { noAction: !detail.ai?.noAction })}
+                    className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    {detail.ai?.noAction ? "This needs action" : "Mark as no action"}
+                  </button>
+                ) : detail.ai?.noAction ? <div className="text-xs font-bold text-slate-600">Marked as no action needed.</div> : null}
               </section>
 
               <section className="space-y-2">
