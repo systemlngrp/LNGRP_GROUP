@@ -117,7 +117,7 @@ REPORT_DEFINITIONS["jobwise-reel-consumption"] = {
   permission: "/reports/jobwise-reel-consumption",
   lists: [
     { key: "productions", entity: "productions", scope: "firm" },
-    { key: "processing", entity: "production_processing", scope: "firm" },
+    { key: "materialIssues", entity: "material_issues", scope: "firm" },
     { key: "materials", entity: "materials", scope: "firm" },
     { key: "materialIn", entity: "material_in", scope: "firm" },
     { key: "packingSlips", entity: "material_in_packing_slips", scope: "firm" },

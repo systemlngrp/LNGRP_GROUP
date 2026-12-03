@@ -8,7 +8,7 @@ import {
   MaterialIn,
   MaterialInPackingSlip,
   Production,
-  ProductionProcessing,
+  MaterialIssue,
   MaterialIssueReelLine,
   MaterialReturnReelLine,
 } from "../types";
@@ -21,7 +21,7 @@ import { useClientPagination } from "../hooks/useClientPagination";
 import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
-const JOBWISE_REEL_TABLES = ["productions", "production_processing", "materials", "material_in", "material_in_packing_slips", "material_issue_reel_lines", "material_return_reel_lines"];
+const JOBWISE_REEL_TABLES = ["productions", "material_issues", "materials", "material_in", "material_in_packing_slips", "material_issue_reel_lines", "material_return_reel_lines"];
 
 export function JobwiseReelConsumptionReport() {
   // Rows are calculated on the server; if it cannot, the lists are loaded and
@@ -29,7 +29,7 @@ export function JobwiseReelConsumptionReport() {
   const serverReport = useServerReport<JobwiseReelConsumptionRow[]>("jobwise-reel-consumption", {}, JOBWISE_REEL_TABLES);
   const browserFallback = serverReport.failed;
   const [productions] = useData<Production>("productions", [], { enabled: browserFallback });
-  const [processing] = useData<ProductionProcessing>("production_processing", [], { enabled: browserFallback });
+  const [materialIssues] = useData<MaterialIssue>("material-issues", [], { enabled: browserFallback });
   const [materials] = useData<Material>("materials", [], { enabled: browserFallback });
   const [materialIn] = useData<MaterialIn>("material-in", [], { enabled: browserFallback });
   const [packingSlips] = useData<MaterialInPackingSlip>("material-in-packing-slips", [], { enabled: browserFallback });
@@ -42,15 +42,15 @@ export function JobwiseReelConsumptionReport() {
   const [minGpPercent, setMinGpPercent] = useState("");
 
   const clientBaseRows = useMemo<JobwiseReelConsumptionRow[]>(
-    () => (browserFallback ? computeJobwiseReelConsumptionRows({ productions, processing, materials, materialIn, packingSlips, issueReelLines, returnReelLines }) : []),
-    [browserFallback, issueReelLines, materialIn, materials, packingSlips, processing, productions, returnReelLines]
+    () => (browserFallback ? computeJobwiseReelConsumptionRows({ productions, materialIssues, materials, materialIn, packingSlips, issueReelLines, returnReelLines }) : []),
+    [browserFallback, issueReelLines, materialIn, materialIssues, materials, packingSlips, productions, returnReelLines]
   );
   const baseRows = browserFallback ? clientBaseRows : (serverReport.result || []);
 
   // Table search: every typed word must be in the columns the table shows.
   const searchedRows = useTableSearch(baseRows, searchTerm, (row) => [
     row.jobNo,
-    formatDate(row.corrugationDate),
+    formatDate(row.reelIssueDate),
     row.jobFfg,
     row.jobRate,
     row.jobValue,
@@ -65,13 +65,13 @@ export function JobwiseReelConsumptionReport() {
   const rows = useMemo<JobwiseReelConsumptionRow[]>(() => {
     return searchedRows
       .filter((row) => {
-        if (dateFrom && (!row.corrugationDate || new Date(row.corrugationDate).getTime() < new Date(dateFrom).getTime())) return false;
-        if (dateTo && (!row.corrugationDate || new Date(row.corrugationDate).getTime() > new Date(dateTo).getTime())) return false;
+        if (dateFrom && (!row.reelIssueDate || new Date(row.reelIssueDate).getTime() < new Date(dateFrom).getTime())) return false;
+        if (dateTo && (!row.reelIssueDate || new Date(row.reelIssueDate).getTime() > new Date(dateTo).getTime())) return false;
         if (minGpPercent && row.gpPercent < Number(minGpPercent || 0)) return false;
         return true;
       })
       .sort((a, b) => {
-        const dateDiff = new Date(b.corrugationDate || 0).getTime() - new Date(a.corrugationDate || 0).getTime();
+        const dateDiff = new Date(b.reelIssueDate || 0).getTime() - new Date(a.reelIssueDate || 0).getTime();
         if (dateDiff !== 0) return dateDiff;
         return a.jobNo.localeCompare(b.jobNo);
       });
@@ -80,7 +80,7 @@ export function JobwiseReelConsumptionReport() {
   // Totals and Excel use every matching job; the table draws one page at a
   // time so thousands of rows do not freeze the screen.
   // Column sort covers every matching job before paging; no sort keeps newest first.
-  const { sorted: sortedRows, sort, toggle: toggleSort } = useTableSort(rows, (row, key) => (key === "jobNo" || key === "corrugationDate" ? row[key] : Number((row as any)[key] || 0)));
+  const { sorted: sortedRows, sort, toggle: toggleSort } = useTableSort(rows, (row, key) => (key === "jobNo" || key === "reelIssueDate" ? row[key] : Number((row as any)[key] || 0)));
   const { page, setPage, pageSize, setPageSize, totalItems, paginatedItems: pagedRows } = useClientPagination(sortedRows, 100);
   useEffect(() => { setPage(1); }, [dateFrom, dateTo, minGpPercent, searchTerm, setPage]);
 
@@ -104,7 +104,7 @@ export function JobwiseReelConsumptionReport() {
     () => [
       ...(rows.length > 0 ? [{
         "Job No.": "TOTAL",
-        "Corrugation Date": "",
+        "Reel Issue Date": "",
         "Job FFG": "",
         "Job Rate": "",
         "Job Value": Number(summary.jobValue.toFixed(2)),
@@ -117,7 +117,7 @@ export function JobwiseReelConsumptionReport() {
       }] : []),
       ...rows.map((row) => ({
         "Job No.": row.jobNo,
-        "Corrugation Date": formatDate(row.corrugationDate),
+        "Reel Issue Date": formatDate(row.reelIssueDate),
         "Job FFG": Number(row.jobFfg || 0),
         "Job Rate": Number(row.jobRate || 0),
         "Job Value": Number(row.jobValue || 0),
@@ -164,8 +164,8 @@ export function JobwiseReelConsumptionReport() {
         </div>
       </div>
 
-      <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || dateFrom || dateTo || minGpPercent)} onClear={handleClear}>
-        <DateRangeFilter from={dateFrom} to={dateTo} onFrom={setDateFrom} onTo={setDateTo} fromLabel="Corrugation From" toLabel="Corrugation To" />
+      <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters onClear={handleClear} inlineClear>
+        <DateRangeFilter from={dateFrom} to={dateTo} onFrom={setDateFrom} onTo={setDateTo} fromLabel="Reel Issue From" toLabel="Reel Issue To" />
         <label className="min-w-0"><span className={FILTER_LABEL}>Min GP %</span><input type="number" value={minGpPercent} onChange={(e) => setMinGpPercent(e.target.value)} placeholder="Any" className={FILTER_DATE_INPUT} /></label>
       </ReportFilterBox>
 
@@ -176,7 +176,7 @@ export function JobwiseReelConsumptionReport() {
               <tr className="bg-indigo-700 text-white">
                 {[
                   ["Job No.", "jobNo"],
-                  ["Corrugation Date", "corrugationDate"],
+                  ["Reel Issue Date", "reelIssueDate"],
                   ["Job FFG", "jobFfg"],
                   ["Job Rate", "jobRate"],
                   ["Job Value", "jobValue"],
@@ -207,7 +207,7 @@ export function JobwiseReelConsumptionReport() {
                 pagedRows.map((row) => (
                   <tr key={row.productionId} className="text-black hover:bg-slate-50">
                     <td className="border-2 border-black px-3 py-3 font-bold">{row.jobNo}</td>
-                    <td className="border-2 border-black px-3 py-3 whitespace-nowrap">{formatDate(row.corrugationDate)}</td>
+                    <td className="border-2 border-black px-3 py-3 whitespace-nowrap">{formatDate(row.reelIssueDate)}</td>
                     <td className="border-2 border-black px-3 py-3 text-right">{Number(row.jobFfg || 0).toFixed(2)}</td>
                     <td className="border-2 border-black px-3 py-3 text-right">{Number(row.jobRate || 0).toFixed(2)}</td>
                     <td className="border-2 border-black px-3 py-3 text-right font-semibold">{Number(row.jobValue || 0).toFixed(2)}</td>

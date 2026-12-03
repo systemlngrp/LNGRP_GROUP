@@ -1,12 +1,11 @@
 // Job-wise reel consumption: shared by the page (browser fallback) and the
 // server report engine. Same calculation the page used before.
-import type { Material, MaterialIn, MaterialInPackingSlip, MaterialIssueReelLine, MaterialReturnReelLine, Production, ProductionProcessing } from "../../types";
-import { normalizeMachineName } from "../productionMachineNames";
+import type { Material, MaterialIn, MaterialInPackingSlip, MaterialIssue, MaterialIssueReelLine, MaterialReturnReelLine, Production } from "../../types";
 
 export type JobwiseReelConsumptionRow = {
   productionId: string;
   jobNo: string;
-  corrugationDate: string;
+  reelIssueDate: string;
   jobFfg: number;
   jobRate: number;
   jobValue: number;
@@ -36,7 +35,7 @@ export function getReelRateForSlip({
 
 export type JobwiseReelConsumptionLists = {
   productions: Production[];
-  processing: ProductionProcessing[];
+  materialIssues: MaterialIssue[];
   materials: Material[];
   materialIn: MaterialIn[];
   packingSlips: MaterialInPackingSlip[];
@@ -46,18 +45,20 @@ export type JobwiseReelConsumptionLists = {
 
 /** All jobs with their consumption; search/date/GP filters and sorting stay in the page. */
 export function computeJobwiseReelConsumptionRows(lists: JobwiseReelConsumptionLists): JobwiseReelConsumptionRow[] {
-  const { productions, processing, materials, materialIn, packingSlips, issueReelLines, returnReelLines } = lists;
+  const { productions, materialIssues, materials, materialIn, packingSlips, issueReelLines, returnReelLines } = lists;
   const materialMap = new Map(materials.map((material) => [material.id, material]));
   const materialInMap = new Map(materialIn.map((entry) => [entry.id, entry]));
   const packingSlipMap = new Map(packingSlips.map((slip) => [slip.id, slip]));
 
-  const corrugationDateMap = new Map<string, string>();
-  processing.forEach((entry) => {
-    if (!normalizeMachineName(entry.machineName).startsWith("Corrugation")) return;
-    const existing = corrugationDateMap.get(entry.productionId);
-    if (!existing || new Date(entry.date).getTime() > new Date(existing).getTime()) {
-      corrugationDateMap.set(entry.productionId, entry.date);
-    }
+  // Reel Issue Date = the first (earliest) Material Issue date in which a reel went to the job.
+  const issueDateMap = new Map((materialIssues || []).map((issue) => [issue.id, String(issue.date || "").slice(0, 10)]));
+  const reelIssueDateMap = new Map<string, string>();
+  issueReelLines.forEach((line) => {
+    if (!(Number(line.weightKg || 0) > 0)) return;
+    const date = issueDateMap.get(line.materialIssueId);
+    if (!date) return;
+    const existing = reelIssueDateMap.get(line.productionId);
+    if (!existing || date < existing) reelIssueDateMap.set(line.productionId, date);
   });
 
   const sumByProduction = (lines: Array<MaterialIssueReelLine | MaterialReturnReelLine>) => {
@@ -97,7 +98,7 @@ export function computeJobwiseReelConsumptionRows(lists: JobwiseReelConsumptionL
       return {
         productionId: production.id,
         jobNo: String(production.transactionNo || production.jobCardNo || ""),
-        corrugationDate: corrugationDateMap.get(production.id) || "",
+        reelIssueDate: reelIssueDateMap.get(production.id) || "",
         jobFfg,
         jobRate,
         jobValue: Number(jobValue.toFixed(2)),
