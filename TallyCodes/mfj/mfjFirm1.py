@@ -98,7 +98,7 @@ def voucher_xml(row, company):
         )
     if not component_xml:
         raise ValueError("No positive reel component remains after subtracting returned reel weight")
-    return f"""<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF=\"TallyUDF\"><VOUCHER ACTION=\"Create\" VCHTYPE=\"Manufacturing Journal\" OBJVIEW=\"Multi Consumption Voucher View\"><DATE>{tally_date(row.get('date'))}</DATE><VOUCHERNUMBER>{escape(job)}</VOUCHERNUMBER><VOUCHERTYPENAME>Manufacturing Journal</VOUCHERTYPENAME><PERSISTEDVIEW>Consumption Voucher View</PERSISTEDVIEW><NARRATION>{escape(narration)}</NARRATION><REFERENCE>{escape(job)}</REFERENCE><ISINVOICE>No</ISINVOICE>{''.join(component_xml)}<INVENTORYENTRIESIN.LIST><STOCKITEMNAME>Corrugated Board</STOCKITEMNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISTRACKCOMPONENT>No</ISTRACKCOMPONENT><ISTRACKPRODUCTION>Yes</ISTRACKPRODUCTION><ISPRIMARYITEM>Yes</ISPRIMARYITEM><ACTUALQTY>{escape(quantity)} {escape(uom)}</ACTUALQTY><BILLEDQTY>{escape(quantity)} {escape(uom)}</BILLEDQTY><BATCHALLOCATIONS.LIST><GODOWNNAME>Main Location</GODOWNNAME><BATCHNAME>{escape(job)}</BATCHNAME><ACTUALQTY>{escape(quantity)} {escape(uom)}</ACTUALQTY><BILLEDQTY>{escape(quantity)} {escape(uom)}</BILLEDQTY></BATCHALLOCATIONS.LIST></INVENTORYENTRIESIN.LIST></VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
+    return f"""<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME><STATICVARIABLES><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF=\"TallyUDF\"><VOUCHER ACTION=\"Create\" VCHTYPE=\"Manufacturing Journal\" OBJVIEW=\"Multi Consumption Voucher View\"><DATE>{tally_date(row.get('date'))}</DATE><VOUCHERNUMBER>{escape(job)}</VOUCHERNUMBER><VOUCHERTYPENAME>Manufacturing Journal</VOUCHERTYPENAME><PERSISTEDVIEW>Consumption Voucher View</PERSISTEDVIEW><NARRATION>{escape(narration)}</NARRATION><REFERENCE>{escape(job)}</REFERENCE><ISINVOICE>No</ISINVOICE>{''.join(component_xml)}<INVENTORYENTRIESIN.LIST><STOCKITEMNAME>Corrugated Boards</STOCKITEMNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISTRACKCOMPONENT>No</ISTRACKCOMPONENT><ISTRACKPRODUCTION>Yes</ISTRACKPRODUCTION><ISPRIMARYITEM>Yes</ISPRIMARYITEM><ACTUALQTY>{escape(quantity)} {escape(uom)}</ACTUALQTY><BILLEDQTY>{escape(quantity)} {escape(uom)}</BILLEDQTY><BATCHALLOCATIONS.LIST><GODOWNNAME>Main Location</GODOWNNAME><BATCHNAME>{escape(job)}</BATCHNAME><ACTUALQTY>{escape(quantity)} {escape(uom)}</ACTUALQTY><BILLEDQTY>{escape(quantity)} {escape(uom)}</BILLEDQTY></BATCHALLOCATIONS.LIST></INVENTORYENTRIESIN.LIST></VOUCHER></TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"""
 
 
 def _local_name(tag):
@@ -228,7 +228,7 @@ def ensure_voucher_type(port, company, voucher_type, timeout):
 
 
 def ensure_stock_items(port, company, row, timeout):
-    required = {"Corrugated Board": str(row.get("uom") or "PCS").strip() or "PCS"}
+    required = {"Corrugated Boards": str(row.get("uom") or "PCS").strip() or "PCS"}
     for component in row.get("components") or []:
         item = str(component.get("materialName") or component.get("erpCode") or "").strip()
         if item:

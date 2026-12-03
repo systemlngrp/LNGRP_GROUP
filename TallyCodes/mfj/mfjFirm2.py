@@ -127,7 +127,7 @@ def voucher_xml(row, company, existing):
     amount = _money(qty * rate)
     narration = f"Unit-2 Printing | Job {job}"
     component = (
-        f"<INVENTORYENTRIESOUT.LIST><STOCKITEMNAME>Corrugated Board</STOCKITEMNAME>"
+        f"<INVENTORYENTRIESOUT.LIST><STOCKITEMNAME>Corrugated Boards</STOCKITEMNAME>"
         f"<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><ISTRACKCOMPONENT>No</ISTRACKCOMPONENT>"
         f"<ISTRACKPRODUCTION>No</ISTRACKPRODUCTION><ISPRIMARYITEM>No</ISPRIMARYITEM>"
         f"<ACTUALQTY>{quantity} {escape(uom)}</ACTUALQTY><BILLEDQTY>{quantity} {escape(uom)}</BILLEDQTY>"
@@ -224,7 +224,7 @@ def main():
                     print(f"[DRY-RUN] Firm-2 | Job: {row.get('jobNo') or '-'}\n{payload}")
                     continue
                 ensure_voucher_type(port, company, "Manufacturing Journal", args.timeout)
-                ensure_stock_items(port, company, {"uom": row.get("uom"), "components": [{"materialName": "Corrugated Board"}]}, args.timeout)
+                ensure_stock_items(port, company, {"uom": row.get("uom"), "components": [{"materialName": "Corrugated Boards"}]}, args.timeout)
                 try:
                     create_stock_item(port, company, row.get("itemName") or row.get("erpCode"), row.get("uom") or "PCS", args.timeout)
                 except RuntimeError as exc:

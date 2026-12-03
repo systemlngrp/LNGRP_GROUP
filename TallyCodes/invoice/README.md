@@ -2,7 +2,7 @@
 
 | Script | Posts | Into Tally company |
 |---|---|---|
-| `invFirm1.py` | Unit-1 (LNCB-1) invoices, incl. Unit-1 → Unit-2 (as "Corrugated Board") | Unit-1 |
+| `invFirm1.py` | Unit-1 (LNCB-1) invoices, incl. Unit-1 → Unit-2 (as "Corrugated Boards") | Unit-1 |
 | `invFirm2.py` | Unit-2 invoices, incl. Unit-2 → LNKI | Unit-2 |
 | `invFirm3.py` | LNKI (Firm-3) invoices | LNKI |
 

@@ -1508,10 +1508,10 @@ def map_unit1_to_unit2_invoice_lines(item_lines, source_firm_id, destination_fir
         original_name = str(mapped.get("itemName") or "").strip()
         if is_unit1_to_unit2:
             mapped["originalItemName"] = original_name
-            mapped["itemName"] = "Corrugated Board"
+            mapped["itemName"] = "Corrugated Boards"
             mapped["skipTallyPartNoCheck"] = True
-            if original_name and original_name.upper() != "CORRUGATED BOARD":
-                log_terminal("MAPPING", f"Item mapping: {original_name} -> Corrugated Board")
+            if original_name and original_name.upper() != "CORRUGATED BOARDS":
+                log_terminal("MAPPING", f"Item mapping: {original_name} -> Corrugated Boards")
         mapped_lines.append(mapped)
     return mapped_lines
 
