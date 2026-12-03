@@ -120,6 +120,7 @@ const orderItems: NavItem[] = [
   { name: "Orders Master", href: "/orders/master", icon: FileText },
   { name: "Scheduled Orders Master", href: "/orders/scheduled", icon: Database },
   { name: "Canceled Orders", href: "/orders/canceled", icon: X },
+  { name: "Cancel Master", href: "/orders/cancel-master", icon: X },
   { name: "Scheduled But Not Dispatched", href: "/orders/scheduled-pending", icon: Activity },
   { name: "Scheduled But Never Dispatched", href: "/orders/scheduled-never-dispatched", icon: Activity },
   { name: "Customer Wise Scheduled Summary", href: "/orders/scheduled-customer-summary", icon: Database },

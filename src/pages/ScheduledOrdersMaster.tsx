@@ -18,6 +18,7 @@ import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { rowSearchText, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+import { cancelScheduleQty, logScheduleCancels } from "../lib/scheduleCancel";
 import { useAuth } from "../auth/AuthContext";
 
 type SelectOption = {
@@ -73,6 +74,8 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
   const autoCancelStoppedRef = useRef(false);
   const [cancelInputs, setCancelInputs] = useState<Record<string, string>>({});
   const [cancelErrors, setCancelErrors] = useState<Record<string, string>>({});
+  // Cancel Qty needs a remark (owner's rule, 3-Dec-2026); each cancel is kept for the Cancel Master.
+  const [cancelRemarks, setCancelRemarks] = useState<Record<string, string>>({});
   const [savingCancelId, setSavingCancelId] = useState<string | null>(null);
   const { user } = useAuth();
   // Update Schedule Date form (prepone / postpone). Opened by clicking a Sch. Date.
@@ -228,7 +231,13 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
           updateTimestamp: timestamp,
         };
       }),
-    ).catch((error) => {
+    ).then(() => logScheduleCancels(candidates.map((schedule) => ({
+      scheduleId: schedule.id,
+      qty: Number(cancelQtyByScheduleId.get(schedule.id) || 0),
+      remark: "Auto-cancel: pending dispatch was 10% or less of the schedule qty",
+      source: "Scheduled Orders (auto-cancel)",
+    }))).catch((error) => console.error("Could not record auto-cancels for the Cancel Master:", error)))
+      .catch((error) => {
       autoCancelStoppedRef.current = true;
       console.error("Failed to auto-cancel small pending dispatch quantities:", error);
     });
@@ -398,26 +407,22 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
       return;
     }
 
+    const remark = String(cancelRemarks[scheduleId] || "").trim();
+    if (!remark) {
+      setCancelErrors((prev) => ({ ...prev, [scheduleId]: "Enter the cancel remark." }));
+      return;
+    }
+
     setSavingCancelId(scheduleId);
     try {
-      const timestamp = new Date().toISOString();
-      await setSchedules((prev) =>
-        prev.map((schedule) =>
-          schedule.id === scheduleId
-            ? {
-                ...schedule,
-                canceledQty: Number(schedule.canceledQty || 0) + cancelQty,
-                updatedBy: "System User",
-                updateTimestamp: timestamp,
-              }
-            : schedule,
-        ),
-      );
+      await cancelScheduleQty(scheduleId, cancelQty, remark, "Scheduled Orders");
+      await schedulesState.refresh({ force: true });
+      setCancelRemarks((prev) => ({ ...prev, [scheduleId]: "" }));
       setCancelInputs((prev) => ({ ...prev, [scheduleId]: "" }));
       setCancelErrors((prev) => ({ ...prev, [scheduleId]: "" }));
     } catch (error) {
       console.error("Failed to save cancel quantity:", error);
-      setCancelErrors((prev) => ({ ...prev, [scheduleId]: "Failed to save Cancel Qty." }));
+      setCancelErrors((prev) => ({ ...prev, [scheduleId]: (error as Error)?.message || "Failed to save Cancel Qty." }));
     } finally {
       setSavingCancelId(null);
     }
@@ -628,7 +633,7 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                     {s.pendingOrderQty.toLocaleString()}
                   </td>
                   {pendingOnly ? (
-                    <td className="px-3 py-2 border border-black bg-red-50/20 min-w-[180px]">
+                    <td className="px-3 py-2 border border-black bg-red-50/20 min-w-[330px]">
                       <div className="flex items-center gap-2">
                         <input
                           type="number"
@@ -638,6 +643,14 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                           onChange={(event) => handleCancelInputChange(s.id, event.target.value)}
                           className="w-24 rounded border border-black px-2 py-1 text-right text-xs font-bold focus:outline-none focus:ring-1 focus:ring-black"
                           aria-label={`Cancel Qty for ${s.scheduleNo}`}
+                        />
+                        <input
+                          type="text"
+                          value={cancelRemarks[s.id] || ""}
+                          onChange={(event) => { setCancelRemarks((prev) => ({ ...prev, [s.id]: event.target.value })); setCancelErrors((prev) => ({ ...prev, [s.id]: "" })); }}
+                          placeholder="Remark *"
+                          className="w-36 rounded border border-black px-2 py-1 text-xs focus:outline-none focus:ring-1 focus:ring-black"
+                          aria-label={`Cancel remark for ${s.scheduleNo}`}
                         />
                         <button
                           type="button"

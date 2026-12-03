@@ -17,6 +17,7 @@ import { getFirmDisplayName } from "../lib/firmDisplay";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
+import { logScheduleCancels } from "../lib/scheduleCancel";
 
 // Order rate with 2 decimals; blank when there is no rate. (Module level: used by the search filter above the exports.)
 const formatRate = (value: unknown) => (value === null || value === undefined || value === "" ? "" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
@@ -456,10 +457,14 @@ export function OrdersPendingScheduling() {
     try {
       const timestamp = new Date().toISOString();
       const who = String(user?.name || user?.email || "System User");
+      const cancelScheduleId = crypto.randomUUID();
       await setSchedules((prev) => [...prev, {
-        id: crypto.randomUUID(), orderId: order.id, firmId: order.firmId || "", firmName: getFirmName(order), scheduledDate: today,
+        id: cancelScheduleId, orderId: order.id, firmId: order.firmId || "", firmName: getFirmName(order), scheduledDate: today,
         qty, producedQty: 0, canceledQty: qty, updatedBy: who, updateTimestamp: timestamp,
       } as any]);
+      // Keep the cancel for the Cancel Master (a failure here does not undo the cancel).
+      await logScheduleCancels([{ scheduleId: cancelScheduleId, qty, remark: cancelModal.remarks.trim(), source: "Pending Scheduling" }])
+        .catch((error) => console.error("Could not record the cancel for the Cancel Master:", error));
       const fullyCovered = qty >= balance - 1e-9;
       await setOrders((prev) => prev.map((entry) => entry.id === order.id ? {
         ...entry,

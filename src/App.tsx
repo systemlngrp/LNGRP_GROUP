@@ -172,6 +172,7 @@ const GatePassForm = lazy(() => import("./pages/GatePassForm").then((module) => 
 const GatePassMaster = lazy(() => import("./pages/GatePassMaster").then((module) => ({ default: module.GatePassMaster })));
 const PendingReturnableItems = lazy(() => import("./pages/PendingReturnableItems").then((module) => ({ default: module.PendingReturnableItems })));
 const CanceledOrders = lazy(() => import("./pages/CanceledOrders").then((module) => ({ default: module.CanceledOrders })));
+const CancelMaster = lazy(() => import("./pages/CancelMaster").then((module) => ({ default: module.CancelMaster })));
 const SettingsPage = lazy(() => import("./pages/Settings").then((module) => ({ default: module.SettingsPage })));
 const FirmMaster = lazy(() => import("./pages/FirmMaster").then((module) => ({ default: module.FirmMaster })));
 const OtherConsumablesInventoryReport = lazy(() => import("./pages/OtherConsumablesInventoryReport").then((module) => ({ default: module.OtherConsumablesInventoryReport })));
@@ -380,6 +381,7 @@ export default function App() {
           <Route path="orders/scheduled-customer-summary" element={<ScheduledCustomerSummary />} />
           <Route path="orders/schedules-to-close" element={<SchedulesToClose />} />
           <Route path="orders/canceled" element={<CanceledOrders />} />
+          <Route path="orders/cancel-master" element={<CancelMaster />} />
           
           {/* Material In */}
           <Route path="material-in/form" element={<MaterialInForm />} />

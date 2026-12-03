@@ -15,6 +15,7 @@ import { normalizeOrderItemSource } from "../lib/orderItems";
 import { buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+import { cancelScheduleQty } from "../lib/scheduleCancel";
 
 function getPendingProductionQty(schedule: OrderSchedule, consumedQty: number) {
   return Math.max(
@@ -55,7 +56,7 @@ export function PendingProduction() {
 
   const navigate = useNavigate();
   const [successMessage, setSuccessMessage] = useState(() => String((location.state as { successMessage?: string } | null)?.successMessage || ""));
-  const [schedules, setSchedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
+  const [schedules, , , schedulesState] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
   const [productions] = useData<Production>("productions", [], { firmScope: "all" });
   const [phpJobs] = useData<Production>("php_job_master", []);
   const [plateJobs] = useData<Production>("plate_job_master", []);
@@ -67,6 +68,8 @@ export function PendingProduction() {
   const [firms] = useData<Firm>("firms", []);
 
   const [cancelValues, setCancelValues] = useState<Record<string, string>>({});
+  // Cancel Qty needs a remark (owner's rule, 3-Dec-2026); each cancel is kept for the Cancel Master.
+  const [cancelRemarks, setCancelRemarks] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [makeConfirmId, setMakeConfirmId] = useState<string | null>(null);
 
@@ -240,24 +243,17 @@ export function PendingProduction() {
 
     if (!qtyToCancel || qtyToCancel <= 0 || qtyToCancel > pendingQty) return;
 
+    const remark = String(cancelRemarks[schedule.id] || "").trim();
+    if (!remark) { alert("Enter the cancel remark."); return; }
     setSavingId(schedule.id);
     try {
-      const timestamp = new Date().toISOString();
-      await setSchedules((prev) =>
-        prev.map((row) =>
-          row.id === schedule.id
-            ? {
-                ...row,
-                canceledQty: Number(row.canceledQty || 0) + qtyToCancel,
-                updateTimestamp: timestamp,
-                updatedBy: "System User",
-              }
-            : row
-        )
-      );
+      await cancelScheduleQty(schedule.id, qtyToCancel, remark, "Pending Production Plan");
+      await schedulesState.refresh({ force: true });
       setCancelValues((prev) => ({ ...prev, [schedule.id]: "" }));
+      setCancelRemarks((prev) => ({ ...prev, [schedule.id]: "" }));
     } catch (err) {
       console.error("Failed to cancel scheduled quantity:", err);
+      alert((err as Error).message || "Could not cancel the qty.");
     } finally {
       setSavingId(null);
     }
@@ -339,12 +335,13 @@ export function PendingProduction() {
               <th className="px-3 py-2 border border-black"><SortHeader label="Canceled Qty" sortKey="canceledQty" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-3 py-2 border border-black"><SortHeader label="Pending Qty" sortKey="pendingQty" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-3 py-2 border border-black">Cancel Qty</th>
+              <th className="px-3 py-2 border border-black">Cancel Remark *</th>
               <th className="px-3 py-2 border border-black">Actions</th>
             </tr>
           </thead>
           <tbody>
             {pendingRows.length === 0 ? (
-              <tr><td colSpan={17} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={18} className="h-16" aria-label="No records" /></tr>
             ) : (
               paginatedRows.map(({ schedule, order, item, company, firm, pendingQty, plannedQty, actualProducedQty, loadedFromOtherQty }, index) => {
                 const canPlanFgJob = normalizeOrderItemSource(order?.itemSource) === "FG";
@@ -380,10 +377,19 @@ export function PendingProduction() {
                     />
                   </td>
                   <td className="px-3 py-2 border border-black">
+                    <input
+                      type="text"
+                      value={cancelRemarks[schedule.id] || ""}
+                      onChange={(e) => setCancelRemarks((prev) => ({ ...prev, [schedule.id]: e.target.value }))}
+                      placeholder="Reason"
+                      className="w-44 border-2 border-black rounded px-2 py-1"
+                    />
+                  </td>
+                  <td className="px-3 py-2 border border-black">
                     <div className="flex gap-2">
                       <button
                         onClick={() => handleCancelQty(schedule)}
-                        disabled={savingId === schedule.id || !cancelValues[schedule.id] || Number(cancelValues[schedule.id]) <= 0}
+                        disabled={savingId === schedule.id || !cancelValues[schedule.id] || Number(cancelValues[schedule.id]) <= 0 || !String(cancelRemarks[schedule.id] || "").trim()}
                         className="bg-rose-600 text-white px-3 py-1 rounded font-bold disabled:opacity-50"
                       >
                         {savingId === schedule.id ? <Spinner size={14} className="text-white" /> : "Cancel Qty"}

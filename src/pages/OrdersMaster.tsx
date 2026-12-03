@@ -13,6 +13,7 @@ import { matchesTableSearch, rowSearchText, searchWords } from "../lib/tableSear
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
 import { Company, DispatchPlan, Firm, LoadingSlip, Order, OrderSchedule, Setting, User, Supplier } from "../types";
+import { useScheduleCancels } from "../lib/scheduleCancel";
 
 type OrderMasterRow = {
   order: Order;
@@ -206,6 +207,18 @@ export function OrdersMaster() {
     row.pendingQty,
     row.orderByName,
   ])])) : new Map<OrderMasterRow, string>()), [rows, isSearching]);
+  // Cancel remarks per order (Cancel Master), shown next to Canceled Qty.
+  const scheduleCancels = useScheduleCancels();
+  const cancelRemarksByOrderId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    scheduleCancels.rows.forEach((entry) => {
+      if (!entry.orderId) return;
+      const when = entry.at ? formatDate(entry.at.slice(0, 10)) : "";
+      const line = `${formatAmount(entry.qty)} – ${entry.remark}${entry.byName || when ? ` (${[entry.byName, when].filter(Boolean).join(", ")})` : ""}`;
+      map.set(entry.orderId, [...(map.get(entry.orderId) || []), line]);
+    });
+    return map;
+  }, [scheduleCancels.rows]);
   const searchWordsList = useMemo(() => searchWords(searchTerm), [searchTerm]);
   const matchesSearch = (row: OrderMasterRow) => matchesTableSearch(searchTextByRow.get(row) || "", searchWordsList);
 
@@ -454,6 +467,7 @@ export function OrdersMaster() {
               <th className="border border-black px-3 py-2"><SortHeader label="Order Amount" sortKey="orderAmount" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="border border-black px-3 py-2"><SortHeader label="Invoiced Qty" sortKey="invoicedQty" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="border border-black px-3 py-2"><SortHeader label="Canceled Qty" sortKey="canceledQty" sort={sort} onToggle={toggleSort} align="center" /></th>
+              <th className="border border-black px-3 py-2">Cancel Remarks</th>
               <th className="border border-black px-3 py-2"><SortHeader label="Pending Order Qty" sortKey="pendingQty" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="border border-black px-3 py-2"><SortHeader label="Order By" sortKey="orderBy" sort={sort} onToggle={toggleSort} align="center" /></th>
               <OrderApprovalHeaders thClassName="border border-black px-3 py-2 text-xs font-bold" />
@@ -461,7 +475,7 @@ export function OrdersMaster() {
           </thead>
           <tbody>
             {paginatedRows.length === 0 ? (
-              <tr><td colSpan={14 + ORDER_APPROVAL_COLUMN_COUNT} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={15 + ORDER_APPROVAL_COLUMN_COUNT} className="h-16" aria-label="No records" /></tr>
             ) : (
               paginatedRows.map((row) => (
                 <tr key={row.order.id} className="align-top">
@@ -482,6 +496,7 @@ export function OrdersMaster() {
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.orderAmount)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.invoicedQty)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.canceledQty)}</td>
+                  <td className="min-w-[200px] max-w-[320px] border border-black px-3 py-2 text-xs whitespace-normal break-words">{(cancelRemarksByOrderId.get(row.order.id) || []).map((line, index) => <div key={index}>{line}</div>)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.pendingQty)}</td>
                   <td className="border border-black px-3 py-2">{row.orderByName}</td>
                   <OrderApprovalCells order={row.order} tdClassName="border border-black px-3 py-2" />
