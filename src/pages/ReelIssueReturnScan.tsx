@@ -28,6 +28,7 @@ import type {
 } from "../types";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
+import { ScannerTorch } from "../components/ScannerTorch";
 
 type ParsedQrPayload = {
   reelNo: string;
@@ -603,6 +604,7 @@ export function ReelIssueReturnScan() {
               </button>
             </div>
             <video ref={videoRef} className="h-[320px] w-full rounded border border-black object-cover" autoPlay muted playsInline />
+            <ScannerTorch streamRef={streamRef} videoRef={videoRef} />
             {isProcessingScan ? <div className="mt-2 text-center text-sm font-black text-emerald-800">Adding scanned reel...</div> : null}
           </div>
         </div>

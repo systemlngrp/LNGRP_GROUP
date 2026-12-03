@@ -16,6 +16,7 @@ import type {
   Firm,
 } from "../types";
 import { formatDate } from "../lib/utils";
+import { ScannerTorch } from "../components/ScannerTorch";
 
 type ParsedQrPayload = {
   reelNo: string;
@@ -434,6 +435,7 @@ export function ReelStockTakerReport() {
               </button>
             </div>
             <video ref={videoRef} className="h-[320px] w-full rounded border border-black object-cover" autoPlay muted playsInline />
+            <ScannerTorch streamRef={streamRef} videoRef={videoRef} />
           </div>
         </div>
       ) : null}

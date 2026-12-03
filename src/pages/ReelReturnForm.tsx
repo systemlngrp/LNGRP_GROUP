@@ -11,6 +11,7 @@ import { buildProductionCorrugatedSheetUsageMap, buildProductionMaterialUsageMap
 import { generateTransactionNo } from "../lib/serial";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
 import type { Firm, Material, MaterialIn, MaterialInPackingSlip, MaterialIssue, MaterialIssueLine, MaterialIssueReelLine, MaterialReturn, MaterialReturnLine, MaterialReturnReelLine, Production } from "../types";
+import { ScannerTorch } from "../components/ScannerTorch";
 
 type ReturnableReel = ReturnType<typeof getAllReturnableReelLines>[number];
 type ReturnDraft = Record<string, string>;
@@ -245,7 +246,7 @@ export function ReelReturnForm({ mode = "manual" }: { mode?: "manual" | "qr" }) 
       </tbody></table></div>
       <div className="flex justify-end"><button type="submit" disabled={isSubmitting || !productionId || !allDraftsValid} className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded bg-indigo-600 px-6 py-3 font-bold text-white hover:bg-indigo-700 disabled:opacity-50 md:w-auto md:min-w-[180px]"><PackageCheck size={18} /> {isSubmitting ? "Saving..." : "Save"}</button></div>
     </form>
-    {isScannerOpen ? <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"><div className="w-full max-w-lg rounded border-2 border-black bg-white p-4 shadow-2xl"><div className="mb-3 flex items-center justify-between"><div className="text-sm font-black uppercase">Scan Return Reel QR</div><button type="button" onClick={closeScanner} className="rounded border border-black p-1.5"><X size={18} /></button></div><video ref={videoRef} playsInline muted className="aspect-video w-full rounded bg-black object-cover" /></div></div> : null}
+    {isScannerOpen ? <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"><div className="w-full max-w-lg rounded border-2 border-black bg-white p-4 shadow-2xl"><div className="mb-3 flex items-center justify-between"><div className="text-sm font-black uppercase">Scan Return Reel QR</div><button type="button" onClick={closeScanner} className="rounded border border-black p-1.5"><X size={18} /></button></div><video ref={videoRef} playsInline muted className="aspect-video w-full rounded bg-black object-cover" /><ScannerTorch streamRef={streamRef} videoRef={videoRef} /></div></div> : null}
   </div>;
 }
 

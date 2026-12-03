@@ -34,6 +34,7 @@ import { useNpdItemNames } from "../hooks/useNpdItems";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
 import { findUnitTwoFirm } from "../lib/unitTwoFirm";
 import { isAutoProductionInterFirmIssue } from "../lib/materialIssueClassification";
+import { ScannerTorch } from "../components/ScannerTorch";
 
 type IssueMaterialOption = Material & { isFgPurchaseItem?: boolean; isNpdConsumableItem?: boolean; npdSourceId?: string; rate?: number };
 
@@ -1330,6 +1331,7 @@ export function MaterialIssueForm() {
               </button>
             </div>
             <video ref={videoRef} className="h-[320px] w-full rounded border border-black object-cover" autoPlay muted playsInline />
+            <ScannerTorch streamRef={streamRef} videoRef={videoRef} />
             {isProcessingScan ? <div className="mt-2 text-center text-sm font-black text-emerald-800">Adding scanned reel...</div> : null}
           </div>
         </div>
