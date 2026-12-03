@@ -5,6 +5,20 @@ import './index.css';
 import { AuthProvider } from "./auth/AuthContext";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 
+// Mouse-wheel over a focused number box must not change its value (it used to
+// step qty/rate up or down by accident). The box loses focus instead, so the
+// page scrolls normally and the number changes only by typing.
+document.addEventListener(
+  "wheel",
+  (event) => {
+    const target = event.target as HTMLElement | null;
+    if (target instanceof HTMLInputElement && target.type === "number" && document.activeElement === target) {
+      target.blur();
+    }
+  },
+  { passive: true, capture: true },
+);
+
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>
     <StrictMode>
