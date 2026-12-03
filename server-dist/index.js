@@ -1416,6 +1416,54 @@ app.get("/api/schedule-cancel-logs", requireAuth, async (req, res) => {
         return scheduleCancelFail(res, error, "list");
     }
 });
+// COA Edit Rights (COA menu, Admin only): which users may edit the COA Form's fetched values.
+// Stored as the special permission "permission:coa-edit-fetched" in each user's menuAccess.
+const COA_EDIT_PERMISSION = "permission:coa-edit-fetched";
+app.get("/api/coa-edit-rights", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can manage COA edit rights." });
+    const [rows] = await db.query("SELECT id, userId, name, role, status, designation, menuAccess FROM `users`");
+    res.setHeader("Cache-Control", "no-store");
+    res.json(rows
+        .filter((row) => String(row.role || "") !== "TruckDriver")
+        .map((row) => ({ id: String(row.id), userId: String(row.userId || ""), name: String(row.name || ""), role: String(row.role || ""), designation: String(row.designation || ""), status: String(row.status || "Active"), allowed: String(row.role || "") === "Admin" || normalizeMenuAccess(row.menuAccess).includes(COA_EDIT_PERMISSION) }))
+        .sort((a, b) => a.name.localeCompare(b.name)));
+});
+app.put("/api/coa-edit-rights", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can manage COA edit rights." });
+    const allowedIds = new Set((Array.isArray(req.body?.userIds) ? req.body.userIds : []).map((id) => String(id || "").trim()).filter(Boolean));
+    try {
+        const [rows] = await db.query("SELECT id, role, menuAccess FROM `users`");
+        let changed = 0;
+        for (const row of rows) {
+            if (String(row.role || "") === "Admin")
+                continue; // Admin always has it
+            const list = normalizeMenuAccess(row.menuAccess);
+            const has = list.includes(COA_EDIT_PERMISSION);
+            const want = allowedIds.has(String(row.id));
+            if (has === want)
+                continue;
+            const next = want ? [...list, COA_EDIT_PERMISSION] : list.filter((key) => key !== COA_EDIT_PERMISSION);
+            await db.query("UPDATE `users` SET `menuAccess` = ? WHERE id = ?", [JSON.stringify(next), String(row.id)]);
+            changed += 1;
+        }
+        publishRealtimeDataChange(["users"]);
+        res.json({ success: true, changed });
+    }
+    catch (error) {
+        console.error("[COA EDIT RIGHTS] save failed", error);
+        res.status(500).json({ error: error?.message || "Could not save COA edit rights." });
+    }
+});
 app.get("/api/vendor-approvers", requireAuth, async (_req, res) => {
     const db = await getPool();
     if (!db)
