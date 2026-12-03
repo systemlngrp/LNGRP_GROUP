@@ -8,10 +8,14 @@ export type SummarySheetUserColumnsState = {
   columns: string[] | null;
   /** Admin only: every user's setup. */
   users: Record<string, string[]>;
+  /** Tile boxes (section ids): this user's (non-Admin). */
+  tiles: string[];
+  /** Admin only: every user's tile boxes. */
+  usersTiles: Record<string, string[]>;
 };
 
 export const SUMMARY_SHEET_COLUMNS_CHANGED = "summary-sheet-user-columns-changed";
-const EMPTY: SummarySheetUserColumnsState = { loaded: false, admin: false, columns: null, users: {} };
+const EMPTY: SummarySheetUserColumnsState = { loaded: false, admin: false, columns: null, users: {}, tiles: [], usersTiles: {} };
 let cache: SummarySheetUserColumnsState | null = null;
 let cacheToken = "";
 let inflight: Promise<SummarySheetUserColumnsState> | null = null;
@@ -30,6 +34,8 @@ function load(force = false) {
         admin: Boolean(payload?.admin),
         columns: Array.isArray(payload?.columns) && payload.columns.length ? payload.columns : null,
         users: payload?.users && typeof payload.users === "object" ? payload.users : {},
+        tiles: !payload?.admin && Array.isArray(payload?.tiles) ? payload.tiles.map(String) : [],
+        usersTiles: payload?.admin && payload?.tiles && typeof payload.tiles === "object" && !Array.isArray(payload.tiles) ? payload.tiles : {},
       };
       return cache;
     })

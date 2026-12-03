@@ -11660,6 +11660,7 @@ await db.query(`
         { table: "settings", column: "summarySheetDateRange", type: "LONGTEXT" },
         { table: "settings", column: "summarySheetUserColumns", type: "LONGTEXT" },
         { table: "settings", column: "summarySheetUserViews", type: "LONGTEXT" },
+        { table: "settings", column: "summarySheetUserTiles", type: "LONGTEXT" },
         { table: "settings", column: "summarySheetSeparators", type: "LONGTEXT" },
         { table: "settings", column: "summarySheetColumnOrder", type: "LONGTEXT" },
         { table: "settings", column: "salesTargetSnapshot", type: "LONGTEXT" },
@@ -22310,10 +22311,17 @@ app.post("/api/reports/:name", requireAuth, async (req, res) => {
     // no tiles. Admin's setup is the access (no separate menu permission needed).
     let shapeResult = (value: any) => value;
     if (user.role !== "Admin" && (name === "summary-sheet" || name === "summary-sheet-tiles")) {
-      if (name === "summary-sheet-tiles") return res.status(403).json({ error: "Forbidden" });
       const userColumns = (await loadSummarySheetUserColumns(db))[user.id];
       if (!userColumns?.length) return res.status(403).json({ error: "Dashboard is not set up for this user." });
-      shapeResult = (value: any) => limitSummarySheetRows(value, userColumns);
+      // Tile boxes Admin gave this user: the rows keep only the fields those boxes add up,
+      // and the tiles report only the figures those boxes show.
+      const userTiles = (await loadSummarySheetUserTiles(db))[user.id] || [];
+      if (name === "summary-sheet-tiles") {
+        if (!summarySheetTileExtraKeys(userTiles).size) return res.status(403).json({ error: "Forbidden" });
+        shapeResult = (value: any) => limitSummarySheetExtras(value, userTiles);
+      } else {
+        shapeResult = (value: any) => limitSummarySheetRows(value, [...userColumns, ...summarySheetTileRowFields(userTiles)]);
+      }
     } else if (!String(definition.permission || "").split("|").some((menu: string) => hasPermission(user!, menu))) {
       // A report may be reachable from several menus ("a|b").
       return res.status(403).json({ error: "Forbidden" });
@@ -22966,6 +22974,57 @@ function limitSummarySheetRows(rows: any, columns: string[]) {
     return next;
   });
 }
+// Tile boxes (Summary Sheet header sections) Admin gives a Dashboard user, whole boxes only.
+// Stored in settings.summarySheetUserTiles as { userId: [section ids] }.
+const SUMMARY_SHEET_TILE_SECTIONS = ["plan", "production", "sales", "orders", "wastage", "stocks", "phpPlate"];
+// Row fields each box adds up (sent with the rows, never shown as columns).
+const SUMMARY_SHEET_TILE_ROW_FIELDS: Record<string, string[]> = {
+  plan: ["PPR Rqd.", "Meter", "Planned Qty", "Rate"],
+  production: ["Boardline Prod.", "Printing prod.", "PPR Used", "__printBobst", "__printBig", "__printSmall"],
+  sales: ["PPR Used"],
+  wastage: ["PPR Used", "PPR Rqd.", "Paper Wastage", "__boardlineWastageKg", "Printing Wastage"],
+};
+// Parts of the tiles report each box uses.
+const SUMMARY_SHEET_TILE_EXTRA_KEYS: Record<string, string[]> = {
+  production: ["reelUsage", "scrapSales"],
+  sales: ["netSales"],
+  orders: ["pendingOrders", "pendingScheduling", "fgStock", "loadingSlips", "invoices", "interFirmInvoices"],
+  stocks: ["storeStocks"],
+  phpPlate: ["phpPlate"],
+};
+async function loadSummarySheetUserTiles(db: mysql.Pool): Promise<Record<string, string[]>> {
+  try {
+    const [rows] = await db.query("SELECT `summarySheetUserTiles` FROM `settings` LIMIT 1");
+    const raw = (rows as any[])[0]?.summarySheetUserTiles;
+    const parsed = raw ? JSON.parse(String(raw)) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, string[]> = {};
+    for (const [userId, sections] of Object.entries(parsed)) {
+      if (Array.isArray(sections)) {
+        const list = sections.map((section) => String(section)).filter((section) => SUMMARY_SHEET_TILE_SECTIONS.includes(section));
+        if (list.length) result[userId] = list;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+function summarySheetTileRowFields(sections: string[]) {
+  return Array.from(new Set(sections.flatMap((section) => SUMMARY_SHEET_TILE_ROW_FIELDS[section] || [])));
+}
+function summarySheetTileExtraKeys(sections: string[]) {
+  return new Set(sections.flatMap((section) => SUMMARY_SHEET_TILE_EXTRA_KEYS[section] || []));
+}
+function limitSummarySheetExtras(value: any, sections: string[]) {
+  if (!value || typeof value !== "object") return value;
+  const keep = summarySheetTileExtraKeys(sections);
+  const next: Record<string, unknown> = { version: value.version };
+  for (const key of keep) if (key in value) next[key] = value[key];
+  // Lists the page always expects (empty when the box is not given).
+  for (const key of ["pendingOrders", "pendingScheduling", "loadingSlips", "invoices", "fgStock"]) if (!(key in next)) next[key] = [];
+  return next;
+}
 // Each person's own Summary Sheet view (hidden columns, frozen columns), the same on phone
 // and computer. Stored in settings.summarySheetUserViews as { userId: { hidden: [names], freeze: name } }.
 async function loadSummarySheetUserViews(db: mysql.Pool): Promise<Record<string, { hidden: string[]; freeze: string }>> {
@@ -23092,8 +23151,9 @@ app.get("/api/summary-sheet-user-columns", async (req, res) => {
   if (!db) return res.status(503).json({ error: "DB connection not available" });
   res.setHeader("Cache-Control", "no-store");
   const all = await loadSummarySheetUserColumns(db);
-  if (user.role === "Admin") return res.json({ admin: true, users: all });
-  return res.json({ admin: false, columns: all[user.id] || null });
+  const tiles = await loadSummarySheetUserTiles(db);
+  if (user.role === "Admin") return res.json({ admin: true, users: all, tiles });
+  return res.json({ admin: false, columns: all[user.id] || null, tiles: all[user.id] ? tiles[user.id] || [] : [] });
 });
 app.put("/api/summary-sheet-user-columns", async (req, res) => {
   const user = await getRequestUser(req).catch(() => null);
@@ -23101,21 +23161,27 @@ app.put("/api/summary-sheet-user-columns", async (req, res) => {
   if (user.role !== "Admin") return res.status(403).json({ error: "Only Admin can set Dashboard columns." });
   const userIds = Array.isArray(req.body?.userIds) ? req.body.userIds.map((id: unknown) => String(id || "").trim()).filter(Boolean) : [];
   const columns = Array.isArray(req.body?.columns) ? Array.from(new Set(req.body.columns.map((column: unknown) => String(column || "").trim()).filter(Boolean))) as string[] : [];
+  const tiles = Array.isArray(req.body?.tiles) ? Array.from(new Set(req.body.tiles.map((section: unknown) => String(section || "").trim()).filter((section: string) => SUMMARY_SHEET_TILE_SECTIONS.includes(section)))) as string[] : null;
   if (!userIds.length) return res.status(400).json({ error: "Select at least one user." });
   try {
     const db = await getPool();
     if (!db) return res.status(503).json({ error: "DB connection not available" });
     const all = await loadSummarySheetUserColumns(db);
+    const allTiles = await loadSummarySheetUserTiles(db);
     for (const id of userIds) {
       if (columns.length) all[id] = columns; else delete all[id];
+      // Tiles go with the Dashboard: removed with it; kept as they are when the request sends none.
+      if (!columns.length) delete allTiles[id];
+      else if (tiles) { if (tiles.length) allTiles[id] = tiles; else delete allTiles[id]; }
     }
     const value = JSON.stringify(all);
+    const tilesValue = JSON.stringify(allTiles);
     const [rows] = await db.query("SELECT id FROM `settings` LIMIT 1");
     const id = (rows as any[])[0]?.id;
-    if (id) await db.query("UPDATE `settings` SET `summarySheetUserColumns` = ? WHERE id = ?", [value, id]);
-    else await db.query("INSERT INTO `settings` (`id`, `summarySheetUserColumns`) VALUES (?, ?)", [crypto.randomUUID(), value]);
+    if (id) await db.query("UPDATE `settings` SET `summarySheetUserColumns` = ?, `summarySheetUserTiles` = ? WHERE id = ?", [value, tilesValue, id]);
+    else await db.query("INSERT INTO `settings` (`id`, `summarySheetUserColumns`, `summarySheetUserTiles`) VALUES (?, ?, ?)", [crypto.randomUUID(), value, tilesValue]);
     reportResultCache.clear();
-    return res.json({ ok: true, users: all });
+    return res.json({ ok: true, users: all, tiles: allTiles });
   } catch (error) {
     console.error("[summary-sheet-user-columns] save failed", (error as Error).message);
     return res.status(500).json({ error: "Unable to save Dashboard columns." });

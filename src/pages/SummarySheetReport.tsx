@@ -176,6 +176,19 @@ function RemarksCell({ productionId, value, onSaved }: { productionId: string; v
     className="w-full rounded border-2 border-indigo-600 bg-white p-1 text-[11px] font-normal text-black focus:outline-none" />;
 }
 
+// Tile boxes that need the tiles report (orders, sales, stocks...); the others add up the table rows.
+const TILE_EXTRA_SECTIONS = new Set(["production", "sales", "orders", "stocks", "phpPlate"]);
+// Tile boxes Admin can give a Dashboard user (whole boxes), in page order.
+const TILE_SECTION_OPTIONS: Array<{ id: string; title: string }> = [
+  { id: "plan", title: "Production Plan" },
+  { id: "production", title: "Production Summary" },
+  { id: "sales", title: "Sales" },
+  { id: "orders", title: "Orders & Dispatch" },
+  { id: "wastage", title: "Wastage Analysis" },
+  { id: "stocks", title: "Stocks (Balance)" },
+  { id: "phpPlate", title: "PHP & Plate" },
+];
+
 export function SummarySheetReport() {
   // Rows are calculated on the server; if it cannot, the lists are loaded and
   // calculated here as before. Jobs stay loaded for Close / Unclose.
@@ -192,6 +205,9 @@ export function SummarySheetReport() {
   const isAdmin = user?.role === "Admin";
   const userSetup = useSummarySheetUserColumns(!isAdmin);
   const userColumnNames = isAdmin ? null : userSetup.columns;
+  // Tile boxes Admin gave this Dashboard user (Admin sees every box).
+  const userTileSections = isAdmin ? null : (userColumnNames?.length ? userSetup.tiles : []);
+  const needsTileExtras = isAdmin || Boolean(userTileSections?.some((section) => TILE_EXTRA_SECTIONS.has(section)));
   const reportAllowed = isAdmin || Boolean(userColumnNames?.length);
   const serverReport = useServerReport<SummaryRow[]>("summary-sheet", {}, SUMMARY_SHEET_TABLES, reportAllowed, { minRefreshMs: 60_000 });
   // Only Admin may fall back to working the report out in the browser (that downloads every table).
@@ -206,7 +222,7 @@ export function SummarySheetReport() {
     });
     return map;
   }, [qcReport.result]);
-  const extrasReport = useServerReport<SummarySheetExtras>("summary-sheet-tiles", {}, ["orders", "orders_schedule", "dispatch_plans", "loading_slips", "invoices", "invoice_line_items", "npd", "materials", "material_in", "material_issue_lines", "material_firm_openings", "php_job_master", "plate_job_master"], isAdmin, { minRefreshMs: 60_000 });
+  const extrasReport = useServerReport<SummarySheetExtras>("summary-sheet-tiles", {}, ["orders", "orders_schedule", "dispatch_plans", "loading_slips", "invoices", "invoice_line_items", "npd", "materials", "material_in", "material_issue_lines", "material_firm_openings", "php_job_master", "plate_job_master"], needsTileExtras, { minRefreshMs: 60_000 });
   // Live job status / closure / remarks: only these columns are downloaded
   // (the full jobs list is ~11 MB). The full list loads only to save a
   // Close / Unclose, or when the browser has to calculate the report itself.
@@ -703,6 +719,8 @@ export function SummarySheetReport() {
     const wip = productions.length ? { qty: wipJobs.reduce((sum, row) => sum + n(row["Planned Qty"]), 0), jobs: wipJobs.length } : null;
     return computeSummarySheetSections(tileRows, cancelledDates, tileRange, extrasReport.result || null, filters, Boolean(from || to), wip, new Date(), salesTargets);
   }, [salesTargets, baseRows, closedFilter, erpFilter, extrasReport.result, firmFilter, firms, from, itemFilter, partyFilter, productionById, productions, statusFilter, tileRange, to]);
+  const shownTiles = useMemo(() => (userTileSections ? tiles.filter((section) => userTileSections.includes(section.id)) : tiles), [tiles, userTileSections]);
+  const canSeeTiles = shownTiles.length > 0;
   useEffect(() => setPage(1), [closedFilter, erpFilter, fgRangeFilter, firmFilter, from, itemFilter, partyFilter, search, statusFilter, to, pageSize]);
   // Column sort over every searched row before paging (keys are column names); Sl No is not sortable.
   // Opens sorted by Date (oldest first), and by Job No. (lowest first) within a date.
@@ -914,7 +932,7 @@ export function SummarySheetReport() {
         <button type="button" data-export="pdf" onClick={() => void runExport("pdf")} disabled={Boolean(exporting) || !sortedRows.length} title="Download PDF (all rows matching the filters, shown columns)" className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded border-2 border-red-700 bg-white px-3 text-xs font-bold uppercase text-red-700 hover:bg-red-50 disabled:opacity-40"><FileText size={15} />{exporting === "pdf" ? "Preparing…" : "PDF"}</button>
       </div>
     </div>
-    {isAdmin && headerSlot ? createPortal(
+    {canSeeTiles && headerSlot ? createPortal(
       <button
         type="button"
         onClick={() => setShowTiles((value) => !value)}
@@ -926,7 +944,7 @@ export function SummarySheetReport() {
       </button>,
       headerSlot,
     ) : null}
-    {isAdmin && showTiles && !isPhone ? <div className="grid grid-cols-1 items-start gap-2 lg:grid-cols-2">{tiles.map((section) => <SummaryTileGroup key={section.id} section={section} />)}</div> : null}
+    {canSeeTiles && showTiles && !isPhone ? <div className="grid grid-cols-1 items-start gap-2 lg:grid-cols-2">{shownTiles.map((section) => <SummaryTileGroup key={section.id} section={section} />)}</div> : null}
     <StatusTiles counts={statusTileCounts} active={statusFilter} onPick={(status) => setStatusFilter((current) => current === status ? "" : status)} />
     <div data-mf-panel="true" className="relative z-40 grid grid-cols-2 gap-2 rounded border border-black bg-white p-3 md:grid-cols-4 xl:grid-cols-6"><div className="relative col-span-2 xl:col-span-2"><Search className="absolute left-2 top-2.5 text-slate-500" size={16} /><input className="w-full rounded border border-black py-2 pl-8 pr-2" placeholder="Search" value={search} onChange={(event) => setSearch(event.target.value)} /></div><select className="rounded border border-black p-2" value={firmFilter} onChange={(event) => setFirmFilter(event.target.value)}><option value="">All Firms</option>{firms.map((firm) => <option key={firm.id} value={firm.firmName}>{getFirmDisplayName(firm)}</option>)}</select><select className="rounded border border-black p-2" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="">All Statuses</option>{filterOptions.statuses.map((v) => <option key={v}>{v}</option>)}</select><select aria-label="Job Status" title="Job Status" className="rounded border border-black p-2" value={closedFilter} onChange={(event) => setClosedFilter(event.target.value)}><option value="">All</option><option value="Open">Open</option>{isAdmin ? <option value="Temporary Closed">Temporary Closed</option> : null}<option value="Closed">Closed</option></select><select className="rounded border border-black p-2" value={partyFilter} onChange={(event) => setPartyFilter(event.target.value)}><option value="">All Parties</option>{filterOptions.parties.map((v) => <option key={v}>{v}</option>)}</select><select className="rounded border border-black p-2" value={itemFilter} onChange={(event) => setItemFilter(event.target.value)}><option value="">All Items</option>{filterOptions.items.map((v) => <option key={v}>{v}</option>)}</select><select className="rounded border border-black p-2" value={erpFilter} onChange={(event) => setErpFilter(event.target.value)}><option value="">All ERP</option>{filterOptions.erps.map((v) => <option key={v}>{v}</option>)}</select><select className="rounded border border-black p-2" value={fgRangeFilter} onChange={(event) => setFgRangeFilter(event.target.value)} title="FG Stock range"><option value="">All FG</option><option value="Negative">FG: Negative</option><option value="Zero">FG: 0</option><option value="UpTo100">FG: Up to 100</option><option value="Over100">FG: More than 100</option></select><button type="button" onClick={clearFilters} className="rounded border border-black px-3 py-2 font-bold">Clear Filters</button>{isAdmin ? <button type="button" onClick={() => setUserColumnsOpen(true)} className="rounded border border-black bg-indigo-700 px-3 py-2 font-bold text-white hover:bg-indigo-800">User Columns</button> : null}{isAdmin ? <button type="button" onClick={() => setSeparatorsOpen(true)} className="rounded border border-black bg-black px-3 py-2 font-bold text-white hover:bg-slate-800" title="Black lines between columns, for everyone">Separators</button> : null}{isAdmin ? <button type="button" onClick={() => setColumnOrderOpen(true)} className="rounded border border-black bg-sky-700 px-3 py-2 font-bold text-white hover:bg-sky-800" title="Move columns, for everyone">Column Order</button> : null}{isAdmin ? <button type="button" onClick={() => setAddOpeningOpen(true)} className="rounded border border-black bg-emerald-700 px-3 py-2 font-bold text-white hover:bg-emerald-800" title="Add or reduce an FG item's opening stock">± Opening Stock</button> : null}<details className="relative"><summary className="cursor-pointer rounded border border-black px-3 py-2 font-bold">Columns ({selectedColumns.length}/{pickableColumns.length})</summary><div className="absolute right-0 z-50 mt-1 max-h-96 w-72 overflow-auto rounded border-2 border-black bg-white p-3 shadow-lg"><div className="sticky -top-3 z-10 -mx-3 -mt-3 mb-2 flex gap-2 border-b border-black bg-white px-3 py-2"><button type="button" onClick={() => setVisibleColumns(COLUMNS.map((_, index) => index))} className="flex-1 rounded border-2 border-black bg-indigo-700 px-2 py-1 text-xs font-bold text-white hover:bg-indigo-800">Reset Columns</button><button type="button" onClick={() => setVisibleColumns([0, 1])} className="flex-1 rounded border-2 border-black bg-white px-2 py-1 text-xs font-bold hover:bg-slate-100">Hide All</button></div>{pickableColumns.map((index) => <label key={`${COLUMNS[index]}-${index}`} className="flex items-center gap-2 py-1 text-xs"><input type="checkbox" checked={selectedColumns.includes(index)} onChange={() => toggleColumn(index)} /><span>{columnTitle(COLUMNS[index])}</span></label>)}</div></details>
 <label className="flex items-center gap-2 rounded border border-black bg-white px-2 py-1 text-xs font-bold" title="Keep the first columns fixed while scrolling sideways">Freeze<select value={freezeColumn} onChange={(event) => setFreezeColumn(event.target.value)} className="min-w-0 flex-1 bg-transparent py-1 text-xs font-bold outline-none"><option value="">None</option>{FREEZE_OPTIONS.map((column) => <option key={column} value={column}>Up to {columnTitle(column)}</option>)}</select></label></div>
@@ -935,8 +953,9 @@ export function SummarySheetReport() {
     {isAdmin && addOpeningOpen ? <AddToOpeningDialog source="Summary Sheet" onClose={() => setAddOpeningOpen(false)} onSaved={(message) => alert(message)} /> : null}
     {isAdmin && separatorsOpen ? <SeparatorsDialog value={separators} columnOrder={columnOrder} onClose={() => setSeparatorsOpen(false)} onSaved={(next) => { setSeparators(next); setSeparatorsOpen(false); }} /> : null}
     {isAdmin && correctJob ? <SummaryJobCorrection job={{ jobId: s(correctJob.__productionId), jobNo: s(correctJob["Job No."]), date: s(correctJob.Date), companyName: s(correctJob["Party Name"]), itemName: s(correctJob["Item Name"]), erp: s(correctJob.ERP), plannedQty: n(correctJob["Planned Qty"]) }} userName={String(user?.name || "Admin")} onClose={() => setCorrectJob(null)} /> : null}
+{isPhone && !isAdmin && canSeeTiles ? <div className="flex justify-end"><button type="button" onClick={() => setPhoneTiles((value) => !value)} title={phoneTiles ? "Hide tiles" : "Show tiles"} aria-label={phoneTiles ? "Hide tiles" : "Show tiles"} aria-pressed={phoneTiles} className={`inline-flex h-8 w-8 items-center justify-center rounded border-2 border-black ${phoneTiles ? "bg-indigo-700 text-white" : "bg-white text-black"}`}>{phoneTiles ? <Eye size={16} /> : <EyeOff size={16} />}</button></div> : null}
 {isPhone && isAdmin ? <div className="flex items-center justify-between gap-2"><span className="text-xs font-bold text-slate-700">{rows.length.toLocaleString("en-IN")} jobs</span><div className="flex items-center gap-2"><button type="button" onClick={() => setPhoneTiles((value) => !value)} title={phoneTiles ? "Hide tiles" : "Show tiles"} aria-label={phoneTiles ? "Hide tiles" : "Show tiles"} aria-pressed={phoneTiles} className={`inline-flex h-8 w-8 items-center justify-center rounded border-2 border-black ${phoneTiles ? "bg-indigo-700 text-white" : "bg-white text-black"}`}>{phoneTiles ? <Eye size={16} /> : <EyeOff size={16} />}</button><button type="button" onClick={() => setPhoneTable((value) => !value)} className="rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-bold">{phoneTable ? "Short table" : "Show full table"}</button></div></div> : null}
-{isPhone && isAdmin && phoneTiles ? <div className="grid grid-cols-1 items-start gap-2">{tiles.map((section) => <SummaryTileGroup key={section.id} section={section} />)}</div> : null}
+{isPhone && canSeeTiles && phoneTiles ? <div className="grid grid-cols-1 items-start gap-2">{shownTiles.map((section) => <SummaryTileGroup key={section.id} section={section} />)}</div> : null}
 {showCards ? <div className="overflow-x-auto rounded border-2 border-black bg-white" data-disable-table-pagination="true"><table className="w-full border-collapse text-[11px]"><thead><tr className="bg-[#0b4773] text-left text-white">{["Job", "Party / Item", "Status", "Plan", "Disp.", "FG Left", ""].map((heading) => <th key={heading} className={`border border-black px-1.5 py-1.5 font-black ${["Plan", "Disp.", "FG Left"].includes(heading) ? "text-right" : ""}`}>{heading}</th>)}</tr></thead><tbody>{pagedRows.length ? pagedRows.map((row, index) => { const dispatched = valueForColumn(row, COLUMNS.indexOf("Total Dispatch"), 0); return <tr key={`${row["Job No."]}-m-${index}`} className="align-top">
   <td className={`border border-black px-1.5 py-1 font-black ${summarySheetCellClass("Job No.", row)}`}><div className="whitespace-nowrap">{valueForColumn(row, COLUMNS.indexOf("Job No."), 0)}</div><div className="whitespace-nowrap text-[9px] font-semibold">{displayDate(row.Date)}</div></td>
   <td className="border border-black px-1.5 py-1"><div className="line-clamp-2 font-bold">{s(row["Party Name"]) || "—"}</div><div className="line-clamp-2 text-[10px] text-slate-600">{s(row["Item Name"]) || "—"}</div></td>
@@ -1082,6 +1101,7 @@ function SummaryUserColumnsDialog({ onClose }: { onClose: () => void }) {
   const setup = useSummarySheetUserColumns();
   const [userIds, setUserIds] = useState<string[]>([]);
   const [columns, setColumns] = useState<string[]>([]);
+  const [tileSections, setTileSections] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   // "Copy" on a user with a Dashboard fills the columns from them without selecting them,
@@ -1100,9 +1120,10 @@ function SummaryUserColumnsDialog({ onClose }: { onClose: () => void }) {
     setMessage("");
     if (copiedFrom) return; // keep the copied columns whatever users are picked
     const existing = setup.users?.[ids[0]];
-    if (ids.length && !userIds.length && existing?.length) setColumns(existing);
-    if (!ids.length) setColumns([]);
+    if (ids.length && !userIds.length && existing?.length) { setColumns(existing); setTileSections(setup.usersTiles?.[ids[0]] || []); }
+    if (!ids.length) { setColumns([]); setTileSections([]); }
   };
+  const toggleTile = (section: string) => setTileSections((current) => current.includes(section) ? current.filter((entry) => entry !== section) : [...current, section]);
   const toggle = (column: string) => setColumns((current) => current.includes(column) ? current.filter((entry) => entry !== column) : [...current, column]);
   const save = async (nextColumns: string[]) => {
     if (!userIds.length) { setMessage("Select at least one user."); return; }
@@ -1113,12 +1134,13 @@ function SummaryUserColumnsDialog({ onClose }: { onClose: () => void }) {
       const response = await fetch("/api/summary-sheet-user-columns", {
         method: "PUT",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ userIds, columns: COLUMNS.filter((column) => nextColumns.includes(column)) }),
+        body: JSON.stringify({ userIds, columns: COLUMNS.filter((column) => nextColumns.includes(column)), tiles: nextColumns.length ? TILE_SECTION_OPTIONS.map((option) => option.id).filter((id) => tileSections.includes(id)) : [] }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.error || "Unable to save.");
       await refreshSummarySheetUserColumns();
       setColumns(nextColumns);
+      if (!nextColumns.length) setTileSections([]);
       setCopiedFrom(null);
       setMessage(nextColumns.length ? `Saved for ${userIds.length} user${userIds.length > 1 ? "s" : ""}.` : `Dashboard removed for ${userIds.length} user${userIds.length > 1 ? "s" : ""}.`);
     } catch (error) {
@@ -1130,7 +1152,7 @@ function SummaryUserColumnsDialog({ onClose }: { onClose: () => void }) {
   return <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 p-3" onClick={onClose}>
     <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded border-2 border-black bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
       <div className="flex items-center justify-between border-b-2 border-black px-4 py-3">
-        <div><div className="text-lg font-black uppercase">User Columns (Dashboard)</div><div className="text-xs font-semibold text-slate-600">Users see only the filters and the table, with the columns ticked here. No setup = no Dashboard.</div></div>
+        <div><div className="text-lg font-black uppercase">User Columns (Dashboard)</div><div className="text-xs font-semibold text-slate-600">Users see the tile boxes and the table columns ticked here, with the filters. No setup = no Dashboard.</div></div>
         <button type="button" onClick={onClose} className="rounded border-2 border-black px-3 py-1 text-sm font-bold hover:bg-slate-100">Close</button>
       </div>
       <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 md:grid-cols-[1fr_260px]">
@@ -1143,7 +1165,7 @@ function SummaryUserColumnsDialog({ onClose }: { onClose: () => void }) {
           </div>
           {copiedFrom ? <div className="flex flex-wrap items-center gap-2 rounded border border-indigo-300 bg-indigo-50 px-2 py-1.5 text-xs font-bold text-indigo-900">
             <span>Copied from {userLabel(copiedFrom)} ({(setup.users?.[copiedFrom] || []).length} cols). Pick the new users above, tick any extra columns, then Save.</span>
-            <button type="button" onClick={() => { setCopiedFrom(null); setColumns(userIds.length ? setup.users?.[userIds[0]] || [] : []); }} className="ml-auto rounded border border-indigo-700 bg-white px-2 py-0.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100">Cancel copy</button>
+            <button type="button" onClick={() => { setCopiedFrom(null); setColumns(userIds.length ? setup.users?.[userIds[0]] || [] : []); setTileSections(userIds.length ? setup.usersTiles?.[userIds[0]] || [] : []); }} className="ml-auto rounded border border-indigo-700 bg-white px-2 py-0.5 text-[11px] font-black text-indigo-700 hover:bg-indigo-100">Cancel copy</button>
           </div> : null}
           <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
             {choosable.map((column) => {
@@ -1154,14 +1176,31 @@ function SummaryUserColumnsDialog({ onClose }: { onClose: () => void }) {
               </label>;
             })}
           </div>
+          <div className="space-y-1 border-t border-slate-300 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-black uppercase text-slate-700">Tiles: {tileSections.length} of {TILE_SECTION_OPTIONS.length} boxes shown</span>
+              <button type="button" onClick={() => setTileSections(TILE_SECTION_OPTIONS.map((option) => option.id))} className="rounded border-2 border-black px-2 py-1 text-xs font-bold hover:bg-slate-100">Select all</button>
+              <button type="button" onClick={() => setTileSections([])} className="rounded border-2 border-black px-2 py-1 text-xs font-bold hover:bg-slate-100">Clear</button>
+            </div>
+            <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
+              {TILE_SECTION_OPTIONS.map((option) => {
+                const shown = tileSections.includes(option.id);
+                return <label key={option.id} className={`flex cursor-pointer items-center justify-between gap-2 rounded border px-2 py-1.5 text-xs ${shown ? "border-indigo-600 bg-indigo-50" : "border-slate-300 bg-white"}`}>
+                  <span className="flex min-w-0 items-center gap-2"><input type="checkbox" checked={shown} onChange={() => toggleTile(option.id)} className="accent-indigo-600" /><span className="truncate font-semibold">{option.title}</span></span>
+                  <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black uppercase ${shown ? "bg-indigo-600 text-white" : "bg-slate-200 text-slate-600"}`}>{shown ? "Shown" : "Hidden"}</span>
+                </label>;
+              })}
+            </div>
+            <div className="text-[11px] font-semibold text-slate-600">The boxes follow the user's From / To dates and filters, the same as for Admin.</div>
+          </div>
           {columns.length && !columns.includes("Job Closed") ? <div className="text-[11px] font-semibold text-slate-600">Tip: tick "Job Closed" if these users should be able to Close / Unclose jobs.</div> : null}
         </div>
         <div className="min-w-0">
           <div className="mb-1 text-[10px] font-black uppercase tracking-wide text-slate-600">Users with a Dashboard ({configured.length})</div>
           <div className="space-y-1">
             {configured.length ? configured.map(([id, list]) => <div key={id} className="flex items-stretch gap-1">
-              <button type="button" onClick={() => { setCopiedFrom(null); setUserIds([id]); setColumns(list); setMessage(""); }} title="Edit this user's columns" className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded border px-2 py-1.5 text-left text-xs hover:bg-slate-50 ${!copiedFrom && userIds.length === 1 && userIds[0] === id ? "border-indigo-700 bg-indigo-50" : "border-slate-300"}`}><span className="truncate font-bold">{userLabel(id)}</span><span className="shrink-0 font-black text-emerald-700">{list.length} cols</span></button>
-              <button type="button" onClick={() => { setCopiedFrom(id); setUserIds([]); setColumns(list); setMessage(""); }} title={`Copy ${userLabel(id)}'s columns for new users`} className={`shrink-0 rounded border px-2 text-[11px] font-black ${copiedFrom === id ? "border-indigo-700 bg-indigo-700 text-white" : "border-indigo-700 bg-white text-indigo-700 hover:bg-indigo-50"}`}>Copy</button>
+              <button type="button" onClick={() => { setCopiedFrom(null); setUserIds([id]); setColumns(list); setTileSections(setup.usersTiles?.[id] || []); setMessage(""); }} title="Edit this user's columns" className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded border px-2 py-1.5 text-left text-xs hover:bg-slate-50 ${!copiedFrom && userIds.length === 1 && userIds[0] === id ? "border-indigo-700 bg-indigo-50" : "border-slate-300"}`}><span className="truncate font-bold">{userLabel(id)}</span><span className="shrink-0 font-black text-emerald-700">{list.length} cols{(setup.usersTiles?.[id] || []).length ? ` · ${(setup.usersTiles?.[id] || []).length} tiles` : ""}</span></button>
+              <button type="button" onClick={() => { setCopiedFrom(id); setUserIds([]); setColumns(list); setTileSections(setup.usersTiles?.[id] || []); setMessage(""); }} title={`Copy ${userLabel(id)}'s columns for new users`} className={`shrink-0 rounded border px-2 text-[11px] font-black ${copiedFrom === id ? "border-indigo-700 bg-indigo-700 text-white" : "border-indigo-700 bg-white text-indigo-700 hover:bg-indigo-50"}`}>Copy</button>
             </div>) : <div className="text-xs text-slate-500">No user has a Dashboard yet.</div>}
           </div>
         </div>
