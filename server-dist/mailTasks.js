@@ -361,7 +361,7 @@ export function registerMailTasks(app, deps) {
                 const [files] = await db.query("SELECT `id`, `mailId`, `filename`, `sizeBytes`, `localPath` FROM `mail_attachments` WHERE `mailId` IN (?) ORDER BY `filename`", [mailIds]);
                 attachments = files.map((file) => ({ id: file.id, mailId: file.mailId, filename: file.filename, sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath) }));
             }
-            return res.json({ task, myRole: role, people, remarks, mails, attachments });
+            return res.json({ task, myRole: role, canManage: isSuper(user), people, remarks, mails, attachments });
         }
         catch (error) {
             return fail(res, "Loading the task", error);
@@ -377,7 +377,7 @@ export function registerMailTasks(app, deps) {
             const status = String(req.body?.status || "");
             if (!TASK_STATUSES.includes(status))
                 return res.status(400).json({ error: "Status must be Assigned, In Progress or Done." });
-            if ((await myRole(db, taskId, user.id)) !== "assignee")
+            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
                 return res.status(403).json({ error: "Only an assignee can change the status." });
             const now = nowIso();
             await db.query("UPDATE `tasks` SET `status` = ?, `statusByName` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [status, user.name, now, user.name, taskId]);
@@ -398,7 +398,7 @@ export function registerMailTasks(app, deps) {
             const remark = String(req.body?.remark || "").trim().slice(0, 4000);
             if (!remark)
                 return res.status(400).json({ error: "Write a remark first." });
-            if (!(await myRole(db, taskId, user.id)))
+            if (!isSuper(user) && !(await myRole(db, taskId, user.id)))
                 return res.status(403).json({ error: "Only assignees and trackers can add remarks." });
             await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, ?, ?, 'remark', ?, ?)", [crypto.randomUUID(), taskId, user.id, user.name, remark, nowIso()]);
             await touchTask(db, taskId, user.name);
@@ -419,7 +419,7 @@ export function registerMailTasks(app, deps) {
             const remark = String(req.body?.remark || "").trim().slice(0, 1000);
             if (!toUserId)
                 return res.status(400).json({ error: "Choose a user." });
-            if ((await myRole(db, taskId, user.id)) !== "assignee")
+            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
                 return res.status(403).json({ error: "Only an assignee can reassign." });
             const [taskRows] = await db.query("SELECT `status` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
             if (String(taskRows[0]?.status) === "Done")
