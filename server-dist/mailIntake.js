@@ -116,6 +116,9 @@ export function parseMailPayload(raw) {
 }
 let schemaReady = false;
 export function resetMailIntakeSchemaForTests() { schemaReady = false; }
+// Called after mails are stored, so tasks can be made from them without waiting.
+let mailSavedHook = null;
+export function setMailSavedHook(hook) { mailSavedHook = hook; }
 export async function ensureMailIntakeSchema(db) {
     if (schemaReady)
         return;
@@ -214,7 +217,9 @@ export async function saveMail(db, mail) {
     }
     const id = String(existing.id);
     if (status === "updated") {
-        await db.query("UPDATE `mail_messages` SET `toList` = ?, `ccList` = ?, `seenInMailboxes` = ? WHERE `id` = ?", [mergeAddressLines(existing.toList, mail.toList), mergeAddressLines(existing.ccList, mail.ccList), JSON.stringify(mergeMailboxes(existing.seenInMailboxes, mail.seenInMailboxes)), id]);
+        await db.query(
+        // Back to New so the task picks up the people from the extra mailbox.
+        "UPDATE `mail_messages` SET `toList` = ?, `ccList` = ?, `seenInMailboxes` = ?, `processStatus` = 'New' WHERE `id` = ?", [mergeAddressLines(existing.toList, mail.toList), mergeAddressLines(existing.ccList, mail.ccList), JSON.stringify(mergeMailboxes(existing.seenInMailboxes, mail.seenInMailboxes)), id]);
     }
     if (mail.attachments.length) {
         const [rows] = await db.query("SELECT `id`, `filename`, `sizeBytes`, `driveUrl`, `localPath` FROM `mail_attachments` WHERE `mailId` = ? ORDER BY `filename`", [id]);
@@ -337,6 +342,14 @@ export function registerMailIntake(app, getPool) {
                 catch (error) {
                     console.error(`${LOG} Could not save mail ${parsed.uniqueKey}:`, error);
                     results.push({ uniqueKey: parsed.uniqueKey, status: "error", error: "Could not save this mail." });
+                }
+            }
+            if (mailSavedHook && results.some((result) => result.status !== "error")) {
+                try {
+                    mailSavedHook();
+                }
+                catch (error) {
+                    console.warn(`${LOG} After-save step failed:`, error.message);
                 }
             }
             return res.json({ ok: true, results });

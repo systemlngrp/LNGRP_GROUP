@@ -17,6 +17,7 @@ import { buildNpdIndexes, computeInvoicedByItem, computeInvoiceOutputs, computeP
 import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processingMachineRoute.js";
 import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { registerMailIntake } from "./mailIntake.js";
+import { registerMailTasks } from "./mailTasks.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
@@ -23004,6 +23005,7 @@ app.post("/api/table-column-widths", async (req, res) => {
 });
 registerSalesOrderSync(app, getPool);
 registerMailIntake(app, getPool);
+registerMailTasks(app, { getPool, getRequestUser, hasPermission });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 async function startServer() {
     // Resolves once database setup has succeeded. A failed attempt (database
