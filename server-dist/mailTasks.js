@@ -237,11 +237,13 @@ export function registerMailTasks(app, deps) {
         await ensureMailTaskSchema(db);
         return { db, user };
     };
+    const isSuper = (user) => Boolean(deps.isSuperAdmin?.(user));
     const fail = (res, label, error) => {
         console.error(`${LOG} ${label} failed:`, error);
         return res.status(500).json({ error: `${label} failed.` });
     };
-    // view=my (I am an assignee), tracking (I am a tracker), unmatched (Admin: nobody could be matched).
+    // view=my (I am an assignee), tracking (I am a tracker), unmatched (Admin: nobody could be
+    // matched), all (System Admin: every task).
     app.get("/api/tasks", async (req, res) => {
         try {
             const ctx = await guard(req, res);
@@ -254,7 +256,11 @@ export function registerMailTasks(app, deps) {
             const where = [];
             const params = [];
             let join = "";
-            if (view === "unmatched") {
+            if (view === "all") {
+                if (!isSuper(user))
+                    return res.status(403).json({ error: "Only the System Admin can see all tasks." });
+            }
+            else if (view === "unmatched") {
                 if (user.role !== "Admin")
                     return res.status(403).json({ error: "Forbidden" });
                 where.push("NOT EXISTS (SELECT 1 FROM `task_people` p WHERE p.`taskId` = t.`id`)");
@@ -313,7 +319,7 @@ export function registerMailTasks(app, deps) {
             const file = rows[0];
             if (!file)
                 return res.status(404).json({ error: "File not found." });
-            if (!(await myRole(db, String(file.taskId), user.id)))
+            if (!isSuper(user) && !(await myRole(db, String(file.taskId), user.id)))
                 return res.status(403).json({ error: "Forbidden" });
             const root = mailFilesDir();
             const full = file.localPath ? path.resolve(root, String(file.localPath)) : "";
@@ -343,8 +349,9 @@ export function registerMailTasks(app, deps) {
             const [peopleRows] = await db.query("SELECT `userId`, `userName`, `role` FROM `task_people` WHERE `taskId` = ? ORDER BY `role`, `userName`", [taskId]);
             const people = peopleRows;
             const role = people.find((person) => String(person.userId) === user.id)?.role || null;
-            // Only people on the task may open it. A task nobody could be matched to is open to Admins.
-            if (!role && !(user.role === "Admin" && !people.length))
+            // Only people on the task may open it. A task nobody could be matched to is open to
+            // Admins, and the System Admin may open any task.
+            if (!role && !isSuper(user) && !(user.role === "Admin" && !people.length))
                 return res.status(403).json({ error: "Forbidden" });
             const [remarks] = await db.query("SELECT `id`, `userName`, `kind`, `remark`, `createdAt` FROM `task_remarks` WHERE `taskId` = ? ORDER BY `createdAt`", [taskId]);
             const [mails] = await db.query("SELECT m.`id`, m.`sender`, m.`toList`, m.`ccList`, m.`subject`, m.`bodyText`, m.`receivedAt` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`, m.`collectedAt`", [taskId]);
