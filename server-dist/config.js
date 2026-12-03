@@ -23,3 +23,12 @@ export const MAIL_INTAKE_SECRET = String(process.env.MAIL_INTAKE_SECRET || "").t
 // Attachment working copies on the server: deleted after this many days, oldest first above the size cap.
 export const MAIL_FILES_KEEP_DAYS = Math.max(1, Number(process.env.MAIL_FILES_KEEP_DAYS) || 7);
 export const MAIL_FILES_MAX_BYTES = Math.max(50 * 1024 * 1024, Number(process.env.MAIL_FILES_MAX_BYTES) || 2 * 1024 * 1024 * 1024);
+// AI tagging of tasks (Gemini). Needs MAIL_TASKS=on as well. MAIL_AI_FROM (YYYY-MM-DD) limits
+// it to mails received on or after that day; MAIL_AI_BATCH is how many tasks are read per minute.
+export const MAIL_AI_ENABLED = MAIL_TASKS_ENABLED && String(process.env.MAIL_AI || "off").trim().toLowerCase() === "on";
+export const MAIL_AI_BATCH = Math.min(20, Math.max(1, Number(process.env.MAIL_AI_BATCH) || 5));
+export const MAIL_AI_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.MAIL_AI_FROM || "").trim())
+    ? new Date(String(process.env.MAIL_AI_FROM).trim() + "T00:00:00+05:30").toISOString()
+    : "";
+// Optional: a different (for example cheaper) Gemini model for mail tagging only.
+export const MAIL_AI_MODEL = String(process.env.MAIL_AI_MODEL || "").trim();

@@ -4,7 +4,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { MAIL_TASKS_ENABLED } from "./config.js";
+import { MAIL_AI_ENABLED, MAIL_AI_MODEL, MAIL_TASKS_ENABLED } from "./config.js";
+import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { ensureMailIntakeSchema, mailFilesDir, setMailSavedHook } from "./mailIntake.js";
 const LOG = "[MAIL_TASKS]";
 export const TASK_STATUSES = ["Assigned", "In Progress", "Done"];
@@ -103,6 +104,35 @@ export async function ensureMailTaskSchema(db) {
     \`remark\` TEXT NOT NULL,
     \`createdAt\` VARCHAR(30) NOT NULL,
     KEY \`idx_task_remarks_taskId\` (\`taskId\`)
+  ) DEFAULT CHARSET=utf8mb4`);
+    // AI engine: what the AI read on each task, the Task Tags Master and the tags on each task.
+    await db.query(`CREATE TABLE IF NOT EXISTS \`task_ai\` (
+    \`taskId\` VARCHAR(36) PRIMARY KEY,
+    \`summary\` VARCHAR(500),
+    \`noAction\` TINYINT NOT NULL DEFAULT 0,
+    \`refsJson\` TEXT,
+    \`aiStatus\` VARCHAR(20) NOT NULL DEFAULT 'Done',
+    \`attempts\` INT NOT NULL DEFAULT 0,
+    \`model\` VARCHAR(60),
+    \`updatedAt\` VARCHAR(30)
+  ) DEFAULT CHARSET=utf8mb4`);
+    await db.query(`CREATE TABLE IF NOT EXISTS \`task_tags\` (
+    \`id\` VARCHAR(36) PRIMARY KEY,
+    \`name\` VARCHAR(100) NOT NULL,
+    \`description\` VARCHAR(500),
+    \`otherNames\` TEXT,
+    \`createdBy\` VARCHAR(100),
+    \`createdReason\` VARCHAR(500),
+    \`isNew\` TINYINT NOT NULL DEFAULT 0,
+    \`status\` VARCHAR(20) NOT NULL DEFAULT 'Active',
+    \`createdAt\` VARCHAR(30),
+    UNIQUE KEY \`uq_task_tags_name\` (\`name\`)
+  ) DEFAULT CHARSET=utf8mb4`);
+    await db.query(`CREATE TABLE IF NOT EXISTS \`task_tag_links\` (
+    \`taskId\` VARCHAR(36) NOT NULL,
+    \`tagId\` VARCHAR(36) NOT NULL,
+    PRIMARY KEY (\`taskId\`, \`tagId\`),
+    KEY \`idx_task_tag_links_tagId\` (\`tagId\`)
   ) DEFAULT CHARSET=utf8mb4`);
     schemaReady = true;
 }
@@ -269,16 +299,24 @@ export function registerMailTasks(app, deps) {
                 join = "JOIN `task_people` me ON me.`taskId` = t.`id` AND me.`userId` = ? AND me.`role` = ?";
                 params.push(user.id, view === "tracking" ? "tracker" : "assignee");
             }
+            // Mails the AI (or a person) marked as needing no action stay out of Open and have a list of their own.
             if (status === "open")
-                where.push("t.`status` <> 'Done'");
+                where.push("t.`status` <> 'Done' AND (ai.`noAction` IS NULL OR ai.`noAction` = 0)");
             else if (status === "done")
                 where.push("t.`status` = 'Done'");
+            else if (status === "noaction")
+                where.push("ai.`noAction` = 1");
+            const tagId = String(req.query.tag || "").trim();
+            if (tagId) {
+                where.push("EXISTS (SELECT 1 FROM `task_tag_links` l WHERE l.`taskId` = t.`id` AND l.`tagId` = ?)");
+                params.push(tagId);
+            }
             if (search) {
                 where.push("(t.`title` LIKE ? OR t.`sender` LIKE ?)");
                 params.push(`%${search}%`, `%${search}%`);
             }
-            const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`
-         FROM \`tasks\` t ${join} LEFT JOIN \`mail_messages\` m ON m.\`id\` = t.\`firstMailId\`
+            const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, ai.\`summary\`, ai.\`noAction\`
+         FROM \`tasks\` t ${join} LEFT JOIN \`mail_messages\` m ON m.\`id\` = t.\`firstMailId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
          ${where.length ? "WHERE " + where.join(" AND ") : ""}
          ORDER BY (t.\`status\` = 'Done'), t.\`lastUpdateAt\` DESC LIMIT 300`, params);
             const tasks = rows;
@@ -291,7 +329,23 @@ export function registerMailTasks(app, deps) {
                     people.set(String(row.taskId), entry);
                 }
             }
-            return res.json(tasks.map((task) => ({ ...task, attachmentCount: Number(task.attachmentCount || 0), ...(people.get(String(task.id)) || { assignees: [], trackers: [] }) })));
+            const tags = new Map();
+            if (tasks.length) {
+                const [tagRows] = await db.query("SELECT l.`taskId`, g.`id`, g.`name` FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE l.`taskId` IN (?) ORDER BY g.`name`", [tasks.map((task) => task.id)]);
+                for (const row of tagRows) {
+                    const list = tags.get(String(row.taskId)) || [];
+                    list.push({ id: String(row.id), name: String(row.name) });
+                    tags.set(String(row.taskId), list);
+                }
+            }
+            return res.json(tasks.map((task) => ({
+                ...task,
+                attachmentCount: Number(task.attachmentCount || 0),
+                summary: String(task.summary || ""),
+                noAction: Number(task.noAction || 0) === 1,
+                tags: tags.get(String(task.id)) || [],
+                ...(people.get(String(task.id)) || { assignees: [], trackers: [] }),
+            })));
         }
         catch (error) {
             return fail(res, "Loading tasks", error);
@@ -361,7 +415,18 @@ export function registerMailTasks(app, deps) {
                 const [files] = await db.query("SELECT `id`, `mailId`, `filename`, `sizeBytes`, `localPath` FROM `mail_attachments` WHERE `mailId` IN (?) ORDER BY `filename`", [mailIds]);
                 attachments = files.map((file) => ({ id: file.id, mailId: file.mailId, filename: file.filename, sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath) }));
             }
-            return res.json({ task, myRole: role, canManage: isSuper(user), people, remarks, mails, attachments });
+            const [tagRows] = await db.query("SELECT g.`id`, g.`name` FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE l.`taskId` = ? ORDER BY g.`name`", [taskId]);
+            const [aiRows] = await db.query("SELECT `summary`, `noAction`, `refsJson`, `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [taskId]);
+            const aiRow = aiRows[0];
+            let references = {};
+            try {
+                references = aiRow?.aiStatus === "Done" ? JSON.parse(String(aiRow.refsJson || "{}")) : {};
+            }
+            catch {
+                references = {};
+            }
+            const ai = aiRow ? { summary: String(aiRow.summary || ""), noAction: Number(aiRow.noAction || 0) === 1, references, read: aiRow.aiStatus === "Done" } : null;
+            return res.json({ task, myRole: role, canManage: isSuper(user), people, remarks, mails, attachments, tags: tagRows, ai });
         }
         catch (error) {
             return fail(res, "Loading the task", error);
@@ -449,8 +514,148 @@ export function registerMailTasks(app, deps) {
             return fail(res, "Reassigning", error);
         }
     });
+    // An assignee (or the System Admin) corrects the tags on a task, choosing from the master.
+    app.post("/api/tasks/:id/tags", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const { db, user } = ctx;
+            const taskId = String(req.params.id);
+            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
+                return res.status(403).json({ error: "Only an assignee can change the tags." });
+            const wanted = [...new Set((Array.isArray(req.body?.tagIds) ? req.body.tagIds : []).map((id) => String(id || "").trim()).filter(Boolean))];
+            if (wanted.length > MAX_TAGS_PER_TASK)
+                return res.status(400).json({ error: `At most ${MAX_TAGS_PER_TASK} tags per task.` });
+            let valid = [];
+            if (wanted.length) {
+                const [rows] = await db.query("SELECT `id` FROM `task_tags` WHERE `id` IN (?) AND `status` = 'Active'", [wanted]);
+                valid = rows.map((row) => String(row.id));
+                if (valid.length !== wanted.length)
+                    return res.status(400).json({ error: "One of the tags is not in the Task Tags Master." });
+            }
+            await db.query("DELETE FROM `task_tag_links` WHERE `taskId` = ?", [taskId]);
+            for (const tagId of valid)
+                await db.query("INSERT IGNORE INTO `task_tag_links` (`taskId`, `tagId`) VALUES (?, ?)", [taskId, tagId]);
+            await addSystemRemark(db, taskId, "Tags changed.", user);
+            await touchTask(db, taskId, user.name);
+            return res.json({ ok: true });
+        }
+        catch (error) {
+            return fail(res, "Changing the tags", error);
+        }
+    });
+    // Mark a task as needing no action, or bring it back.
+    app.post("/api/tasks/:id/no-action", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const { db, user } = ctx;
+            const taskId = String(req.params.id);
+            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
+                return res.status(403).json({ error: "Only an assignee can change this." });
+            const noAction = req.body?.noAction === true ? 1 : 0;
+            const [rows] = await db.query("SELECT `taskId` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [taskId]);
+            if (rows.length) {
+                await db.query("UPDATE `task_ai` SET `noAction` = ?, `updatedAt` = ? WHERE `taskId` = ?", [noAction, nowIso(), taskId]);
+            }
+            else {
+                await db.query("INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, '', ?, '{}', 'Manual', 0, '', ?)", [taskId, noAction, nowIso()]);
+            }
+            await addSystemRemark(db, taskId, noAction ? "Marked as no action needed." : "Marked as needing action.", user);
+            await touchTask(db, taskId, user.name);
+            return res.json({ ok: true });
+        }
+        catch (error) {
+            return fail(res, "Changing no-action", error);
+        }
+    });
+    // Task Tags Master.
+    app.get("/api/task-tags", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const [rows] = await ctx.db.query("SELECT g.`id`, g.`name`, g.`description`, g.`otherNames`, g.`createdBy`, g.`createdReason`, g.`isNew`, g.`createdAt`, (SELECT COUNT(*) FROM `task_tag_links` l WHERE l.`tagId` = g.`id`) AS usedIn FROM `task_tags` g WHERE g.`status` = 'Active' ORDER BY g.`name`");
+            return res.json({
+                canManage: isSuper(ctx.user),
+                aiOn: MAIL_AI_ENABLED,
+                tags: rows.map((row) => ({ ...row, otherNames: parseOtherNames(row.otherNames), isNew: Number(row.isNew || 0) === 1, usedIn: Number(row.usedIn || 0) })),
+            });
+        }
+        catch (error) {
+            return fail(res, "Loading the tags", error);
+        }
+    });
+    // System Admin: rename a tag, edit its description and other names, or mark it as reviewed.
+    app.post("/api/task-tags/:id", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const { db, user } = ctx;
+            if (!isSuper(user))
+                return res.status(403).json({ error: "Only the System Admin can change the Task Tags Master." });
+            const id = String(req.params.id);
+            const master = await loadMasterTags(db);
+            const tag = master.find((entry) => entry.id === id);
+            if (!tag)
+                return res.status(404).json({ error: "Tag not found." });
+            const name = req.body?.name === undefined ? tag.name : cleanTagName(req.body.name);
+            if (!name)
+                return res.status(400).json({ error: "A tag name is 1 to 4 words, without numbers." });
+            const clash = master.find((entry) => entry.id !== id && findMasterTag([entry], name));
+            if (clash)
+                return res.status(400).json({ error: `"${clash.name}" already means this. Use Merge instead.` });
+            const otherNames = req.body?.otherNames === undefined ? tag.otherNames : parseOtherNames(req.body.otherNames).map((other) => other.slice(0, 60)).slice(0, 20);
+            // The old name stays as an other name, so the AI keeps recognising it.
+            if (tagKey(name) !== tagKey(tag.name) && !otherNames.some((other) => tagKey(other) === tagKey(tag.name)))
+                otherNames.push(tag.name);
+            const description = req.body?.description === undefined ? tag.description : String(req.body.description || "").trim().slice(0, 500);
+            await db.query("UPDATE `task_tags` SET `name` = ?, `description` = ?, `otherNames` = ?, `isNew` = 0 WHERE `id` = ?", [name, description, JSON.stringify(otherNames), id]);
+            return res.json({ ok: true });
+        }
+        catch (error) {
+            return fail(res, "Saving the tag", error);
+        }
+    });
+    // System Admin: merge one tag into another. Every task carrying the old tag gets the other one.
+    app.post("/api/task-tags/:id/merge", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const { db, user } = ctx;
+            if (!isSuper(user))
+                return res.status(403).json({ error: "Only the System Admin can merge tags." });
+            const fromId = String(req.params.id);
+            const intoId = String(req.body?.intoId || "").trim();
+            if (!intoId || intoId === fromId)
+                return res.status(400).json({ error: "Choose a different tag to merge into." });
+            const master = await loadMasterTags(db);
+            const from = master.find((entry) => entry.id === fromId);
+            const into = master.find((entry) => entry.id === intoId);
+            if (!from || !into)
+                return res.status(404).json({ error: "Tag not found." });
+            await db.query("INSERT IGNORE INTO `task_tag_links` (`taskId`, `tagId`) SELECT `taskId`, ? FROM `task_tag_links` WHERE `tagId` = ?", [intoId, fromId]);
+            await db.query("DELETE FROM `task_tag_links` WHERE `tagId` = ?", [fromId]);
+            const otherNames = [...into.otherNames];
+            for (const other of [from.name, ...from.otherNames]) {
+                if (otherNames.length < 20 && tagKey(other) !== tagKey(into.name) && !otherNames.some((existing) => tagKey(existing) === tagKey(other)))
+                    otherNames.push(other);
+            }
+            await db.query("UPDATE `task_tags` SET `otherNames` = ? WHERE `id` = ?", [JSON.stringify(otherNames), intoId]);
+            await db.query("DELETE FROM `task_tags` WHERE `id` = ?", [fromId]);
+            return res.json({ ok: true });
+        }
+        catch (error) {
+            return fail(res, "Merging the tags", error);
+        }
+    });
     if (!MAIL_TASKS_ENABLED)
         return;
+    startMailAi(deps.getPool, () => MAIL_AI_MODEL || deps.geminiModel?.() || "gemini-flash-latest");
     const run = () => {
         void (async () => {
             const db = await deps.getPool();
