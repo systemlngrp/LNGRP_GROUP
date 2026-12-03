@@ -4,6 +4,14 @@ import { MasterHeader } from "../components/MasterHeader";
 
 // Task Tags Master: the tags the AI chooses from when it reads a mail. The AI adds a tag
 // only when none fits; the System Admin can rename, describe and merge them.
+type AiStatus = { total: number; read: number; failed: number; waiting: number; lastReadAt: string | null; lastError: string; lastErrorAt: string | null; from: string | null; perMinute: number };
+const TH = "border border-slate-500 px-2 py-2";
+const TD = "border border-slate-400 px-2 py-2 align-top";
+const fmtDateTime = (iso?: string | null) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+};
 type Tag = { id: string; name: string; description: string; otherNames: string[]; createdBy: string; createdReason: string; isNew: boolean; createdAt: string; usedIn: number };
 
 const fmtDate = (iso?: string) => {
@@ -27,6 +35,7 @@ export function TaskTagsMaster() {
   const [tags, setTags] = useState<Tag[]>([]);
   const [canManage, setCanManage] = useState(false);
   const [aiOn, setAiOn] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -35,7 +44,8 @@ export function TaskTagsMaster() {
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ tags: Tag[]; canManage: boolean; aiOn: boolean }>("/api/task-tags");
+      const data = await api<{ tags: Tag[]; canManage: boolean; aiOn: boolean; aiStatus: AiStatus | null }>("/api/task-tags");
+      setAiStatus(data.aiStatus || null);
       setTags(data.tags || []);
       setCanManage(Boolean(data.canManage));
       setAiOn(Boolean(data.aiOn));
@@ -47,6 +57,11 @@ export function TaskTagsMaster() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  // The AI works through tasks every minute: keep the numbers fresh while this page is open.
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   const act = async (url: string, body: unknown, after: () => void) => {
     setBusy(true);
@@ -64,7 +79,7 @@ export function TaskTagsMaster() {
   return (
     <div className="space-y-4">
       <MasterHeader title="Task Tags Master">
-        <span className="text-xs font-bold text-slate-600">{tags.length} tag{tags.length === 1 ? "" : "s"} · AI tagging is {aiOn ? "on" : "off"}</span>
+        <span className="text-xs font-bold text-slate-600">{tags.length} tag{tags.length === 1 ? "" : "s"}{aiStatus ? "" : ` · AI tagging is ${aiOn ? "on" : "off"}`}</span>
       </MasterHeader>
       <div className="text-xs text-slate-700">
         The AI picks tags from this list for every new task and adds a tag only when none fits by meaning.
@@ -72,34 +87,50 @@ export function TaskTagsMaster() {
       </div>
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
 
-      <div className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="min-w-full text-left text-sm">
+      {aiStatus ? (
+        <div className="space-y-1 border-2 border-black bg-white p-3 text-sm">
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            <span><span className="font-black">AI tagging:</span> {aiOn ? "On" : "Off"}</span>
+            <span><span className="font-black">Read:</span> {aiStatus.read} of {aiStatus.total} tasks</span>
+            <span><span className="font-black">Waiting:</span> {aiStatus.waiting}</span>
+            <span><span className="font-black">Failed:</span> {aiStatus.failed}</span>
+            <span><span className="font-black">Last read:</span> {fmtDateTime(aiStatus.lastReadAt) || "Not yet"}</span>
+            <span><span className="font-black">Speed:</span> up to {aiStatus.perMinute} a minute</span>
+            {aiStatus.from ? <span><span className="font-black">Mails from:</span> {fmtDate(aiStatus.from)}</span> : null}
+          </div>
+          {aiStatus.lastError ? <div className="text-xs font-bold text-red-800">Last problem ({fmtDateTime(aiStatus.lastErrorAt)}): {aiStatus.lastError}</div> : null}
+          {!aiOn ? <div className="text-xs text-slate-600">AI tagging is switched off on the server (MAIL_AI).</div> : null}
+        </div>
+      ) : null}
+
+      <div className="overflow-x-auto border-2 border-black bg-white">
+        <table className="min-w-full border-collapse text-sm">
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
-              <th className="border-b-2 border-black px-3 py-2">Tag</th>
-              <th className="border-b-2 border-black px-3 py-2">Description</th>
-              <th className="border-b-2 border-black px-3 py-2">Other names</th>
-              <th className="border-b-2 border-black px-3 py-2">Created</th>
-              <th className="border-b-2 border-black px-3 py-2 text-right">Used in</th>
-              {canManage ? <th className="border-b-2 border-black px-3 py-2">Action</th> : null}
+              <th className={TH}>Tag</th>
+              <th className={TH}>Description</th>
+              <th className={TH}>Other names</th>
+              <th className={TH}>Created</th>
+              <th className={TH}>Used in</th>
+              {canManage ? <th className={TH}>Action</th> : null}
             </tr>
           </thead>
           <tbody>
             {tags.map((tag) => (
-              <tr key={tag.id} className="border-b border-slate-200 align-top">
-                <td className="px-3 py-2 font-bold">
+              <tr key={tag.id}>
+                <td className={TD}>
                   {tag.name}
                   {tag.isNew ? <span className="ml-2 rounded border border-amber-700 bg-amber-100 px-1.5 text-[11px] font-black text-amber-900">New</span> : null}
                 </td>
-                <td className="max-w-sm px-3 py-2">
+                <td className={TD} style={{ textAlign: "left", fontWeight: 400 }}>
                   {tag.description}
                   {tag.isNew && tag.createdReason ? <div className="text-xs text-slate-500">Why new: {tag.createdReason}</div> : null}
                 </td>
-                <td className="max-w-xs px-3 py-2 text-xs">{tag.otherNames.join(", ")}</td>
-                <td className="whitespace-nowrap px-3 py-2 text-xs">{tag.createdBy} · {fmtDate(tag.createdAt)}</td>
-                <td className="px-3 py-2 text-right">{tag.usedIn}</td>
+                <td className={TD} style={{ fontWeight: 400 }}>{tag.otherNames.join(", ")}</td>
+                <td className={TD} style={{ fontWeight: 400 }}>{tag.createdBy} · {fmtDate(tag.createdAt)}</td>
+                <td className={TD}>{tag.usedIn}</td>
                 {canManage ? (
-                  <td className="whitespace-nowrap px-3 py-2">
+                  <td className={TD}>
                     <button type="button" onClick={() => { setMerge(null); setEdit({ id: tag.id, name: tag.name, description: tag.description || "", otherNames: tag.otherNames.join(", ") }); }} className="mr-2 text-xs font-black text-indigo-700 underline">Edit</button>
                     <button type="button" disabled={tags.length < 2} onClick={() => { setEdit(null); setMerge({ id: tag.id, intoId: "" }); }} className="text-xs font-black text-indigo-700 underline disabled:text-slate-400">Merge</button>
                   </td>
@@ -107,7 +138,7 @@ export function TaskTagsMaster() {
               </tr>
             ))}
             {!tags.length ? (
-              <tr><td colSpan={canManage ? 6 : 5} className="px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tags yet. The AI adds them as it reads mails."}</td></tr>
+              <tr><td colSpan={canManage ? 6 : 5} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tags yet. The AI adds them as it reads mails."}</td></tr>
             ) : null}
           </tbody>
         </table>

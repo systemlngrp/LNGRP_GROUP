@@ -33,6 +33,10 @@ const REFERENCE_LABELS: Record<string, string> = { customer: "Customer", poNumbe
 type UserOption = { id: string; name: string; designation?: string };
 
 const STATUSES = ["Assigned", "In Progress", "Done"] as const;
+// Every cell has a border; long text (subject, summary) reads from the left.
+const TH = "border border-slate-500 px-2 py-2";
+const TD = "border border-slate-400 px-2 py-2 align-top";
+const LONG_TEXT = { textAlign: "left" as const };
 const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks" };
 
 const fmtDateTime = (iso?: string) => {
@@ -132,48 +136,61 @@ export function TasksView({ view }: { view: TasksViewKind }) {
 
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
 
-      <div className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="min-w-full text-left text-sm">
+      {/* Bordered cells, wrapped text; the app's table handling adds the sideways scroll and column resizing. */}
+      <div className="overflow-x-auto border-2 border-black bg-white">
+        <table className="min-w-full border-collapse text-sm">
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
-              <th className="border-b-2 border-black px-3 py-2">Subject</th>
-              <th className="border-b-2 border-black px-3 py-2">From</th>
-              <th className="border-b-2 border-black px-3 py-2">Assigned To</th>
-              {view === "all" ? <th className="border-b-2 border-black px-3 py-2">Trackers</th> : null}
-              <th className="border-b-2 border-black px-3 py-2">Status</th>
-              <th className="border-b-2 border-black px-3 py-2">Last Update</th>
-              <th className="border-b-2 border-black px-3 py-2 text-right">Files</th>
+              <th className={TH}>Received</th>
+              <th className={TH}>Subject</th>
+              <th className={TH}>AI Summary</th>
+              <th className={TH}>Tags</th>
+              <th className={TH}>From</th>
+              <th className={TH}>Assigned To</th>
+              {view === "all" ? <th className={TH}>Trackers</th> : null}
+              <th className={TH}>Status</th>
+              <th className={TH}>Last Update</th>
+              <th className={TH}>Files</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer border-b border-slate-200 hover:bg-indigo-50">
-                <td className="max-w-md px-3 py-2">
-                  <div className="truncate font-bold" title={row.title}>{row.title}</div>
-                  {row.summary ? <div className="truncate text-xs text-slate-600" title={row.summary}>{row.summary}</div> : null}
-                  {row.tags?.length || row.noAction ? (
-                    <div className="mt-0.5 flex flex-wrap gap-1">
-                      {(row.tags || []).map((entry) => <span key={entry.id} className="rounded border border-slate-500 bg-slate-100 px-1.5 text-[11px] font-bold">{entry.name}</span>)}
-                      {row.noAction ? <span className="rounded border border-slate-400 bg-white px-1.5 text-[11px] font-bold text-slate-500">No action</span> : null}
-                    </div>
-                  ) : null}
+              <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer hover:bg-indigo-50">
+                <td className={TD}>{fmtDateTime(row.lastMailAt)}</td>
+                <td className={TD} style={LONG_TEXT}>{row.title}</td>
+                <td className={TD} style={{ ...LONG_TEXT, fontWeight: 400 }}>{row.summary || ""}</td>
+                <td className={TD}>
+                  <div className="flex flex-wrap justify-center gap-1">
+                    {(row.tags || []).map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        title="Show only tasks with this tag"
+                        onClick={(event) => { event.stopPropagation(); setTag(entry.id); }}
+                        className="rounded border border-slate-500 bg-slate-100 px-1.5 text-[11px] font-bold hover:bg-indigo-100"
+                      >
+                        {entry.name}
+                      </button>
+                    ))}
+                    {row.noAction ? <span className="rounded border border-slate-400 bg-white px-1.5 text-[11px] font-bold text-slate-500">No action</span> : null}
+                  </div>
                 </td>
-                <td className="px-3 py-2"><div className="max-w-[14rem] truncate" title={row.sender}>{senderName(row.sender)}</div></td>
-                <td className="px-3 py-2">{row.assignees.join(", ") || <span className="text-slate-400">Nobody matched</span>}</td>
-                {view === "all" ? <td className="px-3 py-2 text-xs">{row.trackers.join(", ")}</td> : null}
-                <td className="px-3 py-2">
+                <td className={TD} title={row.sender}>{senderName(row.sender)}</td>
+                <td className={TD}>{row.assignees.join(", ") || <span className="text-slate-400">Nobody matched</span>}</td>
+                {view === "all" ? <td className={TD}>{row.trackers.join(", ")}</td> : null}
+                <td className={TD}>
                   <span className={`inline-block rounded border px-2 py-0.5 text-xs font-black ${statusClass(row.status)}`}>{row.status}</span>
-                  {row.status !== "Assigned" && row.statusByName ? <span className="ml-1 text-xs text-slate-600">by {row.statusByName}</span> : null}
+                  {row.status !== "Assigned" && row.statusByName ? <div className="text-xs font-normal text-slate-600">by {row.statusByName}</div> : null}
                 </td>
-                <td className="whitespace-nowrap px-3 py-2 text-xs">
+                <td className={TD}>
                   {fmtDateTime(row.lastUpdateAt)}
-                  {row.lastUpdateBy && row.lastUpdateBy !== "System" ? <span className="text-slate-600"> · {row.lastUpdateBy}</span> : null}
+                  {row.lastUpdateBy && row.lastUpdateBy !== "System" ? <div className="text-xs font-normal text-slate-600">{row.lastUpdateBy}</div> : null}
                 </td>
-                <td className="px-3 py-2 text-right">{row.attachmentCount || ""}</td>
+                <td className={TD}>{row.attachmentCount || ""}</td>
               </tr>
             ))}
             {!rows.length ? (
-              <tr><td colSpan={view === "all" ? 7 : 6} className="px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tasks here."}</td></tr>
+              <tr><td colSpan={view === "all" ? 10 : 9} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tasks here."}</td></tr>
             ) : null}
           </tbody>
         </table>

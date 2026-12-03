@@ -213,7 +213,12 @@ describe("AI engine, end to end", () => {
     assert.equal((await call("POST /api/tasks/:id/no-action", { params: { id: failure.id }, body: { noAction: false } })).statusCode, 200);
     assert.equal((await call("GET /api/tasks", { query: { view: "my", status: "noaction" } })).body.length, 0);
 
+    assert.equal(res.body.aiStatus, null);
     current.user = { id: "super", name: "System Admin", role: "Admin", status: "Active" };
+    res = await call("GET /api/task-tags");
+    assert.deepEqual([res.body.aiStatus.total, res.body.aiStatus.read, res.body.aiStatus.failed, res.body.aiStatus.waiting], [6, 5, 1, 0]);
+    assert.equal(res.body.aiStatus.lastError, "AI down");
+    assert.ok(res.body.aiStatus.lastReadAt);
     assert.equal((await call("POST /api/task-tags/:id", { params: { id: byName["Schedule"].id }, body: { name: "Purchase Orders" } })).statusCode, 400);
     assert.equal((await call("POST /api/task-tags/:id", { params: { id: byName["Schedule"].id }, body: { name: "Delivery Schedule" } })).statusCode, 200);
     let row = sqlite.prepare("SELECT name, isNew, otherNames FROM task_tags WHERE id = ?").get(byName["Schedule"].id) as any;
