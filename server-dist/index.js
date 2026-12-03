@@ -13693,7 +13693,7 @@ app.get("/api/reports/printing-shift", requireAuth, async (req, res) => {
     }
 });
 const ERP_WISE_REEL_STOCK_SORT_KEYS = [
-    "erp", "itemName", "size", "gsm", "bf", "openingStock", "receipts", "issued", "returned", "netIssued",
+    "erp", "itemName", "size", "gsm", "bf", "color", "openingStock", "receipts", "issued", "returned", "netIssued",
     "availableWeight", "tallyStock", "stockDifference", "rate", "valuation", "noOfReels",
 ];
 app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
@@ -13707,7 +13707,7 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
             return res.status(500).json({ error: "Unit-I firm is not configured." });
         const [rawRows] = await db.query(`
       SELECT ps.id slipId, ps.materialId, ps.materialInId, ps.weightKg, ps.openingRate,
-             ps.ourReelNo, m.erpCode, m.name itemName, m.size, m.gsm, m.bf,
+             ps.ourReelNo, m.erpCode, m.name itemName, m.size, m.gsm, m.bf, m.color,
              m.openingRate materialOpeningRate, COALESCE(mi.date, '') mrrDate,
              mi.lines, COALESCE(i.issuedWeight,0) issuedWeight, COALESCE(r.returnedWeight,0) returnedWeight,
              COALESCE(mfo.openingQty,0) tallyStock
@@ -13738,7 +13738,7 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
             const available = Math.max(0, weight + returned - issued);
             const line = lines(row.lines).find((x) => String(x?.itemId || '') === String(row.materialId || ''));
             const rate = opening ? num(row.openingRate || row.materialOpeningRate) : num(line?.invoiceRate ?? line?.poRate ?? line?.rate ?? row.materialOpeningRate);
-            const current = groups.get(erp) || { materialId: String(row.materialId), erp, itemName: String(row.itemName || ''), size: num(row.size), gsm: num(row.gsm), bf: num(row.bf), openingStock: 0, receipts: 0, issued: 0, returned: 0, availableWeight: 0, tallyStock: num(row.tallyStock), valuation: 0, noOfReels: 0 };
+            const current = groups.get(erp) || { materialId: String(row.materialId), erp, itemName: String(row.itemName || ''), size: num(row.size), gsm: num(row.gsm), bf: num(row.bf), color: String(row.color || '').trim(), openingStock: 0, receipts: 0, issued: 0, returned: 0, availableWeight: 0, tallyStock: num(row.tallyStock), valuation: 0, noOfReels: 0 };
             if (opening)
                 current.openingStock += weight;
             else
@@ -13757,7 +13757,11 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         // ERP / Size / GSM / BF: several values allowed (gsm=120,140); a row matches any of them.
         const anyOf = (name, value) => { const wanted = String(q[name] || '').split(',').map((entry) => entry.trim()).filter(Boolean); if (!wanted.length)
             return true; const actual = String(value ?? '').trim(); return wanted.some((entry) => entry === actual || (actual !== '' && Number.isFinite(Number(entry)) && Number(entry) === Number(actual))); };
-        rows = rows.filter((row) => (!search || [row.erp, row.itemName, row.size, row.gsm, row.bf].join(' ').toLowerCase().includes(search)) && anyOf('erp', row.erp) && anyOf('size', row.size) && anyOf('gsm', row.gsm) && anyOf('bf', row.bf));
+        rows = rows.filter((row) => (!search || [row.erp, row.itemName, row.size, row.gsm, row.bf, row.color].join(' ').toLowerCase().includes(search)) && anyOf('erp', row.erp) && anyOf('size', row.size) && anyOf('gsm', row.gsm) && anyOf('bf', row.bf) && anyOf('color', row.color));
+        // Available Weight greater than (?minAvailable=500).
+        const minAvailable = String(q.minAvailable ?? '').trim();
+        if (minAvailable !== '' && Number.isFinite(Number(minAvailable)))
+            rows = rows.filter((row) => row.availableWeight > Number(minAvailable));
         rows.sort((a, b) => Number(b.availableWeight > 0) - Number(a.availableWeight > 0) || a.erp.localeCompare(b.erp, undefined, { numeric: true }) || a.size - b.size || a.gsm - b.gsm || a.bf - b.bf);
         // Column sort (?sortKey=&sortDir=) on the whole filtered list before paging.
         // Size/GSM/BF show blank for 0; Tally Stock / Difference show "-" for null.
@@ -13770,7 +13774,7 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
         const page = Math.min(totalPages, Math.max(1, Number(q.page) || 1));
         const options = (field) => Array.from(new Set(rows.map((r) => String(r[field] ?? '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-        return res.json({ rows: rows.slice((page - 1) * pageSize, page * pageSize), totalRows, page, pageSize, totalPages, summary, options: { erp: options('erp'), size: options('size'), gsm: options('gsm'), bf: options('bf') }, unitOneFirm: unitOne });
+        return res.json({ rows: rows.slice((page - 1) * pageSize, page * pageSize), totalRows, page, pageSize, totalPages, summary, options: { erp: options('erp'), size: options('size'), gsm: options('gsm'), bf: options('bf'), color: options('color') }, unitOneFirm: unitOne });
     }
     catch (error) {
         console.error('[ERP_WISE_REEL_STOCK] failed:', error);
