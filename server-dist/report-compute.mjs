@@ -4321,6 +4321,18 @@ REPORT_DEFINITIONS["summary-sheet"] = {
   // Blank cells are left out to keep the download small (the page reads a missing value as blank).
   compute: (lists, _params, helpers) => computeSummarySheetRows(lists, (helpers.npdItems || []).map(normalizeNpdItem)).map((row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== "" && value !== null && value !== void 0)))
 };
+REPORT_DEFINITIONS["production-plan-status"] = {
+  permission: "/production/plan",
+  npdItems: true,
+  lists: REPORT_DEFINITIONS["summary-sheet"].lists,
+  compute: (lists, _params, helpers) => computeSummarySheetRows(lists, (helpers.npdItems || []).map(normalizeNpdItem)).map((row) => ({
+    id: String(row.__productionId || ""),
+    status: String(row.Status || ""),
+    consumed: Number(row["PPR Used"] || 0) || 0,
+    loading: Number(row["Total Loading"] || 0) || 0,
+    invoice: Number(row["Total Dispatch"] || 0) || 0
+  })).filter((row) => row.id)
+};
 REPORT_DEFINITIONS["summary-sheet-tiles"] = {
   permission: "/reports/summary-sheet",
   npdItems: true,
