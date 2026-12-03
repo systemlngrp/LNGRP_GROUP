@@ -18,6 +18,7 @@ import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { rowSearchText, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+import { useAuth } from "../auth/AuthContext";
 
 type SelectOption = {
   value: string;
@@ -35,9 +36,12 @@ const formatItemOptionLabel = (item: { name?: string; erp?: string | number }) =
 
 type ScheduledOrdersMasterProps = {
   pendingOnly?: boolean;
+  // Pending schedules against which nothing has been loaded or invoiced yet.
+  neverDispatched?: boolean;
 };
 
-export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMasterProps = {}) {
+export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, neverDispatched = false }: ScheduledOrdersMasterProps = {}) {
+  const pendingOnly = pendingOnlyProp || neverDispatched;
   // The master must show schedules created for every firm.  In particular,
   // BK migration schedules belong to Firm-II and should not disappear when
   // the active-firm selector is set to Firm-I (or another firm).
@@ -70,6 +74,12 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
   const [cancelInputs, setCancelInputs] = useState<Record<string, string>>({});
   const [cancelErrors, setCancelErrors] = useState<Record<string, string>>({});
   const [savingCancelId, setSavingCancelId] = useState<string | null>(null);
+  const { user } = useAuth();
+  // Update Schedule Date form (prepone / postpone). Opened by clicking a Sch. Date.
+  const [dateEdit, setDateEdit] = useState<null | { id: string; scheduleNo: string; orderNo: string; orderDate: string; companyName: string; itemName: string; current: string }>(null);
+  const [newScheduleDate, setNewScheduleDate] = useState("");
+  const [dateEditError, setDateEditError] = useState("");
+  const [savingScheduleDate, setSavingScheduleDate] = useState(false);
 
   const firmMap = useMemo(
     () => new Map(firms.map((firm) => [firm.id, getFirmDisplayName(firm)])), 
@@ -169,6 +179,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
         ...s,
         scheduleNo: s.scheduleNo || "-",
         orderNo: order?.orderNo || "-",
+        orderDate: String(order?.orderDate || "").slice(0, 10),
         firmName: getFirmName(s, order),
         firmId: String(s.firmId || order?.firmId || ""),
         companyId: company?.id || "",
@@ -250,6 +261,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
     const words = searchWords(searchTerm);
     return scheduleDispatchDetails
       .filter((s) => !pendingOnly || s.pendingOrderQty > 0)
+      .filter((s) => !neverDispatched || (s.invoiced <= 0 && s.loaded <= 0))
       .filter(s => {
         const text = searchTextById.get(s.id) || "";
         const matchSearch = words.every((word) => text.includes(word));
@@ -268,7 +280,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
         if (comparison !== 0) return -comparison;
         return b.scheduledDate.localeCompare(a.scheduledDate);
       });
-  }, [scheduleDispatchDetails, searchTextById, pendingOnly, searchTerm, firmFilter, companyFilter, itemFilter, fromDate, toDate]);
+  }, [scheduleDispatchDetails, searchTextById, pendingOnly, neverDispatched, searchTerm, firmFilter, companyFilter, itemFilter, fromDate, toDate]);
   const { sorted: sortedSchedules, sort, toggle } = useTableSort(detailedSchedules, (s, key) => {
     switch (key) {
       case "scheduledDate": return s.scheduledDate;
@@ -290,6 +302,25 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
       default: return "";
     }
   });
+  // Group by Company: companies A-Z, rows inside each company keep the chosen sort.
+  const [groupByCompany, setGroupByCompany] = useState(false);
+  const displaySchedules = useMemo(() => {
+    if (!groupByCompany) return sortedSchedules;
+    return sortedSchedules
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => String(a.row.companyName || "").localeCompare(String(b.row.companyName || "")) || a.index - b.index)
+      .map(({ row }) => row);
+  }, [groupByCompany, sortedSchedules]);
+  const companyGroupTotals = useMemo(() => {
+    const totals = new Map<string, { rows: number; qty: number; pending: number }>();
+    sortedSchedules.forEach((row) => {
+      const key = String(row.companyName || "");
+      const current = totals.get(key) || { rows: 0, qty: 0, pending: 0 };
+      totals.set(key, { rows: current.rows + 1, qty: current.qty + (Number(row.qty) || 0), pending: current.pending + row.pendingOrderQty });
+    });
+    return totals;
+  }, [sortedSchedules]);
+
   const {
     page,
     setPage,
@@ -297,7 +328,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
     setPageSize,
     totalItems,
     paginatedItems: paginatedSchedules,
-  } = useClientPagination(sortedSchedules, 25);
+  } = useClientPagination(displaySchedules, 25);
 
   const clearFilters = () => {
     setSearchTerm("");
@@ -311,6 +342,41 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
   const toggleSort = (key: string) => {
     toggle(key);
     setPage(1);
+  };
+
+  const openScheduleDateForm = (s: { id: string; scheduleNo: string; orderNo: string; orderDate?: string; companyName: string; itemName: string; scheduledDate: string }) => {
+    const current = String(s.scheduledDate || "").slice(0, 10);
+    setDateEdit({ id: s.id, scheduleNo: s.scheduleNo, orderNo: s.orderNo, orderDate: String(s.orderDate || ""), companyName: s.companyName, itemName: s.itemName, current });
+    setNewScheduleDate(current);
+    setDateEditError("");
+  };
+
+  const handleSaveScheduleDate = async () => {
+    if (!dateEdit) return;
+    const next = newScheduleDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) { setDateEditError("Select the new Scheduled Date."); return; }
+    if (next === dateEdit.current) { setDateEditError("The new date is the same as the current Scheduled Date."); return; }
+    if (dateEdit.orderDate && next < dateEdit.orderDate) { setDateEditError(`Scheduled Date cannot be before the Order Date ${formatDate(dateEdit.orderDate)}.`); return; }
+    setSavingScheduleDate(true);
+    setDateEditError("");
+    try {
+      const timestamp = new Date().toISOString();
+      // The server checks the date rule (Order Date <= Scheduled Date, and the
+      // schedule's existing jobs may be at most 2 days before it) and rejects otherwise.
+      await setSchedules((prev) =>
+        prev.map((schedule) =>
+          schedule.id === dateEdit.id
+            ? { ...schedule, scheduledDate: next, updatedBy: user?.name || user?.email || "System User", updateTimestamp: timestamp }
+            : schedule,
+        ),
+      );
+      setDateEdit(null);
+    } catch (error) {
+      console.error("Failed to update Scheduled Date:", error);
+      setDateEditError((error as Error)?.message || "Failed to update Scheduled Date.");
+    } finally {
+      setSavingScheduleDate(false);
+    }
   };
 
   const handleCancelInputChange = (scheduleId: string, value: string) => {
@@ -372,7 +438,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">{pendingOnly ? "Scheduled But Not Dispatched" : "Scheduled Orders Master"}</h2>
+        <h2 className="text-xl font-bold uppercase tracking-tight text-black">{neverDispatched ? "Scheduled But Never Dispatched" : pendingOnly ? "Scheduled But Not Dispatched" : "Scheduled Orders Master"}</h2>
       </div>
 
       <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
@@ -441,6 +507,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
           </div>
         </div>
         <div data-mf-actions="true" className="flex justify-end gap-2">
+          <label className="flex h-[34px] cursor-pointer items-center gap-2 whitespace-nowrap rounded border-2 border-black bg-white px-3 text-xs font-bold"><input type="checkbox" checked={groupByCompany} onChange={(event) => setGroupByCompany(event.target.checked)} /> Group by Company</label>
           {hasActiveFilters ? (
             <button type="button" onClick={clearFilters} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button>
           ) : null}
@@ -518,9 +585,27 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
             </thead>
             <tbody className="divide-y divide-black bg-white">
               {paginatedSchedules.map((s, idx) => (
-                <tr key={s.id} className="hover:bg-slate-50 divide-x divide-black transition-colors">
+                <React.Fragment key={s.id}>
+                {groupByCompany && (idx === 0 || String(paginatedSchedules[idx - 1].companyName || "") !== String(s.companyName || "")) ? (
+                  <tr className="bg-indigo-50">
+                    <td colSpan={pendingOnly ? 18 : 17} className="border border-black px-3 py-1.5 text-left text-sm font-black text-indigo-900">
+                      {s.companyName || "No company"}
+                      <span className="ml-3 text-xs font-bold text-slate-600">{companyGroupTotals.get(String(s.companyName || ""))?.rows || 0} schedules · Scheduled {(companyGroupTotals.get(String(s.companyName || ""))?.qty || 0).toLocaleString()} · Pending Order Qty {(companyGroupTotals.get(String(s.companyName || ""))?.pending || 0).toLocaleString()}</span>
+                    </td>
+                  </tr>
+                ) : null}
+                <tr className="hover:bg-slate-50 divide-x divide-black transition-colors">
                   <td className="px-3 py-2 border border-black text-slate-500">{(page - 1) * pageSize + idx + 1}</td>
-                  <td className="px-3 py-2 border border-black whitespace-nowrap font-medium">{formatDate(s.scheduledDate)}</td>
+                  <td className="px-3 py-2 border border-black whitespace-nowrap font-medium">
+                    <button
+                      type="button"
+                      onClick={() => openScheduleDateForm(s)}
+                      className="font-medium text-indigo-700 underline decoration-dotted underline-offset-2 hover:text-indigo-900"
+                      title="Click to update the Scheduled Date (prepone / postpone)"
+                    >
+                      {formatDate(s.scheduledDate)}
+                    </button>
+                  </td>
                   <td className="px-3 py-2 border border-black whitespace-nowrap font-bold text-indigo-700">{s.scheduleNo}</td>
                   <td className="px-3 py-2 border border-black font-bold text-black">{s.orderNo}</td>
                   <td className="px-3 py-2 border border-black min-w-[130px] max-w-[200px] whitespace-normal break-words leading-snug font-semibold" title={s.firmName}>{s.firmName}</td>
@@ -567,6 +652,7 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
                     </td>
                   ) : null}
                 </tr>
+                </React.Fragment>
               ))}
               {detailedSchedules.length === 0 && (
                 <tr><td colSpan={pendingOnly ? 18 : 17} className="h-16" aria-label="No records" /></tr>
@@ -616,10 +702,60 @@ export function ScheduledOrdersMaster({ pendingOnly = false }: ScheduledOrdersMa
         onPageChange={setPage}
         onPageSizeChange={setPageSize}
       />
+      {dateEdit ? (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-label="Update Schedule Date">
+          <div className="w-full max-w-md rounded border-2 border-black bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-black px-4 py-3">
+              <h3 className="text-sm font-black uppercase tracking-wide text-black">Update Schedule Date</h3>
+              <button type="button" onClick={() => setDateEdit(null)} className="text-lg font-bold leading-none text-slate-500 hover:text-black" aria-label="Close">×</button>
+            </div>
+            <div className="space-y-3 px-4 py-4 text-sm">
+              {[
+                ["Schedule No", dateEdit.scheduleNo],
+                ["Order No", dateEdit.orderNo],
+                ["Order Date", dateEdit.orderDate ? formatDate(dateEdit.orderDate) : "-"],
+                ["Customer", dateEdit.companyName],
+                ["Item", dateEdit.itemName],
+                ["Current Scheduled Date", dateEdit.current ? formatDate(dateEdit.current) : "-"],
+              ].map(([label, value]) => (
+                <label key={label} className="block">
+                  <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">{label}</span>
+                  <input type="text" value={value} readOnly className="w-full rounded border border-black bg-slate-100 px-2 py-1.5 text-sm text-slate-700" />
+                </label>
+              ))}
+              <label className="block">
+                <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">New Scheduled Date</span>
+                <input
+                  type="date"
+                  value={newScheduleDate}
+                  min={dateEdit.orderDate || undefined}
+                  onChange={(event) => { setNewScheduleDate(event.target.value); setDateEditError(""); }}
+                  className="w-full rounded border-2 border-black bg-yellow-50 px-2 py-1.5 text-sm font-bold focus:outline-none focus:ring-1 focus:ring-indigo-600"
+                />
+              </label>
+              {newScheduleDate && dateEdit.current && newScheduleDate !== dateEdit.current ? (
+                <p className="text-xs font-bold text-indigo-700">
+                  {newScheduleDate < dateEdit.current ? "Preponed" : "Postponed"} from {formatDate(dateEdit.current)} to {formatDate(newScheduleDate)}.
+                </p>
+              ) : null}
+              <p className="text-[11px] text-slate-500">The new date cannot be before the Order Date, and the schedule's existing jobs can be at most 2 days before it.</p>
+              {dateEditError ? <p className="rounded border border-red-600 bg-red-50 px-2 py-1.5 text-xs font-bold text-red-700">{dateEditError}</p> : null}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-black px-4 py-3">
+              <button type="button" onClick={() => setDateEdit(null)} disabled={savingScheduleDate} className="rounded border border-black bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-slate-100 disabled:opacity-50">Cancel</button>
+              <button type="button" onClick={() => void handleSaveScheduleDate()} disabled={savingScheduleDate} className="rounded bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50">{savingScheduleDate ? "Saving..." : "Update"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 export function PendingScheduledOrders() {
   return <ScheduledOrdersMaster pendingOnly />;
+}
+
+export function NeverDispatchedScheduledOrders() {
+  return <ScheduledOrdersMaster neverDispatched />;
 }

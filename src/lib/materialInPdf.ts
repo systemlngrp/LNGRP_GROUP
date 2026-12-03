@@ -27,7 +27,25 @@ function getPageSize(doc: jsPDF) {
   };
 }
 
-export async function downloadMaterialInPdf({
+type MaterialInPdfInput = {
+  mrr: MaterialIn;
+  materials: Material[];
+  npdItems: Item[];
+  services?: Service[];
+  suppliers: Supplier[];
+  companies?: Company[];
+  setting?: Setting | null;
+  firms?: Firm[];
+  packingSlips?: MaterialInPackingSlip[];
+};
+
+export async function downloadMaterialInPdf(input: MaterialInPdfInput) {
+  const doc = await buildMaterialInPdf(input);
+  doc.save(`MRR_${input.mrr.transactionNo}.pdf`);
+}
+
+// Builds the MRR PDF without saving it, so a form can show it as a preview.
+export async function buildMaterialInPdf({
   mrr,
   materials,
   npdItems,
@@ -47,7 +65,7 @@ export async function downloadMaterialInPdf({
   setting?: Setting | null;
   firms?: Firm[];
   packingSlips?: MaterialInPackingSlip[];
-}) {
+}): Promise<jsPDF> {
   const doc = new jsPDF("p", "mm", "a4");
   const pageSize = getPageSize(doc);
   const margin = { left: 10, right: 10, top: 10, bottom: 14 };
@@ -307,6 +325,36 @@ export async function downloadMaterialInPdf({
   doc.text(formatMoney(Number(mrr.totalAmount || 0)), summaryBoxX + summaryBoxWidth - 4, totalY + 4, { align: "right" });
   footerY = summaryBoxY + summaryBoxHeight + 8;
 
+  // Print the MRR narration below material details and above approval remarks.
+  const narration = String(mrr.narration || "").trim();
+  if (narration) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    const narrationLines: string[] = narration.split(/\r?\n/).flatMap((line) =>
+      line.trim() ? doc.splitTextToSize(line, printableWidth) : [""]
+    );
+    const lineHeight = 5;
+    if (footerY + 7 + lineHeight > pageSize.height - margin.bottom) {
+      doc.addPage();
+      footerY = margin.top;
+    }
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.text("Narration:", margin.left, footerY);
+    footerY += 7;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    narrationLines.forEach((line) => {
+      if (footerY + lineHeight > pageSize.height - margin.bottom) {
+        doc.addPage();
+        footerY = margin.top;
+      }
+      if (line) doc.text(line, margin.left, footerY);
+      footerY += lineHeight;
+    });
+    footerY += 4;
+  }
+
   if (mrr.plant_head_remark || mrr.accounts_remark || mrr.md_approval_remark) {
     const remarks: Array<[string, string]> = [];
     if (mrr.plant_head_remark) remarks.push(["PH", mrr.plant_head_remark]);
@@ -355,5 +403,5 @@ export async function downloadMaterialInPdf({
     if (pageNumber === pageCount) doc.text(generatedText, margin.left, pageSize.height - 7);
   }
 
-  doc.save(`MRR_${mrr.transactionNo}.pdf`);
+  return doc;
 }

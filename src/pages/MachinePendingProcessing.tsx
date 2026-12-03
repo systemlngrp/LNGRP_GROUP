@@ -1,9 +1,13 @@
+import { isProductionClosed } from "../lib/productionStageFilters";
 import { displayJobNo } from "../lib/jobNumber";
 import React, { useMemo, useState, useEffect, useCallback, useDeferredValue, useRef } from "react";
 import { useData } from "../hooks/useData";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { Company, Firm, Order, OrderSchedule, Production, Machine, ProductionProcessing, Setting } from "../types";
-import { Hammer, Search, ChevronRight, ChevronDown, ClipboardList, CheckCircle2, X, Filter } from "lucide-react";
+import { Hammer, Search, ChevronRight, ChevronDown, ClipboardList, CheckCircle2, X, Filter, Download, FileText } from "lucide-react";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import { exportsAllowed } from "../lib/exportPolicy";
 import { parseMandatoryMachinesByType } from "../lib/mandatoryMachines";
 import { Select } from "../components/Select";
 import { formatDate } from "../lib/serial";
@@ -19,6 +23,9 @@ import { resolveProductionErp, resolveProductionItem } from "../lib/productionEr
 import { getProductionOriginSource } from "../lib/productionOrigin";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ClientPagination } from "../components/ClientPagination";
+import { MachineTabs } from "../components/MachineTabs";
+import { useAuth } from "../auth/AuthContext";
+import { getUserVisibleMachineNames } from "../lib/userMachineAccess";
 import { useClientPagination } from "../hooks/useClientPagination";
 
 interface PendingMachineJob {
@@ -47,6 +54,7 @@ interface MachineGroup {
 export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMachineName?: string; title?: string } = {}) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const filterMachineId = searchParams.get("machineId") || "";
   const fixedNormalizedMachineName = fixedMachineName ? normalizeMachineName(fixedMachineName) : "";
@@ -125,7 +133,7 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
   }, [scheduleById, orderById, companyNameById]);
 
   // Every pending job per machine, before the page filters (filter options come from these).
-  const baseMachineGroups = useMemo(() => {
+  const allMachineGroups = useMemo(() => {
     const groups: Map<string, MachineGroup> = new Map();
     const machineSequence = new Map<string, number>();
     Object.values(mandatoryMachinesMapping).forEach((machineNames) => {
@@ -147,14 +155,15 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
     const linkedPhpIds = new Set(productions.map((row) => String(row.phpScheduledJobId || "").trim()).filter(Boolean));
     const linkedPlateIds = new Set(productions.map((row) => String(row.plateScheduledJobId || "").trim()).filter(Boolean));
     const directPhpJobs = phpJobs
-      .filter((job) => !linkedPhpIds.has(String(job.id)) && job.status !== "Completed" && job.status !== "Cancelled")
+      .filter((job) => !linkedPhpIds.has(String(job.id)) && job.status !== "Completed" && job.status !== "Cancelled" && !isProductionClosed(job as any))
       .map((job) => ({ ...job, itemSource: "PHP" as const }));
     const directPlateJobs = plateJobs
-      .filter((job) => !linkedPlateIds.has(String(job.id)) && job.status !== "Completed" && job.status !== "Cancelled")
+      .filter((job) => !linkedPlateIds.has(String(job.id)) && job.status !== "Completed" && job.status !== "Cancelled" && !isProductionClosed(job as any))
       .map((job) => ({ ...job, itemSource: "PLATE" as const }));
     const activeProductions = [...productions, ...directPhpJobs, ...directPlateJobs].filter(p =>
       p.status !== "Completed" && 
       p.status !== "Cancelled" && 
+      !isProductionClosed(p as any) &&
       !p.cancelTimestamp &&
       !p.tallyTimestamp
     );
@@ -235,6 +244,13 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
       });
   }, [productions, phpJobs, plateJobs, phpJobIds, plateJobIds, itemsBySource, machines, processing, mandatoryMachinesMapping, filterMachineId, fixedNormalizedMachineName, resolveCompanyName, scheduleById, orderById, firmNameById]);
 
+  // Users ticked on machines (Machine Master / Users master) only see those machines.
+  const visibleMachineNames = useMemo(() => getUserVisibleMachineNames(user, machines), [machines, user]);
+  const baseMachineGroups = useMemo(
+    () => visibleMachineNames ? allMachineGroups.filter((group) => visibleMachineNames.has(normalizeMachineName(group.machineName))) : allMachineGroups,
+    [allMachineGroups, visibleMachineNames]
+  );
+
   // Issued-material checks are only needed for the Printing step; skip loading
   // the material issue/return lists when no Printing jobs are pending here.
   const needsMaterialUsage = useMemo(
@@ -245,10 +261,10 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
   // Typing in Search stays responsive: the long job list is re-filtered after the keystroke.
   const deferredSearchTerm = useDeferredValue(searchTerm);
 
-  const machineGroups = useMemo(() => {
+  // Every filter except the machine tab (tab counts come from this).
+  const filteredMachineGroups = useMemo(() => {
     const words = searchWords(deferredSearchTerm);
     return baseMachineGroups
-      .filter(g => !machineFilter || g.machineId === machineFilter)
       .map(g => ({
         ...g,
         jobs: g.jobs.filter(j => {
@@ -278,7 +294,19 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
         }).sort((a, b) => b.production.transactionNo.localeCompare(a.production.transactionNo, undefined, { numeric: true, sensitivity: "base" }))
       }))
       .filter(g => g.jobs.length > 0);
-  }, [baseMachineGroups, deferredSearchTerm, companyFilter, firmFilter, itemFilter, machineFilter, sourceFilter, fromDateFilter, toDateFilter, materialUsageLoading, materialUsageMap]);
+  }, [baseMachineGroups, deferredSearchTerm, companyFilter, firmFilter, itemFilter, sourceFilter, fromDateFilter, toDateFilter, materialUsageLoading, materialUsageMap]);
+  const machineGroups = useMemo(
+    () => machineFilter ? filteredMachineGroups.filter((g) => g.machineId === machineFilter) : filteredMachineGroups,
+    [filteredMachineGroups, machineFilter]
+  );
+  const machineTabs = useMemo(() => {
+    const countById = new Map(filteredMachineGroups.map((g) => [g.machineId, g.jobs.length]));
+    return baseMachineGroups.map((g) => ({ value: g.machineId, label: g.machineName, count: countById.get(g.machineId) || 0 }));
+  }, [baseMachineGroups, filteredMachineGroups]);
+  // A tab that is no longer available (e.g. its last job finished) falls back to All.
+  useEffect(() => {
+    if (machineFilter && !baseMachineGroups.some((g) => g.machineId === machineFilter)) setMachineFilter("");
+  }, [baseMachineGroups, machineFilter]);
 
   // One sort for every machine table: all jobs are sorted together, then each
   // machine's table shows its own jobs in that order.
@@ -313,7 +341,8 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
   // Until jobs and machine entries are both in, every job would look pending at
   // the first machine (a count of ~1,900 instead of a few hundred), so wait.
   const coreDataLoading = productionsLoading || processingLoading || machinesLoading || settingsLoading;
-  const showMachineFilter = !filterMachineId && !fixedNormalizedMachineName;
+  const showMachineTabs = !filterMachineId && !fixedNormalizedMachineName;
+  const showMachineFilter = false; // replaced by the machine tabs
   const machineOptions = useMemo(
     () => baseMachineGroups.map((group) => ({ value: group.machineId, label: group.machineName })),
     [baseMachineGroups]
@@ -359,11 +388,65 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
     return machines.find(m => m.id === filterMachineId)?.name || "";
   }, [filterMachineId, machines]);
 
-  const hasActiveFilters = Boolean(searchTerm.trim() || machineFilter || firmFilter || companyFilter || itemFilter || sourceFilter || fromDateFilter || toDateFilter);
+  // Excel / PDF of the tab in view (All = every machine, with a Machine column), as filtered and sorted.
+  const allowExports = exportsAllowed();
+  const exportTitle = machineFilter ? (machineGroups.find((g) => g.machineId === machineFilter)?.machineName || "Pending Processing") : "All Machines";
+  const buildExportRows = () => {
+    const machineNameById = new Map(machineGroups.map((g) => [g.machineId, g.machineName]));
+    const withMachine = !machineFilter;
+    const headers = [...(withMachine ? ["Machine"] : []), "Job No", "Source", "Date", "ERP", "Firm", "Company", "Item", "Plan Qty", "FFG", "Reported", "Pending"];
+    const rows = sortedGroupJobs.map(({ machineId, job }) => [
+      ...(withMachine ? [machineNameById.get(machineId) || ""] : []),
+      displayJobNo(job.production.transactionNo), job.source, formatDate(job.production.date), job.erpCode || "", job.firmName || "",
+      job.companyName || "", job.itemName || "", Number(job.requiredQty || 0), Number(job.ffgQty || 0), Number(job.reportedQty || 0), Number(job.pendingQty || 0),
+    ]);
+    return { headers, rows };
+  };
+  const exportFileName = () => `Pending_Processing_${exportTitle.replace(/[^A-Za-z0-9]+/g, "_")}_${new Date().toISOString().slice(0, 10)}`;
+  const handleExportExcel = async () => {
+    const { headers, rows } = buildExportRows();
+    if (!rows.length) { alert("No jobs to download in this tab."); return; }
+    const XLSX = await import("xlsx-js-style");
+    const ws = XLSX.utils.aoa_to_sheet([[`Pending Processing - ${exportTitle}`], [`Date: ${formatDate(new Date().toISOString())}`], headers, ...rows]);
+    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: headers.length - 1 } }];
+    ws["!cols"] = headers.map((header) => ({ wch: header === "Item" ? 40 : header === "Company" ? 30 : Math.max(9, header.length + 2) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, exportTitle.slice(0, 31));
+    XLSX.writeFile(wb, `${exportFileName()}.xlsx`);
+  };
+  const handleExportPdf = () => {
+    const { headers, rows } = buildExportRows();
+    if (!rows.length) { alert("No jobs to download in this tab."); return; }
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14);
+    doc.text(`Pending Processing - ${exportTitle}`, pageWidth / 2, 12, { align: "center" });
+    doc.setFontSize(9);
+    doc.text(`Date: ${formatDate(new Date().toISOString())} - ${rows.length} jobs`, pageWidth / 2, 18, { align: "center" });
+    const numberFrom = headers.indexOf("Plan Qty");
+    const pendingIndex = headers.indexOf("Pending");
+    const pendingTotal = rows.reduce((sum, row) => sum + Number(row[pendingIndex] || 0), 0);
+    const totalRow = headers.map((_, index) => (index === 0 ? "TOTAL" : index === pendingIndex ? pendingTotal.toLocaleString("en-IN") : ""));
+    autoTable(doc, {
+      startY: 22,
+      head: [headers],
+      body: rows.map((row) => row.map((cell) => (typeof cell === "number" ? cell.toLocaleString("en-IN") : String(cell)))),
+      foot: [totalRow],
+      showFoot: "lastPage",
+      footStyles: { fillColor: [226, 232, 240], textColor: 0, fontStyle: "bold" },
+      styles: { fontSize: 7, cellPadding: 1.2, lineColor: [0, 0, 0], lineWidth: 0.1 },
+      headStyles: { fillColor: [6, 95, 70], textColor: 255, fontStyle: "bold" },
+      columnStyles: Object.fromEntries([0, 1, 2, 3].map((i) => [numberFrom + i, { halign: "right" as const }])),
+    });
+    doc.save(`${exportFileName()}.pdf`);
+  };
+
+  const hasPanelFilters = Boolean(searchTerm.trim() || firmFilter || companyFilter || itemFilter || sourceFilter || fromDateFilter || toDateFilter);
+  const hasActiveFilters = hasPanelFilters || Boolean(machineFilter);
 
   const clearFilters = () => {
     setSearchTerm("");
-    setMachineFilter("");
     setFirmFilter("");
     setCompanyFilter("");
     setItemFilter("");
@@ -451,8 +534,18 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
             className={`relative hidden h-[38px] shrink-0 items-center gap-1.5 rounded border-2 px-3 text-xs font-black md:inline-flex ${showFilters ? "border-indigo-700 bg-indigo-700 text-white" : "border-black bg-white text-black hover:bg-slate-100"}`}
           >
             <Filter size={15} /> Filter
-            {hasActiveFilters && !showFilters ? <span className="absolute -right-1.5 -top-1.5 h-3 w-3 rounded-full border-2 border-white bg-red-600" aria-label="Filters in use" /> : null}
+            {hasPanelFilters && !showFilters ? <span className="absolute -right-1.5 -top-1.5 h-3 w-3 rounded-full border-2 border-white bg-red-600" aria-label="Filters in use" /> : null}
           </button>
+          {allowExports ? (
+            <>
+              <button type="button" onClick={() => void handleExportExcel()} title={`Download Excel: ${exportTitle}`} className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded border-2 border-emerald-700 bg-white px-3 text-xs font-black text-emerald-700 hover:bg-emerald-50">
+                <Download size={15} /> Excel
+              </button>
+              <button type="button" onClick={handleExportPdf} title={`Download PDF: ${exportTitle}`} className="inline-flex h-[38px] shrink-0 items-center gap-1.5 rounded border-2 border-red-700 bg-white px-3 text-xs font-black text-red-700 hover:bg-red-50">
+                <FileText size={15} /> PDF
+              </button>
+            </>
+          ) : null}
         </div>
         <div className={`grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6 ${showFilters ? "grid" : "grid md:hidden"}`}>
           {showMachineFilter ? (
@@ -467,13 +560,17 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
           <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Job To Date</span><input type="date" value={toDateFilter} min={fromDateFilter || undefined} onChange={(e) => setToDateFilter(e.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></label>
           </div>
         </div>
-        <div data-mf-actions="true" className={`flex justify-end gap-2 ${showFilters && hasActiveFilters ? "" : "md:hidden"}`}>
-          {hasActiveFilters ? (
+        <div data-mf-actions="true" className={`flex justify-end gap-2 ${showFilters && hasPanelFilters ? "" : "md:hidden"}`}>
+          {hasPanelFilters ? (
             <button type="button" onClick={clearFilters} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button>
           ) : null}
           <button type="button" data-mf-apply="true" className="h-[34px] rounded border-2 border-indigo-700 bg-indigo-700 px-4 text-xs font-bold text-white md:hidden">Apply</button>
         </div>
       </div>
+
+      {showMachineTabs && !coreDataLoading ? (
+        <MachineTabs tabs={machineTabs} value={machineFilter} onChange={setMachineFilter} allCount={filteredMachineGroups.reduce((sum, g) => sum + g.jobs.length, 0)} />
+      ) : null}
 
       <div className="space-y-3">
         {coreDataLoading ? (
@@ -520,9 +617,43 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
                             : issuedProductionIds.has(job.production.id)
                               ? "No issued material remains after returns."
                               : "Issue material or sheet first.";
+                          const openReportForm = () => {
+                                  const now = new Date();
+                                  const hour = now.getHours();
+                                  const shift = (hour >= 8 && hour < 20) ? "Day" : "Night";
+                                  const params = new URLSearchParams({
+                                    productionId: job.production.id,
+                                    machineId: group.machineId,
+                                    lockMachine: "1",
+                                    lockJob: "1",
+                                    jobNo: String(job.production.jobCardNo || job.production.transactionNo || ""),
+                                    machineName: group.machineName,
+                                    ...(job.pendingQty > 0 ? { qty: String(job.pendingQty) } : {}),
+                                    shift,
+                                    erp: job.erpCode,
+                                    itemName: job.itemName,
+                                                                      ...(fixedNormalizedMachineName ? { returnTo: "/production/pending-printing" } : {}),
+                                  });
+                                  navigate(`/production-processing/form?${params.toString()}`);
+                          };
                           return (
                           <tr key={`${job.production.id}-${idx}`} className="divide-x divide-black align-middle hover:bg-slate-50">
-                            <td className="px-3 py-2 whitespace-nowrap">{displayJobNo(job.production.transactionNo)}</td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              {/* Job No opens the report form. While issued material is still being checked it opens
+                                  anyway (the server still refuses a Corrugation Liner report without reels); when the
+                                  job really has no issued material it says why instead of doing nothing. */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (materialIssueBlocked && !materialUsageLoading) { alert(`${displayJobNo(job.production.transactionNo)}: ${materialIssueMessage}`); return; }
+                                  openReportForm();
+                                }}
+                                title={materialIssueBlocked && !materialUsageLoading ? materialIssueMessage : "Open report form"}
+                                className="font-bold text-indigo-700 underline decoration-dotted underline-offset-2 hover:text-indigo-900"
+                              >
+                                {displayJobNo(job.production.transactionNo)}
+                              </button>
+                            </td>
                             <td className="px-3 py-2 whitespace-nowrap">{job.source}</td>
                             <td className="px-3 py-2 whitespace-nowrap">{formatDate(job.production.date)}</td>
                             <td className="px-3 py-2 whitespace-nowrap">{job.erpCode || "-"}</td>
@@ -541,25 +672,7 @@ export function MachinePendingProcessing({ fixedMachineName, title }: { fixedMac
                               <button
                                 disabled={materialIssueBlocked}
                                 title={materialIssueBlocked ? materialIssueMessage : "Report production"}
-                                onClick={() => {
-                                  const now = new Date();
-                                  const hour = now.getHours();
-                                  const shift = (hour >= 8 && hour < 20) ? "Day" : "Night";
-                                  const params = new URLSearchParams({
-                                    productionId: job.production.id,
-                                    machineId: group.machineId,
-                                    lockMachine: "1",
-                                    lockJob: "1",
-                                    jobNo: String(job.production.jobCardNo || job.production.transactionNo || ""),
-                                    machineName: group.machineName,
-                                    ...(job.pendingQty > 0 ? { qty: String(job.pendingQty) } : {}),
-                                    shift,
-                                    erp: job.erpCode,
-                                    itemName: job.itemName,
-                                                                      ...(fixedNormalizedMachineName ? { returnTo: "/production/pending-printing" } : {}),
-                                  });
-                                  navigate(`/production-processing/form?${params.toString()}`);
-                                }}
+                                onClick={openReportForm}
                                 className="inline-flex items-center gap-1 bg-indigo-600 text-white px-3 py-1 rounded text-[10px] font-black uppercase hover:bg-indigo-700 transition shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] active:shadow-none disabled:cursor-not-allowed disabled:bg-slate-400 disabled:shadow-none"
                               >
                                 <ClipboardList size={12} />

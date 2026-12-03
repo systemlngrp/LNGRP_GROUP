@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { optimizeImageForUpload } from "../lib/imageOptimize";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useData } from "../hooks/useData";
 import { Firm, Machine, OrderItemSource, Setting, User } from "../types";
@@ -10,6 +11,7 @@ import { parseMandatoryMachinesByType } from "../lib/mandatoryMachines";
 import { getFinancialYear } from "../lib/serial";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { PO_MANDATORY_MRR_TYPES, parsePoMandatoryMrrTypes } from "../lib/materialInPoMandatory";
+import { DEFAULT_PDI_CS_MARGIN_PERCENT, parsePdiCsMarginPercent } from "../lib/pdiResult";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useAuth } from "../auth/AuthContext";
 import { parseRealizationTargets } from "../lib/realizationTargets";
@@ -17,6 +19,7 @@ import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { getOrderItemSourceLabel, OrderCatalogItem } from "../lib/orderItems";
 import { DEFAULT_SYSTEM_ROLES, normalizeSystemRoles, parseSystemRoles, RESERVED_ROLE, ROLE_NAME_MAX_LENGTH, SystemRole } from "../lib/userRoles";
 import { GripVertical, X } from "lucide-react";
+import { parsePdiPlyTolerances } from "../lib/pdiReportData";
 
 const FLAP_FORMULA_OPTIONS = [
   {
@@ -367,15 +370,68 @@ export function SettingsPage() {
   const [samplingPlanQtyDraft, setSamplingPlanQtyDraft] = useState({ divisor: "2000", minimum: "2", maximum: "4" });
   const [samplingPlanQtyError, setSamplingPlanQtyError] = useState("");
   const [qcBgsmToleranceDraft, setQcBgsmToleranceDraft] = useState("3");
+  const [pdiCsMarginDraft, setPdiCsMarginDraft] = useState(String(DEFAULT_PDI_CS_MARGIN_PERCENT));
+  const [minPrintedDraft, setMinPrintedDraft] = useState("90");
+  const [minPrintedError, setMinPrintedError] = useState("");
+  const [pdiCsMarginError, setPdiCsMarginError] = useState("");
   const [qcBgsmToleranceError, setQcBgsmToleranceError] = useState("");
 
   const currentSetting = settings[0];
 
   useEffect(() => { setSamplingPlanQtyDraft({ divisor: String(currentSetting?.samplingPlanQtyDivisor || 2000), minimum: String(currentSetting?.samplingPlanQtyMin || 2), maximum: String(currentSetting?.samplingPlanQtyMax || 4) }); }, [currentSetting?.samplingPlanQtyDivisor, currentSetting?.samplingPlanQtyMin, currentSetting?.samplingPlanQtyMax]);
   useEffect(() => { setQcBgsmToleranceDraft(String(currentSetting?.qcBgsmTolerancePercent ?? 3)); }, [currentSetting?.qcBgsmTolerancePercent]);
+  useEffect(() => { setPdiCsMarginDraft(String(parsePdiCsMarginPercent(currentSetting))); }, [currentSetting?.pdiCsMarginPercent]);
+  useEffect(() => {
+    const raw = currentSetting?.minPrintedPercentOfCorrugated;
+    setMinPrintedDraft(raw === null || raw === undefined || raw === "" || !Number.isFinite(Number(raw)) ? "90" : String(Number(raw)));
+  }, [currentSetting?.minPrintedPercentOfCorrugated]);
+  // PDI dimension tolerance (mm) per ply: Achieved L/W/H green inside Required ± tolerance, red outside.
+  const [plyToleranceDraft, setPlyToleranceDraft] = useState<Array<{ ply: string; tolerance: string }>>([]);
+  const [plyToleranceError, setPlyToleranceError] = useState("");
+  useEffect(() => {
+    const map = parsePdiPlyTolerances(currentSetting);
+    setPlyToleranceDraft(Array.from(map.entries()).sort((a, b) => a[0] - b[0]).map(([ply, tolerance]) => ({ ply: String(ply), tolerance: String(tolerance) })));
+  }, [currentSetting?.pdiPlyTolerance]);
+  const savePlyTolerance = async () => {
+    const value: Record<string, number> = {};
+    for (const row of plyToleranceDraft) {
+      if (!row.ply.trim() && !row.tolerance.trim()) continue;
+      const ply = Number(row.ply); const tolerance = Number(row.tolerance);
+      if (!Number.isInteger(ply) || ply <= 0) return setPlyToleranceError("Ply must be a whole number, e.g. 3, 5 or 7.");
+      if (!Number.isFinite(tolerance) || tolerance < 0) return setPlyToleranceError("Tolerance must be zero or more.");
+      if (String(ply) in value) return setPlyToleranceError(`${ply} Ply is listed twice.`);
+      value[String(ply)] = tolerance;
+    }
+    setPlyToleranceError("");
+    await handleChange({ pdiPlyTolerance: JSON.stringify(value) });
+  };
+  const saveMinPrinted = async () => {
+    const raw = minPrintedDraft.trim();
+    const value = Number(raw);
+    if (!/^\d+(\.\d{1,2})?$/.test(raw) || !Number.isFinite(value) || value > 100) return setMinPrintedError("Enter a percentage from 0 to 100 (up to 2 decimals).");
+    setMinPrintedError("");
+    await handleChange({ minPrintedPercentOfCorrugated: value });
+  };
+  const savePdiCsMargin = async () => {
+    const raw = pdiCsMarginDraft.trim();
+    const value = Number(raw);
+    if (!/^\d+(\.\d{1,2})?$/.test(raw) || !Number.isFinite(value) || value > 100) return setPdiCsMarginError("Enter a percentage from 0 to 100 (up to 2 decimals).");
+    setPdiCsMarginError("");
+    await handleChange({ pdiCsMarginPercent: value });
+  };
   const saveSamplingPlanQty = async () => { const divisor=Number(samplingPlanQtyDraft.divisor), minimum=Number(samplingPlanQtyDraft.minimum), maximum=Number(samplingPlanQtyDraft.maximum); if (!Number.isFinite(divisor)||divisor<=0) return setSamplingPlanQtyError("Divisor must be greater than zero."); if (!Number.isInteger(minimum)||minimum<=0) return setSamplingPlanQtyError("Minimum must be a positive whole number."); if (!Number.isInteger(maximum)||maximum<minimum) return setSamplingPlanQtyError("Maximum must be a whole number greater than or equal to minimum."); setSamplingPlanQtyError(""); await handleChange({ samplingPlanQtyDivisor: divisor, samplingPlanQtyMin: minimum, samplingPlanQtyMax: maximum }); };
   const saveQcBgsmTolerance = async () => { const value = Number(qcBgsmToleranceDraft); if (!Number.isFinite(value) || value < 0) return setQcBgsmToleranceError("Tolerance must be zero or greater."); setQcBgsmToleranceError(""); await handleChange({ qcBgsmTolerancePercent: value }); };
   const isPankajUser = String(user?.email || "").trim().toLowerCase() === GLOBAL_ITEM_RENAME_ALLOWED_EMAIL;
+  // Edit Settings: shown only to the System Admin (and the developer account).
+  const isSystemAdminUser = isPankajUser || (user?.role === "Admin" && [user?.userId, user?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in"));
+  const allowedPoSupplierEditUsers = useMemo(() => {
+    try {
+      const parsed = JSON.parse(currentSetting?.allowPoSupplierEditUsers || "[]");
+      return Array.isArray(parsed) ? Array.from(new Set(parsed.map((value) => String(value || "").trim().toLowerCase()).filter(Boolean))) : [];
+    } catch {
+      return [] as string[];
+    }
+  }, [currentSetting?.allowPoSupplierEditUsers]);
   const allowInvoiceTallyEdit = currentSetting?.allowInvoiceTallyEdit === "Yes";
 
   useEffect(() => {
@@ -413,6 +469,14 @@ export function SettingsPage() {
     }
   }, [currentSetting?.tableColumnResizeUsers]);
 
+  const allowedPoUpdateUsers = useMemo(() => {
+    try {
+      const parsed = JSON.parse(currentSetting?.orderPoUpdateUsers || "[]");
+      return Array.isArray(parsed) ? Array.from(new Set(parsed.map((value) => String(value || "").trim()).filter(Boolean))) : [];
+    } catch {
+      return [] as string[];
+    }
+  }, [currentSetting?.orderPoUpdateUsers]);
   const selectableTableResizeUsers = useMemo(() => users
     .filter((row) => String(row.status || "Active") !== "Inactive")
     .sort((a, b) => String(a.name || a.userId || "").localeCompare(String(b.name || b.userId || ""))), [users]);
@@ -731,6 +795,7 @@ export function SettingsPage() {
         samplingPlanQtyMin: Number(currentSetting?.samplingPlanQtyMin || 2),
         samplingPlanQtyMax: Number(currentSetting?.samplingPlanQtyMax || 4),
         qcBgsmTolerancePercent: Number(currentSetting?.qcBgsmTolerancePercent ?? 3),
+        pdiCsMarginPercent: parsePdiCsMarginPercent(currentSetting),
         organizationLogo: currentSetting?.organizationLogo || "",
         updatedBy: "System User",
         updateTimestamp: timestamp,
@@ -799,10 +864,12 @@ export function SettingsPage() {
     }
 
     setUploadingLogo(true);
+    // Very large logos are shrunk (longest side 800 px) and kept as PNG so transparency stays.
+    const optimizedLogo = await optimizeImageForUpload(file, 800, 0.92, "png");
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const base64 = reader.result as string;
+        const base64 = optimizedLogo.dataUrl;
         const token = window.localStorage.getItem("authToken");
         const response = await fetch("/api/upload-artwork", {
           method: "POST",
@@ -810,7 +877,7 @@ export function SettingsPage() {
             "Content-Type": "application/json",
             ...(token ? { "Authorization": `Bearer ${token}` } : {})
           },
-          body: JSON.stringify({ base64, filename: file.name }),
+          body: JSON.stringify({ base64, filename: optimizedLogo.filename }),
         });
 
         if (!response.ok) {
@@ -1031,7 +1098,7 @@ export function SettingsPage() {
           <div>
             <h3 className="text-sm font-black uppercase text-indigo-900">Global Table Resize Access</h3>
             <p className="mt-1 text-sm leading-6 text-black">
-              Selected users can resize table columns. Their saved widths are shared with every user of the system. Admins always retain access.
+              Selected users (and Admins) set the shared default column widths that every user sees. All other users can still resize columns for themselves only; double-clicking a column edge takes them back to the shared widths.
             </p>
           </div>
           <div className="max-h-64 space-y-2 overflow-y-auto rounded border border-black bg-white p-3">
@@ -1065,70 +1132,84 @@ export function SettingsPage() {
       )}
 
       {user?.role === "Admin" && (
-        <div className="max-w-3xl space-y-4 rounded border-2 border-red-700 bg-red-50 p-6">
+        <div className="max-w-3xl space-y-4 rounded border-2 border-indigo-700 bg-indigo-50 p-6">
           <div>
-            <h3 className="text-sm font-black uppercase text-red-800">Clear Core Job Data</h3>
-            <p className="mt-1 text-sm text-black">Drops older core backup tables, creates one fresh timestamped backup, then clears orders, jobs, processing, issues/returns, QC, invoices, pending invoicing, Gate Entries and MRRs. Masters, dispatch and loading remain unchanged.</p>
-          </div>
-          <label className="block space-y-2">
-            <span className="text-xs font-black uppercase text-black">Type CLEAR CORE JOB DATA to confirm</span>
-            <input value={coreResetConfirmation} onChange={(event) => setCoreResetConfirmation(event.target.value)} disabled={coreResetting} className="w-full rounded border-2 border-black bg-white p-2 text-black" />
-          </label>
-          <button type="button" onClick={() => void clearCoreJobData()} disabled={coreResetting || coreResetConfirmation !== "CLEAR CORE JOB DATA"} className="rounded border-2 border-black bg-red-700 px-5 py-2 font-black text-white disabled:opacity-40">
-            {coreResetting ? "Backing up and clearing..." : "Backup and Clear Core Data"}
-          </button>
-          {coreResetResult && <p className="text-sm font-bold text-black">{coreResetResult}</p>}
-        </div>
-      )}
-
-      {user?.role === "Admin" && (
-        <div className="max-w-3xl space-y-4 rounded border-2 border-red-900 bg-red-100 p-6">
-          <div>
-            <h3 className="text-sm font-black uppercase text-red-950">Delete All Transactional Data</h3>
+            <h3 className="text-sm font-black uppercase text-indigo-900">Order PO Update Access</h3>
             <p className="mt-1 text-sm leading-6 text-black">
-              Permanently deletes orders, MRRs, production, dispatch, loading, billing, inventory movements, QC records, stock history, audit snapshots, and related operational data. Master and configuration tables are preserved.
+              Selected users (and Admins) can change an order's <span className="font-bold">PO Type</span> (Verbal / Ref No.) from Orders Master at any stage. The PO Number is not edited; switching to Verbal gives the next Verbal number of the order's financial year.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setTransactionalResetResult("");
-              setTransactionalResetConfirmation("");
-              setTransactionalResetDialogOpen(true);
-            }}
-            disabled={transactionalResetting}
-            className="rounded border-2 border-black bg-red-900 px-5 py-2 font-black text-white disabled:opacity-40"
-          >
-            {transactionalResetting ? "Deleting transactional data..." : "Delete All Transactional Data"}
-          </button>
-          {transactionalResetResult && <p className="text-sm font-bold text-black">{transactionalResetResult}</p>}
+          <div className="max-h-64 space-y-2 overflow-y-auto rounded border border-black bg-white p-3">
+            {selectableTableResizeUsers.length === 0 ? (
+              <div className="text-sm text-slate-500">No active users found.</div>
+            ) : selectableTableResizeUsers.map((row) => {
+              const checked = allowedPoUpdateUsers.includes(String(row.id));
+              return (
+                <label key={row.id} className="flex items-center gap-3 text-sm text-black">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={loading || saving}
+                    onChange={(event) => {
+                      const id = String(row.id);
+                      const next = event.target.checked ? Array.from(new Set([...allowedPoUpdateUsers, id])) : allowedPoUpdateUsers.filter((value) => value !== id);
+                      void handleChange({ orderPoUpdateUsers: JSON.stringify(next) });
+                    }}
+                    className="h-4 w-4 border-black"
+                  />
+                  <span className="font-semibold">{row.name || row.userId}</span>
+                  <span className="text-slate-500">({row.userId})</span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="text-xs text-slate-600">Selected users: {allowedPoUpdateUsers.length}</p>
         </div>
       )}
 
-      {transactionalResetDialogOpen && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/40 px-4" role="presentation">
-          <div role="alertdialog" aria-modal="true" aria-labelledby="transactional-reset-title" className="w-full max-w-lg space-y-4 rounded-lg border-2 border-red-900 bg-white p-6 text-black shadow-2xl">
-            <div>
-              <h3 id="transactional-reset-title" className="text-lg font-black uppercase text-red-900">Confirm permanent deletion</h3>
-              <p className="mt-2 text-sm font-semibold leading-6">This cannot be undone. All non-master transactional and operational data will be deleted.</p>
-            </div>
-            <label className="block space-y-2">
-              <span className="text-xs font-black uppercase">Type CLEAR ALL TRANSACTIONAL DATA to confirm</span>
-              <input
-                autoFocus
-                value={transactionalResetConfirmation}
-                onChange={(event) => setTransactionalResetConfirmation(event.target.value)}
-                disabled={transactionalResetting}
-                className="w-full rounded border-2 border-black bg-white p-2 text-black"
-              />
-            </label>
-            <div className="flex justify-end gap-3">
-              <button type="button" onClick={() => setTransactionalResetDialogOpen(false)} disabled={transactionalResetting} className="rounded border-2 border-black bg-white px-4 py-2 font-bold disabled:opacity-40">Cancel</button>
-              <button type="button" onClick={() => void clearAllTransactionalData()} disabled={transactionalResetting || transactionalResetConfirmation !== "CLEAR ALL TRANSACTIONAL DATA"} className="rounded border-2 border-black bg-red-900 px-4 py-2 font-black text-white disabled:opacity-40">
-                {transactionalResetting ? "Deleting..." : "Delete Permanently"}
-              </button>
+      {/* The "Clear Core Job Data" and "Delete All Transactional Data" tools were
+          removed from the live app on 18-Nov-2026 (their server routes are off too). */}
+
+      {isSystemAdminUser && (
+        <div className="bg-white p-6 rounded shadow-sm border border-black max-w-3xl space-y-4">
+          <div>
+            <h3 className="text-sm font-black uppercase text-slate-600 mb-2">Edit Settings</h3>
+            <p className="text-sm text-black leading-6">
+              Visible to the System Admin only. Choose who may <span className="font-bold">change the supplier on a Purchase Order</span> (in the PO's Edit). A supplier can never be changed once material is received against the PO.
+            </p>
+          </div>
+          <div className="space-y-3">
+            <div className="text-xs font-black uppercase tracking-wide text-slate-600">Users allowed to edit PO supplier</div>
+            <div className="rounded border border-black bg-slate-50 p-3 max-h-56 overflow-y-auto space-y-2">
+              {selectableInvoiceEditUsers.length === 0 ? (
+                <div className="text-sm text-slate-500">No users with email found.</div>
+              ) : (
+                selectableInvoiceEditUsers.map((row) => {
+                  const email = String(row.email || "").trim().toLowerCase();
+                  const checked = allowedPoSupplierEditUsers.includes(email);
+                  return (
+                    <label key={row.id} className="flex items-center gap-3 text-sm text-black">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={loading || saving}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? Array.from(new Set([...allowedPoSupplierEditUsers, email]))
+                            : allowedPoSupplierEditUsers.filter((value) => value !== email);
+                          void handleChange({ allowPoSupplierEditUsers: JSON.stringify(next) });
+                        }}
+                        className="h-4 w-4 border-black"
+                      />
+                      <span className="font-semibold">{row.name}</span>
+                      <span className="text-slate-500">({email})</span>
+                    </label>
+                  );
+                })
+              )}
             </div>
           </div>
+          <p className="text-xs text-slate-500">Allowed users: {allowedPoSupplierEditUsers.length}. The System Admin can always change it.</p>
         </div>
       )}
 
@@ -2126,6 +2207,12 @@ export function SettingsPage() {
         </div>
 
         <div className="space-y-3 border-t border-dashed border-black pt-4"><h3 className="text-xs font-black uppercase tracking-wide text-black">Sampling Plan Quantity</h3><p className="text-sm leading-6 text-black">Plan Quantity is divided by the configured divisor, rounded up, and clamped between the minimum and maximum.</p><div className="grid grid-cols-1 gap-3 md:grid-cols-3"><label>Divisor<input type="number" min="1" step="any" value={samplingPlanQtyDraft.divisor} onChange={(event) => setSamplingPlanQtyDraft((current) => ({ ...current, divisor: event.target.value }))} disabled={loading || saving} className="rounded border-2 border-black p-2" /></label><label>Minimum<input type="number" min="1" step="1" value={samplingPlanQtyDraft.minimum} onChange={(event) => setSamplingPlanQtyDraft((current) => ({ ...current, minimum: event.target.value }))} disabled={loading || saving} className="rounded border-2 border-black p-2" /></label><label>Maximum<input type="number" min="1" step="1" value={samplingPlanQtyDraft.maximum} onChange={(event) => setSamplingPlanQtyDraft((current) => ({ ...current, maximum: event.target.value }))} disabled={loading || saving} className="rounded border-2 border-black p-2" /></label></div>{samplingPlanQtyError && <div className="font-bold text-red-700">{samplingPlanQtyError}</div>}<button type="button" onClick={() => void saveSamplingPlanQty()} disabled={loading || saving} className="rounded bg-indigo-600 px-5 py-2 font-bold text-white">Save</button></div>
+        <div className="space-y-3 border-t border-dashed border-black pt-4"><h3 className="text-xs font-black uppercase tracking-wide text-black">Minimum Printed % of Corrugated</h3><p className="text-sm leading-6 text-black">When Printing is marked <span className="font-bold">Complete</span> on an FG job, good printed boxes (without wastage) must be at least this % of the job's total corrugated. Example: corrugated 100 and {minPrintedDraft || 0}% → at least {Math.ceil(100 * (Number(minPrintedDraft) || 0) / 100)} printed. Below it only an Admin can complete Printing, and must give a reason.</p><div className="max-w-xs"><label>Minimum printed (%)<input type="number" min="0" max="100" step="0.01" value={minPrintedDraft} onChange={(event) => setMinPrintedDraft(event.target.value)} disabled={loading || saving || user?.role !== "Admin"} className="w-full rounded border-2 border-black p-2" /></label></div>{minPrintedError && <div className="font-bold text-red-700">{minPrintedError}</div>}<button type="button" onClick={() => void saveMinPrinted()} disabled={loading || saving || user?.role !== "Admin"} className="rounded bg-indigo-600 px-5 py-2 font-bold text-white disabled:bg-slate-400">Save</button></div>
+        <div className="space-y-3 border-t border-dashed border-black pt-4"><h3 className="text-xs font-black uppercase tracking-wide text-black">PDI CS Margin</h3><p className="text-sm leading-6 text-black">A PDI passes on CS when <span className="font-bold">CS Achieved</span> is at least <span className="font-bold">CS Std + this %</span> (item CS Std from the NPD master). Example: CS Std 120 and {pdiCsMarginDraft || 0}% → CS needed {Math.round(120 * (1 + (Number(pdiCsMarginDraft) || 0) / 100) * 100) / 100}. Saved PDIs keep their result until they are updated again; the PDI Report recalculates at once.</p><div className="max-w-xs"><label>Margin over CS Std (%)<input type="number" min="0" max="100" step="0.01" value={pdiCsMarginDraft} onChange={(event) => setPdiCsMarginDraft(event.target.value)} disabled={loading || saving} className="w-full rounded border-2 border-black p-2" /></label></div>{pdiCsMarginError && <div className="font-bold text-red-700">{pdiCsMarginError}</div>}<button type="button" onClick={() => void savePdiCsMargin()} disabled={loading || saving} className="rounded bg-indigo-600 px-5 py-2 font-bold text-white">Save</button></div>
+        <div className="space-y-3 border-t border-dashed border-black pt-4"><h3 className="text-xs font-black uppercase tracking-wide text-black">PDI Dimension Tolerance (mm)</h3><p className="text-sm leading-6 text-black">PDI Report: Min / Max = Required ± the tolerance of the item's ply. <span className="font-bold">Achieved Length / Width / Height</span> is green inside that range, red outside, white when blank. A ply not listed here uses its ply number as the tolerance.</p>
+          <div className="max-w-md space-y-2">{plyToleranceDraft.map((row, index) => <div key={index} className="flex items-end gap-2"><label className="flex-1 text-sm">Ply<input type="number" min="1" step="1" value={row.ply} onChange={(event) => setPlyToleranceDraft((current) => current.map((entry, position) => position === index ? { ...entry, ply: event.target.value } : entry))} disabled={loading || saving} className="w-full rounded border-2 border-black p-2" /></label><label className="flex-1 text-sm">Tolerance (mm)<input type="number" min="0" step="0.01" value={row.tolerance} onChange={(event) => setPlyToleranceDraft((current) => current.map((entry, position) => position === index ? { ...entry, tolerance: event.target.value } : entry))} disabled={loading || saving} className="w-full rounded border-2 border-black p-2" /></label><button type="button" onClick={() => setPlyToleranceDraft((current) => current.filter((_, position) => position !== index))} disabled={loading || saving} className="h-[42px] rounded border-2 border-red-600 px-3 text-sm font-bold text-red-600">Remove</button></div>)}
+            <button type="button" onClick={() => setPlyToleranceDraft((current) => [...current, { ply: "", tolerance: "" }])} disabled={loading || saving} className="rounded border-2 border-black px-3 py-1 text-sm font-bold">+ Add ply</button></div>
+          {plyToleranceError && <div className="font-bold text-red-700">{plyToleranceError}</div>}<button type="button" onClick={() => void savePlyTolerance()} disabled={loading || saving} className="rounded bg-indigo-600 px-5 py-2 font-bold text-white">Save</button></div>
         <div className="space-y-3 border-t border-dashed border-black pt-4"><h3 className="text-xs font-black uppercase tracking-wide text-black">QC BGSM Formula</h3><p className="text-sm leading-6 text-black">BGSM minimum and maximum are calculated around Required B.GSM using this tolerance percentage.</p><div className="max-w-xs"><label>Tolerance (%)<input type="number" min="0" step="any" value={qcBgsmToleranceDraft} onChange={(event) => setQcBgsmToleranceDraft(event.target.value)} disabled={loading || saving} className="w-full rounded border-2 border-black p-2" /></label></div>{qcBgsmToleranceError && <div className="font-bold text-red-700">{qcBgsmToleranceError}</div>}<button type="button" onClick={() => void saveQcBgsmTolerance()} disabled={loading || saving} className="rounded bg-indigo-600 px-5 py-2 font-bold text-white">Save</button></div>
 
         <div className="flex flex-col space-y-2">

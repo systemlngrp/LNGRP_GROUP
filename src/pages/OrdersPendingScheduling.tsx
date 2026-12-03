@@ -1,7 +1,12 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY } from "../lib/specialPermissions";
 import { useData } from "../hooks/useData";
+import { useAuth } from "../auth/AuthContext";
 import { Firm, Order, OrderSchedule } from "../types";
 import { Trash2, Search, Plus, X } from "lucide-react";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import { formatDate } from "../lib/utils";
 import { Spinner } from "../components/Spinner";
 
 import { Select } from "../components/Select";
@@ -13,11 +18,19 @@ import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
 
+// Order rate with 2 decimals; blank when there is no rate. (Module level: used by the search filter above the exports.)
+const formatRate = (value: unknown) => (value === null || value === undefined || value === "" ? "" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
 export function OrdersPendingScheduling() {
   const [searchTerm, setSearchTerm] = useState('');
   const [firmFilter, setFirmFilter] = useState('');
   const [companyFilter, setCompanyFilter] = useState('');
   const [itemFilter, setItemFilter] = useState('');
+  const [scheduledFilter, setScheduledFilter] = useState<"" | "never" | "partly">('');
+  const [groupByCompany, setGroupByCompany] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const { user } = useAuth();
+  const canCancel = hasSpecialPermission(user as any, PERMISSION_CANCEL_ORDER_QTY);
 
   const [orders, setOrders] = useData<Order>("orders", [], { firmScope: "all" });
   const [schedules, setSchedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
@@ -36,6 +49,7 @@ export function OrdersPendingScheduling() {
   const rowsFor = (orderId: string) => schedules.filter(s => s.orderId === orderId);
 
   const totalScheduled = (orderId: string) => rowsFor(orderId).reduce((sum, r) => sum + (Number((r as any).qty) || 0), 0);
+  const totalCancelled = (orderId: string) => rowsFor(orderId).reduce((sum, r) => sum + (Number((r as any).canceledQty) || 0), 0);
 
   const formatQty = (value: unknown) => {
     const n = Number(value ?? 0);
@@ -53,9 +67,12 @@ export function OrdersPendingScheduling() {
         const item = resolveOrderItem(order);
         const firmName = getFirmName(order);
         const companyName = (companies as any[]).find((company) => company.id === order.companyId)?.name || "";
-        const scheduledQty = totalScheduled(order.id);
-        const pendingQty = Number(order.qty || 0) - scheduledQty;
-        return { order, item, firmName, companyName, scheduledQty, pendingQty };
+        // Order Qty = Scheduled (net of cancels) + Cancelled + Pending Scheduling.
+        const grossScheduled = totalScheduled(order.id);
+        const cancelledQty = totalCancelled(order.id);
+        const scheduledQty = Math.max(0, grossScheduled - cancelledQty);
+        const pendingQty = Number(order.qty || 0) - grossScheduled;
+        return { order, item, firmName, companyName, scheduledQty, cancelledQty, pendingQty };
       })
       .filter(({ pendingQty }) => pendingQty > 0);
   }, [companies, firms, orders, resolveOrderItem, schedules]);
@@ -68,11 +85,16 @@ export function OrdersPendingScheduling() {
       .filter(({ order }) => !firmFilter || String(order.firmId || "") === firmFilter)
       .filter(({ order }) => !companyFilter || String(order.companyId || "") === companyFilter)
       .filter(({ item }) => !itemFilter || getItemKey(item) === itemFilter)
+      .filter(({ scheduledQty }) => !scheduledFilter || (scheduledFilter === "never" ? scheduledQty <= 0 : scheduledQty > 0))
       .filter(({ order, item, firmName, companyName, pendingQty, scheduledQty }) => matchesTableSearch([
         order.orderNo,
+        order.poNumber,
+        formatRate(order.rate),
+        formatDate(order.orderDate),
         firmName,
         companyName,
         item?.name,
+        String((item as any)?.erp || order.erpCode || ""),
         formatQty(order.qty),
         formatQty(scheduledQty),
         formatQty(pendingQty),
@@ -84,21 +106,144 @@ export function OrdersPendingScheduling() {
         const cmp = aNo.localeCompare(bNo, undefined, { numeric: true, sensitivity: "base" });
         return -cmp;
       });
-  }, [companyFilter, firmFilter, itemFilter, pendingBase, searchTerm]);
+  }, [companyFilter, firmFilter, itemFilter, pendingBase, scheduledFilter, searchTerm]);
 
   const { sorted: sortedPending, sort, toggle: toggleSort } = useTableSort(pending, (row, key) => {
     switch (key) {
       case "orderNo": return row.order.orderNo;
+      case "poNumber": return row.order.poNumber;
+      case "rate": return Number(row.order.rate || 0);
+      case "orderDate": return row.order.orderDate;
       case "firm": return row.firmName;
       case "company": return row.companyName;
       case "item": return row.item?.name;
+      case "erp": return String((row.item as any)?.erp || row.order.erpCode || "");
       case "qty": return Number(row.order.qty || 0);
       case "scheduled": return row.scheduledQty;
+      case "cancelled": return row.cancelledQty;
       case "pending": return row.pendingQty;
       case "uom": return row.item?.uom;
       default: return "";
     }
-  });
+  }, [], { key: "orderDate", direction: "desc" });
+
+  // Group by Company: companies A-Z, rows inside each company keep the chosen sort.
+  const displayRows = useMemo(() => {
+    if (!groupByCompany) return sortedPending;
+    return sortedPending
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => String(a.row.companyName || "").localeCompare(String(b.row.companyName || "")) || a.index - b.index)
+      .map(({ row }) => row);
+  }, [groupByCompany, sortedPending]);
+  const companyTotals = useMemo(() => {
+    const totals = new Map<string, { orders: number; pending: number }>();
+    sortedPending.forEach((row) => {
+      const key = String(row.companyName || "");
+      const current = totals.get(key) || { orders: 0, pending: 0 };
+      totals.set(key, { orders: current.orders + 1, pending: current.pending + row.pendingQty });
+    });
+    return totals;
+  }, [sortedPending]);
+
+  const exportHeaders = ["S.No", "Order No", "PO Number", "Order Rate", "Order Date", "Firm", "Company", "Item", "ERP", "Order Qty", "Scheduled Qty", "Cancelled Qty", "Pending Scheduling", "Unit", "Approved By", "Approval Reason"];
+  const exportRows = () => sortedPending.map(({ order, item, firmName, companyName, scheduledQty, cancelledQty, pendingQty }, index) => [
+    index + 1,
+    order.orderNo || "",
+    String(order.poNumber || ""),
+    order.rate === null || order.rate === undefined || order.rate === "" as any ? "" : Number(order.rate),
+    formatDate(order.orderDate),
+    firmName,
+    companyName,
+    item?.name || "",
+    String((item as any)?.erp || order.erpCode || ""),
+    Number(order.qty || 0),
+    scheduledQty,
+    cancelledQty,
+    pendingQty,
+    item?.uom || "",
+    String(order.approvedEmail || ""),
+    String(order.approvalReason || ""),
+  ]);
+  const exportTotals = () => sortedPending.reduce(
+    (sum, row) => ({ qty: sum.qty + Number(row.order.qty || 0), scheduled: sum.scheduled + row.scheduledQty, cancelled: sum.cancelled + row.cancelledQty, pending: sum.pending + row.pendingQty }),
+    { qty: 0, scheduled: 0, cancelled: 0, pending: 0 },
+  );
+  const exportFileDate = new Date().toISOString().slice(0, 10);
+
+  const handleExportExcel = async () => {
+    if (!sortedPending.length) return;
+    const XLSX = await import("xlsx-js-style");
+    const totals = exportTotals();
+    const lastCol = exportHeaders.length - 1;
+    const aoa: (string | number)[][] = [
+      ["Pending Scheduling"],
+      [`Date: ${formatDate(exportFileDate)}`],
+      exportHeaders,
+      ...exportRows(),
+      ["TOTAL", "", "", "", "", "", "", "", "", totals.qty, totals.scheduled, totals.cancelled, totals.pending, "", "", ""],
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } }, { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } }];
+    ws["!cols"] = exportHeaders.map((h) => ({ wch: h === "Item" ? 40 : h === "Company" ? 30 : h === "Approval Reason" ? 30 : h === "Approved By" ? 24 : Math.max(8, h.length + 2) }));
+    const border = { style: "thin", color: { rgb: "000000" } };
+    const style = (bold: boolean) => ({ font: { name: "Arial", sz: 9, bold }, border: { top: border, bottom: border, left: border, right: border }, alignment: { vertical: "center", wrapText: true } });
+    const setStyle = (r: number, c: number, value: any) => {
+      const ref = XLSX.utils.encode_cell({ r, c });
+      if (!ws[ref]) ws[ref] = { t: "s", v: "" };
+      ws[ref].s = value;
+    };
+    setStyle(0, 0, { font: { name: "Arial", sz: 14, bold: true }, alignment: { horizontal: "center" } });
+    setStyle(1, 0, { font: { name: "Arial", sz: 10, bold: true }, alignment: { horizontal: "center" } });
+    const lastRow = aoa.length - 1;
+    for (let r = 2; r <= lastRow; r += 1) {
+      for (let c = 0; c <= lastCol; c += 1) setStyle(r, c, style(r === 2 || r === lastRow));
+    }
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Pending Scheduling");
+    XLSX.writeFile(wb, `Pending_Scheduling_${exportFileDate}.xlsx`);
+  };
+
+  const handleExportPDF = () => {
+    if (!sortedPending.length) return;
+    const totals = exportTotals();
+    const doc = new jsPDF("landscape", "mm", "a4");
+    const pageWidth = doc.internal.pageSize.getWidth();
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14);
+    doc.text("Pending Scheduling", pageWidth / 2, 12, { align: "center" });
+    doc.setFontSize(8);
+    doc.text(`Date: ${formatDate(exportFileDate)}   ·   ${sortedPending.length} ${sortedPending.length === 1 ? "order" : "orders"}`, pageWidth / 2, 18, { align: "center" });
+    const qty = (value: number) => formatQty(value);
+    autoTable(doc, {
+      head: [exportHeaders.slice(0, 14)],
+      body: exportRows().map((row) => [...row.slice(0, 3), formatRate(row[3]), ...row.slice(4, 9), qty(row[9] as number), qty(row[10] as number), qty(row[11] as number), qty(row[12] as number), row[13]].map(String)),
+      foot: [[{ content: "TOTAL", colSpan: 9, styles: { halign: "right" } }, { content: qty(totals.qty), styles: { halign: "right" } }, { content: qty(totals.scheduled), styles: { halign: "right" } }, { content: qty(totals.cancelled), styles: { halign: "right" } }, { content: qty(totals.pending), styles: { halign: "right" } }, ""]],
+      startY: 22,
+      margin: { left: 8, right: 8 },
+      theme: "grid",
+      showFoot: "lastPage",
+      styles: { font: "helvetica", fontSize: 7, cellPadding: 1, valign: "middle", textColor: 0, lineColor: 0, lineWidth: 0.15, overflow: "linebreak" },
+      headStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: "bold", halign: "center" },
+      footStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: "bold" },
+      columnStyles: {
+        0: { cellWidth: 8, halign: "right" },
+        1: { cellWidth: 24 },
+        2: { cellWidth: 20 },
+        3: { cellWidth: 13, halign: "right" },
+        4: { cellWidth: 16 },
+        5: { cellWidth: 13 },
+        6: { cellWidth: 40 },
+        7: { cellWidth: 50 },
+        8: { cellWidth: 15 },
+        9: { halign: "right" },
+        10: { halign: "right" },
+        11: { halign: "right" },
+        12: { halign: "right", fontStyle: "bold" },
+        13: { cellWidth: 10, halign: "center" },
+      },
+    });
+    doc.save(`Pending_Scheduling_${exportFileDate}.pdf`);
+  };
 
   const firmOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -126,9 +271,9 @@ export function OrdersPendingScheduling() {
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [pendingBase]);
 
-  const filtersActive = Boolean(searchTerm.trim() || firmFilter || companyFilter || itemFilter);
+  const filtersActive = Boolean(searchTerm.trim() || firmFilter || companyFilter || itemFilter || scheduledFilter);
   const clearFilters = () => {
-    setSearchTerm(""); setFirmFilter(""); setCompanyFilter(""); setItemFilter("");
+    setSearchTerm(""); setFirmFilter(""); setCompanyFilter(""); setItemFilter(""); setScheduledFilter("");
   };
 
   const {
@@ -138,11 +283,11 @@ export function OrdersPendingScheduling() {
     setPageSize,
     totalItems,
     paginatedItems: paginatedPending,
-  } = useClientPagination(sortedPending, 25);
+  } = useClientPagination(displayRows, 25);
 
   useEffect(() => {
     setPage(1);
-  }, [searchTerm, firmFilter, companyFilter, itemFilter, setPage]);
+  }, [searchTerm, firmFilter, companyFilter, itemFilter, scheduledFilter, setPage]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalOrderId, setModalOrderId] = useState<string | null>(null);
@@ -238,7 +383,15 @@ export function OrdersPendingScheduling() {
         setModalError('Total scheduled quantity exceeds order quantity');
         return false;
       }
-      if (rows.some((r) => (r.scheduledDate || "") < today)) {
+      // Only a new row, or a saved row whose date is being changed, must be
+      // today or later. Saved rows keep their past dates (an order can get a
+      // new schedule row after its earlier rows' dates have passed).
+      const savedDateById = new Map(rowsFor(orderId).map((saved) => [saved.id, String(saved.scheduledDate || "")]));
+      if (rows.some((r) => {
+        const date = String(r.scheduledDate || "");
+        const savedDate = savedDateById.get(r.id);
+        return date < today && (savedDate === undefined || savedDate !== date);
+      })) {
         setModalError("Previous date scheduling is not allowed.");
         return false;
       }
@@ -286,6 +439,44 @@ export function OrdersPendingScheduling() {
     })();
   };
 
+  // Admin: cancel part (or all) of the qty still to be scheduled. Never cancels the order
+  // itself: the qty is recorded as a schedule line that is fully cancelled, so Orders Master
+  // shows it under Cancelled Qty and the other schedule views count it as zero.
+  const [cancelModal, setCancelModal] = useState<null | { orderId: string; qty: string; remarks: string; error?: string }>(null);
+  const saveCancelQty = async () => {
+    if (!cancelModal) return;
+    const order = orders.find((entry) => entry.id === cancelModal.orderId);
+    if (!order) return setCancelModal(null);
+    const balance = Number(order.qty || 0) - totalScheduled(order.id);
+    const qty = Number(cancelModal.qty);
+    if (!Number.isFinite(qty) || qty <= 0) return setCancelModal({ ...cancelModal, error: "Enter the quantity to cancel." });
+    if (qty > balance + 1e-9) return setCancelModal({ ...cancelModal, error: `Cannot cancel more than the ${formatQty(balance)} still to be scheduled.` });
+    if (!cancelModal.remarks.trim()) return setCancelModal({ ...cancelModal, error: "Cancel remarks are required." });
+    setCancellingId(order.id);
+    try {
+      const timestamp = new Date().toISOString();
+      const who = String(user?.name || user?.email || "System User");
+      await setSchedules((prev) => [...prev, {
+        id: crypto.randomUUID(), orderId: order.id, firmId: order.firmId || "", firmName: getFirmName(order), scheduledDate: today,
+        qty, producedQty: 0, canceledQty: qty, updatedBy: who, updateTimestamp: timestamp,
+      } as any]);
+      const fullyCovered = qty >= balance - 1e-9;
+      await setOrders((prev) => prev.map((entry) => entry.id === order.id ? {
+        ...entry,
+        status: fullyCovered ? "Scheduled" : entry.status,
+        remarks: [entry.remarks?.trim(), `Cancelled ${formatQty(qty)} (not scheduled) on ${formatDate(today)} by ${who}: ${cancelModal.remarks.trim()}`].filter(Boolean).join(" | "),
+        updatedBy: who,
+        updateTimestamp: timestamp,
+      } : entry));
+      setCancelModal(null);
+    } catch (error) {
+      console.error("Cancel qty error:", error);
+      setCancelModal({ ...cancelModal, error: "Could not save. Please try again." });
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="border-b border-black pb-3">
@@ -307,6 +498,13 @@ export function OrdersPendingScheduling() {
           <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Firm</span><Select compact value={firmFilter} onChange={setFirmFilter} options={firmOptions} placeholder="All" /></div>
           <div className="col-span-2 min-w-0 md:col-span-1"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Company</span><Select compact value={companyFilter} onChange={setCompanyFilter} options={companyOptions} placeholder="All" /></div>
           <div className="col-span-2 min-w-0 md:col-span-1"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Item</span><Select compact value={itemFilter} onChange={setItemFilter} options={itemOptions} placeholder="All" /></div>
+          <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Scheduled</span><Select compact value={scheduledFilter} onChange={(value) => setScheduledFilter((value as "" | "never" | "partly") || "")} options={[{ value: "", label: "All" }, { value: "never", label: "Never Scheduled" }, { value: "partly", label: "Partly Scheduled" }]} placeholder="All" /></div>
+          {/* Downloads cover every row that matches the search and filters, in the table's order. */}
+          <div className="flex items-end gap-2">
+            <label className="flex h-[34px] cursor-pointer items-center gap-2 whitespace-nowrap rounded border-2 border-black bg-white px-3 text-xs font-bold"><input type="checkbox" checked={groupByCompany} onChange={(event) => setGroupByCompany(event.target.checked)} /> Group by Company</label>
+            <button type="button" onClick={handleExportExcel} disabled={sortedPending.length === 0} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold disabled:opacity-40">Excel</button>
+            <button type="button" onClick={handleExportPDF} disabled={sortedPending.length === 0} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold disabled:opacity-40">PDF</button>
+          </div>
         </div>
         <div data-mf-actions="true" className="flex justify-end gap-2">
           {filtersActive ? (
@@ -323,11 +521,16 @@ export function OrdersPendingScheduling() {
               <tr>
                 <th className="px-2 py-1.5 border border-black text-right">S.No</th>
                 <th className="px-2 py-1.5 border border-black"><SortHeader label="Order No" sortKey="orderNo" sort={sort} onToggle={toggleSort} align="center" /></th>
+                <th className="px-2 py-1.5 border border-black"><SortHeader label="PO Number" sortKey="poNumber" sort={sort} onToggle={toggleSort} align="center" /></th>
+                <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Order Rate" sortKey="rate" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-2 py-1.5 border border-black"><SortHeader label="Order Date" sortKey="orderDate" sort={sort} onToggle={toggleSort} align="center" /></th>
                 <th className="px-2 py-1.5 border border-black"><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggleSort} align="center" /></th>
                 <th className="px-2 py-1.5 border border-black"><SortHeader label="Company" sortKey="company" sort={sort} onToggle={toggleSort} align="center" /></th>
                 <th className="px-2 py-1.5 border border-black"><SortHeader label="Item" sortKey="item" sort={sort} onToggle={toggleSort} align="center" /></th>
+                <th className="px-2 py-1.5 border border-black"><SortHeader label="ERP" sortKey="erp" sort={sort} onToggle={toggleSort} align="center" /></th>
                 <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Order Quantity" sortKey="qty" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Scheduled Qty" sortKey="scheduled" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Cancelled Qty" sortKey="cancelled" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Pending Scheduling" sortKey="pending" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-2 py-1.5 border border-black"><SortHeader label="Unit" sortKey="uom" sort={sort} onToggle={toggleSort} align="center" /></th>
                 <th className="px-2 py-1.5 border border-black">Actions</th>
@@ -336,22 +539,38 @@ export function OrdersPendingScheduling() {
             </thead>
             <tbody>
               {paginatedPending.length === 0 ? (
-                <tr><td colSpan={10 + ORDER_APPROVAL_COLUMN_COUNT} className="h-16" aria-label="No records" /></tr>
-              ) : paginatedPending.map(({ order: o, item, firmName, companyName, scheduledQty: sched, pendingQty: pendingSched }, idx) => {
+                <tr><td colSpan={15 + ORDER_APPROVAL_COLUMN_COUNT} className="h-16" aria-label="No records" /></tr>
+              ) : paginatedPending.map(({ order: o, item, firmName, companyName, scheduledQty: sched, cancelledQty: cancelledSched, pendingQty: pendingSched }, idx) => {
+                const showGroup = groupByCompany && (idx === 0 || String(paginatedPending[idx - 1].companyName || "") !== String(companyName || ""));
+                const group = companyTotals.get(String(companyName || ""));
                 return (
-                  <tr key={o.id} className="hover:bg-slate-50">
+                  <React.Fragment key={o.id}>
+                  {showGroup ? (
+                    <tr className="bg-indigo-50">
+                      <td colSpan={15 + ORDER_APPROVAL_COLUMN_COUNT} className="border border-black px-3 py-1.5 text-sm font-black text-indigo-900">
+                        {companyName || "No company"} <span className="ml-3 text-xs font-bold text-slate-600">{group?.orders || 0} {group?.orders === 1 ? "order" : "orders"} · Pending Scheduling {formatQty(group?.pending || 0)}</span>
+                      </td>
+                    </tr>
+                  ) : null}
+                  <tr className="hover:bg-slate-50">
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums">{(page - 1) * pageSize + idx + 1}</td>
                     <td className="px-2 py-1.5 border border-black">{o.orderNo}</td>
+                    <td className="px-2 py-1.5 border border-black">{o.poNumber || "-"}</td>
+                    <td className="px-2 py-1.5 border border-black text-right tabular-nums">{formatRate(o.rate) || "-"}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 border border-black">{o.orderDate ? formatDate(o.orderDate) : "-"}</td>
                     <td className="px-2 py-1.5 border border-black font-semibold">{firmName}</td>
                     <td className="px-2 py-1.5 border border-black">{companyName || "-"}</td>
                     <td className="px-2 py-1.5 border border-black">{item?.name || "-"}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 border border-black">{String((item as any)?.erp || o.erpCode || "") || "-"}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums">{formatQty(o.qty)}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums">{formatQty(sched)}</td>
+                    <td className="px-2 py-1.5 border border-black text-right tabular-nums text-red-700">{cancelledSched ? formatQty(cancelledSched) : "-"}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums font-bold text-indigo-700">{formatQty(pendingSched)}</td>
                     <td className="px-2 py-1.5 border border-black">{item?.uom || "-"}</td>
-                    <td className="px-2 py-1.5 border border-black text-center"><button onClick={() => { setModalOrderId(o.id); setModalOpen(true); }} className="bg-indigo-600 text-white px-3 py-1 rounded">Schedule</button></td>
+                    <td className="px-2 py-1.5 border border-black text-center"><div className="flex items-center justify-center gap-1"><button onClick={() => { setModalOrderId(o.id); setModalOpen(true); }} className="bg-indigo-600 text-white px-3 py-1 rounded">Schedule</button>{canCancel ? <button type="button" disabled={cancellingId === o.id} onClick={() => setCancelModal({ orderId: o.id, qty: "", remarks: "" })} title="Cancel a quantity not yet scheduled" className="whitespace-nowrap rounded border-2 border-red-700 bg-white px-2 py-0.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50">{cancellingId === o.id ? "…" : "Cancel Qty"}</button> : null}</div></td>
                     <OrderApprovalCells order={o} tdClassName="px-2 py-1.5 border border-black" />
                   </tr>
+                  </React.Fragment>
                 );
               })}
             </tbody>
@@ -447,6 +666,27 @@ export function OrdersPendingScheduling() {
           );
         })()}
       </div>
+      {cancelModal ? (() => {
+        const order = orders.find((entry) => entry.id === cancelModal.orderId);
+        const balance = order ? Number(order.qty || 0) - totalScheduled(order.id) : 0;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="w-full max-w-md space-y-3 rounded border-2 border-black bg-white p-4 shadow-xl">
+              <div className="flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">Cancel Quantity</h3><button type="button" onClick={() => setCancelModal(null)} className="rounded border-2 border-black p-1"><X size={14} /></button></div>
+              <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
+                <div className="rounded border border-black p-2">Order Qty<div className="text-base font-black">{formatQty(order?.qty)}</div></div>
+                <div className="rounded border border-black p-2">Scheduled<div className="text-base font-black">{formatQty(order ? Math.max(0, totalScheduled(order.id) - totalCancelled(order.id)) : 0)}</div></div>
+                <div className="rounded border border-black p-2">Yet to Schedule<div className="text-base font-black text-indigo-700">{formatQty(balance)}</div></div>
+              </div>
+              <div className="text-sm font-semibold">{order?.orderNo} · {resolveOrderItem(order as Order)?.name || ""}</div>
+              <label className="block text-xs font-black uppercase">Cancel Quantity<input type="number" min={0} max={balance} autoFocus className="mt-1 w-full rounded border-2 border-black bg-yellow-50 px-2 py-1.5 text-sm font-bold" value={cancelModal.qty} onChange={(event) => setCancelModal({ ...cancelModal, qty: event.target.value, error: "" })} placeholder={`Up to ${formatQty(balance)}`} /></label>
+              <label className="block text-xs font-black uppercase">Cancel Remarks<textarea rows={2} className="mt-1 w-full rounded border-2 border-black bg-yellow-50 px-2 py-1.5 text-sm font-semibold normal-case" value={cancelModal.remarks} onChange={(event) => setCancelModal({ ...cancelModal, remarks: event.target.value, error: "" })} /></label>
+              {cancelModal.error ? <div className="rounded border-2 border-red-700 bg-red-50 p-2 text-sm font-bold text-red-800">{cancelModal.error}</div> : null}
+              <div className="flex justify-end gap-2 border-t-2 border-black pt-3"><button type="button" onClick={() => setCancelModal(null)} className="rounded border-2 border-black bg-white px-3 py-1.5 text-sm font-bold">Close</button><button type="button" disabled={cancellingId === cancelModal.orderId} onClick={saveCancelQty} className="rounded border-2 border-black bg-red-600 px-3 py-1.5 text-sm font-bold text-white disabled:opacity-60">{cancellingId === cancelModal.orderId ? "Saving…" : "Cancel Quantity"}</button></div>
+            </div>
+          </div>
+        );
+      })() : null}
     </div>
   );
 }

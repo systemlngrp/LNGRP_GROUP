@@ -118,6 +118,9 @@ function isDirectlyAllowed(user: AuthUser | null, href: string) {
   const list = getEffectiveMenuAccess(user);
   if (list.includes("*")) return true;
   if (href === "/material-movement/reel-transfer" && list.includes("/material-movement/issue")) return true;
+  // Vendors: the Approved / Unapproved views open for whoever may open Vendors (Suppliers).
+  if (["/vendors/approved", "/vendors/unapproved"].includes(href) && list.includes("/masters/suppliers")) return true;
+  if (["/vendors/rate-list", "/vendors/approval-history"].includes(href) && ["/masters/suppliers", "/masters/materials"].some((path) => list.includes(path))) return true;
   // Tally Posting page = MRR / credit note / debit note tally posting tabs.
   if (href === "/material-receipt/tally-posting" && TALLY_POSTING_TAB_PATHS.some((path) => list.includes(path))) return true;
   if (TALLY_POSTING_TAB_PATHS.includes(href) && list.includes("/material-receipt/tally-posting")) return true;
@@ -191,7 +194,7 @@ const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   "/quality/printing-stereo/form": ["/quality/printing-stereo"],
   "/quality/complaints": ["/quality/complaints/master", "/quality/complaints/pending-capa"],
   "/quality/sample-requirement/master/form": ["/quality/sample-requirement/master"],
-  "/masters/materials": ["/indent/form"],
+  "/masters/materials": ["/indent/form", "/material-in/form", "/material-receipt/pending-mrr"],
   // Forms -> page shown after Save
   "/production/pending": ["/production/form"],
   "/production/pending-consumption": ["/material-movement/issue", "/material-movement/reel-issue-return", "/material-movement/reel-issue-return-scan"],

@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, Trash2 } from "lucide-react";
 import { useData } from "../hooks/useData";
 import { Firm, Indent, IndentLine, Material, User } from "../types";
+import { findUnitOneFirm } from "../lib/unitOneFirm";
 import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 
@@ -91,7 +92,27 @@ export function IndentForm() {
     const returnTo = `${location.pathname}${location.search}`;
     navigate(`/masters/materials?new=1&type=${encodeURIComponent(indentType)}&returnTo=${encodeURIComponent(returnTo)}`);
   };
-  const selectedFirm = firms.find((firm) => firm.id === selectedFirmId);
+  // The firm decides the indent type: Unit-I offers Reel (default) and Other; any other
+  // firm offers Other only, because reel indents always belong to Unit-I (owner of reel stock).
+  const unitOneFirm = useMemo(() => findUnitOneFirm(firms), [firms]);
+  const effectiveFirmId = selectedFirmId;
+  const isUnitOneSelected = Boolean(unitOneFirm && selectedFirmId === unitOneFirm.id);
+  const indentTypeOptions: Indent["indentType"][] = isUnitOneSelected ? ["Reel", "Other"] : ["Other"];
+  const handleFirmChange = (firmId: string) => {
+    setSelectedFirmId(firmId);
+    const nextType: Indent["indentType"] = unitOneFirm && firmId === unitOneFirm.id ? "Reel" : "Other";
+    if (nextType !== indentType) {
+      setIndentType(nextType);
+      setLines([createEmptyLine()]);
+    }
+  };
+  // A restored draft (or firms loading late) must still follow the rule.
+  useEffect(() => {
+    if (!selectedFirmId || !firms.length || isUnitOneSelected || indentType !== "Reel") return;
+    setIndentType("Other");
+    setLines([createEmptyLine()]);
+  }, [firms.length, indentType, isUnitOneSelected, selectedFirmId]);
+  const selectedFirm = firms.find((firm) => firm.id === effectiveFirmId);
 
   const activeMaterials = useMemo(
     () => materials.filter((material) => material.active !== "No" && material.type === indentType),
@@ -118,9 +139,8 @@ export function IndentForm() {
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((material) => ({
       value: material.id,
-      // Reel: ERP + size/GSM/BF, since many reels share a similar name.
-      // Other types: name only (the ERP shows in its own column); typing an ERP still finds it.
-      label: indentType === "Reel" && material.erpCode
+      // "ERP - Item name" for every type, so an item can be found by ERP or by name.
+      label: material.erpCode
         ? `${material.erpCode} - ${stripErpPrefix(material.name, material.erpCode)}`
         : stripErpPrefix(material.name, material.erpCode),
       searchText: `${material.erpCode || ""} ${material.name}`,
@@ -162,7 +182,11 @@ export function IndentForm() {
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
 
-    if (!selectedFirmId || !selectedFirm || !requestedBy.trim() || !requisitionDate) {
+    if (indentType === "Reel" && !isUnitOneSelected) {
+      alert("Reel indents can only be raised in Unit-I.");
+      return;
+    }
+    if (!effectiveFirmId || !selectedFirm || !requestedBy.trim() || !requisitionDate) {
       alert("Firm, Requested By and Requisition Date are required.");
       return;
     }
@@ -204,7 +228,7 @@ export function IndentForm() {
 
     const nextIndent: Indent = {
       id: indentId,
-      firmId: selectedFirmId,
+      firmId: effectiveFirmId,
       firmName: selectedFirm.firmName,
       requestedBy: requestedBy.trim(),
       requisitionDate,
@@ -224,7 +248,7 @@ export function IndentForm() {
       await setIndentLines([...indentLines, ...nextLines]);
       setRequestedBy(requestedByOptions[0]?.value || "System");
       setRequisitionDate(new Date().toISOString().split("T")[0]);
-      setIndentType("Reel");
+      setIndentType(isUnitOneSelected ? "Reel" : "Other");
       setLines([createEmptyLine()]);
       alert("Indent saved successfully.");
     } catch (error) {
@@ -249,7 +273,7 @@ export function IndentForm() {
             <label className="text-blue-700 font-bold">Firm <span className="text-red-500">*</span></label>
             <select
               value={selectedFirmId}
-              onChange={(event) => setSelectedFirmId(event.target.value)}
+              onChange={(event) => handleFirmChange(event.target.value)}
               required
               className="w-full rounded border-2 border-black bg-white px-4 py-3 font-bold text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
               aria-label="Firm"
@@ -286,6 +310,7 @@ export function IndentForm() {
           </div>
         </div>
 
+        {selectedFirmId ? (<>
         <div className="space-y-2">
           <label className="text-blue-700 font-bold">
             Indent Type <span className="text-red-500">*</span>
@@ -296,8 +321,7 @@ export function IndentForm() {
             required
             className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
           >
-            <option value="Reel">Reel</option>
-            <option value="Other">Other</option>
+            {indentTypeOptions.map((type) => <option key={type} value={type}>{type}</option>)}
           </select>
         </div>
 
@@ -306,84 +330,87 @@ export function IndentForm() {
             <h3 className="text-sm font-bold uppercase tracking-tight text-blue-700">Items</h3>
           </div>
 
-          {/* Desktop: a header row over the lines (ERP, Item, Unit, Qty, Target Delivery, icons). Phones: each line is a card. */}
-          <div className={`hidden md:grid md:grid-cols-[110px_minmax(0,1fr)_70px_110px_150px_88px] gap-2 bg-indigo-700 px-3 py-2 text-sm font-bold text-white`}>
-            <div>ERP</div>
-            <div>Select Item <span className="text-red-200">*</span></div>
-            <div>Unit</div>
-            <div className="text-right">Qty <span className="text-red-200">*</span></div>
-            <div>Target Delivery</div>
-            <div />
-          </div>
-          <div className="divide-y divide-black">
-            {lines.map((line) => {
-              const material = activeMaterials.find((row) => row.id === line.materialId);
-              const unit = getIndentLineUom(indentType, material);
-              return (
-                <div key={line.id} className="grid grid-cols-2 gap-2 bg-white p-3 md:grid-cols-[110px_minmax(0,1fr)_70px_110px_150px_88px] md:items-center">
-                  <div className="hidden truncate font-semibold text-black md:block" title={material?.erpCode ? String(material.erpCode) : ""}>
-                    {material?.erpCode ? String(material.erpCode) : "—"}
-                  </div>
-                  <div className="col-span-2 min-w-0 md:col-span-1">
-                    <Select
-                      options={materialOptions}
-                      value={line.materialId}
-                      onChange={(value) => handleLineChange(line.id, "materialId", value)}
-                      onAdd={() => openNewMaterial(line.id)}
-                      wrapLabels
-                      placeholder={activeMaterials.length === 0 ? "No material available..." : "Select Item..."}
-                    />
-                  </div>
-                  {/* Phones: ERP and unit as one small line under the item. */}
-                  <div className="col-span-2 -mt-1 text-xs font-semibold text-slate-600 md:hidden">
-                    {material ? `ERP ${material.erpCode || "—"}${unit ? ` · ${unit}` : ""}` : null}
-                  </div>
-                  <div className="hidden truncate text-black md:block">{unit || "—"}</div>
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-xs font-bold text-blue-700 md:hidden">Qty <span className="text-red-500">*</span></span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={line.qty}
-                      onChange={(e) => handleLineChange(line.id, "qty", e.target.value)}
-                      className="w-full rounded border border-slate-300 px-3 py-2 text-right text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
-                    />
-                  </label>
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-xs font-bold text-blue-700 md:hidden">Target Delivery</span>
-                    <input
-                      type="date"
-                      value={line.targetDeliveryDate}
-                      onChange={(e) => handleLineChange(line.id, "targetDeliveryDate", e.target.value)}
-                      className="w-full min-w-0 rounded border border-slate-300 px-2 py-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
-                    />
-                  </label>
-                  <div className="col-span-2 flex items-center justify-end gap-1.5 md:col-span-1">
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveRow(line.id)}
-                      className="indent-line-action inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-red-300 bg-white text-red-600 hover:bg-red-50 transition"
-                      title="Remove row"
-                      aria-label="Remove row"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAddRowAfter(line.id)}
-                      className="indent-line-action inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-indigo-600 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition"
-                      title="Add row"
-                      aria-label="Add row"
-                    >
-                      <Plus size={18} />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+          {/* Bordered table: Select Item (ERP - name), Unit, Qty, Target Delivery, actions. Scrolls sideways on phones. */}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse">
+              <thead>
+                <tr className="bg-indigo-700 text-left text-sm font-bold text-white">
+                  <th className="border border-black px-3 py-2">Select Item <span className="text-red-200">*</span></th>
+                  <th className="w-[80px] border border-black px-3 py-2">Unit</th>
+                  <th className="w-[130px] border border-black px-3 py-2 text-right">Qty <span className="text-red-200">*</span></th>
+                  <th className="w-[170px] border border-black px-3 py-2">Target Delivery</th>
+                  <th className="w-[100px] border border-black px-3 py-2 text-center">Action</th>
+                </tr>
+              </thead>
+              <tbody className="bg-white">
+                {lines.map((line) => {
+                  const material = activeMaterials.find((row) => row.id === line.materialId);
+                  const unit = getIndentLineUom(indentType, material);
+                  return (
+                    <tr key={line.id} className="align-middle">
+                      <td className="min-w-[320px] border border-black p-2">
+                        <Select
+                          options={materialOptions}
+                          value={line.materialId}
+                          onChange={(value) => handleLineChange(line.id, "materialId", value)}
+                          onAdd={() => openNewMaterial(line.id)}
+                          wrapLabels
+                          placeholder={activeMaterials.length === 0 ? "No material available..." : "Select Item (ERP or name)..."}
+                        />
+                      </td>
+                      <td className="border border-black px-3 py-2 text-black">{unit || "—"}</td>
+                      <td className="border border-black p-2">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          aria-label="Qty"
+                          value={line.qty}
+                          onChange={(e) => handleLineChange(line.id, "qty", e.target.value)}
+                          className="w-full rounded border border-slate-300 px-3 py-2 text-right text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                        />
+                      </td>
+                      <td className="border border-black p-2">
+                        <input
+                          type="date"
+                          aria-label="Target Delivery"
+                          value={line.targetDeliveryDate}
+                          onChange={(e) => handleLineChange(line.id, "targetDeliveryDate", e.target.value)}
+                          className="w-full min-w-0 rounded border border-slate-300 px-2 py-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                        />
+                      </td>
+                      <td className="border border-black p-2">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRow(line.id)}
+                            className="indent-line-action inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-red-300 bg-white text-red-600 hover:bg-red-50 transition"
+                            title="Remove row"
+                            aria-label="Remove row"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAddRowAfter(line.id)}
+                            className="indent-line-action inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border-2 border-indigo-600 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition"
+                            title="Add row"
+                            aria-label="Add row"
+                          >
+                            <Plus size={18} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
+        </>) : (
+          <p className="rounded border border-dashed border-slate-400 bg-slate-50 px-4 py-3 text-sm font-bold text-slate-600">Select a firm to choose the indent type and add items.</p>
+        )}
 
         <div className="flex justify-end">
           <button

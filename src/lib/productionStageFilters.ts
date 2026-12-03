@@ -24,11 +24,27 @@ export function isProductionPendingConsumption(
   // Old jobs migrated from the Summary Sheet / Loading PDF have no order or
   // schedule and are already Completed: nothing is left to issue for them.
   if (isMigratedCompletedJobWithoutOrder(production)) return false;
+  // Closed jobs (Completed, or Close = Yes) need no more material.
+  if (isProductionClosed(production)) return false;
   return !production.cancelTimestamp && !production.tallyTimestamp && !isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage);
+}
+
+export function isProductionClosed(production: Pick<Production, "status" | "closeBy">) {
+  return production.status === "Completed" || String(production.closeBy || "").trim().toLowerCase() === "yes";
 }
 
 export function isMigratedCompletedJobWithoutOrder(production: Production) {
   return !String(production.scheduleId || "").trim() && production.status === "Completed";
+}
+
+const FFG_CLOSED_JOB_CUTOFF = "2026-11-17";
+
+// Owner's rule (21-Nov-2026): Pending Material Return shows only jobs dated
+// 17-Nov-2026 or later (older jobs were bulk-closed). Undated jobs still show.
+export const PENDING_RETURN_FIRST_JOB_DATE = "2026-11-17";
+export function isJobOnOrAfterPendingReturnStart(production: { date?: unknown }) {
+  const jobDate = getJobDateKey(production.date);
+  return !jobDate || jobDate >= PENDING_RETURN_FIRST_JOB_DATE;
 }
 
 export function isProductionPendingFFG(
@@ -36,6 +52,8 @@ export function isProductionPendingFFG(
   actualPaperUsed = production.actualPaperUsed,
   hasCorrugatedSheetUsage = false
 ) {
+  // Old closed jobs (dated before 17-Nov-2026, the bulk close) need no FFG entry.
+  if (isProductionClosed(production) && getJobDateKey(production.date) < FFG_CLOSED_JOB_CUTOFF) return false;
   return !production.cancelTimestamp && !production.tallyTimestamp && isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage) && !hasWorkflowValue(production.prodFromFFG);
 }
 

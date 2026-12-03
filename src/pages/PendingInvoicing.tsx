@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useData } from "../hooks/useData";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
+import { loadedAndWastageByJob, slipFgJobs, unconfirmedSlipJobs } from "../lib/loadingWastageConfirmation";
+import { EXPORT_GST_OPTION_VALUE, EXPORT_GST_RATE_NAME, isExportGstRateMaster } from "../lib/gstExport";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -17,8 +19,9 @@ import {
   MaterialIn,
   ProductionProcessing,
 } from "../types";
+import type { GstRateMaster } from "../types";
 import { jobIdsWithPrintingEntry } from "../lib/productionProcessingProgress";
-import { jobsMissingPrinting } from "../lib/invoicePrintingCheck";
+import { jobsInvoicedAbovePrinted, jobsMissingPrinting } from "../lib/invoicePrintingCheck";
 import {
   FileText, 
   Search, 
@@ -45,6 +48,9 @@ import { useAuth } from "../auth/AuthContext";
 import { FirmTabs } from "../components/FirmTabs";
 import { getFirmDisplayNameById } from "../lib/firmDisplay";
 import { getPendingInvoicingSlip } from "../lib/pendingInvoicing";
+const LoadingMasterFocus = React.lazy(() => import("./LoadingMaster").then((module) => ({ default: module.LoadingMaster })));
+const needsPdfRedownload = (slip: { invoiceId?: string; pdfRedownloadRequired?: string }) =>
+  !String(slip.invoiceId || "").trim() && String(slip.pdfRedownloadRequired || "").trim() === "Yes";
 import { companyTcsRate, computeTcsAmount, normalizeTcsRate } from "../lib/invoiceTcs";
 
 interface GroupedLoading {
@@ -57,6 +63,7 @@ interface GroupedLoading {
     totalQty: number;
     items: string[];
     itemKeys: string[];
+    erps?: string[];
   })[];
 }
 
@@ -78,6 +85,10 @@ interface InvoiceItemRow {
   totalQty: number;
   sources: Array<{ loadingSlipId: string; qty: number }>;
   allocations: InvoiceAllocationRow[];
+  /** One row per loading slip line: the slip it comes from and the rate on the slip line. */
+  slipId?: string;
+  slipNo?: string;
+  slipRate?: number;
 }
 
 const roundHalfUp = (value: number, decimals: number) => {
@@ -129,11 +140,76 @@ export function PendingInvoicing() {
   const [invoiceLineItems, , , invoiceLineItemApi] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all", storageKey: "invoice-lines-all-firms" });
   const [gatePasses, , , gatePassApi] = useData<GatePass>("gate_passes", [], { firmScope: "all", storageKey: "gate-passes-all-firms" });
   const [trucks] = useData<Truck>("trucks", []);
+  const [gstRateMasters] = useData<GstRateMaster>("gst_rate_masters", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const [interFirmPending, , , interFirmApi] = useData<InterFirmPendingInvoice>("inter_firm_pending_invoices", [], { firmScope: "all", storageKey: "inter-firm-pending-all-firms" });
   const [materialIns] = useData<MaterialIn>("material_in", [], { firmScope: "all" });
-  const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-all-firms", fields: ["id", "productionId", "machineName", "qty"] });
+  const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-all-firms", fields: ["id", "productionId", "machineName", "qty", "completionStatus"] });
   const printedJobIds = useMemo(() => jobIdsWithPrintingEntry(processing), [processing]);
+  const [jobRefs] = useData<any>("productions", [], { firmScope: "all", storageKey: "productions-schedule-refs", fields: ["id", "scheduleId", "status", "date", "transactionNo"] });
+
+  // Ready for invoice (owner's rule, 27-Nov-2026): a slip dated from 17-Nov can be invoiced only when
+  // (1) no app job on it has loaded + loading wastage above its printed qty, (2) the item's Opening is
+  // not below zero when the slip takes boxes from FG Stock / older jobs, and (3) each job whose Printing
+  // is Complete has its loading wastage entered and confirmed (0 allowed). Adjust Loading fixes a slip.
+  const [openingLeftByErp, setOpeningLeftByErp] = useState<Map<string, number> | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/live-stock", { headers: getDataAuthHeaders(false) as HeadersInit })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => {
+        if (!alive || !body?.rows) return;
+        const map = new Map<string, number>();
+        for (const row of body.rows as any[]) {
+          if (row.itemType !== "FG") continue;
+          const left = Number(row.opening || 0) + (row.movements || []).reduce((sum: number, m: any) => ((m.bucket || "Opening") === "Opening" ? sum + (m.kind === "dispatched" || m.kind === "loadingWastage" ? -1 : 1) * Number(m.qty || 0) : sum), 0);
+          map.set(String(row.erp), Math.round(left * 100) / 100);
+        }
+        setOpeningLeftByErp(map);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [loadingSlips]);
+  const slipBlockReasons = useMemo(() => {
+    const printed = new Map<string, number>();
+    const complete = new Set<string>();
+    processing.forEach((row: any) => {
+      if (!/print/i.test(String(row.machineName || ""))) return;
+      const jobId = String(row.productionId || "");
+      printed.set(jobId, (printed.get(jobId) || 0) + (Number(row.qty) || 0));
+      const status = String(row.completionStatus || "").trim().toLowerCase();
+      if (!status || status === "full") complete.add(jobId);
+    });
+    const appJobs = new Map<string, string>();
+    jobRefs.forEach((job: any) => { if (String(job.date || "").slice(0, 10) >= "2026-11-17" && job.status !== "Cancelled") appJobs.set(String(job.id), String(job.transactionNo || "").split("/").pop() || ""); });
+    const { loaded, wastage } = loadedAndWastageByJob(loadingSlips as any);
+    const reasons = new Map<string, string[]>();
+    loadingSlips.forEach((slip: any) => {
+      if (["cancelled", "canceled"].includes(String(slip.status || "").toLowerCase())) return;
+      if (String(slip.date || "").slice(0, 10) < "2026-11-17") return;
+      const list: string[] = [];
+      const pending = new Set(unconfirmedSlipJobs(slip).map((job) => String(job.jobId)));
+      for (const job of slipFgJobs(slip)) {
+        const jobNo = appJobs.get(job.jobId);
+        if (!jobNo) continue;
+        const p = printed.get(job.jobId) || 0;
+        const used = (loaded.get(job.jobId.toLowerCase()) || 0) + (wastage.get(job.jobId.toLowerCase()) || 0);
+        if (used > p + 0.001) list.push(`Job ${jobNo}: loaded + wastage ${used.toLocaleString("en-IN")} is more than printed ${p.toLocaleString("en-IN")}`);
+        if (complete.has(job.jobId) && pending.has(job.jobId)) list.push(`Job ${jobNo}: loading wastage not entered / confirmed`);
+      }
+      if (openingLeftByErp) {
+        for (const line of slip.lines || []) {
+          if (String(line.itemSource || "FG").toUpperCase() !== "FG") continue;
+          const fromOld = (line.allocations || []).some((a: any) => a.sourceType === "opening_stock" || (a.sourceType === "job" && !appJobs.has(String(a.jobId))));
+          const erp = String(line.erpCode || "").trim();
+          const left = openingLeftByErp.get(erp);
+          if (fromOld && erp && left !== undefined && left < -0.001) list.push(`${erp}: Opening stock short by ${Math.abs(left).toLocaleString("en-IN")}`);
+        }
+      }
+      if (list.length) reasons.set(String(slip.id), [...new Set(list)]);
+    });
+    return reasons;
+  }, [processing, jobRefs, loadingSlips, openingLeftByErp]);
 
   const mrrNumberById = useMemo(() => {
     const map = new Map<string, string>();
@@ -163,6 +239,8 @@ export function PendingInvoicing() {
   const [gstSupplyType, setGstSupplyType] = useState<"" | "INTRA_STATE" | "INTER_STATE">("");
   const [otherCharges, setOtherCharges] = useState<number | "">("");
   const [otherChargesGstRate, setOtherChargesGstRate] = useState<number | "">("");
+  // Export invoice (zero-rated): chosen as "Export" in a line's GST Rate; applies to every line.
+  const [isExportInvoice, setIsExportInvoice] = useState(false);
   const [roundOff, setRoundOff] = useState<number | "">("");
   const [isRoundOffManual, setIsRoundOffManual] = useState(false);
   const [tcsRate, setTcsRate] = useState<number | "">("");
@@ -369,6 +447,25 @@ export function PendingInvoicing() {
     };
   }, [plans, orders, companies, loadingSlips, invoiceLineItems]);
 
+  // Order No, PO No and PO Rate of a loading slip: one entry per order, from
+  // each slip line's dispatch plan (slip -> dispatch plan -> order).
+  const slipOrderDetails = (slip: LoadingSlip) => {
+    const seen = new Map<string, { key: string; orderNo: string; poNumber: string; rate: number | null }>();
+    (slip.lines || []).forEach((line: any) => {
+      const plan = lookup.planById.get(String(line?.dispatchPlanId || ""));
+      const order = plan ? lookup.orderById.get(String(plan.orderId || "")) : undefined;
+      const key = order?.id || (slip.loadingSource === "DIRECT" ? "__direct__" : `__none__${line?.dispatchPlanId || ""}`);
+      if (seen.has(key)) return;
+      seen.set(key, {
+        key,
+        orderNo: order ? String(order.orderNo || "-") : slip.loadingSource === "DIRECT" ? "Direct Loading" : "No order",
+        poNumber: order ? String(order.poNumber || "No PO") : "-",
+        rate: order ? Number(order.rate || 0) : null,
+      });
+    });
+    return Array.from(seen.values());
+  };
+
   // Same rule as the dashboard's Pending Invoicing count (lib/pendingInvoicing).
   const pendingInvoicingContext = useMemo(
     () => ({
@@ -383,9 +480,10 @@ export function PendingInvoicing() {
   const getPendingSlip = (slip: LoadingSlip, includeInvoiceId = "") =>
     getPendingInvoicingSlip(pendingInvoicingContext, slip, includeInvoiceId);
 
+  // One invoice row per loading slip line. The order, PO and rate come from the
+  // slip line's dispatch plan (slip -> dispatch plan -> order); nothing is picked.
   const buildInvoiceRowsFromSlips = (selected: any[]) => {
-    const itemMap = new Map<string, InvoiceItemRow>();
-    const itemOrderQtyMap = new Map<string, Map<string, number>>();
+    const rowMap = new Map<string, InvoiceItemRow>();
 
     selected.forEach((slip) => {
       slip.lines.forEach((line: any) => {
@@ -398,87 +496,53 @@ export function PendingInvoicing() {
 
         const qty = Number(line.loadedQty || 0);
         const gstRate = Number(line.gstRate ?? item?.gstRate ?? 18);
-        const rate = Number(line.rate ?? item?.rate ?? order?.rate ?? 0);
+        const slipRate = Number(line.rate ?? item?.rate ?? order?.rate ?? 0);
         const itemName = resolveSlipLineItemName(line, order);
-        const itemKey = `${itemSource}::${itemId}`;
-        const existing = itemMap.get(itemKey);
+        const allocationKey = order?.id ? order.id : DIRECT_ALLOCATION_ID;
+        const rowKey = `${slip.id}::${itemSource}::${itemId}::${allocationKey}`;
+        const existing = rowMap.get(rowKey);
 
         if (existing) {
           existing.totalQty += qty;
-          existing.sources.push({ loadingSlipId: slip.id, qty });
-          if (!existing.defaultRate && rate) existing.defaultRate = rate;
+          existing.sources[0].qty += qty;
+          existing.allocations[0].qty += qty;
         } else {
-          itemMap.set(itemKey, {
+          rowMap.set(rowKey, {
             id: crypto.randomUUID(),
             itemId,
             itemSource,
             itemName,
             gstRate,
-            defaultRate: rate,
+            defaultRate: slipRate,
             totalQty: qty,
             sources: [{ loadingSlipId: slip.id, qty }],
-            allocations: [],
+            allocations: [{ id: crypto.randomUUID(), orderId: allocationKey, qty }],
+            slipId: slip.id,
+            slipNo: String(slip.slipNo || ""),
+            slipRate,
           });
         }
-
-        const byOrder = itemOrderQtyMap.get(itemKey) || new Map<string, number>();
-        const allocationKey = order?.id ? order.id : DIRECT_ALLOCATION_ID;
-        byOrder.set(allocationKey, (byOrder.get(allocationKey) || 0) + qty);
-        itemOrderQtyMap.set(itemKey, byOrder);
       });
     });
 
-    itemMap.forEach((row, itemKey) => {
-      const byOrder = itemOrderQtyMap.get(itemKey) || new Map<string, number>();
-      const allocations: InvoiceAllocationRow[] = Array.from(byOrder.entries()).map(([orderId, qty]) => ({
-        id: crypto.randomUUID(),
-        orderId,
-        qty,
-      }));
-      row.allocations = allocations.length ? allocations : [{ id: crypto.randomUUID(), orderId: "", qty: row.totalQty }];
-    });
-
-    return Array.from(itemMap.values());
+    return Array.from(rowMap.values());
   };
 
   const applySavedInvoiceAllocations = (rows: InvoiceItemRow[], invoiceId: string) => {
     const lineItemsForInvoice = invoiceLineItems.filter((line) => line.invoiceId === invoiceId);
     if (lineItemsForInvoice.length === 0) return rows;
 
+    // Rows are per loading slip line and keep the slip's own order; an invoice
+    // being edited only brings back the GST rate it was saved with.
     return rows.map((row) => {
-      const matchingLines = lineItemsForInvoice.filter((line) => String(line.itemId || "").trim() === row.itemId && normalizeOrderItemSource(line.itemSource || "FG") === row.itemSource);
+      const matchingLines = lineItemsForInvoice.filter((line) =>
+        String(line.itemId || "").trim() === row.itemId &&
+        normalizeOrderItemSource(line.itemSource || "FG") === row.itemSource &&
+        (!row.slipId || line.loadingSlipId === row.slipId)
+      );
       if (matchingLines.length === 0) return row;
-
-      const allocationsByOrder = new Map<string, number>();
-      let gstRate = row.gstRate;
-
-      matchingLines.forEach((line) => {
-        const slip = loadingSlips.find((entry) => entry.id === line.loadingSlipId);
-        const slipLine = slip?.lines?.find((entry: any) => {
-          const plan = plans.find((p) => p.id === entry.dispatchPlanId);
-          const order = orders.find((o) => o.id === plan?.orderId);
-          const source = normalizeOrderItemSource(entry.itemSource || order?.itemSource || "FG");
-          return resolveCanonicalSlipLineItemId(entry, order) === row.itemId && source === row.itemSource;
-        });
-        const plan = slipLine ? plans.find((p) => p.id === slipLine.dispatchPlanId) : undefined;
-        const orderId = String(plan?.orderId || "").trim();
-        if (orderId) {
-          allocationsByOrder.set(orderId, (allocationsByOrder.get(orderId) || 0) + Number(line.qty || 0));
-        }
-        gstRate = Number(line.gstRate ?? gstRate ?? 0);
-      });
-
-      const allocations = Array.from(allocationsByOrder.entries()).map(([orderId, qty]) => ({
-        id: crypto.randomUUID(),
-        orderId,
-        qty,
-      }));
-
-      return {
-        ...row,
-        gstRate,
-        allocations: allocations.length ? allocations : row.allocations,
-      };
+      const savedGst = matchingLines.map((line) => Number(line.gstRate)).find((rate) => Number.isFinite(rate));
+      return { ...row, gstRate: savedGst ?? row.gstRate };
     });
   };
 
@@ -505,6 +569,7 @@ export function PendingInvoicing() {
   const groupedData = useMemo(() => {
     const words = searchWords(searchTerm);
     const truckNoById = new Map(trucks.map((truck) => [String(truck.id), truck.truckNo]));
+    // Billing does not wait for Pending Loading Wastage confirmation.
     const pendingSlips = loadingSlips
       .map((slip) => getPendingSlip(slip))
       .filter(Boolean) as LoadingSlip[];
@@ -550,8 +615,15 @@ export function PendingInvoicing() {
         return itemId || `${itemName}::${erp}`;
       });
 
+      // ERP codes of the slip's items, so the search finds a slip by ERP too.
+      const slipErps = s.lines.map(l => {
+        const lp = lookup.planById.get(l.dispatchPlanId);
+        const lo = lookup.orderById.get(lp?.orderId as string);
+        return String(l.erpCode || l.masterErp || lo?.erpCode || "").trim();
+      }).filter(Boolean);
       companyMap.get(groupId)!.slips.push({
         ...s,
+        erps: Array.from(new Set(slipErps)),
         totalQty,
         items: Array.from(new Set(slipItems)),
         itemKeys: Array.from(new Set(slipItemKeys))
@@ -581,6 +653,7 @@ export function PendingInvoicing() {
             formatDate(slip.date),
             slip.truckNo || truckNoById.get(String(slip.truckId || "")) || "N/A",
             slip.items,
+            slip.erps,
             slip.totalQty,
           ], words)),
         };
@@ -652,7 +725,19 @@ export function PendingInvoicing() {
     setExpandedCompanies((previous) => new Set(previous).add(groupKey));
   };
 
+  const [adjustSlipId, setAdjustSlipId] = useState<string | null>(null);
+
   const handleToggleSlip = (id: string) => {
+    const slip = loadingSlips.find((row) => row.id === id);
+    const blocked = slipBlockReasons.get(id);
+    if (blocked && !selectedSlips.has(id)) {
+      alert(`Loading slip ${slip?.slipNo || ""} is not ready for invoice:\n\n${blocked.join("\n")}\n\nUse Adjust Loading to correct it first.`);
+      return;
+    }
+    if (slip && needsPdfRedownload(slip) && !selectedSlips.has(id)) {
+      alert(`Loading slip ${slip.slipNo} was adjusted. Download its updated PDF (Adjust Loading → PDF) before invoicing.`);
+      return;
+    }
     const next = new Set(selectedSlips);
     if (next.has(id)) next.delete(id);
     else next.add(id);
@@ -685,9 +770,20 @@ export function PendingInvoicing() {
     if (!companyGroup) return;
     
     const selected = companyGroup.slips.filter(s => selectedSlips.has(s.id));
+    const notReady = selected.filter((slip) => slipBlockReasons.has(slip.id));
+    if (notReady.length > 0) {
+      alert(`Not ready for invoice — use Adjust Loading first:\n\n${notReady.map((slip) => `${slip.slipNo}: ${(slipBlockReasons.get(slip.id) || []).join("; ")}`).join("\n")}`);
+      return;
+    }
+    const waitingPdf = selected.filter((slip) => needsPdfRedownload(loadingSlips.find((row) => row.id === slip.id) || slip));
+    if (waitingPdf.length > 0) {
+      alert(`Download the updated PDF first for: ${waitingPdf.map((slip) => slip.slipNo).join(", ")}.`);
+      return;
+    }
     setInvoiceModal({ companyId: companyGroup.companyId, slips: selected });
     setOtherCharges("");
     setOtherChargesGstRate("");
+    setIsExportInvoice(false);
     setRoundOff("");
     setIsRoundOffManual(false);
     setDestination("");
@@ -705,6 +801,7 @@ export function PendingInvoicing() {
     setTransporter("");
     setOtherCharges("");
     setOtherChargesGstRate("");
+    setIsExportInvoice(false);
     setRoundOff("");
     setIsRoundOffManual(false);
     setTcsRate("");
@@ -779,6 +876,29 @@ export function PendingInvoicing() {
 
   const updateItemGstRate = (itemRowId: string, gstRate: number) => {
     setInvoiceRows((prev) => prev.map((row) => (row.id === itemRowId ? { ...row, gstRate } : row)));
+  };
+
+  // Line GST Rate options from the GST Rate Master (with "Export"); falls back to the usual rates.
+  const invoiceGstOptions = useMemo(() => {
+    const active = gstRateMasters.filter((entry) => entry.active !== "No");
+    const rates = new Set<number>(active.filter((entry) => !isExportGstRateMaster(entry)).map((entry) => Number(entry.rate)).filter((rate) => Number.isFinite(rate) && rate >= 0));
+    if (rates.size === 0) [0, 5, 12, 18, 28].forEach((rate) => rates.add(rate));
+    invoiceRows.forEach((row) => { const rate = Number(row.gstRate); if (Number.isFinite(rate) && rate >= 0) rates.add(rate); });
+    const options = Array.from(rates).sort((a, b) => a - b).map((rate) => ({ value: String(rate), label: `${rate}%` }));
+    options.push({ value: EXPORT_GST_OPTION_VALUE, label: EXPORT_GST_RATE_NAME });
+    return options;
+  }, [gstRateMasters, invoiceRows]);
+
+  const handleItemGstSelect = (itemRowId: string, value: string) => {
+    if (value === EXPORT_GST_OPTION_VALUE) {
+      // An export invoice is fully export: every line goes to GST 0.
+      setIsExportInvoice(true);
+      setInvoiceRows((prev) => prev.map((row) => ({ ...row, gstRate: 0 })));
+      setOtherChargesGstRate("");
+      return;
+    }
+    if (isExportInvoice) setIsExportInvoice(false);
+    updateItemGstRate(itemRowId, Number(value));
   };
 
   const calculations = useMemo(() => {
@@ -873,6 +993,13 @@ export function PendingInvoicing() {
 
     const invoice = invoices.find((entry) => entry.id === editInvoiceId);
     if (!invoice) return;
+    // Invoices from before the app went live (17-Nov-2026) can never be edited.
+    if (String(invoice.date || "").slice(0, 10) < "2026-11-17") {
+      alert("Invoices dated before 17-Nov-2026 cannot be edited.");
+      setSearchParams({});
+      navigate("/billing/master");
+      return;
+    }
     if (invoice.tallyTimestamp && !isPankajUser) {
       alert("This invoice is already posted to Tally and can no longer be edited.");
       setSearchParams({});
@@ -906,6 +1033,7 @@ export function PendingInvoicing() {
     setSelectedSlips(new Set(selected.map((slip) => slip.id)));
     setInvoiceModal({ companyId: invoice.companyId, slips: selected });
     setOtherCharges(Number(invoice.otherCharges || 0));
+    setIsExportInvoice(String((invoice as any).exportSupply || "").trim().toLowerCase() === "yes");
     setOtherChargesGstRate(invoice.otherChargesGstRate === null || invoice.otherChargesGstRate === undefined || Number(invoice.otherChargesGstRate || 0) <= 0 ? "" : Number(invoice.otherChargesGstRate));
     setRoundOff(Number(invoice.roundOff || 0));
     setIsRoundOffManual(true);
@@ -971,6 +1099,17 @@ export function PendingInvoicing() {
         alert(`Invoice cannot be saved. Printing is not updated in Production Processing for: ${missingPrinting.join(", ")}.`);
         return;
       }
+      // Invoiced quantity per job may not be more than the job's printed quantity.
+      const overPrinted = jobsInvoicedAbovePrinted(invoiceModal.slips, loadingSlips as any, processing);
+      if (overPrinted.length > 0) {
+        const fmt = (value: number) => value.toLocaleString();
+        alert(
+          "Invoice cannot be saved. Invoiced quantity is greater than printed quantity for:\n\n" +
+          overPrinted.map((job) => `${job.jobNo}: printed ${fmt(job.printed)}, already invoiced ${fmt(job.alreadyInvoiced)}, this invoice ${fmt(job.thisInvoice)} (excess ${fmt(job.alreadyInvoiced + job.thisInvoice - job.printed)})`).join("\n") +
+          "\n\nUpdate Printing in Production Processing, or reduce the loaded quantity for these jobs."
+        );
+        return;
+      }
     }
 
     // Item-wise validation: allocations must match item total
@@ -985,7 +1124,7 @@ export function PendingInvoicing() {
       }
       if (itemRow.allocations.some((a) => !String(a.orderId || "").trim())) {
         const itemName = itemRow.itemName || "Item";
-        alert(`Please select Order for all allocation rows of ${itemName}.`);
+        alert(`No order found for ${itemName} on loading slip ${itemRow.slipNo || ""}. Check the slip's dispatch plan.`);
         return;
       }
     }
@@ -1020,6 +1159,7 @@ export function PendingInvoicing() {
         totalAfterGst: calculations.totalAfterGst,
         otherCharges: calculations.otherCharges,
         otherChargesGstRate: calculations.otherChargesGstRate,
+        exportSupply: isExportInvoice ? "Yes" : "No",
         otherChargesCgst: calculations.otherChargesCgst,
         otherChargesSgst: calculations.otherChargesSgst,
         otherChargesIgst: calculations.otherChargesIgst,
@@ -1058,12 +1198,13 @@ export function PendingInvoicing() {
         return parts;
       };
 
+      // Each row is one loading slip line, so its quantity comes from that slip only.
       const poolsByItemId = new Map<string, Array<{ loadingSlipId: string; remaining: number }>>();
-      invoiceRows.forEach((row) => poolsByItemId.set(row.itemId, buildPool(row.sources || [])));
+      invoiceRows.forEach((row) => poolsByItemId.set(row.id, buildPool(row.sources || [])));
 
       const lineItems: InvoiceLineItem[] = [];
       for (const itemRow of invoiceRows) {
-        const pool = poolsByItemId.get(itemRow.itemId) || buildPool(itemRow.sources || []);
+        const pool = poolsByItemId.get(itemRow.id) || buildPool(itemRow.sources || []);
         for (const alloc of itemRow.allocations) {
           const order = orders.find((o) => o.id === alloc.orderId);
           if (alloc.orderId !== DIRECT_ALLOCATION_ID) {
@@ -1078,6 +1219,7 @@ export function PendingInvoicing() {
               id: crypto.randomUUID(),
               invoiceId,
               loadingSlipId: part.loadingSlipId,
+              orderId: alloc.orderId !== DIRECT_ALLOCATION_ID ? alloc.orderId : undefined,
               itemId: itemRow.itemId,
               itemSource: itemRow.itemSource,
               npdId: itemRow.itemSource === "FG" ? itemRow.itemId : undefined,
@@ -1323,14 +1465,16 @@ export function PendingInvoicing() {
                     return (
                       <label key={s.id} className={cn("block rounded border-2 bg-white p-2.5 text-black", selecting && checked ? "border-indigo-600 bg-indigo-50" : "border-slate-400", selecting ? "cursor-pointer" : "")}>
                         <div className="flex items-start gap-2">
-                          {selecting ? <input type="checkbox" checked={checked} onChange={() => handleToggleSlip(s.id)} className="mt-0.5 h-5 w-5 shrink-0" /> : null}
+                          {selecting ? <input type="checkbox" checked={checked} onChange={() => handleToggleSlip(s.id)} disabled={slipBlockReasons.has(s.id) && !checked} className="mt-0.5 h-5 w-5 shrink-0" /> : null}
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-sm font-black">{s.slipNo}</span>
+                              <span className="text-sm font-black">{s.slipNo}{needsPdfRedownload(s) ? <span className="ml-1 rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-black text-amber-900">Download updated PDF</span> : null}</span>
+                              <button type="button" onClick={(event) => { event.preventDefault(); setAdjustSlipId(s.id); }} className="rounded border border-black bg-white px-2 py-0.5 text-[11px] font-bold hover:bg-slate-100">Adjust Loading</button>
                               <span className="text-xs font-bold text-slate-600">Qty <span className="text-sm font-black text-black">{s.totalQty.toLocaleString()}</span></span>
                             </div>
-                            <div className="text-[11px] font-semibold text-slate-700">{formatDate(s.date)} · <span className="font-bold uppercase text-indigo-700">{s.truckNo || trucks.find(t => t.id === s.truckId)?.truckNo || "N/A"}</span></div>
+                            {slipBlockReasons.has(s.id) ? <div className="mb-1 space-y-0.5 rounded border border-red-400 bg-red-50 px-1.5 py-1 text-[10px] font-black text-red-700">{(slipBlockReasons.get(s.id) || []).map((reason) => <div key={reason}>⛔ {reason}</div>)}</div> : <div className="mb-1 inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-black text-emerald-800">✓ Ready for invoice</div>}<div className="text-[11px] font-semibold text-slate-700">{formatDate(s.date)} · <span className="font-bold uppercase text-indigo-700">{s.truckNo || trucks.find(t => t.id === s.truckId)?.truckNo || "N/A"}</span></div>
                             <div className="mt-1 space-y-0.5">{s.items.map((itemName) => <div key={itemName} className="break-words text-xs font-semibold">{itemName}</div>)}</div>
+                            <div className="mt-1 space-y-0.5">{slipOrderDetails(s).map((d) => <div key={d.key} className="text-[11px] font-semibold text-slate-700">{d.orderNo} · {d.poNumber}{d.rate === null ? "" : ` · Rate ${d.rate}`}</div>)}</div>
                           </div>
                         </div>
                       </label>
@@ -1347,7 +1491,11 @@ export function PendingInvoicing() {
                       <th className="w-[110px] px-3 py-2 text-left text-[10px] font-bold uppercase"><SortHeader label={"Date"} sortKey="date" sort={slipSort} onToggle={toggleSlipSort} align="left" /></th>
                       <th className="w-[130px] px-3 py-2 text-left text-[10px] font-bold uppercase"><SortHeader label={"Truck No"} sortKey="truckNo" sort={slipSort} onToggle={toggleSlipSort} align="left" /></th>
                       <th className="min-w-[360px] px-3 py-2 text-left text-[10px] font-bold uppercase"><SortHeader label={"Item Name(s)"} sortKey="items" sort={slipSort} onToggle={toggleSlipSort} align="left" /></th>
+                      <th className="w-[170px] px-3 py-2 text-left text-[10px] font-bold uppercase">Order No</th>
+                      <th className="w-[130px] px-3 py-2 text-left text-[10px] font-bold uppercase">PO No</th>
+                      <th className="w-[90px] px-3 py-2 text-right text-[10px] font-bold uppercase">PO Rate</th>
                       <th className="w-[120px] px-3 py-2 text-right text-[10px] font-bold uppercase"><SortHeader label={"Total Qty"} sortKey="totalQty" sort={slipSort} onToggle={toggleSlipSort} align="right" /></th>
+                      <th className="w-[140px] px-3 py-2 text-center text-[10px] font-bold uppercase">Action</th>
                     </tr>
                   </thead>
                       <tbody className="divide-y divide-black">
@@ -1359,11 +1507,13 @@ export function PendingInvoicing() {
                               type="checkbox"
                               checked={selectedSlips.has(s.id)}
                               onChange={() => handleToggleSlip(s.id)}
-                              className="w-4 h-4 text-indigo-600 focus:ring-indigo-500 border-black rounded"
+                              disabled={slipBlockReasons.has(s.id) && !selectedSlips.has(s.id)}
+                              title={slipBlockReasons.has(s.id) ? "Not ready: use Adjust Loading first" : undefined}
+                              className="w-4 h-4 text-indigo-600 focus:ring-indigo-500 border-black rounded disabled:cursor-not-allowed disabled:opacity-40"
                             />
                           </td>
                         )}
-                        <td className="px-3 py-2 text-xs font-bold">{s.slipNo}</td>
+                        <td className="px-3 py-2 text-xs font-bold">{s.slipNo}{slipBlockReasons.has(s.id) ? <div className="mt-1 space-y-0.5 rounded border border-red-400 bg-red-50 px-1.5 py-1 text-[10px] font-black text-red-700">{(slipBlockReasons.get(s.id) || []).map((reason) => <div key={reason}>⛔ {reason}</div>)}</div> : <div className="mt-1 inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-black text-emerald-800">✓ Ready for invoice</div>}{needsPdfRedownload(s) ? <div className="mt-1 inline-block rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-black text-amber-900" title="Adjusted: download the updated PDF before invoicing">Download updated PDF</div> : null}</td>
                         <td className="px-3 py-2 text-xs">{formatDate(s.date)}</td>
                         <td className="px-3 py-2 text-xs font-bold text-indigo-700">
                           {s.truckNo || trucks.find(t => t.id === s.truckId)?.truckNo || "N/A"}
@@ -1377,7 +1527,20 @@ export function PendingInvoicing() {
                             ))}
                           </div>
                         </td>
+                        {(() => {
+                          const details = slipOrderDetails(s);
+                          return (
+                            <>
+                              <td className="px-3 py-2 text-xs font-bold whitespace-nowrap"><div className="space-y-1">{details.map((d) => <div key={d.key} className={d.rate === null ? "text-slate-500" : ""}>{d.orderNo}</div>)}</div></td>
+                              <td className="px-3 py-2 text-xs whitespace-nowrap"><div className="space-y-1">{details.map((d) => <div key={d.key}>{d.poNumber}</div>)}</div></td>
+                              <td className="px-3 py-2 text-xs text-right font-bold whitespace-nowrap"><div className="space-y-1">{details.map((d) => <div key={d.key}>{d.rate === null ? "-" : d.rate}</div>)}</div></td>
+                            </>
+                          );
+                        })()}
                         <td className="px-3 py-2 text-xs text-right font-medium">{s.totalQty.toLocaleString()}</td>
+                        <td className="px-3 py-2 text-center">
+                          <button type="button" onClick={() => setAdjustSlipId(s.id)} className="rounded border border-black bg-white px-2 py-1 text-[11px] font-bold uppercase hover:bg-slate-100" title="Correct loaded qty per job and enter loading wastage">Adjust Loading</button>
+                        </td>
                       </tr>
                     ))}
                       </tbody>
@@ -1389,6 +1552,20 @@ export function PendingInvoicing() {
           </div>
         ))}
       </div>
+
+      {adjustSlipId ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[92vh] w-full max-w-6xl overflow-auto rounded border-2 border-black bg-white p-4 shadow-[12px_12px_0px_0px_rgba(0,0,0,1)]">
+            <div className="mb-3 flex items-center justify-between border-b-2 border-black pb-2">
+              <div className="text-sm font-black uppercase">Adjust Loading</div>
+              <button type="button" onClick={() => setAdjustSlipId(null)} className="rounded border border-black px-3 py-1 text-xs font-bold hover:bg-slate-100">Close</button>
+            </div>
+            <React.Suspense fallback={<div className="p-6 text-sm text-slate-600">Loading…</div>}>
+              <LoadingMasterFocus focusSlipId={adjustSlipId} onFocusDone={() => setAdjustSlipId(null)} />
+            </React.Suspense>
+          </div>
+        </div>
+      ) : null}
 
       {/* Invoice Modal */}
       {invoiceModal && (
@@ -1435,176 +1612,99 @@ export function PendingInvoicing() {
                 <table className="min-w-full divide-y divide-black border-collapse">
                   <thead className="sticky top-0 z-30 bg-slate-100">
                     <tr className="divide-x divide-black">
+                      <th className="px-3 py-2 text-left text-[10px] font-black uppercase">Loading Slip</th>
                       <th className="px-3 py-2 text-left text-[10px] font-black uppercase">Item Name</th>
-                      <th className="px-3 py-2 text-left text-[10px] font-black uppercase min-w-[200px]">Order No / PO No</th>
+                      <th className="px-3 py-2 text-left text-[10px] font-black uppercase">Order No</th>
+                      <th className="px-3 py-2 text-left text-[10px] font-black uppercase">PO No</th>
                       <th className="px-3 py-2 text-right text-[10px] font-black uppercase">Order Qty</th>
                       <th className="px-3 py-2 text-right text-[10px] font-black uppercase">Dispatched</th>
                       <th className="px-3 py-2 text-right text-[10px] font-black uppercase">Pending</th>
                       <th className="px-3 py-2 text-right text-[10px] font-black uppercase">Rate</th>
-                      <th className="px-3 py-2 text-right text-[10px] font-black uppercase bg-indigo-50">DISPATCH NOW</th>
+                      <th className="px-3 py-2 text-right text-[10px] font-black uppercase bg-indigo-50">Qty</th>
                       <th className="px-3 py-2 text-right text-[10px] font-black uppercase w-20">GST %</th>
                       <th className="px-3 py-2 text-right text-[10px] font-black uppercase">Amount</th>
-                      <th className="px-3 py-2 text-center text-[10px] font-black uppercase w-10"></th>
+                      <th className="px-1 py-2 w-2"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-black">
                     {invoiceRows.flatMap((itemRow) => {
                       const itemName = getInvoiceItemDisplayName(itemRow);
-                      const pendingOrdersForItem = orders.filter((o) => {
-                        if (o.companyId !== invoiceModal.companyId) return false;
-                        if (o.status === "Cancelled") return false;
-                        if (o.itemId !== itemRow.itemId || normalizeOrderItemSource(o.itemSource) !== itemRow.itemSource) return false;
-                        const dispatched = totalDispatchedByOrderId.get(o.id) || 0;
-                        return Math.max(0, Number(o.qty || 0) - dispatched) > 0;
-                      });
-
-                      const parentRow = (
-                        <tr key={itemRow.id} className="bg-slate-50 border-t-2 border-black">
-                          <td colSpan={10} className="px-3 py-2">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              {(() => {
-                                const allocatedTotal = itemRow.allocations.reduce((s, a) => s + Number(a.qty || 0), 0);
-                                const remaining = Number(itemRow.totalQty || 0) - allocatedTotal;
-                                return (
-                              <div className="text-[11px] font-black uppercase">
-                                {itemName}{" "}
-                                <span className="text-slate-500 font-bold">
-                                  | Total: {Number(itemRow.totalQty || 0).toLocaleString()} | Allocated: {allocatedTotal.toLocaleString()} | Remaining:{" "}
-                                  <span className={cn("font-black", remaining < -0.001 ? "text-rose-700" : remaining > 0.001 ? "text-amber-700" : "text-emerald-700")}>
-                                    {remaining.toLocaleString()}
-                                  </span>
-                                </span>
-                              </div>
-                                );
-                              })()}
-                              <div className="flex items-center gap-3">
-                                <button
-                                  type="button"
-                                  onClick={() => addAllocationRow(itemRow.id)}
-                                  className="px-3 py-1.5 bg-white border-2 border-black text-[10px] font-black uppercase shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] hover:translate-x-px hover:translate-y-px hover:shadow-none transition"
-                                >
-                                  + Add Order
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removeInvoiceItemRow(itemRow.id)}
-                                  className="px-3 py-1.5 bg-white border-2 border-rose-700 text-[10px] font-black uppercase text-rose-700 hover:bg-rose-50 transition"
-                                >
-                                  Remove Item
-                                </button>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-
-                      const childRows = itemRow.allocations.map((alloc) => {
+                      return itemRow.allocations.map((alloc) => {
                         const order = orders.find((o) => o.id === alloc.orderId);
                         const isDirectAlloc = alloc.orderId === DIRECT_ALLOCATION_ID;
                         const dispatched = order ? (totalDispatchedByOrderId.get(order.id) || 0) : 0;
                         const orderQty = order ? Number(order.qty || 0) : 0;
                         const pending = order ? Math.max(0, orderQty - dispatched) : 0;
                         const rate = isDirectAlloc ? Number(itemRow.defaultRate || 0) : order ? Number(order.rate || 0) : 0;
+                        const slipRate = Number(itemRow.slipRate || 0);
+                        const rateDiffers = !isDirectAlloc && order && slipRate > 0 && Math.abs(slipRate - rate) > 0.001;
                         const amount = calculateRoundedInvoiceLine(
                           Number(alloc.qty || 0),
                           rate,
                           itemRow.gstRate,
                           gstSupplyType === "INTER_STATE"
                         ).amount;
-                        const otherAllocated = itemRow.allocations
-                          .filter((a) => a.id !== alloc.id)
-                          .reduce((s, a) => s + Number(a.qty || 0), 0);
-                        const maxAllowed = Math.max(0, Number(itemRow.totalQty || 0) - otherAllocated);
-                        const orderOptions = Array.from(
-                          new Map(
-                            [
-                              ...pendingOrdersForItem,
-                              ...(order && order.status !== "Cancelled" ? [order] : []),
-                            ].map((entry) => [entry.id, entry])
-                          ).values()
-                        );
-
                         return (
                           <tr key={alloc.id} className="divide-x divide-black hover:bg-slate-50 transition-colors">
+                            <td className="px-2 py-2 text-[11px] font-black whitespace-nowrap">{itemRow.slipNo || "-"}</td>
                             <td className="px-2 py-2">
-                              <div className="text-[11px] font-bold uppercase truncate max-w-[220px]">{itemName}</div>
+                              <div className="text-[11px] font-bold uppercase truncate max-w-[240px]" title={itemName}>{itemName}</div>
                             </td>
-                            <td className="px-2 py-2">
-                              <select
-                                value={alloc.orderId}
-                                onChange={(e) => updateAllocation(itemRow.id, alloc.id, { orderId: e.target.value })}
-                                className="w-full border-2 border-black rounded p-1 text-[11px] font-bold focus:ring-0"
-                              >
-                                <option value="">-- Choose Order --</option>
-                                {alloc.orderId === DIRECT_ALLOCATION_ID ? <option value={DIRECT_ALLOCATION_ID}>Direct Loading</option> : null}
-                                {orderOptions.map((o) => (
-                                  <option key={o.id} value={o.id}>
-                                    {o.orderNo} | {o.poNumber || "No PO"}
-                                  </option>
-                                ))}
-                              </select>
-                            </td>
+                            <td className="px-2 py-2 text-[11px] font-bold whitespace-nowrap">{isDirectAlloc ? "Direct Loading" : order?.orderNo || <span className="text-rose-700">No order</span>}</td>
+                            <td className="px-2 py-2 text-[11px] font-medium whitespace-nowrap">{isDirectAlloc ? "-" : order?.poNumber || "No PO"}</td>
                             <td className="px-2 py-2 text-right text-[11px] font-medium">{isDirectAlloc ? "-" : order ? orderQty.toLocaleString() : "-"}</td>
                             <td className="px-2 py-2 text-right text-[11px] font-medium text-slate-500">{isDirectAlloc ? "-" : order ? dispatched.toLocaleString() : "-"}</td>
                             <td className="px-2 py-2 text-right text-[11px] font-black text-indigo-700">{isDirectAlloc ? "Direct" : order ? pending.toLocaleString() : "-"}</td>
-                            <td className="px-2 py-2 text-right text-[11px] font-bold">{rate || "-"}</td>
-                            <td className="px-2 py-2 text-right bg-indigo-50/30">
-                              <input
-                                type="number"
-                                value={Number(alloc.qty || 0) || ""}
-                                min={0}
-                                max={maxAllowed}
-                                onChange={(e) => updateAllocation(itemRow.id, alloc.id, { qty: e.target.value === "" ? 0 : parseFloat(e.target.value) })}
-                                className="w-24 px-1 py-1 border-2 border-indigo-600 rounded text-right text-[11px] font-black focus:ring-0"
-                              />
+                            <td className="px-2 py-2 text-right text-[11px] font-bold">
+                              {rate || "-"}
+                              {rateDiffers ? (
+                                <div className="text-[10px] font-black text-amber-700" title="The loading slip line has a different rate from its order. The order rate is billed.">
+                                  Slip rate {slipRate} differs
+                                </div>
+                              ) : null}
                             </td>
+                            <td className="px-2 py-2 text-right text-[11px] font-black bg-indigo-50/30">{Number(alloc.qty || 0).toLocaleString()}</td>
                             <td className="px-2 py-2 text-right text-[11px]">
                               <select
-                                value={itemRow.gstRate}
-                                onChange={(e) => updateItemGstRate(itemRow.id, Number(e.target.value))}
-                                className="w-20 border border-black rounded px-2 py-1 text-right text-[11px] font-bold bg-white"
+                                value={isExportInvoice ? EXPORT_GST_OPTION_VALUE : String(Number(itemRow.gstRate || 0))}
+                                onChange={(e) => handleItemGstSelect(itemRow.id, e.target.value)}
+                                className={`w-24 border border-black rounded px-2 py-1 text-right text-[11px] font-bold ${isExportInvoice ? "bg-emerald-50 text-emerald-800" : "bg-white"}`}
                               >
-                                {[0, 5, 12, 18, 28].map((v) => (
-                                  <option key={v} value={v}>
-                                    {v}%
+                                {invoiceGstOptions.map((option) => (
+                                  <option key={option.value} value={option.value}>
+                                    {option.label}
                                   </option>
                                 ))}
                               </select>
                             </td>
                             <td className="px-2 py-2 text-right text-[11px] font-black">{format2(amount)}</td>
-                            <td className="px-2 py-2 text-center">
-                              <button onClick={() => removeAllocationRow(itemRow.id, alloc.id)} className="text-rose-600 hover:text-rose-800">
-                                <X size={14} />
-                              </button>
-                            </td>
+                            <td></td>
                           </tr>
                         );
                       });
-
-                      return [parentRow, ...childRows];
                     })}
                   </tbody>
                   <tfoot className="bg-slate-50 font-bold border-t border-black divide-y divide-black">
                     <tr className="divide-x divide-black">
-                      <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase font-black">Total Before GST</td>
+                      <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase font-black">Total Before GST</td>
                       <td className="px-3 py-2 text-right text-[11px] font-black">{format2(calculations.totalBeforeGst)}</td>
                       <td></td>
                     </tr>
                     {gstSupplyType === "INTER_STATE" ? (
                        <tr className="divide-x divide-black text-slate-500">
-                        <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase">Total IGST</td>
+                        <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase">Total IGST</td>
                         <td className="px-3 py-2 text-right text-[11px]">{format2(calculations.igst)}</td>
                         <td></td>
                       </tr>
                     ) : (
                       <>
                         <tr className="divide-x divide-black text-slate-500">
-                          <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase">Total CGST</td>
+                          <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase">Total CGST</td>
                           <td className="px-3 py-2 text-right text-[11px]">{format2(calculations.cgst)}</td>
                           <td></td>
                         </tr>
                         <tr className="divide-x divide-black text-slate-500">
-                          <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase">Total SGST</td>
+                          <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase">Total SGST</td>
                           <td className="px-3 py-2 text-right text-[11px]">{format2(calculations.sgst)}</td>
                           <td></td>
                         </tr>
@@ -1612,7 +1712,7 @@ export function PendingInvoicing() {
                     )}
                     {(calculations.otherChargesCgst || calculations.otherChargesSgst || calculations.otherChargesIgst) ? (
                       <tr className="divide-x divide-black text-slate-500">
-                        <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase">Other Charges GST</td>
+                        <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase">Other Charges GST</td>
                         <td className="px-3 py-2 text-right text-[11px]">
                           {format2(calculations.otherChargesCgst + calculations.otherChargesSgst + calculations.otherChargesIgst)}
                         </td>
@@ -1620,7 +1720,7 @@ export function PendingInvoicing() {
                       </tr>
                     ) : null}
                     <tr className="divide-x divide-black">
-                      <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase text-slate-500">Other Charges</td>
+                      <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase text-slate-500">Other Charges</td>
                       <td className="px-3 py-2">
                         <div className="flex items-center justify-end gap-2">
                           <input
@@ -1648,12 +1748,12 @@ export function PendingInvoicing() {
                       <td></td>
                     </tr>
                     <tr className="divide-x divide-black text-slate-500">
-                      <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase">Total After GST</td>
+                      <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase">Total After GST</td>
                       <td className="px-3 py-2 text-right text-[11px]">{format2(calculations.totalAfterGst)}</td>
                       <td></td>
                     </tr>
                     <tr className="divide-x divide-black">
-                      <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase text-slate-500">TCS u/s 206C (% of taxable)</td>
+                      <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase text-slate-500">TCS u/s 206C (% of taxable)</td>
                       <td className="px-3 py-2">
                         <div className="flex items-center justify-end gap-2">
                           <input
@@ -1672,7 +1772,7 @@ export function PendingInvoicing() {
                       <td></td>
                     </tr>
                     <tr className="divide-x divide-black">
-                      <td colSpan={8} className="px-3 py-2 text-right text-[10px] uppercase italic text-slate-400">Round Off</td>
+                      <td colSpan={10} className="px-3 py-2 text-right text-[10px] uppercase italic text-slate-400">Round Off</td>
                       <td className="px-3 py-2 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <input
@@ -1701,7 +1801,7 @@ export function PendingInvoicing() {
                       <td></td>
                     </tr>
                     <tr className="divide-x divide-black bg-slate-900 text-white">
-                      <td colSpan={8} className="px-3 py-3 text-right text-xs uppercase tracking-widest font-black">Grand Total</td>
+                      <td colSpan={10} className="px-3 py-3 text-right text-xs uppercase tracking-widest font-black">Grand Total</td>
                       <td className="px-3 py-3 text-right text-lg font-black">{format2(calculations.grandTotal)}</td>
                       <td></td>
                     </tr>
@@ -1711,7 +1811,7 @@ export function PendingInvoicing() {
               
               <div className="space-y-1 text-[11px] font-bold text-slate-600">
                 <div>
-                  Use <span className="font-black text-black">Add Order</span> on an item to split quantities across orders.
+                  One row per loading slip line. Order No, PO No and Rate come from each slip's dispatch plan.
                 </div>
                 {shouldShowTransporter ? (
                   <div className="text-amber-700">Transporter is required because Truck No is Other on the selected loading slip.</div>

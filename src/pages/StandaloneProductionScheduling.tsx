@@ -10,7 +10,8 @@ import { getProductionMatchingFields } from "../lib/productionMatching";
 import { Firm, Order, OrderItemSource, OrderSchedule, Production } from "../types";
 import { Select } from "../components/Select";
 import { getFirmDisplayName, getFirmDisplayNameById } from "../lib/firmDisplay";
-import { resolvePhpPlateFirmId, workflowDate } from "../lib/phpPlateFirm";
+import { LINKED_PLANNING_FIRST_DATE } from "../lib/pendingLinkedPlanning";
+import { compareJobDateDesc, resolvePhpPlateFirmId, workflowDate } from "../lib/phpPlateFirm";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
@@ -135,6 +136,8 @@ export function StandaloneProductionScheduling({ source }: StandaloneProductionS
     const words = searchWords(searchTerm);
     return jobs
       .filter((job) => job.status !== "Cancelled")
+      // Owner's rule (23-Nov-2026): only jobs dated 17-Nov-2026 or later, same cut-off as PHP / Plate planning.
+      .filter((job) => String(job.date || job.scheduledDate || "").slice(0, 10) >= LINKED_PLANNING_FIRST_DATE)
       .filter((job) => activeSourceFilter === "ALL" || job.jobSource === activeSourceFilter)
       .filter((job) => !firmFilter || resolvePhpPlateFirmId(job, schedules, orders) === firmFilter)
       .filter((job) => !itemFilter || getJobItemName(job) === itemFilter)
@@ -157,7 +160,7 @@ export function StandaloneProductionScheduling({ source }: StandaloneProductionS
           job.methodology,
         ], words);
       })
-      .sort((a, b) => new Date(b.updateTimestamp || b.date || 0).getTime() - new Date(a.updateTimestamp || a.date || 0).getTime());
+      .sort(compareJobDateDesc);
   }, [activeSourceFilter, firmFilter, firms, fromDate, itemFilter, itemsBySource, jobs, orders, schedules, searchTerm, toDate]);
 
   const { sorted: sortedJobs, sort, toggle: toggleSort } = useTableSort(filteredJobs, (job: JobRow, key) => {
@@ -339,15 +342,15 @@ export function StandaloneProductionScheduling({ source }: StandaloneProductionS
       </div>
 
       <div className="overflow-x-auto rounded border border-black bg-white">
-        <table className="min-w-[1500px] w-full divide-y divide-black border-collapse">
+        <table className="min-w-[1500px] w-full divide-y divide-black border-collapse [&_th]:border [&_th]:border-black [&_td]:border [&_td]:border-black">
           <thead className="bg-slate-100">
             <tr>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Source" sortKey="jobSource" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Job No" sortKey="transactionNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase whitespace-normal break-words min-w-[200px] max-w-[300px]"><SortHeader label="Item" sortKey="item" sort={sort} onToggle={toggleSort} align="left" /></th>
-              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Master ERP" sortKey="masterErp" sort={sort} onToggle={toggleSort} align="left" /></th>
-              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="ERP" sortKey="erpCode" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Main ERP" sortKey="masterErp" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="PHP/Plate ERP" sortKey="erpCode" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-right text-xs font-black uppercase"><SortHeader label="Required Qty" sortKey="requiredQty" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-3 py-2 text-right text-xs font-black uppercase"><SortHeader label="Planned Qty" sortKey="plannedQty" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Scheduled Date" sortKey="scheduledDate" sort={sort} onToggle={toggleSort} align="left" /></th>

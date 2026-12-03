@@ -383,9 +383,15 @@ table td:has(button[title*="approve" i], button[title*="edit" i], button[title*=
 .app-floating-thead table {
   border-collapse: collapse;
 }
-.app-floating-thead thead th,
-.app-floating-thead thead td {
+.app-floating-thead thead th:not([data-frozen]),
+.app-floating-thead thead td:not([data-frozen]) {
   position: static !important;
+  transform: none !important;
+}
+/* Frozen header cells in the floating copy are moved back into view with left. */
+.app-floating-thead thead th[data-frozen],
+.app-floating-thead thead td[data-frozen] {
+  position: relative !important;
   transform: none !important;
 }
 

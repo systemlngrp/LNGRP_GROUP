@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 
 import { Select } from "../components/Select";
+import { MultiSelect } from "../components/MultiSelect";
 import { useData } from "../hooks/useData";
 import { useNpdItems } from "../hooks/useNpdItems";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
@@ -16,6 +17,8 @@ import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { useAuth } from "../auth/AuthContext";
 import { buildInvoicedQtyByScheduleId, buildLoadedQtyByScheduleId, getDispatchPlanPendingQty, getEffectiveDispatchPlanQty, getScheduleAvailableQty, getScheduleDispatchPendingQty } from "../lib/dispatchPlanBalances";
+import { useQtyAtJobWorker } from "../hooks/useQtyAtJobWorker";
+import { displayJobNo, normalizeProductionJobNumber } from "../lib/jobNumber";
 
 type SortKey = "scheduledDate" | "scheduleNo" | "orderNo" | "firmName" | "companyName" | "itemName" | "pendingQty";
 
@@ -34,12 +37,16 @@ export function PendingDispatchPlanning() {
   // Read-only here: only the columns this screen uses are downloaded.
   const [loadingSlips] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", storageKey: "loading-slips-all-firms-dispatch-planning", fields: ["status", "lines"] });
   const [invoiceLineItems] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all", storageKey: "invoice-line-items-all-firms-dispatch-planning" });
-  const [productions] = useData<Production>("productions", [], { firmScope: "all", storageKey: "productions-all-firms-dispatch-planning", fields: ["itemId", "status", "cancelTimestamp", "qty"] });
+  const [productions] = useData<Production>("productions", [], { firmScope: "all", storageKey: "productions-all-firms-dispatch-planning-v2", fields: ["itemId", "status", "cancelTimestamp", "qty", "scheduleId", "transactionNo", "date", "phpScheduledJobId", "plateScheduledJobId"] });
+  // PHP / Plate jobs only to resolve the schedule of FG jobs started from them.
+  const [phpJobsForSchedule] = useData<Production>("php_job_master", [], { firmScope: "all", storageKey: "php-jobs-schedule-link-dispatch-planning", fields: ["scheduleId"] });
+  const [plateJobsForSchedule] = useData<Production>("plate_job_master", [], { firmScope: "all", storageKey: "plate-jobs-schedule-link-dispatch-planning", fields: ["scheduleId"] });
 
-  const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
+  const [selectedCompanyIds, setSelectedCompanyIds] = useState<string[]>([]);
   const [selectedFirmId, setSelectedFirmId] = useState<string>("");
   const [itemFilter, setItemFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [ffgFilter, setFfgFilter] = useState(""); // "positive" = FFG stock greater than 0
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -125,6 +132,37 @@ export function PendingDispatchPlanning() {
     return map;
   }, [dispatchPlans, itemIdByScheduleId, loadingSlips]);
 
+  // Jobs already started for each schedule (not cancelled), oldest first.
+  const jobNosByScheduleId = useMemo(() => {
+    // Each entry: short job no, planning (job) date and planned qty, e.g. "26-27/11150 (21-11-2026) - 3,000".
+    const map = new Map<string, string[]>();
+    // Same link as the schedule consumption: the job's own schedule, else the
+    // schedule of the PHP / Plate job it was started from.
+    const linkedSchedule = new Map<string, string>();
+    [...phpJobsForSchedule, ...plateJobsForSchedule].forEach((job) => {
+      if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim());
+    });
+    const scheduleOf = (p: Production) =>
+      String(p.scheduleId || "").trim()
+      || linkedSchedule.get(String(p.phpScheduledJobId || "").trim())
+      || linkedSchedule.get(String(p.plateScheduledJobId || "").trim())
+      || "";
+    [...productions]
+      .filter((p) => scheduleOf(p) && p.status !== "Cancelled" && !p.cancelTimestamp)
+      .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")) || String(a.transactionNo || "").localeCompare(String(b.transactionNo || ""), undefined, { numeric: true }))
+      .forEach((p) => {
+        const jobNo = displayJobNo(normalizeProductionJobNumber(p.transactionNo));
+        if (!jobNo) return;
+        const qty = Number(p.qty || 0);
+        const label = `${p.date ? `${jobNo} (${formatDate(p.date)})` : jobNo} - ${qty.toLocaleString()}`;
+        const key = scheduleOf(p);
+        const list = map.get(key) || [];
+        if (!list.includes(label)) list.push(label);
+        map.set(key, list);
+      });
+    return map;
+  }, [productions, phpJobsForSchedule, plateJobsForSchedule]);
+
   const pendingProductionPlanQtyByItemId = useMemo(() => {
     const map = new Map<string, number>();
     productions.forEach((p) => {
@@ -197,6 +235,17 @@ export function PendingDispatchPlanning() {
   const loadedQtyByScheduleId = useMemo(() => buildLoadedQtyByScheduleId(dispatchPlans, loadingSlips), [dispatchPlans, loadingSlips]);
   const invoicedQtyByScheduleId = useMemo(() => buildInvoicedQtyByScheduleId(dispatchPlans, loadingSlips, invoiceLineItems), [dispatchPlans, loadingSlips, invoiceLineItems]);
   // FFG stock of the item: opening + receipt + production − loaded (same as FG Balance below).
+  // Info only (planning is not blocked): qty of this item's jobs still at a job worker.
+  const atJobWorkerByJobId = useQtyAtJobWorker();
+  const atJobWorkerByItemId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!atJobWorkerByJobId.size) return map;
+    productions.forEach((production) => {
+      const qty = atJobWorkerByJobId.get(String(production.id || "")) || 0;
+      if (qty > 0) map.set(String(production.itemId || ""), (map.get(String(production.itemId || "")) || 0) + qty);
+    });
+    return map;
+  }, [atJobWorkerByJobId, productions]);
   const ffgStockByItemId = useMemo(() => {
     const map = new Map<string, number>();
     npdItems.forEach((item) => {
@@ -248,10 +297,11 @@ export function PendingDispatchPlanning() {
     const rows = basePendingSchedules.filter(s => {
       const order = lookup.orderById.get(s.orderId);
       const day = dayIso(s.scheduledDate);
-      return (!selectedCompanyId || order?.companyId === selectedCompanyId) &&
+      return (selectedCompanyIds.length === 0 || selectedCompanyIds.includes(String(order?.companyId || ""))) &&
         (!selectedFirmId || String(s.firmId || order?.firmId || "") === selectedFirmId) &&
         (!itemFilter || (resolveOrderItem(order)?.name || "") === itemFilter) &&
         (!statusFilter || dueStatus(s.scheduledDate) === statusFilter) &&
+        (ffgFilter !== "positive" || (ffgStockByItemId.get(itemIdByScheduleId.get(s.id) || "") ?? 0) > 0) &&
         (!fromDate || day >= fromDate) && (!toDate || day <= toDate);
     });
 
@@ -261,12 +311,13 @@ export function PendingDispatchPlanning() {
         const order = lookup.orderById.get(schedule.orderId);
         const company = lookup.companyById.get(order?.companyId as string);
         const item = resolveOrderItem(order);
-        // Visible columns: Scheduled Date, Schedule No, Order No, Firm, Company, Item Name, Pending Qty, Unplanned Qty.
+        // Visible columns: Scheduled Date, Schedule No, Order No, Job No, Firm, Company, Item Name, Pending Qty, Unplanned Qty.
         return matchesTableSearch([
           formatDate(schedule.scheduledDate),
           dueStatus(schedule.scheduledDate),
           schedule.scheduleNo,
           order?.orderNo,
+          (jobNosByScheduleId.get(String(schedule.id)) || []).join(" "),
           getFirmDisplayNameById(schedule.firmId || order?.firmId, firms),
           company?.name,
           item?.name,
@@ -311,7 +362,7 @@ export function PendingDispatchPlanning() {
 
       return sortDirection === "asc" ? compare : -compare;
     });
-  }, [basePendingSchedules, selectedCompanyId, selectedFirmId, itemFilter, statusFilter, fromDate, toDate, todayIso, orders, companies, firms, searchTerm, sortDirection, sortKey, effectivePlannedByScheduleId, loadedQtyByScheduleId, resolveOrderItem, lookup]);
+  }, [basePendingSchedules, selectedCompanyIds, selectedFirmId, itemFilter, statusFilter, ffgFilter, ffgStockByItemId, itemIdByScheduleId, fromDate, toDate, todayIso, orders, companies, firms, searchTerm, sortDirection, sortKey, effectivePlannedByScheduleId, loadedQtyByScheduleId, resolveOrderItem, lookup, jobNosByScheduleId]);
 
   const {
     page,
@@ -532,9 +583,9 @@ export function PendingDispatchPlanning() {
 
   const LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
   const DATE_INPUT = "h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold";
-  const hasFilters = Boolean(searchTerm.trim() || selectedFirmId || selectedCompanyId || itemFilter || statusFilter || fromDate || toDate);
+  const hasFilters = Boolean(searchTerm.trim() || selectedFirmId || selectedCompanyIds.length > 0 || itemFilter || statusFilter || ffgFilter || fromDate || toDate);
   const clearFilters = () => {
-    setSearchTerm(""); setSelectedFirmId(""); setSelectedCompanyId(""); setItemFilter(""); setStatusFilter(""); setFromDate(""); setToDate("");
+    setSearchTerm(""); setSelectedFirmId(""); setSelectedCompanyIds([]); setItemFilter(""); setStatusFilter(""); setFfgFilter(""); setFromDate(""); setToDate("");
     setSelectedIds(new Set());
   };
   const changeFilter = (setter: (value: string) => void) => (value: string) => { setter(value); setSelectedIds(new Set()); };
@@ -564,6 +615,7 @@ export function PendingDispatchPlanning() {
       pendingQty: getPendingQty(s),
       orderQty: Number(order?.qty || 0) || 0,
       ffgStock: ffgStockByItemId.get(itemIdByScheduleId.get(s.id) || "") ?? null,
+      atJobWorker: atJobWorkerByItemId.get(itemIdByScheduleId.get(s.id) || "") || 0,
       invoicedQty: invoicedQtyByScheduleId.get(String(s.id || "")) || 0,
       scheduleQty: Number(s.qty || 0) || 0,
       cancelQty: Number(s.canceledQty || 0) || 0,
@@ -611,8 +663,9 @@ export function PendingDispatchPlanning() {
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
           <div className="min-w-0"><span className={LABEL}>Firm</span><Select compact value={selectedFirmId} onChange={changeFilter(setSelectedFirmId)} options={filterOptions.firms} placeholder="All" /></div>
           <div className="min-w-0"><span className={LABEL}>Status</span><Select compact value={statusFilter} onChange={changeFilter(setStatusFilter)} options={filterOptions.statuses} placeholder="All" /></div>
-          <div className="col-span-2 min-w-0 md:col-span-1"><span className={LABEL}>Company</span><Select compact value={selectedCompanyId} onChange={changeFilter(setSelectedCompanyId)} options={filterOptions.companies} placeholder="All" /></div>
+          <div className="col-span-2 min-w-0 md:col-span-1"><span className={LABEL}>Company</span><MultiSelect value={selectedCompanyIds} onChange={(values) => { setSelectedCompanyIds(values); setSelectedIds(new Set()); }} options={filterOptions.companies} placeholder="All" /></div>
           <div className="col-span-2 min-w-0 md:col-span-1"><span className={LABEL}>Item</span><Select compact value={itemFilter} onChange={changeFilter(setItemFilter)} options={filterOptions.items} placeholder="All" /></div>
+          <div className="min-w-0"><span className={LABEL}>FFG Stock</span><Select compact value={ffgFilter} onChange={changeFilter(setFfgFilter)} options={[{ value: "positive", label: "Greater than 0" }]} placeholder="All" /></div>
           <div data-date-pair="true" className="col-span-2 grid min-w-0 grid-cols-2 gap-2 sm:min-w-[280px]">
             <label className="min-w-0"><span className={LABEL}>Schedule From</span><input type="date" value={fromDate} max={toDate || undefined} onChange={(e) => changeFilter(setFromDate)(e.target.value)} className={DATE_INPUT} /></label>
             <label className="min-w-0"><span className={LABEL}>Schedule To</span><input type="date" value={toDate} min={fromDate || undefined} onChange={(e) => changeFilter(setToDate)(e.target.value)} className={DATE_INPUT} /></label>
@@ -697,6 +750,7 @@ export function PendingDispatchPlanning() {
                     <span className="text-sm font-black">{s.scheduleNo || "-"}</span>
                   </div>
                   <div className="mt-0.5 text-[11px] font-semibold text-slate-600">{formatDate(s.scheduledDate)} · {info.order?.orderNo || "-"} · {info.firm}</div>
+                  {(jobNosByScheduleId.get(String(s.id)) || []).length > 0 && <div className="mt-0.5 text-[11px] font-semibold text-slate-700">Job: {(jobNosByScheduleId.get(String(s.id)) || []).join(", ")}</div>}
                   <div className="mt-1 break-words text-xs font-bold text-black">{info.company?.name || "-"}</div>
                   <div className="break-words text-xs text-slate-700">{info.item?.name || "-"}</div>
                 </div>
@@ -730,6 +784,7 @@ export function PendingDispatchPlanning() {
                 <th className="w-[84px] border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black">{renderSortHeader("Schedule Date", "scheduledDate")}</th>
                 <th className="w-[110px] border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black">{renderSortHeader("Schedule No", "scheduleNo")}</th>
                 <th className="w-[110px] border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black">{renderSortHeader("Order No", "orderNo")}</th>
+                <th className="w-[190px] border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black" title="Jobs already started for this schedule (not cancelled), with planning date and planned quantity">Job No (Date) - Planned Qty</th>
                 <th className="w-[52px] border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black">{renderSortHeader("Firm", "firmName")}</th>
                 <th className="border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black">{renderSortHeader("Company", "companyName")}</th>
                 <th className="border border-black px-1.5 py-2 text-[10px] font-bold uppercase leading-tight text-black">{renderSortHeader("Item Name", "itemName")}</th>
@@ -747,7 +802,7 @@ export function PendingDispatchPlanning() {
             </thead>
             <tbody className="bg-white">
               {filteredSchedules.length === 0 ? (
-                <tr><td colSpan={17} className="px-6 py-8 text-center font-medium text-black">No pending dispatch plans found.</td></tr>
+                <tr><td colSpan={18} className="px-6 py-8 text-center font-medium text-black">No pending dispatch plans found.</td></tr>
               ) : paginatedSchedules.map((s) => {
                 const info = rowInfo(s);
                 const selected = selectedIds.has(s.id);
@@ -760,6 +815,7 @@ export function PendingDispatchPlanning() {
                     <td className="whitespace-nowrap border border-black px-1.5 py-1.5 text-center text-[11px] font-bold text-black">{formatDate(s.scheduledDate)}</td>
                     <td className="whitespace-nowrap border border-black px-1.5 py-1.5 text-[11px] font-bold text-black">{s.scheduleNo || "-"}</td>
                     <td className="whitespace-nowrap border border-black px-1.5 py-1.5 text-[11px] text-black">{info.order?.orderNo || "-"}</td>
+                    <td className="border border-black px-1.5 py-1.5 text-[11px] leading-tight text-black">{(jobNosByScheduleId.get(String(s.id)) || []).length ? (jobNosByScheduleId.get(String(s.id)) || []).map((jobNo) => <div key={jobNo} className="whitespace-nowrap">{jobNo}</div>) : "-"}</td>
                     <td className="whitespace-nowrap border border-black px-1.5 py-1.5 text-[11px] text-black">{info.firm}</td>
                     <td className="border border-black px-1.5 py-1.5 text-[11px] leading-tight text-black"><div className="min-w-[130px] max-w-[200px] whitespace-normal break-words">{info.company?.name || "-"}</div></td>
                     <td className="border border-black px-1.5 py-1.5 text-[11px] leading-tight text-black"><div className="min-w-[140px] max-w-[220px] whitespace-normal break-words">{info.item?.name || "-"}</div></td>
@@ -769,7 +825,7 @@ export function PendingDispatchPlanning() {
                     <td className={num}>{info.orderQty.toLocaleString()}</td>
                     <td className={num}>{info.scheduleQty.toLocaleString()}</td>
                     <td className={num}>{info.cancelQty.toLocaleString()}</td>
-                    <td className={cn(num, info.ffgStock !== null && info.ffgStock <= 0 && "text-red-600")}>{info.ffgStock === null ? "-" : info.ffgStock.toLocaleString()}</td>
+                    <td className={cn(num, info.ffgStock !== null && info.ffgStock <= 0 && "text-red-600")}>{info.ffgStock === null ? "-" : info.ffgStock.toLocaleString()}{info.atJobWorker ? <div className="mt-0.5 whitespace-nowrap rounded bg-amber-100 px-1 text-[9px] font-black text-amber-900" title="Part of this stock is at a job worker (Job Work gate pass) and cannot be loaded yet">At Job Worker: {info.atJobWorker.toLocaleString()}</div> : null}</td>
                     <td className={num}>{info.dispatchedQty.toLocaleString()}</td>
                     <td className={num}>{info.invoicedQty.toLocaleString()}</td>
                     <td className={cn(num, "font-bold text-indigo-700")}>{info.pendingQty.toLocaleString()}</td>
@@ -782,7 +838,7 @@ export function PendingDispatchPlanning() {
             {selectedIds.size > 0 && (
               <tfoot className="border-t-2 border-black bg-slate-100">
                 <tr className="font-black">
-                  <td colSpan={7} className="px-4 py-3 text-right text-xs uppercase text-slate-600">Total Planned for Submission:</td>
+                  <td colSpan={8} className="px-4 py-3 text-right text-xs uppercase text-slate-600">Total Planned for Submission:</td>
                   <td className="border border-black bg-indigo-50 px-4 py-3 text-right text-sm text-indigo-700">{totalSessionPlannedQty.toLocaleString()}</td>
                   <td colSpan={9} />
                 </tr>

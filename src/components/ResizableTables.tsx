@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { getDataAuthHeaders, useData } from "../hooks/useData";
@@ -278,13 +278,38 @@ const MAX_MEASURED_ROWS = 1500;
 const columnMinimums = new WeakMap<HTMLTableElement, number[]>();
 let measureContext: CanvasRenderingContext2D | null = null;
 
-function measureText(text: string, style: CSSStyleDeclaration) {
+// Text style read once from getComputedStyle (reading a live computed style
+// after the page changed makes the browser recalculate every cell's style, and
+// setting the canvas font parses it each time: both made a big table take
+// seconds to measure).
+type TextStyle = { font: string; upper: boolean; spacing: number; padding: number };
+function readTextStyle(element: Element): TextStyle {
+  const style = getComputedStyle(element);
+  return {
+    font: `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`,
+    upper: style.textTransform === "uppercase",
+    spacing: Number.parseFloat(style.letterSpacing) || 0,
+    padding: horizontalPadding(style),
+  };
+}
+
+let measureFont = "";
+const measuredWidths = new Map<string, number>();
+function measureText(text: string, style: TextStyle) {
   if (!measureContext) measureContext = document.createElement("canvas").getContext("2d");
   if (!measureContext || !text) return 0;
-  measureContext.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-  const shown = style.textTransform === "uppercase" ? text.toUpperCase() : text;
-  const spacing = Number.parseFloat(style.letterSpacing) || 0;
-  return measureContext.measureText(shown).width + spacing * shown.length;
+  const shown = style.upper ? text.toUpperCase() : text;
+  const cacheKey = `${style.font}\u0001${shown}`;
+  const cached = measuredWidths.get(cacheKey);
+  if (cached !== undefined) return cached + style.spacing * shown.length;
+  if (measureFont !== style.font) {
+    measureContext.font = style.font;
+    measureFont = style.font;
+  }
+  const width = measureContext.measureText(shown).width;
+  if (measuredWidths.size > 50_000) measuredWidths.clear();
+  measuredWidths.set(cacheKey, width);
+  return width + style.spacing * shown.length;
 }
 
 // Narrowest width at which these words (measured widths) wrap into at most
@@ -329,6 +354,11 @@ function horizontalPadding(style: CSSStyleDeclaration) {
 }
 
 function applyColumnContentRules(table: HTMLTableElement, count: number, actionColumns: Set<number>) {
+  if (table.dataset.summaryResizable === "true") {
+    const minimums = Array.from({ length: count }, () => MIN_COLUMN_WIDTH);
+    columnMinimums.set(table, minimums);
+    return minimums;
+  }
   const headerRanges = getCellRanges(table.tHead ? Array.from(table.tHead.rows) : [], count);
   const bodyRows = getDirectTableRows(table).filter((row) => !isSpanningTableRow(row, count)).slice(0, MAX_MEASURED_ROWS);
   const bodyRanges = getCellRanges(bodyRows, count);
@@ -341,7 +371,10 @@ function applyColumnContentRules(table: HTMLTableElement, count: number, actionC
     if (end - start === 1) headersByColumn[start].push(cell);
   });
 
+  // Read everything first (text and styles), then change the cells at the end:
+  // changing a cell between two reads made the browser redo the table's styles.
   const minimums: number[] = [];
+  const writes: Array<{ cells: HTMLTableCellElement[]; kind: string; isFile: boolean }> = [];
   for (let column = 0; column < count; column += 1) {
     if (actionColumns.has(column)) {
       minimums.push(0);
@@ -350,9 +383,9 @@ function applyColumnContentRules(table: HTMLTableElement, count: number, actionC
     // Longest header word: the column is never narrower, so header words do not split.
     let headerMin = 0;
     headersByColumn[column].forEach((header) => {
-      const style = getComputedStyle(header);
+      const style = readTextStyle(header);
       const longestWord = cellText(header).split(" ").reduce((max, word) => Math.max(max, measureText(word, style)), 0);
-      headerMin = Math.max(headerMin, Math.ceil(longestWord + horizontalPadding(style) + 14));
+      headerMin = Math.max(headerMin, Math.ceil(longestWord + style.padding + 14));
     });
 
     const cells = byColumn[column].filter((cell) => !cell.querySelector("input, select, textarea"));
@@ -363,13 +396,7 @@ function applyColumnContentRules(table: HTMLTableElement, count: number, actionC
     const codeCount = counted.filter(isCodeLikeText).length;
     const isCode = !isFile && counted.length > 0 && codeCount >= counted.length * 0.8;
     const kind = isFile ? "file" : isCode ? "code" : "text";
-    byColumn[column].forEach((cell) => {
-      if (cell.dataset.cellKind !== kind) cell.dataset.cellKind = kind;
-      if (isFile) {
-        const full = cellText(cell);
-        if (full && cell.title !== full) cell.title = full;
-      }
-    });
+    writes.push({ cells: byColumn[column], kind, isFile });
     if (isFile) {
       minimums.push(Math.max(MIN_COLUMN_WIDTH, headerMin, FILE_COLUMN_WIDTH));
       continue;
@@ -377,8 +404,8 @@ function applyColumnContentRules(table: HTMLTableElement, count: number, actionC
 
     let contentMin = 0;
     if (cells.length) {
-      const style = getComputedStyle(cells[0]);
-      const padding = horizontalPadding(style) + 4;
+      const style = readTextStyle(cells[0]);
+      const padding = style.padding + 4;
       let widest = 0;
       let twoLine = 0;
       const spaceWidth = measureText("a a", style) - measureText("aa", style);
@@ -394,6 +421,13 @@ function applyColumnContentRules(table: HTMLTableElement, count: number, actionC
     }
     minimums.push(Math.max(MIN_COLUMN_WIDTH, headerMin, contentMin));
   }
+  writes.forEach(({ cells, kind, isFile }) => cells.forEach((cell) => {
+    if (cell.dataset.cellKind !== kind) cell.dataset.cellKind = kind;
+    if (isFile) {
+      const full = cellText(cell);
+      if (full && cell.title !== full) cell.title = full;
+    }
+  }));
   columnMinimums.set(table, minimums);
   return minimums;
 }
@@ -423,6 +457,7 @@ function ensureColGroup(table: HTMLTableElement, count: number) {
 
 function applyColumnWidths(table: HTMLTableElement, widths: number[], actionColumns = new Set<number>()) {
   const columns = ensureColGroup(table, widths.length);
+  if (table.dataset.summaryResizable === "true") table.style.tableLayout = "fixed";
   const checkboxColumns = getCheckboxColumnIndexes(table, widths.length);
   const widthAt = (index: number) => checkboxColumns.has(index) ? CHECKBOX_COLUMN_WIDTH : Math.max(MIN_COLUMN_WIDTH, widths[index] || MIN_COLUMN_WIDTH);
   columns.forEach((column, index) => {
@@ -435,6 +470,7 @@ function applyColumnWidths(table: HTMLTableElement, widths: number[], actionColu
 }
 
 function getActionColumnWidths(table: HTMLTableElement, widths: number[], actionColumns: Set<number>) {
+  if (table.dataset.summaryResizable === "true") return widths;
   const nextWidths = [...widths];
   const columns = ensureColGroup(table, widths.length);
   const ranges = [
@@ -832,6 +868,7 @@ function addResizeHandles(
   sharedWidths: SharedTableWidths,
   canResize: boolean,
   onResize: (key: string, widths: number[]) => void,
+  onReset?: (key: string) => void,
 ) {
   table.classList.add("app-enhanced-table");
 
@@ -860,13 +897,13 @@ function addResizeHandles(
       // Handles removed by a re-render: install them again with the current widths.
       const currentWidths = Array.from(table.querySelectorAll<HTMLTableColElement>("colgroup[data-resizable-columns] col"))
         .map((column) => Number.parseFloat(column.style.width) || MIN_COLUMN_WIDTH);
-      installResizeHandles(table, headerRow, currentWidths, getActionColumnIndexes(table, columnCount), key, onResize);
+      installResizeHandles(table, headerRow, currentWidths, getActionColumnIndexes(table, columnCount), key, onResize, onReset);
     }
     return;
   }
   table.dataset.enhanceSignature = enhanceSignature;
 
-  const actionColumns = getActionColumnIndexes(table, columnCount);
+  const actionColumns = table.dataset.summaryResizable === "true" ? new Set<number>() : getActionColumnIndexes(table, columnCount);
   markActionColumns(table, actionColumns, columnCount);
 
   if (table.dataset.tableResizeReady === "true") {
@@ -883,7 +920,7 @@ function addResizeHandles(
     if (widths.length >= columnCount) applyColumnWidths(table, widths, actionColumns);
     if (!canResize) removeResizeHandles(table);
     else if (!table.querySelector(".app-table-column-resizer")) {
-      installResizeHandles(table, headerRow, widths, actionColumns, key, onResize);
+      installResizeHandles(table, headerRow, widths, actionColumns, key, onResize, onReset);
     }
     return;
   }
@@ -893,7 +930,7 @@ function addResizeHandles(
   applyColumnContentRules(table, columnCount, actionColumns);
   const widths = withColumnMinimums(table, getActionColumnWidths(table, getColumnWidths(table, headerRow, columnCount, sharedWidths), actionColumns));
   applyColumnWidths(table, widths, actionColumns);
-  if (canResize) installResizeHandles(table, headerRow, widths, actionColumns, key, onResize);
+  if (canResize) installResizeHandles(table, headerRow, widths, actionColumns, key, onResize, onReset);
 }
 
 function installResizeHandles(
@@ -903,6 +940,7 @@ function installResizeHandles(
   actionColumns: Set<number>,
   key: string,
   onResize: (key: string, widths: number[]) => void,
+  onReset?: (key: string) => void,
 ) {
   let columnIndex = 0;
   Array.from(headerRow.cells).forEach((cell) => {
@@ -921,6 +959,15 @@ function installResizeHandles(
     handle.className = "app-table-column-resizer";
     handle.setAttribute("role", "separator");
     handle.setAttribute("aria-label", `Resize ${cell.textContent?.trim() || "table"} column`);
+    if (onReset) {
+      handle.title = "Drag to resize. Double-click to reset this table's widths.";
+      handle.addEventListener("dblclick", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        try { window.localStorage.removeItem(`${STORAGE_PREFIX}${key}`); } catch { /* storage blocked */ }
+        onReset(key);
+      });
+    }
     handle.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -1080,6 +1127,15 @@ function positionFloatingHeader(state: FloatingHeader, viewTop: number) {
   box.style.width = `${Math.round(Math.min(frame.width, tableRect.width))}px`;
   clone.style.width = `${tableRect.width}px`;
   clone.style.transform = `translateX(${Math.round(tableRect.left - frame.left)}px)`;
+  // Frozen (sticky-left) header cells: keep them in place in the floating copy too.
+  const shift = Math.max(0, Math.round(frame.left - tableRect.left));
+  clone.querySelectorAll<HTMLElement>("[data-frozen]").forEach((cell) => {
+    // Chrome ignores a transform on a collapsed-border table cell, so move it with left.
+    cell.style.position = "relative";
+    cell.style.left = `${shift}px`;
+    cell.style.transform = "";
+    cell.style.zIndex = "41";
+  });
   if (box.hidden) box.hidden = false;
 }
 
@@ -1090,10 +1146,47 @@ export function ResizableTables() {
   const setting = settings[0];
   const sharedWidths = parseSharedTableWidths(setting?.tableColumnWidths);
   const resizeUsers = parseResizeUsers(setting?.tableColumnResizeUsers);
-  const canResize = user?.role === "Admin" || resizeUsers.has(String(user?.id || ""));
+  // Admin and the users ticked in Settings change the shared widths (the default for
+  // everybody). Every other user can resize too; those widths are kept for that user only.
+  const canEditShared = user?.role === "Admin" || resizeUsers.has(String(user?.id || ""));
+  const canResize = Boolean(user) && user?.role !== "TruckDriver";
+  const [personalWidths, setPersonalWidths] = useState<SharedTableWidths>({});
+  const [personalVersion, setPersonalVersion] = useState(0);
+  useEffect(() => {
+    if (!user || canEditShared) { setPersonalWidths({}); return; }
+    let cancelled = false;
+    fetch("/api/my-table-column-widths", { headers: getDataAuthHeaders() })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (cancelled || !payload) return;
+        setPersonalWidths(parseSharedTableWidths(JSON.stringify(payload.widths || {})));
+        setPersonalVersion((version) => version + 1);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [user?.id, canEditShared]);
+  const effectiveWidths: SharedTableWidths = canEditShared ? sharedWidths : { ...sharedWidths, ...personalWidths };
+
+  const savePersonalWidths = async (key: string, widths: number[] | null) => {
+    setPersonalWidths((current) => {
+      const next = { ...current };
+      if (widths) next[key] = widths; else delete next[key];
+      return next;
+    });
+    setPersonalVersion((version) => version + 1);
+    try {
+      await fetch("/api/my-table-column-widths", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getDataAuthHeaders() },
+        body: JSON.stringify({ key, widths }),
+      });
+    } catch (error) {
+      console.warn("Failed to save your table width:", error);
+    }
+  };
 
   const saveSharedWidths = async (key: string, widths: number[]) => {
-    if (!canResize) return;
+    if (!canEditShared) return;
     try {
       const response = await fetch("/api/table-column-widths", {
         method: "POST",
@@ -1113,7 +1206,11 @@ export function ResizableTables() {
 
     const enhance = () => {
       const tables = Array.from(content.querySelectorAll<HTMLTableElement>("table"));
-      tables.forEach((table, index) => addResizeHandles(table, location.pathname, index, sharedWidths, canResize, (key, widths) => { void saveSharedWidths(key, widths); }));
+      tables.forEach((table, index) => addResizeHandles(
+        table, location.pathname, index, effectiveWidths, canResize,
+        (key, widths) => { void (canEditShared ? saveSharedWidths(key, widths) : savePersonalWidths(key, widths)); },
+        canEditShared ? undefined : (key) => { void savePersonalWidths(key, null); },
+      ));
     };
 
     enhance();
@@ -1179,7 +1276,7 @@ export function ResizableTables() {
       if (timer !== null) clearTimeout(timer);
       if (frame !== null) cancelAnimationFrame(frame);
     };
-  }, [canResize, location.pathname, setting?.tableColumnWidths]);
+  }, [canResize, canEditShared, location.pathname, setting?.tableColumnWidths, personalVersion]);
 
   return null;
 }

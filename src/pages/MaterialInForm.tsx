@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
+import { isExportGstRateMaster } from "../lib/gstExport";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { AlertCircle, CheckCircle, FileText, Plus, Trash2, Upload, Download, Wand2, X } from "lucide-react";
@@ -29,19 +30,24 @@ import {
   ColorMaster,
 } from "../types";
 import { useAuth } from "../auth/AuthContext";
-import { generateTransactionNo } from "../lib/serial";
+import { formatDate, generateTransactionNo } from "../lib/serial";
 import { Spinner } from "../components/Spinner";
 import { Select } from "../components/Select";
 import * as XLSX from "xlsx";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
+import { normalizeOrderCatalogItem, type OrderCatalogItem } from "../lib/orderItems";
 import { applySupplyTypeTaxRates, calculateNetSupplierPayable, normalizeInvoiceCurrency, normalizeTdsAmount, recalculateMaterialLine, summarizeMaterialInLines, validateTdsAmount } from "../lib/materialInTaxes";
-import { getGatePassLinesWithReturns } from "../lib/gatePassState";
+import { getGatePassLinesWithReturns, isJobWorkGatePass } from "../lib/gatePassState";
 import { canCreateMrrForGateEntry, isGateEntryCancelled } from "../lib/gateEntryState";
 import { parsePoMandatoryMrrTypes, supportsPoMandatorySetting } from "../lib/materialInPoMandatory";
-import { downloadMaterialInPdf } from "../lib/materialInPdf";
+import { buildMaterialInPdf, downloadMaterialInPdf } from "../lib/materialInPdf";
 import { formatOurReelNo as formatReelNo, getNextReelNumber } from "../lib/materialNumbering";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
-import { MATERIAL_IN_SUB_TYPES, getMaterialInSubTypeLedger, isValidMaterialInSubType, normalizeMaterialInSubType } from "../lib/materialInSubTypes";
+import { canManageMasterRecords } from "../lib/masterPermissions";
+import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
+import { requestPartyChange, partyChangeMessage } from "../lib/partyChange";
+import { CREATED_MATERIAL_STORAGE_KEY } from "../lib/createdMaterialSignal";
+import { MATERIAL_IN_SUB_TYPES, mrrTypeLabel, getMaterialInSubTypeLedger, isValidMaterialInSubType, normalizeMaterialInSubType } from "../lib/materialInSubTypes";
 
 type PackingSlipDraft = {
   id: string;
@@ -86,6 +92,14 @@ type AiMrrDraft = {
   mrrSubType?: string;
   invoiceCurrency?: InvoiceCurrency | string;
   exchangeRate?: number | null;
+  insurance?: number | null;
+  otherCharges?: number | null;
+  taxableValue?: number | null;
+  cgstAmount?: number | null;
+  sgstAmount?: number | null;
+  igstAmount?: number | null;
+  roundOff?: number | null;
+  grandTotal?: number | null;
   lines?: AiMrrLine[];
 };
 
@@ -162,20 +176,37 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const [materialIn, setMaterialIn] = useData<MaterialIn>("material-in", []);
+  // All firms: an MRR opened for editing must be found whatever firm is selected at the top.
+  const [materialIn, setMaterialIn] = useData<MaterialIn>("material-in", [], { firmScope: "all", storageKey: "material-in-all-firms-form" });
   const [packingSlips, setPackingSlips] = useData<MaterialInPackingSlip>("material-in-packing-slips", []);
-  const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", []);
+  // All firms: Pending Material Receipt lists every firm's gate entries, so the one opened here may not be the active firm's.
+  const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", [], { firmScope: "all" });
   const [gatePasses] = useData<GatePass>("gate_passes", []);
-  const [materials, setMaterials] = useData<Material>("materials", []);
+  const [materials, setMaterials, , materialsMeta] = useData<Material>("materials", []);
+  // FG / PHP / Plate lines take GST % from their own master (NPD, PHP or Plate Item Master).
+  const resolveCatalogGstRate = (item: any) => {
+    const rate = Number(item?.gstRate ?? item?.raw?.gstRate ?? item?.raw?.gst);
+    return Number.isFinite(rate) && rate >= 0 ? rate : 0;
+  };
   const resolveMaterialGstRate = (materialId: string) => {
     const rate = Number(materials.find((material) => material.id === materialId)?.gstRate);
     return Number.isFinite(rate) && rate >= 0 ? rate : 0;
   };
-  const [services] = useData<Service>("services", []);
+  const [services, setServices] = useData<Service>("services", []);
+  const [newServiceOpen, setNewServiceOpen] = useState(false);
+  const [newServiceName, setNewServiceName] = useState("");
+  const [savingNewService, setSavingNewService] = useState(false);
   const [materialGroups] = useData<MaterialGroup>("material-groups", []);
   const [units] = useData<UnitMaster>("units", []);
   const [colors] = useData<ColorMaster>("color_masters", []);
   const npdItems = useNpdItemsWithoutStock();
+  // FG Purchase can also buy PHP / Plate items (each line keeps its itemSource, like the Order Form).
+  const [phpItemRows] = useData<any>("php_item_master", [], { firmScope: "all" });
+  const [plateItemRows] = useData<any>("plate_item_master", [], { firmScope: "all" });
+  const phpPlateItems = useMemo(() => ({
+    PHP: phpItemRows.map((row) => normalizeOrderCatalogItem(row, "PHP")).filter(Boolean) as OrderCatalogItem[],
+    PLATE: plateItemRows.map((row) => normalizeOrderCatalogItem(row, "PLATE")).filter(Boolean) as OrderCatalogItem[],
+  }), [phpItemRows, plateItemRows]);
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [companies] = useData<Company>("companies", []);
   const [gstRateMasters] = useData<GstRateMaster>("gst_rate_masters", []);
@@ -185,11 +216,12 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const [settings] = useData<Setting>("settings", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const unitOneFirm = useMemo(() => findUnitOneFirm(firms), [firms]);
-  const { activeFirm, setActiveFirm } = useAuth();
+  const { activeFirm, setActiveFirm, user, hasAccess } = useAuth();
   const ourReelNoStartNumber = settings[0]?.ourReelNoStartNumber || 1;
 
   const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [invoiceNo, setInvoiceNo] = useState("");
+  const [narration, setNarration] = useState("");
   const [invDate, setInvDate] = useState("");
   const [supplierId, setSupplierId] = useState("");
   const [firmId, setFirmId] = useState("");
@@ -207,6 +239,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
   const [lines, setLines] = useState<MaterialLine[]>([]);
   const [currentItemId, setCurrentItemId] = useState("");
+  const [currentItemSource, setCurrentItemSource] = useState<"FG" | "PHP" | "PLATE">("FG");
   const [currentSourceGatePassLineId, setCurrentSourceGatePassLineId] = useState("");
   const [currentQty, setCurrentQty] = useState<number | "">("");
   const [currentReceiptQty, setCurrentReceiptQty] = useState<number | "">("");
@@ -214,6 +247,14 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const [currentPoLineId, setCurrentPoLineId] = useState("");
   const [packingSlipDrafts, setPackingSlipDrafts] = useState<Record<string, PackingSlipDraft[]>>({});
   const hasAutoFilledServiceReturnRef = useRef(false);
+  // Preview before save: Save opens the preview; "Confirm & Save" submits the form.
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const [showPreview, setShowPreview] = useState(false);
+  // MRR preview: the same PDF as the saved MRR, and a "Checked & Found Correct" tick before Save.
+  const [previewPdfUrl, setPreviewPdfUrl] = useState("");
+  const [previewPdfError, setPreviewPdfError] = useState("");
+  const [previewChecked, setPreviewChecked] = useState(false);
+  const previewConfirmedRef = useRef(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [aiFiles, setAiFiles] = useState<AiUploadFile[]>([]);
@@ -246,7 +287,57 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     [editId, materialIn]
   );
   const selectedFirm = firms.find((firm) => firm.id === firmId);
-  const firmLocked = Boolean(linkedGateEntry);
+  // Owner's rule (2-Dec-2026): an MRR saved in the wrong firm is moved from here, with its gate entry
+  // (new numbers in the new firm's series). Pending PH: whoever edits MRRs; later, until Tally
+  // posting: Admin / MRR approvers (Accounts, MD). Reel MRRs always stay in Unit-I.
+  const mrrPostedToTally = Boolean(editingEntry?.tallyTimestamp) || editingEntry?.status === "Completed";
+  const canMoveFirm = Boolean(editingEntry) && editingEntry?.mrrType !== "Reel" && !mrrPostedToTally
+    && (editingEntry?.status === "Pending PH" || user?.role === "Admin" || hasAccess("/material-receipt/approvals"));
+  const firmLocked = Boolean(linkedGateEntry) && !canMoveFirm;
+  const [firmChanging, setFirmChanging] = useState(false);
+  const moveToFirm = async (newFirmId: string) => {
+    if (!editingEntry || !newFirmId || newFirmId === editingEntry.firmId) return;
+    const target = firms.find((firm) => firm.id === newFirmId);
+    const gateText = linkedGateEntry?.gateEntryNo ? ` and gate entry ${linkedGateEntry.gateEntryNo}` : "";
+    if (!window.confirm(`Move MRR ${editingEntry.transactionNo || ""}${gateText} to ${target ? getFirmDisplayName(target) : "the selected firm"}?\nThey get new numbers in that firm's series; the old numbers are kept as a note.`)) return;
+    setFirmChanging(true);
+    try {
+      const result = await requestFirmChange({ materialInId: editingEntry.id }, newFirmId);
+      if (target) setActiveFirm(target);
+      alert(firmChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Firm change failed.");
+    } finally {
+      setFirmChanging(false);
+    }
+  };
+
+  // Owner's rule (2-Dec-2026): a wrong party on an MRR made from a gate entry is changed here, and
+  // the gate entry (and Reel packing slips) change with it. Same stages as the firm change; a line
+  // linked to a PO blocks it until the PO link is removed (checked on the server).
+  const canChangeParty = Boolean(editingEntry && linkedGateEntry) && !mrrPostedToTally
+    && editingEntry?.autoGenerated !== "Yes"
+    && !["Service Return", "Job Work Return"].includes(String(editingEntry?.mrrType || ""))
+    && !linkedGateEntry?.sourceGatePassId
+    && (editingEntry?.status === "Pending PH" || user?.role === "Admin" || hasAccess("/material-receipt/approvals"));
+  const [partyChanging, setPartyChanging] = useState(false);
+  const changeParty = async (newPartyId: string) => {
+    if (!editingEntry || !newPartyId || newPartyId === editingEntry.supplierId) return;
+    const newName = suppliers.find((entry) => entry.id === newPartyId)?.name || companies.find((entry) => entry.id === newPartyId)?.name || "the selected party";
+    const gateText = linkedGateEntry?.gateEntryNo ? ` and gate entry ${linkedGateEntry.gateEntryNo}` : "";
+    if (!window.confirm(`Change the party of MRR ${editingEntry.transactionNo || ""}${gateText} to ${newName}?\nNumbers and firm stay the same; a note of the old party is kept.`)) return;
+    setPartyChanging(true);
+    try {
+      const result = await requestPartyChange({ materialInId: editingEntry.id }, newPartyId);
+      alert(partyChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Party change failed.");
+    } finally {
+      setPartyChanging(false);
+    }
+  };
 
   const linkedSupplierName = useMemo(() => {
     const s = suppliers.find((supplier) => supplier.id === supplierId);
@@ -269,11 +360,15 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
   const isReturnableReceiptFlow = Boolean(
     (linkedGateEntry?.purpose === "Returnable Receipt" && linkedGateEntry?.sourceGatePassId) ||
-    editingEntry?.mrrType === "Service Return"
+    editingEntry?.mrrType === "Service Return" ||
+    editingEntry?.mrrType === "Job Work Return"
   );
+  // Goods back from a Job Work pass: MRR type "Job Work Return" (returned qty + the job worker's bill).
+  const isJobWorkReturn = isJobWorkGatePass(linkedSourceGatePass) || editingEntry?.mrrType === "Job Work Return" || mrrType === "Job Work Return";
   const isFgType = mrrType === "Rejection In" || mrrType === "FG Purchase";
-  const isServiceReturn = isReturnableReceiptFlow || mrrType === "Service Return";
-  const isDirectService = !linkedGateEntry && (directServiceRequested || mrrType === "Direct Service" || editingEntry?.mrrType === "Direct Service");
+  const isServiceReturn = isReturnableReceiptFlow || mrrType === "Service Return" || mrrType === "Job Work Return";
+  // Direct Service: on its own, or from a gate entry as an Expense MRR (no stock).
+  const isDirectService = (!linkedGateEntry || (directServiceRequested && linkedGateEntry.purpose !== "Returnable Receipt")) && (directServiceRequested || mrrType === "Direct Service" || editingEntry?.mrrType === "Direct Service");
   const poMandatoryMrrTypes = useMemo(() => new Set(parsePoMandatoryMrrTypes(settings[0])), [settings]);
   const supportsPoSettingForCurrentMrrType = supportsPoMandatorySetting(mrrType);
   const isPoMandatoryForCurrentMrrType = supportsPoSettingForCurrentMrrType && poMandatoryMrrTypes.has(mrrType);
@@ -318,6 +413,16 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
   const materialOptions = useMemo(
     () => {
+      if (isFgType && mrrType === "FG Purchase" && currentItemSource !== "FG") {
+        return phpPlateItems[currentItemSource]
+          .slice()
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((item) => ({
+            value: item.id,
+            label: `${item.name}${item.erp ? ` (${item.erp})` : ""}`,
+            searchText: `${item.name} ${item.erp}`,
+          }));
+      }
       if (isFgType) {
         return npdItems
           .sort((a, b) => a.name.localeCompare(b.name))
@@ -335,7 +440,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           label: `${material.name}${material.erpCode ? ` (${material.erpCode})` : ""}`,
         }));
     },
-    [materials, npdItems, mrrType, isFgType]
+    [materials, npdItems, mrrType, isFgType, currentItemSource, phpPlateItems]
   );
 
   const serviceOptions = useMemo(
@@ -348,8 +453,54 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   );
 
   const activeItemOptions = isServiceReturn || isDirectService ? serviceOptions : materialOptions;
-  const activeItemLabel = isServiceReturn || isDirectService ? "Service" : isFgType ? "FG Item" : "Material";
-  const activeItemPlaceholder = isServiceReturn || isDirectService ? "Select Service..." : isFgType ? "Select Item..." : "Select Material...";
+  const activeItemLabel = isDirectService ? "Expense" : isServiceReturn ? "Service" : isFgType ? "FG Item" : "Material";
+  const activeItemPlaceholder = isDirectService ? "Select Expense..." : isServiceReturn ? "Select Service..." : isFgType ? "Select Item..." : "Select Material...";
+  const saveNewService = async () => {
+    const name = newServiceName.trim().replace(/\s+/g, " ");
+    if (!name) return;
+    const existing = services.find((service) => service.name.trim().toLowerCase() === name.toLowerCase());
+    if (existing) {
+      if (existing.active === "No") { alert(`"${existing.name}" already exists but is inactive. Activate it in Masters → Expenses.`); return; }
+      setCurrentItemId(existing.id);
+      setNewServiceOpen(false);
+      setNewServiceName("");
+      return;
+    }
+    setSavingNewService(true);
+    try {
+      const service: Service = { id: crypto.randomUUID(), name, active: "Yes", updatedBy: String(user?.name || user?.userId || "System User"), updateTimestamp: new Date().toISOString() };
+      await setServices([service, ...services]);
+      setCurrentItemId(service.id);
+      setNewServiceOpen(false);
+      setNewServiceName("");
+    } catch (error) {
+      console.error("Failed to save service:", error);
+      alert("Could not save the expense.");
+    } finally {
+      setSavingNewService(false);
+    }
+  };
+  const refreshMaterials = materialsMeta.refresh;
+  const canAddNewMaterial = !isServiceReturn && !isDirectService && !isFgType;
+  const openNewMaterial = () => {
+    const type = mrrType === "Reel" ? "Reel" : "Other";
+    window.open(`${window.location.origin}${window.location.pathname}#/masters/materials?new=1&type=${type}&closeAfter=1`, "_blank");
+  };
+  // A material saved in that tab: reload the list here and pick it on the line.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== CREATED_MATERIAL_STORAGE_KEY || !event.newValue) return;
+      let id = "";
+      try { id = String(JSON.parse(event.newValue).id || ""); } catch { return; }
+      if (!id) return;
+      void Promise.resolve(refreshMaterials({ force: true })).then(() => {
+        setCurrentItemId(id);
+        setCurrentPoLineId("");
+      });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [refreshMaterials]);
   const activeItemSelectKey = isServiceReturn || isDirectService ? "service" : isFgType ? "fg" : mrrType === "Reel" ? "reel" : "material";
 
   const supplierOptions = useMemo(
@@ -379,8 +530,15 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     if (mrrType === "Reel" && unitOneFirm?.id) setFirmId(unitOneFirm.id);
   }, [mrrType, unitOneFirm?.id]);
 
+  // Expense (Direct Service) MRRs are made only from a gate entry now (Pending Material Receipt → Expense MRR).
   useEffect(() => {
-    if (!editingEntry && directServiceRequested && !linkedGateEntry) {
+    if (!directServiceRequested || gateEntryId || editId) return;
+    alert("Expense MRRs are made from a gate entry: open Pending Material Receipt and use Expense MRR.");
+    navigate("/material-receipt/pending-mrr", { replace: true });
+  }, [directServiceRequested, editId, gateEntryId, navigate]);
+
+  useEffect(() => {
+    if (!editingEntry && directServiceRequested && (!linkedGateEntry || linkedGateEntry.purpose !== "Returnable Receipt")) {
       setMrrType("Direct Service");
       setLines([]);
       setPackingSlipDrafts({});
@@ -407,9 +565,9 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     setInvDate(linkedGateEntry.date || "");
     setSupplierId(linkedGateEntry.supplierId || "");
     if (linkedGateEntry.purpose === "Returnable Receipt" && linkedGateEntry.sourceGatePassId) {
-      setMrrType("Service Return");
+      setMrrType(isJobWorkGatePass(linkedSourceGatePass) ? "Job Work Return" : "Service Return");
     }
-  }, [editingEntry, linkedGateEntry]);
+  }, [editingEntry, linkedGateEntry, linkedSourceGatePass]);
 
   useEffect(() => {
     hasAutoFilledServiceReturnRef.current = false;
@@ -420,6 +578,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
     setDate(editingEntry.date || new Date().toISOString().split("T")[0]);
     setInvoiceNo(editingEntry.invoiceNo || "");
+    setNarration(String(editingEntry.narration || ""));
     setInvDate(editingEntry.invDate || "");
     const loadedCurrency = normalizeInvoiceCurrency(editingEntry.invoiceCurrency);
     const loadedExchangeRate = loadedCurrency === "USD" ? (editingEntry.exchangeRate ?? "") : "";
@@ -533,10 +692,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
     const matchedService = resolveServiceForGatePassLine(sourceLine);
 
-    setCurrentItemId(matchedService?.id || "");
+    setCurrentItemId(isJobWorkReturn ? "" : matchedService?.id || "");
     setCurrentQty(Number(sourceLine.pendingQty || 0));
-    setCurrentInvoiceRate(Number(sourceLine.rate || 0));
-  }, [currentSourceGatePassLineId, isServiceReturn, pendingGatePassLines, services]);
+    setCurrentInvoiceRate(isJobWorkReturn ? "" : Number(sourceLine.rate || 0));
+  }, [currentSourceGatePassLineId, isServiceReturn, isJobWorkReturn, pendingGatePassLines, services]);
 
   useEffect(() => {
     if (editingEntry) return;
@@ -544,18 +703,22 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     if (!linkedGateEntry || linkedGateEntry.purpose !== "Returnable Receipt" || !linkedGateEntry.sourceGatePassId) return;
     if (!pendingGatePassLines.length) return;
 
+    const jobWork = isJobWorkGatePass(linkedSourceGatePass);
     const autoLines = pendingGatePassLines.map((sourceLine) => {
-      const matchedService = resolveServiceForGatePassLine(sourceLine);
+      // Job Work: the service (job work charge) and its rate come from the job worker's bill.
+      const matchedService = jobWork ? undefined : resolveServiceForGatePassLine(sourceLine);
       const qty = Number(sourceLine.pendingQty || 0);
-      const invoiceRate = Number(sourceLine.rate || 0);
+      const invoiceRate = jobWork ? 0 : Number(sourceLine.rate || 0);
+      const fallbackId = jobWork ? "" : sourceLine.itemId || sourceLine.id;
+      const fallbackName = jobWork ? "" : sourceLine.itemName || sourceLine.itemDescription;
 
       return applySupplyTypeTaxRates({
         id: crypto.randomUUID(),
-        itemId: matchedService?.id || sourceLine.itemId || sourceLine.id,
-        itemName: matchedService?.name || sourceLine.itemName || sourceLine.itemDescription,
+        itemId: matchedService?.id || fallbackId,
+        itemName: matchedService?.name || fallbackName,
         lineType: "Service",
-        serviceId: matchedService?.id || sourceLine.itemId || sourceLine.id,
-        serviceName: matchedService?.name || sourceLine.itemName || sourceLine.itemDescription,
+        serviceId: matchedService?.id || fallbackId,
+        serviceName: matchedService?.name || fallbackName,
         sourceGatePassId: linkedSourceGatePass?.id,
         sourceGatePassNo: linkedSourceGatePass?.gatePassNo,
         sourceGatePassLineId: sourceLine.id,
@@ -580,14 +743,16 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     setLines(autoLines);
     resetLineDrafts();
     setCurrentSourceGatePassLineId(firstSourceLine?.id || "");
-    setCurrentItemId(firstMatchedService?.id || "");
+    setCurrentItemId(jobWork ? "" : firstMatchedService?.id || "");
     setCurrentQty(Number(firstSourceLine?.pendingQty || 0));
-    setCurrentInvoiceRate(Number(firstSourceLine?.rate || 0));
+    setCurrentInvoiceRate(jobWork ? "" : Number(firstSourceLine?.rate || 0));
     hasAutoFilledServiceReturnRef.current = true;
   }, [editingEntry, isInterState, linkedGateEntry, linkedSourceGatePass, pendingGatePassLines, services]);
 
-  const getMaterial = (materialId: string) => {
+  const getMaterial = (materialId: string, itemSource?: string) => {
     if (isServiceReturn) return services.find((service) => service.id === materialId);
+    const source = String(itemSource || "").toUpperCase();
+    if (isFgType && (source === "PHP" || source === "PLATE")) return phpPlateItems[source].find((item) => item.id === materialId);
     if (isFgType) return npdItems.find((item) => item.id === materialId);
     return materials.find((material) => material.id === materialId);
   };
@@ -598,6 +763,11 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     }
 
     if (isFgType) {
+      const source = String(line.itemSource || "").toUpperCase();
+      if (source === "PHP" || source === "PLATE") {
+        const name = line.itemName || phpPlateItems[source].find((item) => item.id === line.itemId)?.name || "Unknown";
+        return `${source === "PHP" ? "PHP" : "Plate"} – ${name}`;
+      }
       return line.itemName || npdItems.find((item) => item.id === line.itemId)?.name || "Unknown";
     }
 
@@ -658,23 +828,25 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     return Boolean(selectedPartyName && orderPartyName && selectedPartyName === orderPartyName);
   };
 
-  const getMaterialErpCode = (materialId: string) => {
-    const item = getMaterial(materialId);
+  const getMaterialErpCode = (materialId: string, itemSource?: string) => {
+    const item = getMaterial(materialId, itemSource);
     if (!item) return "";
     if ("erpCode" in item) return normalizeMatchText((item as Material).erpCode);
     if ("erp" in item) return normalizeMatchText((item as Item).erp);
     return "";
   };
 
-  const poLineMatchesMaterial = (line: PurchaseOrderLine, materialId: string) => {
+  const poLineMatchesMaterial = (line: PurchaseOrderLine, materialId: string, itemSource?: string) => {
     if (line.materialId === materialId) return true;
+    // PHP / Plate items match their own PO line only (an ERP code can repeat across masters).
+    if (["PHP", "PLATE"].includes(String(itemSource || "").toUpperCase())) return false;
 
     const materialErpCode = getMaterialErpCode(materialId);
     const lineErpCode = normalizeMatchText(line.erpCode);
     return Boolean(materialErpCode && lineErpCode && materialErpCode === lineErpCode);
   };
 
-  const getEligiblePoLinesForMaterial = (materialId: string, partyId?: string) => {
+  const getEligiblePoLinesForMaterial = (materialId: string, partyId?: string, itemSource?: string) => {
     const orderMatchesParty = partyId
       ? (order: PurchaseOrder) => isApprovedOrderForParty(order, partyId)
       : isApprovedOrderForSelectedSupplier;
@@ -686,7 +858,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           .filter(
             (line) =>
               line.purchaseOrderId === order.id &&
-              poLineMatchesMaterial(line, materialId) &&
+              poLineMatchesMaterial(line, materialId, itemSource) &&
               getPoLinePendingQty(line) > 0
           )
           .map((line) => ({ order, line, pendingQty: getPoLinePendingQty(line) }))
@@ -711,8 +883,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       );
   };
 
-  const getApprovedPoOptionsForMaterial = (materialId: string) =>
-    getEligiblePoLinesForMaterial(materialId).map(({ order, line, pendingQty }) => ({
+  const getApprovedPoOptionsForMaterial = (materialId: string, itemSource?: string) =>
+    getEligiblePoLinesForMaterial(materialId, undefined, itemSource).map(({ order, line, pendingQty }) => ({
       value: line.id,
       label: `${order.poNo} | Pending ${pendingQty.toLocaleString()} @ ${Number(line.rate || 0).toFixed(2)}`,
     }));
@@ -1072,7 +1244,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const gstRateOptions = useMemo(
     () => {
       const options = [...gstRateMasters]
-        .filter((entry) => entry.active !== "No")
+        .filter((entry) => entry.active !== "No" && !isExportGstRateMaster(entry))
         .sort((a, b) => Number(a.rate || 0) - Number(b.rate || 0))
         .map((entry) => ({
           value: String(Number(entry.rate || 0)),
@@ -1187,6 +1359,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
   const handleMrrTypeChange = (value: any) => {
     setMrrType(value);
+    setCurrentItemSource("FG");
     if (value !== "Others") setMrrSubType("");
     if (value === "Reel") {
       if (!unitOneFirm) {
@@ -1212,7 +1385,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       const service = services.find((entry) => entry.id === currentItemId && entry.active !== "No");
       const amount = Number(currentInvoiceRate || 0);
       if (!service || amount <= 0) {
-        alert("Select an active service and enter a service amount greater than 0.");
+        alert("Select an active expense and enter an amount greater than 0.");
         return;
       }
 
@@ -1223,6 +1396,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
         lineType: "Service",
         serviceId: service.id,
         serviceName: service.name,
+        gstClaimable: service.gstClaimable === "No" ? "No" : "Yes",
         qty: 1,
         actualQty: 1,
         invoiceQty: 1,
@@ -1305,7 +1479,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     }
     if ((mrrType === "Others" || mrrType === "FG Purchase") && (!resolvedInvoiceRateInput || resolvedInvoiceRateInput <= 0)) return;
 
-    const material = getMaterial(currentItemId);
+    const lineItemSource = isFgType && mrrType === "FG Purchase" ? currentItemSource : isFgType ? "FG" : undefined;
+    const material = getMaterial(currentItemId, lineItemSource);
     if (!material) return;
     if (mrrType === "Others" && (currentQty === "" || Number(currentQty) <= 0)) return;
     if (isFgType && (currentReceiptQty === "" || Number(currentReceiptQty) <= 0)) return;
@@ -1319,6 +1494,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       id: crypto.randomUUID(),
       itemId: currentItemId,
       itemName: material.name,
+      ...(lineItemSource ? { itemSource: lineItemSource } : {}),
+      ...(lineItemSource === "FG" ? { npdId: currentItemId } : {}),
       qty,
       uom: mrrType === "Reel" ? "KG" : ("uom" in material ? material.uom || "" : ""),
       poId: selectedPo?.id,
@@ -1334,7 +1511,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
         ? { invoiceRateUsd: resolvedInvoiceRateInput }
         : { invoiceRate: resolvedInvoiceRateInput, rate: resolvedInvoiceRateInput, value: qty * resolvedInvoiceRateInput }),
       actualQty: qty,
-      gstRate: resolveMaterialGstRate(material.id),
+      // Item master GST %, else the linked PO line's GST %.
+      gstRate: lineItemSource ? (resolveCatalogGstRate(material) || Number(selectedPoLine?.gstRate || 0) || 0) : resolveMaterialGstRate(material.id),
       cgstRate: 0,
       sgstRate: 0,
       igstRate: 0,
@@ -1397,6 +1575,46 @@ export function MaterialInForm({ directService = false }: { directService?: bool
         });
       })
     );
+  };
+
+  // Change the item on an existing line in place (wrong item picked). Qty, rates and GST stay;
+  // a PO link that does not fit the new item is cleared. The server blocks the save if the old
+  // item was already issued and its stock would go below zero.
+  const getLineItemOptions = (line: MaterialLine) => {
+    if (mrrType === "Reel" || isServiceReturn || isDirectService || line.lineType === "Service") return null;
+    const source = String(line.itemSource || "").toUpperCase();
+    let options: { value: string; label: string; searchText?: string }[];
+    if (isFgType && (source === "PHP" || source === "PLATE")) {
+      options = phpPlateItems[source]
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((item) => ({ value: item.id, label: `${item.name}${item.erp ? ` (${item.erp})` : ""}`, searchText: `${item.name} ${item.erp}` }));
+    } else if (isFgType && mrrType === "FG Purchase" && currentItemSource !== "FG") {
+      options = npdItems
+        .slice()
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((item) => ({ value: item.id, label: `${item.name}${item.erp ? ` (${item.erp})` : ""}` }));
+    } else {
+      options = materialOptions;
+    }
+    if (line.itemId && !options.some((option) => option.value === line.itemId)) {
+      options = [{ value: line.itemId, label: getLineDisplayName(line) }, ...options];
+    }
+    return options;
+  };
+
+  const changeLineItem = (line: MaterialLine, newItemId: string) => {
+    if (!newItemId || newItemId === line.itemId) return;
+    const material: any = getMaterial(newItemId, line.itemSource);
+    if (!material) return;
+    const keepPo = Boolean(line.poLineId) && getApprovedPoOptionsForMaterial(newItemId, line.itemSource).some((option) => option.value === line.poLineId);
+    updateLine(line.id, {
+      itemId: newItemId,
+      itemName: material.name,
+      ...(String(line.itemSource || "").toUpperCase() === "FG" ? { npdId: newItemId } : {}),
+      ...("uom" in material && material.uom ? { uom: material.uom } : {}),
+      ...(keepPo ? {} : { poLineId: "", poId: undefined, poNo: undefined, poRate: 0 }),
+    });
   };
 
   const updateDirectServiceGstRate = (lineId: string, value: string) => {
@@ -2161,7 +2379,13 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   };
   const handleSetAiData = () => {
     if (!aiDraft || !aiCanSetData || !aiMatchedSupplier) return;
-    const nextMrrType = aiSuggestedMrrType;
+    // Expense (Direct Service) MRR keeps its type: a paper / reel invoice must go
+    // through Create MRR (Reel), else reels are saved as 1 NOS expense lines.
+    if (isDirectService && aiSuggestedMrrType !== "Direct Service") {
+      alert(`This invoice looks like a ${aiSuggestedMrrType === "Reel" ? "paper reel" : String(aiSuggestedMrrType || "material")} purchase, not an expense. Use Create MRR from Pending Material Receipt for it.`);
+      return;
+    }
+    const nextMrrType = isDirectService ? "Direct Service" : aiSuggestedMrrType;
     const nextCurrency = normalizeInvoiceCurrency(aiDraft.invoiceCurrency);
     const nextExchangeRate = nextCurrency === "USD" ? Number(aiDraft.exchangeRate || 0) : "";
     if (nextCurrency === "USD" && (!nextExchangeRate || Number(nextExchangeRate) <= 0)) {
@@ -2212,7 +2436,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           ? { invoiceRateUsd: invoiceRate }
           : { invoiceRate, rate: invoiceRate, value: qty * invoiceRate }),
         actualQty: qty,
-        gstRate: resolveMaterialGstRate(match.line.materialId),
+        gstRate: resolveMaterialGstRate(material.id), // Material Master GST (reels 18%)
         cgstRate: 0,
         sgstRate: 0,
         igstRate: 0,
@@ -2246,38 +2470,128 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     setLines(nextLines);
     setPackingSlipDrafts(nextPackingDrafts);
     resetLineDrafts();
+
+    // Invoice charges: insurance and other charges from the invoice, GST on them at 18%
+    // (same as reels; CGST 9% + SGST 9%, or IGST 18% for an inter-state supplier), and the round-off.
+    const aiNumber = (value: unknown) => { const num = Number(value); return Number.isFinite(num) ? Math.round(num * 100) / 100 : 0; };
+    const nextInsurance = Math.max(0, aiNumber(aiDraft.insurance));
+    const nextOtherCharges = Math.max(0, aiNumber(aiDraft.otherCharges));
+    const chargesBase = nextInsurance + nextOtherCharges;
+    const supplierInterState = String((aiMatchedSupplier as { gstSupplyType?: string }).gstSupplyType || "INTRA_STATE") === "INTER_STATE";
+    const halfGst = Math.round(chargesBase * 0.09 * 100) / 100;
+    const nextExpenseTaxes = chargesBase > 0
+      ? (supplierInterState ? { expenseCGST: "" as const, expenseSGST: "" as const, expenseIGST: Math.round(chargesBase * 0.18 * 100) / 100 } : { expenseCGST: halfGst, expenseSGST: halfGst, expenseIGST: "" as const })
+      : { expenseCGST: "" as const, expenseSGST: "" as const, expenseIGST: "" as const };
+    setInsurance(nextInsurance > 0 ? nextInsurance : "");
+    setOtherCharges(nextOtherCharges > 0 ? nextOtherCharges : "");
+    setExpenseCGST(nextExpenseTaxes.expenseCGST);
+    setExpenseSGST(nextExpenseTaxes.expenseSGST);
+    setExpenseIGST(nextExpenseTaxes.expenseIGST);
+    // Round-off: as printed; when not printed, the small difference (up to 1) between the invoice
+    // grand total and the MRR total, so the MRR total matches the invoice.
+    let nextRoundOff = aiNumber(aiDraft.roundOff);
+    const grandTotal = aiNumber(aiDraft.grandTotal);
+    if (!nextRoundOff && grandTotal > 0) {
+      const computed = summarizeMaterialInLines(nextLines, nextInsurance, nextOtherCharges, 0, {
+        expenseCGST: Number(nextExpenseTaxes.expenseCGST || 0),
+        expenseSGST: Number(nextExpenseTaxes.expenseSGST || 0),
+        expenseIGST: Number(nextExpenseTaxes.expenseIGST || 0),
+      }, { invoiceCurrency: nextCurrency, exchangeRate: nextCurrency === "USD" ? Number(nextExchangeRate || 0) : undefined });
+      const difference = Math.round((grandTotal - Number(computed.totalAmount || 0)) * 100) / 100;
+      if (Math.abs(difference) <= 1) nextRoundOff = difference;
+    }
+    setRoundOff(nextRoundOff ? nextRoundOff : "");
   };
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firmId || !selectedFirm) {
-      alert("Please select a valid Firm.");
+  // Draws the MRR PDF from what is on the form right now (nothing is saved).
+  const openMrrPreview = async () => {
+    if (isDirectService && (mrrType === "Reel" || Object.values(packingSlipDrafts).some((slips) => (slips || []).length > 0) || lines.some((line) => materials.find((material) => material.id === line.itemId)?.type === "Reel"))) {
+      alert("Paper reels cannot be saved as an Expense MRR. Use Create MRR (type Reel) from Pending Material Receipt.");
       return;
     }
-    if (linkedGateEntry && firmId !== linkedGateEntry.firmId) {
-      alert("Linked MRR must use the Gate Entry firm.");
-      return;
+    setPreviewChecked(false);
+    setPreviewPdfError("");
+    setPreviewPdfUrl((old) => { if (old) URL.revokeObjectURL(old); return ""; });
+    setShowPreview(true);
+    try {
+      const draftId = editingEntry?.id || "mrr-preview";
+      const draftLines = buildLinesForSubmit();
+      const summary = summarizeMaterialInLines(
+        draftLines,
+        insurance,
+        otherCharges,
+        roundOff,
+        { expenseCGST: Number(expenseCGST || 0), expenseSGST: Number(expenseSGST || 0), expenseIGST: Number(expenseIGST || 0) },
+        { invoiceCurrency: normalizedInvoiceCurrency, exchangeRate: isUsdInvoice ? numericExchangeRate : undefined },
+      );
+      const draftTds = isDirectService ? normalizeTdsAmount(tdsAmount, summary.totalAmount) : undefined;
+      const draft = {
+        ...(editingEntry || {}),
+        id: draftId,
+        firmId,
+        firmName: selectedFirm?.firmName,
+        transactionNo: editingEntry?.transactionNo || "Number on save",
+        mrrType: isDirectService ? "Direct Service" : mrrType,
+        gateEntryNo: editingEntry?.gateEntryNo || linkedGateEntry?.gateEntryNo,
+        date,
+        invoiceNo,
+        invDate,
+        supplierId,
+        invoiceCurrency: normalizedInvoiceCurrency,
+        exchangeRate: isUsdInvoice ? numericExchangeRate : undefined,
+        totalInvoiceValue: summary.totalInvoiceValue,
+        totalActualValue: summary.totalActualValue,
+        totalCgst: summary.totalCgst,
+        totalSgst: summary.totalSgst,
+        totalIgst: summary.totalIgst,
+        totalInvoiceValueAfterGst: summary.totalInvoiceValueAfterGst,
+        insurance: summary.insuranceValue,
+        otherCharges: summary.otherChargesValue,
+        expenseCGST: summary.expenseCGSTValue,
+        expenseSGST: summary.expenseSGSTValue,
+        expenseIGST: summary.expenseIGSTValue,
+        roundOff: summary.roundOffValue,
+        tdsAmount: draftTds,
+        netSupplierPayable: isDirectService ? calculateNetSupplierPayable(summary.totalAmount, draftTds || 0) : undefined,
+        totalAmount: summary.totalAmount,
+        lines: summary.lines,
+        status: editingEntry?.status || "Preview – not saved",
+      } as MaterialIn;
+      const draftSlips = mrrType === "Reel"
+        ? Object.values(packingSlipDrafts).flat().map((slip) => ({
+            id: slip.id,
+            materialInId: draftId,
+            materialLineId: slip.materialLineId,
+            materialId: slip.materialId,
+            supplierReelNo: slip.supplierReelNo,
+            ourReelNo: slip.ourReelNo,
+            weightKg: Number(slip.weightKg || 0),
+          })) as unknown as MaterialInPackingSlip[]
+        : [];
+      const doc = await buildMaterialInPdf({
+        mrr: draft,
+        materials,
+        npdItems,
+        services,
+        suppliers,
+        companies,
+        setting: settings[0] || null,
+        firms,
+        packingSlips: draftSlips,
+      });
+      setPreviewPdfUrl(URL.createObjectURL(doc.output("blob")));
+    } catch (error) {
+      console.error("MRR preview PDF failed:", error);
+      setPreviewPdfError("The PDF preview could not be drawn. Check the summary instead.");
     }
-    if (!date || !invoiceNo || !invDate || !supplierId || lines.length === 0) return;
-    if (invDate > todayInputValue()) {
-      alert("Invoice Date cannot be a future date.");
-      return;
-    }
+  };
+  const closeMrrPreview = () => {
+    setShowPreview(false);
+    setPreviewChecked(false);
+    setPreviewPdfUrl((old) => { if (old) URL.revokeObjectURL(old); return ""; });
+  };
 
-    if (!editingEntry && gateEntryId && !linkedGateEntry) {
-      alert("Gate Entry could not be loaded. MRR cannot be created from this link.");
-      navigate("/material-receipt/pending-mrr", { replace: true });
-      return;
-    }
-
-    if (!editingEntry && linkedGateEntry && !canCreateMrrForGateEntry(linkedGateEntry)) {
-      alert(isGateEntryCancelled(linkedGateEntry)
-        ? "Gate Entry is cancelled. MRR cannot be created for this Gate Entry."
-        : "MRR has already been created for this Gate Entry.");
-      navigate("/material-receipt/pending-mrr", { replace: true });
-      return;
-    }
-
-    const linesForSubmit =
+  // Lines as they will be saved; shared by Save and the PDF preview.
+  const buildLinesForSubmit = (): MaterialLine[] =>
       isDirectService
         ? lines.map((line) => applySupplyTypeTaxRates(recalculateMaterialLine({
             ...line,
@@ -2338,6 +2652,54 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             });
           });
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    // After Plant Head approval only Admin / QC Manager may change an MRR.
+    if (editingEntry && !canManageMasterRecords(user?.role) && String(editingEntry.status || "") !== "Pending PH") {
+      alert("This MRR is already approved by Plant Head. Only Admin or QC Manager can edit it now.");
+      return;
+    }
+    // Saving needs the preview ticked "Checked & Found Correct" (Enter in a field opens the preview instead).
+    if (!previewConfirmedRef.current) {
+      if (formRef.current && !formRef.current.reportValidity()) return;
+      void openMrrPreview();
+      return;
+    }
+    previewConfirmedRef.current = false;
+    if (isDirectService && (mrrType === "Reel" || Object.values(packingSlipDrafts).some((slips) => (slips || []).length > 0) || lines.some((line) => materials.find((material) => material.id === line.itemId)?.type === "Reel"))) {
+      alert("Paper reels cannot be saved as an Expense MRR. Use Create MRR (type Reel) from Pending Material Receipt.");
+      return;
+    }
+    if (!firmId || !selectedFirm) {
+      alert("Please select a valid Firm.");
+      return;
+    }
+    if (linkedGateEntry && firmId !== linkedGateEntry.firmId) {
+      alert("Linked MRR must use the Gate Entry firm.");
+      return;
+    }
+    if (!date || !invoiceNo || !invDate || !supplierId || lines.length === 0) return;
+    if (invDate > todayInputValue()) {
+      alert("Invoice Date cannot be a future date.");
+      return;
+    }
+
+    if (!editingEntry && gateEntryId && !linkedGateEntry) {
+      alert("Gate Entry could not be loaded. MRR cannot be created from this link.");
+      navigate("/material-receipt/pending-mrr", { replace: true });
+      return;
+    }
+
+    if (!editingEntry && linkedGateEntry && !canCreateMrrForGateEntry(linkedGateEntry)) {
+      alert(isGateEntryCancelled(linkedGateEntry)
+        ? "Gate Entry is cancelled. MRR cannot be created for this Gate Entry."
+        : "MRR has already been created for this Gate Entry.");
+      navigate("/material-receipt/pending-mrr", { replace: true });
+      return;
+    }
+
+    const linesForSubmit = buildLinesForSubmit();
+
     if (isUsdInvoice && (!numericExchangeRate || numericExchangeRate <= 0)) {
       alert("Exchange rate must be greater than 0 for USD invoices.");
       return;
@@ -2370,6 +2732,28 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       }
     }
 
+    // Job Work Return: the job worker's bill is entered with the goods (bill now only).
+    if (isJobWorkReturn) {
+      const label = (line: MaterialLine) => line.sourceGatePassItemDescription || line.itemName || "the job";
+      for (const line of linesForSubmit) {
+        if (!String(line.serviceId || "").trim()) { alert(`Select the Job Work service for ${label(line)}.`); return; }
+        if (!(Number(line.invoiceQty ?? line.qty ?? 0) > 0)) { alert(`Billed Qty must be greater than 0 for ${label(line)}.`); return; }
+      }
+      const shortLines = linesForSubmit
+        .map((line) => {
+          const pending = Number(pendingGatePassLines.find((entry) => entry.id === line.sourceGatePassLineId)?.pendingQty || 0);
+          return { line, pending, short: Math.max(0, Math.round((pending - Number(line.actualQty ?? line.qty ?? 0)) * 100) / 100) };
+        })
+        .filter((entry) => entry.short > 0);
+      const undecided = shortLines.find((entry) => !entry.line.jobWorkStatus);
+      if (undecided) { alert(`${label(undecided.line)}: returned qty is less than pending. Choose In Progress or Complete.`); return; }
+      const closing = shortLines.filter((entry) => entry.line.jobWorkStatus === "Complete");
+      if (closing.length && !window.confirm(closing.map((entry) => `${label(entry.line)}: pending ${entry.pending.toLocaleString("en-IN")}, received ${Number(entry.line.actualQty ?? entry.line.qty ?? 0).toLocaleString("en-IN")}. ${entry.short.toLocaleString("en-IN")} short will be closed as not returned.`).join("\n") + "\n\nContinue?")) return;
+      const jobWorker = suppliers.find((entry) => entry.id === supplierId);
+      if (String(jobWorker?.gstNo || "").trim() && linesForSubmit.some((line) => Number(line.gstRate || 0) <= 0)
+        && !window.confirm("GST % is 0 but this job worker is GST registered. Continue?")) return;
+    }
+
     if (mrrType === "Reel") {
       for (const line of lines) {
         const slips = packingSlipDrafts[line.id] || [];
@@ -2381,7 +2765,9 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           alert("Each packing slip row must have weight in KG.");
           return;
         }
-        if (isPoMandatoryForCurrentMrrType && slips.some((slip) => !String(slip.ourPoId || "").trim() || !String(slip.ourPoNo || "").trim())) {
+        // A saved MRR may be saved once without PO (to change a wrong party, then link the new supplier's PO).
+        if (isPoMandatoryForCurrentMrrType && slips.some((slip) => !String(slip.ourPoId || "").trim() || !String(slip.ourPoNo || "").trim())
+          && !(editingEntry && window.confirm("Some reels have no PO. Save without PO for now (e.g. to change the party), and link the PO afterwards?"))) {
           alert("Our PO No. is mandatory for every reel row.");
           return;
         }
@@ -2390,7 +2776,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
 
     if (showPoLineSelection && isPoMandatoryForCurrentMrrType) {
       const hasMissingPo = linesForSubmit.some((line) => !String(line.poLineId || line.poNo || "").trim());
-      if (hasMissingPo) {
+      if (hasMissingPo && !(editingEntry && window.confirm("Some rows have no PO. Save without PO for now (e.g. to change the party), and link the PO afterwards?"))) {
         alert(`Our PO No. is mandatory for every ${mrrType} row.`);
         return;
       }
@@ -2455,7 +2841,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       const timestamp = new Date().toISOString();
       let savedEntry: MaterialIn | null = null;
 
-      await setMaterialIn((prev) => {
+      const saveResult: any = await setMaterialIn((prev) => {
         if (!editingEntry) {
           transactionNo = generateTransactionNo("MI", prev, date);
         }
@@ -2478,6 +2864,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           entryEmailId: editingEntry?.entryEmailId || "system@lngrp.in",
           date,
           invoiceNo,
+          narration: narration.trim(),
           invDate,
           supplierId,
           invoiceCurrency: normalizedInvoiceCurrency,
@@ -2523,6 +2910,13 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           ? prev.map((entry) => (entry.id === editingEntry.id ? nextEntry : entry))
           : [...prev, nextEntry];
       });
+      // The server gives a new MRR its real firm number (e.g. LNCB-2/MRR/26-27/04007);
+      // the number made above is only temporary. Use the real one for the message, PDF and gate entry.
+      const serverMrrNo = String(saveResult?.documentNo || "").trim();
+      if (!editingEntry && serverMrrNo) {
+        transactionNo = serverMrrNo;
+        if (savedEntry) savedEntry = { ...(savedEntry as MaterialIn), transactionNo: serverMrrNo };
+      }
 
       let savedPackingSlips = packingSlips.filter((row) => row.materialInId !== materialInId);
       if (mrrType === "Reel") {
@@ -2629,9 +3023,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       }
 
       navigate("/material-receipt/approvals");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to save Material In:", err);
-      alert("Failed to save Material In.");
+      const message = String(err?.message || "");
+      alert(message && !/^Failed to sync/i.test(message) ? message : "Failed to save Material In.");
     } finally {
       setIsSubmitting(false);
     }
@@ -2640,9 +3035,9 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   return (
     <div className="bg-white p-6 rounded shadow-sm border border-black text-black">
       <h2 className="text-xl font-bold text-black mb-6 uppercase tracking-tight border-b border-black pb-2">
-        {isDirectService ? (editingEntry ? "Edit Direct Service MRR" : "Direct Service Form") : editingEntry ? "Edit MRR" : "Material Receipt Report (MRR) Form"}
+        {isDirectService ? (editingEntry ? "Edit Expense MRR" : linkedGateEntry ? "Expense MRR" : "Expense Form") : editingEntry ? "Edit MRR" : "Material Receipt Report (MRR) Form"}
       </h2>
-      <form onSubmit={handleSubmit} className="flex flex-col space-y-4">
+      <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col space-y-4">
         {linkedGateEntry ? (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 rounded border border-emerald-700 bg-emerald-50 p-4">
             <div className="flex flex-col space-y-1">
@@ -2980,10 +3375,11 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             <label htmlFor="mrr-firm" className="font-bold text-black">
               {mrrType === "Reel" ? "Inventory Owner" : "Firm"} <span className="text-red-500">*</span>
             </label>
-            <select id="mrr-firm" value={firmId} disabled={firmLocked || mrrType === "Reel"} onChange={(e) => { setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded border-2 border-black bg-white p-2 text-black focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600 disabled:bg-slate-100">
+            <select id="mrr-firm" value={firmId} disabled={firmLocked || mrrType === "Reel" || firmChanging} onChange={(e) => { if (editingEntry && canMoveFirm) { void moveToFirm(e.target.value); return; } setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded border-2 border-black bg-white p-2 text-black focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600 disabled:bg-slate-100">
               <option value="">Select Firm...</option>
               {(mrrType === "Reel" ? firms.filter((firm) => firm.id === unitOneFirm?.id) : firms).map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
             </select>
+            {editingEntry?.firmChangeNote ? <p className="whitespace-pre-line text-xs text-slate-600">{editingEntry.firmChangeNote}</p> : null}
           </div>
           {/* The Direct Service form's title already says Direct Service. */}
           {isDirectService ? null : (
@@ -2992,7 +3388,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
               MRR Type <span className="text-red-500">*</span>
             </label>
             {linkedGateEntry?.purpose === "Returnable Receipt" ? (
-              <input value="Service Return" disabled className="border-2 border-black rounded p-2 text-black bg-slate-50 w-full font-semibold opacity-80" />
+              <input value={isJobWorkReturn ? "Job Work Return" : "Service Return"} disabled className="border-2 border-black rounded p-2 text-black bg-slate-50 w-full font-semibold opacity-80" />
             ) : (
               // Material type as buttons so the selected type is clear at a glance.
               <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="MRR Type">
@@ -3082,24 +3478,84 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             <label className="font-bold text-black">
               Party <span className="text-red-500">*</span>
             </label>
-            {linkedGateEntry ? (
+            {linkedGateEntry && canChangeParty ? (
+              <Select options={supplierOptions} value={supplierId} onChange={(value) => { if (!partyChanging) void changeParty(value); }} required placeholder="Select Party..." />
+            ) : linkedGateEntry ? (
               <input type="text" value={linkedSupplierName} disabled className="border-2 border-black rounded p-2 text-black bg-slate-50 w-full font-semibold opacity-80" />
             ) : (
               <Select options={supplierOptions} value={supplierId} onChange={setSupplierId} required placeholder="Select Party..." />
             )}
+            {editingEntry?.partyChangeNote ? <p className="whitespace-pre-line text-xs text-slate-600">{editingEntry.partyChangeNote}</p> : null}
           </div>
         </div>
 
         <div className="mt-6 border-t border-black pt-4">
           <h3 className="text-lg font-bold text-black mb-4 uppercase">
-            {isDirectService ? "Add Service" : isServiceReturn ? "Service Return Lines" : isFgType ? "FG Items" : (mrrType === "Reel" ? "Reel Items" : "Line Items")}
+            {isDirectService ? "Add Expense" : isJobWorkReturn ? "Job Work Return (job worker's bill)" : isServiceReturn ? "Service Return Lines" : isFgType ? "FG Items" : (mrrType === "Reel" ? "Reel Items" : "Line Items")}
           </h3>
           <div className="flex flex-wrap gap-4 items-end mb-4 bg-slate-50 p-4 rounded border border-black">
+            {mrrType === "FG Purchase" && !isServiceReturn && !isDirectService ? (
+              <div className="flex flex-col space-y-1 w-full md:w-auto">
+                <label className="text-sm font-bold text-black">Item Source <span className="text-red-600">*</span></label>
+                <div className="flex gap-1" role="radiogroup" aria-label="Item Source">
+                  {(["FG", "PHP", "PLATE"] as const).map((source) => (
+                    <button
+                      key={source}
+                      type="button"
+                      role="radio"
+                      aria-checked={currentItemSource === source}
+                      onClick={() => { if (currentItemSource !== source) { setCurrentItemSource(source); setCurrentItemId(""); setCurrentPoLineId(""); } }}
+                      className={`h-[42px] rounded border-2 px-3 text-sm font-bold ${currentItemSource === source ? "border-indigo-700 bg-indigo-700 text-white" : "border-black bg-white text-black hover:bg-slate-50"}`}
+                    >
+                      {source === "PLATE" ? "Plate" : source}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <div className={`flex flex-col space-y-1 w-full ${isDirectService ? "md:min-w-[280px] md:flex-1" : "md:w-80"}`}>
-              <label className="text-sm font-bold text-black">
-                {activeItemLabel} <span className="text-red-600">*</span>
-              </label>
-              <Select key={activeItemSelectKey} options={activeItemOptions} value={currentItemId} onChange={setCurrentItemId} placeholder={activeItemPlaceholder} />
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-sm font-bold text-black">
+                  {activeItemLabel} <span className="text-red-600">*</span>
+                </label>
+                {isDirectService ? (
+                  <button
+                    type="button"
+                    onClick={() => { setNewServiceName(""); setNewServiceOpen(true); }}
+                    title="Add a new expense to the Expenses master. Its name is used as the Tally ledger name."
+                    className="inline-flex items-center gap-1 rounded border border-black bg-white px-2 py-0.5 text-xs font-bold text-black hover:bg-slate-100"
+                  >
+                    <Plus size={13} /> New Expense
+                  </button>
+                ) : null}
+                {canAddNewMaterial ? (
+                  <button
+                    type="button"
+                    onClick={openNewMaterial}
+                    title="Add a new material to the Material Master (opens in a new tab; this form stays as it is)"
+                    className="inline-flex items-center gap-1 rounded border border-black bg-white px-2 py-0.5 text-xs font-bold text-black hover:bg-slate-100"
+                  >
+                    <Plus size={13} /> New Material
+                  </button>
+                ) : null}
+              </div>
+              {newServiceOpen ? (
+                <div className="mt-1 flex flex-col gap-2 rounded border-2 border-indigo-600 bg-white p-2">
+                  <input
+                    autoFocus
+                    value={newServiceName}
+                    onChange={(e) => setNewServiceName(e.target.value.slice(0, 200))}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveNewService(); } if (e.key === "Escape") setNewServiceOpen(false); }}
+                    placeholder="New expense name (same as the Tally ledger)"
+                    className="w-full rounded border-2 border-black bg-yellow-50 p-[6px] text-black focus:border-indigo-600 focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setNewServiceOpen(false)} className="rounded border border-black px-3 py-1 text-xs font-bold">Cancel</button>
+                    <button type="button" disabled={savingNewService || !newServiceName.trim()} onClick={() => void saveNewService()} className="rounded bg-indigo-700 px-3 py-1 text-xs font-bold text-white disabled:opacity-50">{savingNewService ? "Saving..." : "Save & select"}</button>
+                  </div>
+                </div>
+              ) : null}
+              <Select key={`${activeItemSelectKey}-${currentItemSource}`} options={activeItemOptions} value={currentItemId} onChange={setCurrentItemId} placeholder={activeItemPlaceholder} />
             </div>
             {isServiceReturn ? (
               <div className="flex flex-col space-y-1 w-full md:w-80">
@@ -3147,7 +3603,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                   Our PO No. {isPoMandatoryForCurrentMrrType ? <span className="text-red-600">*</span> : null}
                 </label>
                 <Select
-                  options={currentItemId ? getApprovedPoOptionsForMaterial(currentItemId) : []}
+                  options={currentItemId ? getApprovedPoOptionsForMaterial(currentItemId, isFgType ? currentItemSource : undefined) : []}
                   value={currentPoLineId}
                   onChange={handleCurrentPoLineChange}
                   placeholder="Select PO line..."
@@ -3155,7 +3611,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
               </div>
             ) : null}
             <div className={`flex flex-col space-y-1 w-full ${isDirectService ? "md:w-48" : "md:w-24"}`}>
-              <label className="text-sm font-bold text-black whitespace-nowrap">{isDirectService ? `Service Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</label>
+              <label className="text-sm font-bold text-black whitespace-nowrap">{isDirectService ? `Expense Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</label>
               <input
                 type="number"
                 value={currentInvoiceRate || ""}
@@ -3175,18 +3631,20 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                 <table className="min-w-full divide-y divide-black border-collapse border border-black">
                   <thead className="sticky top-0 z-30 bg-slate-100 divide-x divide-black">
                     <tr className="divide-x divide-black">
-                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService || isServiceReturn ? "Service" : isFgType ? "Item" : "Material"}</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? "Expense" : isServiceReturn ? "Service" : isFgType ? "Item" : "Material"}</th>
                       {isServiceReturn ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Returned Item</th> : null}
                       {showPoLineSelection ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Our PO No.</th> : null}
                       {showPoLineSelection ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">PO Rate</th> : null}
-                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? "Quantity" : isServiceReturn ? "Return Qty" : isFgType ? "Item Receipt" : "Invoice Qty"}</th>
-                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? `Service Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? "Quantity" : isJobWorkReturn ? "Billed Qty" : isServiceReturn ? "Return Qty" : isFgType ? "Item Receipt" : "Invoice Qty"}</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? `Expense Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</th>
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">GST %</th>
+                      {isDirectService ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Claim GST?</th> : null}
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Pre-GST Invoice Value (INR)</th>
                       {!isInterState ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">CGST %</th> : null}
                       {!isInterState ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">SGST %</th> : null}
                       {isInterState ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">IGST %</th> : null}
-                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isServiceReturn ? "Accepted Qty" : "Kanta Weight"}</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isJobWorkReturn ? "Returned Qty" : isServiceReturn ? "Accepted Qty" : "Kanta Weight"}</th>
+                      {isJobWorkReturn ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Pending / Status</th> : null}
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">UOM</th>
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Item Value</th>
                       <th className="px-4 py-3 text-right border border-black"></th>
@@ -3205,15 +3663,26 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                                 onChange={(value) => updateLine(line.id, { itemId: value, serviceId: value })}
                                 placeholder="Select Service..."
                               />
-                            ) : materialName}
+                            ) : (() => {
+                              const itemOptions = editingEntry ? getLineItemOptions(line) : null;
+                              if (!itemOptions) return materialName;
+                              return (
+                                <Select
+                                  options={itemOptions}
+                                  value={line.itemId || ""}
+                                  onChange={(value) => changeLineItem(line, value)}
+                                  placeholder="Select Material..."
+                                />
+                              );
+                            })()}
                           </td>
-                          {isServiceReturn ? <td className="px-4 py-3 text-sm text-black border border-black">{line.sourceGatePassItemDescription || "-"}</td> : null}
+                          {isServiceReturn ? <td className="px-4 py-3 text-sm text-black border border-black">{isJobWorkReturn && linkedSourceGatePass?.jobNo ? <div className="text-xs font-black text-indigo-800">Job {linkedSourceGatePass.jobNo}</div> : null}{line.sourceGatePassItemDescription || "-"}</td> : null}
                           {showPoLineSelection ? (
                             <td className="px-4 py-3 text-sm text-black border border-black min-w-[220px]">
                               <Select
-                                options={getApprovedPoOptionsForMaterial(line.itemId)}
+                                options={[{ value: "", label: "No PO" }, ...getApprovedPoOptionsForMaterial(line.itemId, line.itemSource)]}
                                 value={line.poLineId || ""}
-                                onChange={(value) => updateLine(line.id, { poLineId: value })}
+                                onChange={(value) => updateLine(line.id, value ? { poLineId: value } : { poLineId: "", poRate: 0 })}
                                 placeholder="Select PO line..."
                               />
                             </td>
@@ -3255,6 +3724,20 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                               placeholder="Select GST..."
                             />
                           </td>
+                          {isDirectService ? (
+                            <td className="px-4 py-3 text-sm text-black border border-black min-w-[170px]">
+                              {Number(line.gstRate || 0) > 0 ? (
+                                <select
+                                  value={line.gstClaimable === "No" ? "No" : "Yes"}
+                                  onChange={(e) => setLines((prev) => prev.map((row) => row.id === line.id ? { ...row, gstClaimable: e.target.value === "No" ? "No" : "Yes" } : row))}
+                                  className="w-full rounded border-2 border-black bg-yellow-50 px-2 py-1 text-xs font-bold"
+                                >
+                                  <option value="Yes">Yes – Input GST</option>
+                                  <option value="No">No – add to expense</option>
+                                </select>
+                              ) : <span className="text-xs text-slate-500">No GST</span>}
+                            </td>
+                          ) : null}
                           <td className="px-4 py-3 text-sm font-medium text-black border border-black">{Number(line.invoiceValue || 0).toFixed(2)}</td>
                           {!isInterState ? (
                             <td className="px-4 py-3 text-sm text-black border border-black">
@@ -3283,6 +3766,27 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                               />
                             )}
                           </td>
+                          {isJobWorkReturn ? (() => {
+                            const pending = Number(pendingGatePassLines.find((entry) => entry.id === line.sourceGatePassLineId)?.pendingQty || 0);
+                            const returned = Number(line.actualQty ?? line.qty ?? 0);
+                            const short = Math.max(0, Math.round((pending - returned) * 100) / 100);
+                            return (
+                              <td className="px-4 py-3 text-sm text-black border border-black min-w-[170px]">
+                                <div className="text-xs font-semibold text-slate-600">Pending: {pending.toLocaleString("en-IN")}</div>
+                                {short > 0 ? (
+                                  <select
+                                    value={line.jobWorkStatus || ""}
+                                    onChange={(e) => updateLine(line.id, { jobWorkStatus: (e.target.value || undefined) as MaterialLine["jobWorkStatus"] })}
+                                    className={`mt-1 w-full rounded border px-2 py-1 text-xs font-bold ${line.jobWorkStatus ? "border-slate-400" : "border-red-600 bg-red-50"}`}
+                                  >
+                                    <option value="">Short {short.toLocaleString("en-IN")} – choose…</option>
+                                    <option value="In Progress">In Progress (more coming)</option>
+                                    <option value="Complete">Complete (close the pass)</option>
+                                  </select>
+                                ) : <div className="mt-1 text-xs font-black text-emerald-700">Complete</div>}
+                              </td>
+                            );
+                          })() : null}
                           <td className="px-4 py-3 text-sm text-black border border-black">{line.uom}</td>
                           <td className="px-4 py-3 text-sm font-medium text-black border border-black">{Number(line.actualValue || line.value || 0).toFixed(2)}</td>
                           <td className="px-4 py-3 text-right border border-black">
@@ -3380,13 +3884,13 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                                     </td>
                                     <td className="border border-black px-3 py-2 min-w-[220px]">
                                       <Select
-                                        options={poOptions}
+                                        options={[{ value: "", label: "No PO" }, ...poOptions]}
                                         value={slip.ourPoId}
                                         onChange={(value) => {
                                           const selectedOption = poOptions.find((option) => option.value === value);
                                           updatePackingSlip(line.id, slip.id, {
                                             ourPoId: value,
-                                            ourPoNo: selectedOption?.label || "",
+                                            ourPoNo: value ? selectedOption?.label || "" : "",
                                           });
                                         }}
                                         placeholder="Select PO..."
@@ -3409,6 +3913,17 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                 : null}
             </div>
           ) : null}
+          {/* Narration: below the item table; goes to Tally as the voucher narration. */}
+          <div className="mt-4 flex flex-col space-y-1">
+            <label className="font-bold text-black">Narration</label>
+            <textarea
+              value={narration}
+              onChange={(e) => setNarration(e.target.value.slice(0, 1000))}
+              rows={2}
+              placeholder="Optional. Goes to Tally as the voucher narration."
+              className="w-full rounded border-2 border-black bg-yellow-50 p-2 text-black focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600"
+            />
+          </div>
           {/* Charges and deductions: shown once at least one item line is added. */}
           {lines.length > 0 ? (
             <div className="mt-4 grid grid-cols-1 gap-4 rounded border border-black bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -3536,13 +4051,122 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             Cancel
           </button>
           <button
-            type="submit"
+            type="button"
             disabled={isSubmitting || lines.length === 0}
+            onClick={() => {
+              // Run the browser's required-field checks first, then show the preview.
+              if (formRef.current && !formRef.current.reportValidity()) return;
+              void openMrrPreview();
+            }}
             className="flex items-center justify-center min-w-[150px] bg-indigo-600 text-white px-6 py-3 rounded font-bold hover:bg-indigo-700 transition disabled:opacity-50"
           >
-            {isSubmitting ? <Spinner size={24} className="text-white" /> : editingEntry ? "Update" : "Save"}
+            {isSubmitting ? <Spinner size={24} className="text-white" /> : editingEntry ? "Preview & Update" : "Preview & Save"}
           </button>
         </div>
+
+        {showPreview ? (
+          <div className="fixed inset-0 z-[120] flex items-start justify-center overflow-y-auto bg-black/50 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label="MRR preview">
+            <div className="w-full max-w-5xl rounded-lg border-2 border-black bg-white shadow-xl">
+              <div className="flex items-center justify-between border-b-2 border-black px-4 py-3">
+                <h3 className="text-lg font-black uppercase tracking-tight text-black">MRR Preview</h3>
+                <button type="button" onClick={closeMrrPreview} className="rounded border-2 border-black px-3 py-1 text-xs font-bold hover:bg-slate-100">Close</button>
+              </div>
+              <div className="px-4 pt-4">
+                {previewPdfUrl ? (
+                  <>
+                    <iframe title="MRR PDF preview" src={previewPdfUrl} className="hidden h-[70vh] w-full rounded border-2 border-black bg-slate-100 md:block" />
+                    <a href={previewPdfUrl} target="_blank" rel="noreferrer" className="inline-flex items-center rounded border-2 border-black px-3 py-1.5 text-xs font-bold text-black hover:bg-slate-100 md:mt-2">Open PDF preview in a new tab</a>
+                  </>
+                ) : previewPdfError ? (
+                  <div className="rounded border-2 border-amber-500 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800">{previewPdfError}</div>
+                ) : (
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-600"><Spinner size={18} /> Preparing the MRR PDF…</div>
+                )}
+              </div>
+              <div className={`space-y-4 p-4 ${previewPdfUrl ? "md:hidden" : ""}`}>
+                <div className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                  {[
+                    ["Firm", selectedFirm?.firmName || "-"],
+                    ["MRR Type", `${mrrTypeLabel(mrrType) || "-"}${mrrSubType ? ` / ${mrrSubType}` : ""}`],
+                    ["MRR Date", date ? formatDate(date) : "-"],
+                    ["Supplier", getPartyName(supplierId) || "-"],
+                    ["Invoice No", invoiceNo || "-"],
+                    ["Invoice Date", invDate ? formatDate(invDate) : "-"],
+                    ...(narration.trim() ? [["Narration", narration.trim()]] : []),
+                    ...(linkedGateEntry ? [["Gate Entry", String(linkedGateEntry.gateEntryNo || "-")]] : []),
+                    ...(isUsdInvoice ? [["Currency", `USD @ ${numericExchangeRate}`]] : []),
+                  ].map(([label, value]) => (
+                    <div key={label} className="flex gap-2"><span className="w-28 shrink-0 font-bold text-slate-600">{label}</span><span className="min-w-0 break-words font-bold text-black">{value}</span></div>
+                  ))}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-indigo-700 text-left text-xs font-bold uppercase text-white">
+                        {["#", "Item", "PO No", "Inv Qty", "Actual Qty", "UOM", "Rate", "Value", "GST %", "Reels"].map((heading) => <th key={heading} className="border border-black px-2 py-2">{heading}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lines.map((line, index) => {
+                        const reels = packingSlipDrafts[line.id] || [];
+                        const reelWeight = reels.reduce((sum, reel) => sum + Number(reel.weightKg || 0), 0);
+                        const rate = Number(line.invoiceRate ?? line.rate ?? 0);
+                        const lineValue = Number(line.value ?? Number(line.invoiceQty || line.qty || 0) * rate);
+                        const qtyMismatch = mrrType === "Reel" && reels.length > 0 && Math.abs(reelWeight - Number(line.actualQty ?? line.qty ?? 0)) > 0.01;
+                        return (
+                          <tr key={line.id}>
+                            <td className="border border-black px-2 py-1.5">{index + 1}</td>
+                            <td className="border border-black px-2 py-1.5 font-bold">{line.itemName || line.serviceName || "-"}</td>
+                            <td className="border border-black px-2 py-1.5 whitespace-nowrap">{line.poNo || "-"}</td>
+                            <td className="border border-black px-2 py-1.5 text-right">{Number(line.invoiceQty ?? line.qty ?? 0).toLocaleString()}</td>
+                            <td className="border border-black px-2 py-1.5 text-right">{Number(line.actualQty ?? line.qty ?? 0).toLocaleString()}</td>
+                            <td className="border border-black px-2 py-1.5">{line.uom || "-"}</td>
+                            <td className="border border-black px-2 py-1.5 text-right">{rate.toFixed(2)}</td>
+                            <td className="border border-black px-2 py-1.5 text-right font-bold">{lineValue.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td className="border border-black px-2 py-1.5 text-right">{Number(line.gstRate || 0)}</td>
+                            <td className={`border border-black px-2 py-1.5 text-right ${qtyMismatch ? "bg-red-50 font-bold text-red-700" : ""}`} title={qtyMismatch ? "Reel weights do not add up to the actual qty" : undefined}>
+                              {mrrType === "Reel" ? `${reels.length} / ${reelWeight.toLocaleString()} kg` : "-"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="ml-auto w-full max-w-md space-y-1 rounded border border-black bg-white p-3 text-sm font-bold text-black">
+                  <SummaryLine label="Pre-GST Invoice Value" amount={totalInvoiceValue} tone="text-amber-700" strong />
+                  <SummaryLine label="CGST" amount={totalCgst} />
+                  <SummaryLine label="SGST" amount={totalSgst} />
+                  <SummaryLine label="IGST" amount={totalIgst} />
+                  <SummaryLine label="Insurance" amount={insuranceValue} />
+                  <SummaryLine label="Other Charges" amount={otherChargesValue} />
+                  <SummaryLine label="Expense CGST" amount={expenseCGSTValue} />
+                  <SummaryLine label="Expense SGST" amount={expenseSGSTValue} />
+                  <SummaryLine label="Expense IGST" amount={expenseIGSTValue} />
+                  <SummaryLine label="Round Off" amount={roundOffValue} />
+                  <SummaryLine label="Gross Total Amount" amount={totalAmount} tone="text-emerald-700" strong always />
+                  {isDirectService ? <SummaryLine label="Net Supplier Payable" amount={displayNetSupplierPayable} tone="text-indigo-700" strong always /> : null}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t-2 border-black px-4 py-3">
+                <label className={`mr-auto flex cursor-pointer items-center gap-2 rounded border-2 px-3 py-2 text-sm font-black ${previewChecked ? "border-emerald-600 bg-emerald-50 text-emerald-800" : "border-amber-500 bg-amber-50 text-amber-900"}`}>
+                  <input type="checkbox" checked={previewChecked} onChange={(e) => setPreviewChecked(e.target.checked)} className="h-5 w-5 accent-emerald-600" />
+                  Checked &amp; Found Correct
+                </label>
+                <button type="button" onClick={closeMrrPreview} className="rounded border-2 border-black px-5 py-2 font-bold text-black hover:bg-slate-50">Back to Edit</button>
+                <button
+                  type="button"
+                  disabled={isSubmitting || !previewChecked}
+                  title={previewChecked ? undefined : "Tick Checked & Found Correct first"}
+                  onClick={() => { previewConfirmedRef.current = true; closeMrrPreview(); formRef.current?.requestSubmit(); }}
+                  className="min-w-[160px] rounded bg-indigo-600 px-5 py-2 font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {editingEntry ? "Confirm & Update" : "Confirm & Save"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
       </form>
     </div>

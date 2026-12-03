@@ -1,4 +1,6 @@
 import { n, s, isoDateText } from "./summarySheet";
+import { isCorrugatedScrap, isMeghaTrading } from "../scrapSales";
+export { isCorrugatedScrap } from "../scrapSales";
 import type { SummaryRow } from "./summarySheet";
 
 /** Local yyyy-mm-dd for a date shifted by `days`. */
@@ -31,7 +33,7 @@ export type SalesTargetFigures = {
   source?: string;
 };
 
-export type SummaryTileSection = { id: string; title: string; tiles: SummaryTile[] };
+export type SummaryTileSection = { id: string; title: string; tiles: SummaryTile[]; columns?: 4 | 5 | 6 };
 
 const blank = (id: string, label: string, tone: string, format: SummaryTile["format"] = "qty"): SummaryTile => ({ id, label, value: null, format, tone });
 
@@ -52,7 +54,8 @@ export function computeSummarySheetSections(
   wip: { qty: number; jobs: number } | null = null,
   now = new Date(),
   /** Sales Analysis figures; when present they fill Target / Revised / Achieved / Short. */
-  salesTargets: SalesTargetFigures | null = null,
+  /** No longer shown (target / short sales tiles removed); kept for callers. */
+  _salesTargets: SalesTargetFigures | null = null,
 ): SummaryTileSection[] {
   const today = localDayKey(0, now);
   const yesterday = localDayKey(-1, now);
@@ -62,7 +65,6 @@ export function computeSummarySheetSections(
   const onDay = (day: string) => rows.filter((row) => isoDateText(row.Date) === day);
   const todayRows = onDay(today);
   const tomorrowRows = onDay(tomorrow);
-  const saleOn = (day: string) => sum(rows.filter((row) => isoDateText(row["Dispatch Date"]) === day), (row) => n(row["Sale Value"]));
   const planValue = (list: SummaryRow[]) => sum(list, (row) => n(row["Planned Qty"]) * n(row.Rate));
   const openRows = rows.filter((row) => s(row["Job Closed"]) !== "Yes");
   const rangeRows = rows.filter((row) => inRange(isoDateText(row.Date)));
@@ -70,17 +72,19 @@ export function computeSummarySheetSections(
   const paperRequired = sum(usedRows, (row) => n(row["PPR Rqd."]));
   const paperUsed = sum(rangeRows, (row) => n(row["PPR Used"]));
   const paperWastagePercent = paperRequired > 0 ? (sum(usedRows, (row) => n(row["Paper Wastage"])) / paperRequired) * 100 : 0;
-  const boardlineWastage = sum(rangeRows, (row) => n(row["Boardline Wastage"]));
+  const boardlineWastage = sum(rangeRows, (row) => n(row.__boardlineWastageKg)); // kg (the column now shows boxes)
   const boardlineWastagePercent = paperUsed > 0 ? (boardlineWastage / paperUsed) * 100 : 0;
-  const rangeSale = sum(rows.filter((row) => inRange(isoDateText(row["Dispatch Date"]))), (row) => n(row["Sale Value"]));
-  // Delivery Book basis: first 3 loading slips per job (pre-app loadings included), month by first invoice date.
-  const rangeSale3 = sum(
-    rows.filter((row) => inRange(isoDateText(row["Invoice Date 1 incl. Pre-App"] ?? row["Dispatch Date"]))),
-    (row) => n(row["Sale Value incl. Pre-App (3 slips)"] ?? row["Sale Value (3 slips)"]),
-  );
-  // Days in the range up to today (sales per day so far).
-  const rangeEnd = range.to < today ? range.to : today;
-  const days = range.from && rangeEnd >= range.from ? Math.round((Date.parse(rangeEnd) - Date.parse(range.from)) / 86_400_000) + 1 : 0;
+  // Total production (kg) = reel issued − reel returned in From–To (issue / return dates, all jobs);
+  // Total wastage % = corrugated scrap sold to Megha Trading in From–To ÷ production × 100.
+  const scrapKg = extras?.version === 2 && extras.scrapSales ? filterExtraRecords(extras.scrapSales, filters, range).reduce((total, record) => total + record[5], 0) : null;
+  const totalProductionKg = extras?.version === 2 && extras.reelUsage ? filterExtraRecords(extras.reelUsage, filters, range).reduce((total, record) => total + record[5], 0) : null;
+  const totalWastagePercent = scrapKg !== null && totalProductionKg !== null ? (totalProductionKg > 0 ? (scrapKg / totalProductionKg) * 100 : 0) : null;
+  // Sales: taxable value (before GST) of customer invoices by invoice date; inter-firm
+  // invoices and scrap sold to Megha Trading are left out.
+  const netSales = extras?.version === 2 && extras.netSales ? filterExtraRecords(extras.netSales, filters) : null;
+  const netSaleOn = (day: string) => (netSales ? netSales.filter((record) => record[0] === day).reduce((total, record) => total + record[5], 0) : null);
+  const netRangeSale = netSales ? netSales.filter((record) => inRange(record[0])).reduce((total, record) => total + record[5], 0) : null;
+  const netSaleNote = "Invoice value before GST, by invoice date (Megha Trading scrap included; inter-firm invoices left out)";
   const wastageTone = (value: number) => value <= 8 ? "bg-[#00ff00] text-slate-950" : value <= 10 ? "bg-[#ff9900] text-slate-950" : "bg-[#ff0000] text-white";
   const dueUntil = localDayKey(3, now);
   const ready = extras?.version === 2;
@@ -90,63 +94,48 @@ export function computeSummarySheetSections(
   const invoiceRecords = ready ? filterExtraRecords(extras.invoices, filters, datesChosen ? range : undefined) : [];
   const interFirmInvoiceRecords = ready ? filterExtraRecords(extras.interFirmInvoices, filters, datesChosen ? range : undefined) : [];
   const extraValue = (value: number) => (ready ? value : null);
-  const salesNote = salesTargets
-    ? `From ${salesTargets.source || "Sales Analysis"}${salesTargets.reportDate ? `, report date ${salesTargets.reportDate}` : ""}${salesTargets.receivedAt ? `, updated ${new Date(salesTargets.receivedAt).toLocaleString("en-IN")}` : ""}`
-    : "";
 
   return [
     {
       id: "plan",
       title: "Production Plan",
+      // Two rows of four: Today / Tom (tomorrow) x Plan (paper kg), Liner (linear meter), Plan Value, Jobs.
+      columns: 4,
       tiles: [
-        { id: "todayPlan", label: "Today's Plan", value: sum(todayRows, (row) => n(row["Planned Qty"])), format: "qty", tone: "bg-[#660000] text-white" },
-        { id: "tomorrowPlan", label: "Tomorrow's Plan", value: sum(tomorrowRows, (row) => n(row["Planned Qty"])), format: "qty", tone: "bg-[#ffe599] text-slate-950" },
-        { id: "todayPlanValue", label: "Plan Value", value: planValue(todayRows), format: "money", tone: "bg-[#45818e] text-white" },
-        { id: "tomorrowPlanValue", label: "Tom. Plan Value", value: planValue(tomorrowRows), format: "money", tone: "bg-[#b4a7d6] text-slate-950" },
-        { id: "tomorrowJobs", label: "Jobs Tomorrow", value: tomorrowRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
-        { id: "todayMeter", label: "Today's Linear Meter", value: sum(todayRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#8e7cc3] text-white" },
-        blank("todayReelIssue", "Today's Reel Issue", "bg-[#00ffff] text-[#ff0000]"),
+        { id: "todayPlan", label: "Today Plan", value: sum(todayRows, (row) => n(row["PPR Rqd."])), format: "qty", tone: "bg-[#660000] text-white", note: "Total paper weight (kg) of jobs dated today" },
+        { id: "todayMeter", label: "Today Liner", value: sum(todayRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#8e7cc3] text-white", note: "Linear meter of jobs dated today" },
+        { id: "todayPlanValue", label: "Today Plan Value", value: planValue(todayRows), format: "money", tone: "bg-[#45818e] text-white", note: "Planned qty x rate" },
+        { id: "todayJobs", label: "Today Jobs", value: todayRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
+        { id: "tomorrowPlan", label: "Tom Plan", value: sum(tomorrowRows, (row) => n(row["PPR Rqd."])), format: "qty", tone: "bg-[#ffe599] text-slate-950", note: "Total paper weight (kg) of jobs dated tomorrow" },
+        { id: "tomorrowMeter", label: "Tom Liner", value: sum(tomorrowRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#d9d2e9] text-slate-950", note: "Linear meter of jobs dated tomorrow" },
+        { id: "tomorrowPlanValue", label: "Tom Plan Value", value: planValue(tomorrowRows), format: "money", tone: "bg-[#b4a7d6] text-slate-950", note: "Planned qty x rate" },
+        { id: "tomorrowJobs", label: "Tom Jobs", value: tomorrowRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
       ],
     },
     {
       id: "production",
       title: "Production Summary",
+      // Today only (jobs dated today); Today WIP is the live balance of open jobs.
+      columns: 4,
       tiles: [
-        { id: "todayBoardline", label: "Today's Boardline Production", value: sum(todayRows, (row) => n(row["Boardline Prod."])), format: "qty", tone: "bg-[#9900ff] text-white" },
-        { id: "todayPrinting", label: "Today's BOBST Prod.", value: sum(todayRows, (row) => n(row["Printing prod."])), format: "qty", tone: "bg-[#0000ff] text-white" },
-        { id: "wip", label: "WIP (Boardline − Printing)", value: sum(openRows, (row) => Math.max(0, n(row["Boardline Prod."]) - n(row["Printing prod."]))), format: "qty", tone: "bg-[#00ffff] text-slate-950" },
-        { id: "rangePaper", label: "Paper Used / Reel Issue (Kg)", value: paperUsed, format: "qty", tone: "bg-[#00ffff] text-slate-950" },
-        { id: "rangeJobs", label: "Jobs", value: rangeRows.length, format: "count", tone: "bg-[#ffe599] text-slate-950" },
-        { id: "rangeClosed", label: "Closed Jobs", value: rangeRows.filter((row) => s(row["Job Closed"]) === "Yes").length, format: "count", tone: "bg-[#d9ead3] text-slate-950" },
-        { id: "rangeCancelled", label: "Cancel Jobs", value: cancelledJobDates.filter(inRange).length, format: "count", tone: "bg-[#d9ead3] text-slate-950" },
-        blank("rejection", "Rejection / Short Sent", "bg-white text-slate-950"),
-        { id: "fgStock", label: "FG Stock (Qty)", value: ready && extras.fgStockQty ? total(filterExtraRecords(extras.fgStockQty, filters)) : null, format: "qty", tone: "bg-[#ffe599] text-slate-950" },
-        { id: "wipStock", label: wip ? `WIP Stock (${wip.jobs.toLocaleString("en-IN")} jobs, FFG not filled)` : "WIP Stock", value: wip ? wip.qty : null, format: "qty", tone: "bg-[#00ffff] text-slate-950" },
+        { id: "todayBoardline", label: "Today BoardLine", value: sum(todayRows, (row) => n(row["Boardline Prod."])), format: "qty", tone: "bg-[#9900ff] text-white", note: "Boardline production of jobs dated today" },
+        { id: "todayBobst", label: "Today Bobst Printer", value: sum(todayRows, (row) => n(row.__printBobst)), format: "qty", tone: "bg-[#0000ff] text-white", note: "Printing on Bobst Printer, jobs dated today (older reports with no printer count here)" },
+        { id: "todayBigPrinter", label: "Today Big Printer", value: sum(todayRows, (row) => n(row.__printBig)), format: "qty", tone: "bg-[#3d85c6] text-white", note: "Printing on Big Printer, jobs dated today" },
+        { id: "todaySmallPrinter", label: "Today Small Printer", value: sum(todayRows, (row) => n(row.__printSmall)), format: "qty", tone: "bg-[#6fa8dc] text-slate-950", note: "Printing on Small Printer, jobs dated today" },
+        { id: "wip", label: "Today WIP", value: sum(openRows, (row) => Math.max(0, n(row["Boardline Prod."]) - n(row["Printing prod."]))), format: "qty", tone: "bg-[#00ffff] text-slate-950", note: "Open jobs: total Boardline − total Printing" },
+        { id: "todayReel", label: "Today Reel Consumption (Kg)", value: sum(todayRows, (row) => n(row["PPR Used"])), format: "qty", tone: "bg-[#00ffff] text-slate-950", note: "Reel issue − reel return of jobs dated today" },
+        { id: "totalProduction", label: "Total Production (Kg)", value: totalProductionKg, format: "qty", tone: "bg-[#274e13] text-white", note: `Reel issued − reel returned, ${range.from} to ${range.to} (by issue / return date)` },
+        { id: "totalWastage", label: "Total Wastage %", value: totalWastagePercent, format: "percent", tone: totalWastagePercent === null ? "bg-white text-slate-950" : wastageTone(totalWastagePercent), note: scrapKg === null ? "Loading scrap sales…" : `Corrugated scrap sold to Megha Trading ${Math.round(scrapKg).toLocaleString("en-IN")} kg ÷ production ${Math.round(totalProductionKg || 0).toLocaleString("en-IN")} kg × 100 (${range.from} to ${range.to})` },
       ],
     },
     {
       id: "sales",
       title: "Sales",
       tiles: [
-        { id: "todaySale", label: "Today's Sale", value: saleOn(today), format: "money", tone: "bg-[#741b47] text-white" },
-        { id: "yesterdaySale", label: "Yesterday's Sale", value: saleOn(yesterday), format: "money", tone: "bg-[#7f6000] text-white" },
-        { id: "rangeSale", label: "Total Sale - Rs", value: rangeSale, format: "money", tone: "bg-[#00ff00] text-slate-950" },
-        { id: "rangeSale3", label: "Total Sale (3 slips) - Rs", value: rangeSale3, format: "money", tone: "bg-[#b6d7a8] text-slate-950" },
-        salesTargets
-          ? { id: "achievedPerDay", label: "Achieved Sales / Day", value: salesTargets.achievedPerDay, format: "money", tone: "bg-[#ff00ff] text-slate-950", note: salesNote }
-          : { id: "achievedPerDay", label: "Achieved Sales / Day", value: days > 0 ? rangeSale / days : 0, format: "money", tone: "bg-[#ff00ff] text-slate-950" },
-        salesTargets
-          ? { id: "targetPerDay", label: "Target Sales / Day", value: salesTargets.targetPerDay, format: "money", tone: "bg-[#ff00ff] text-slate-950", note: salesNote }
-          : blank("targetPerDay", "Target Sales / Day", "bg-[#ff00ff] text-slate-950", "money"),
-        salesTargets
-          ? { id: "revisedTargetPerDay", label: "Revised Target Sales / Day", value: salesTargets.revisedTargetPerDay, format: "money", tone: "bg-[#ff00ff] text-slate-950", note: salesNote }
-          : blank("revisedTargetPerDay", "Revised Target Sales / Day", "bg-[#ff00ff] text-slate-950", "money"),
-        salesTargets
-          ? { id: "shortSales", label: "Short Sales Till Date", value: salesTargets.shortSales, format: "money", tone: "bg-[#ff0000] text-white", note: salesNote }
-          : blank("shortSales", "Short Sales Till Date", "bg-[#ff0000] text-white", "money"),
-        // Sheet: (Total Sale + FG closing − FG opening − WIP opening − Rejection) ÷ paper issued.
-        // Openings and rejection are not recorded in the app, so: Total Sale ÷ paper used.
-        { id: "spPerKg", label: "SP / KG", value: paperUsed > 0 ? rangeSale / paperUsed : 0, format: "rate", tone: "bg-[#0c343d] text-white" },
+        { id: "todaySale", label: "Today's Sale (Excl. GST)", value: netSaleOn(today), format: "money", tone: "bg-[#741b47] text-white", note: netSaleNote },
+        { id: "yesterdaySale", label: "Yesterday's Sale (Excl. GST)", value: netSaleOn(yesterday), format: "money", tone: "bg-[#7f6000] text-white", note: netSaleNote },
+        { id: "rangeSale", label: "Total Sale (Excl. GST)", value: netRangeSale, format: "money", tone: "bg-[#00ff00] text-slate-950", note: `${netSaleNote} (${range.from} to ${range.to})` },
+        { id: "spPerKg", label: "SP / KG", value: netRangeSale === null ? null : paperUsed > 0 ? netRangeSale / paperUsed : 0, format: "rate", tone: "bg-[#0c343d] text-white", note: "Total Sale (Excl. GST) ÷ paper used (kg)" },
       ],
     },
     {
@@ -205,10 +194,20 @@ const between = (value: number, low: number, high: number) => value >= low && va
 const filled = (value: unknown) => s(value) !== "";
 
 /** Cell colours of the Google Summary Sheet's conditional formatting, per app column. */
+const DISPATCH_LOADING_FILL = /^(Dispatch (Qty|Date) [1-6]|Total Loading|Loading (No|Date|Qty) [1-6]|Vehicle [1-6]|Total Invoice Value|Invoice No\. [1-6]|Invoice Value [1-6])$/;
+
 export function summarySheetCellClass(column: string, row: SummaryRow, now = new Date()): string {
   const value = row[column];
   const num = n(value);
+  // Dispatch & Loading columns (Total Dispatch keeps its PDI colours): light green when filled,
+  // the same colour as Invoice No. 1.
+  if (DISPATCH_LOADING_FILL.test(column)) {
+    const text = s(value);
+    return text && text !== "-" && !(typeof value === "number" ? value === 0 : /^0+(\.0+)?$/.test(text)) ? "bg-[#b7e1cd]" : "";
+  }
   switch (column) {
+    // Job No. is coloured like Date..Planned Qty (by job date).
+    case "Job No.":
     case "Date":
     case "Party Name":
     case "Item Name":
@@ -260,12 +259,13 @@ export function summarySheetCellClass(column: string, row: SummaryRow, now = new
       if (num < 50) return "bg-[#d9ead3]";
       if (between(num, 50, 55)) return "bg-[#b6d7a8]";
       return "bg-[#00ff00] text-[#0000ff]";
+    case "Total Dispatch":
     case "Dispatched Qty": {
       if (!filled(value) || num === 0) return "";
       const pdi = s(row["PDI REPORT"]).toUpperCase();
       if (pdi === "QC PASS") return "bg-[#00ff00]";
       if (pdi === "QC FAIL") return "bg-[#ff0000] text-white";
-      return "bg-[#b7e1cd]";
+      return ""; // no PDI yet
     }
     case "Dispatch Date":
     case "Vehicle No":
@@ -274,9 +274,11 @@ export function summarySheetCellClass(column: string, row: SummaryRow, now = new
       return filled(value) && value !== 0 ? "bg-[#b7e1cd]" : "";
     case "FG LEFT":
       if (!filled(value)) return "";
+      if (row.__overDispatched) return "bg-[#ff0000] text-white"; // dispatched more than printed
       return num === 0 ? "bg-[#6aa84f] text-white" : num > 0 ? "bg-[#b4a7d6]" : "";
     case "FINAL FG LEFT":
       if (!filled(value)) return "";
+      if (row.__overDispatched) return "bg-[#ff0000] text-white"; // dispatched more than printed
       return num <= 25 ? "bg-[#b7e1cd]" : "bg-[#ffff00] text-[#ff0000]";
     case "Remarks": {
       const text = s(value);
@@ -306,6 +308,12 @@ export type SummarySheetExtras = {
   interFirmInvoices?: ExtraRecord[];
   /** FG stock (positive balance) × latest order rate, per item; no date. */
   fgStock: ExtraRecord[];
+  /** Reel paper: + kg issued (issue date), − kg returned (return date). */
+  reelUsage?: ExtraRecord[];
+  /** Customer invoices incl. Megha Trading scrap (not inter-firm): value before GST; date = invoice date. */
+  netSales?: ExtraRecord[];
+  /** Corrugated wastage scrap sold to Megha Trading: kg per invoice line; date = invoice date. */
+  scrapSales?: ExtraRecord[];
   /** FG stock quantity (positive balance) per item; no date. */
   fgStockQty?: ExtraRecord[];
   /** Store stock balance (opening + receipts − issues, as on the Materials page) by tile; null = no such material yet. */
@@ -453,8 +461,44 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
   const fgStockQty: ExtraRecord[] = npdItems
     .filter((item) => n(item.balance) > 0)
     .map((item) => ["", s(item.firmName), "", s(item.name || item.itemName), s(item.erp || item.erpCode), round(n(item.balance))] as ExtraRecord);
-  return { version: 2, fgStockQty, pendingOrders, pendingScheduling, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
+  // Scrap sold to Megha Trading (corrugated wastage scrap only; core pipe scrap is left out).
+  // Direct Loading Slips count on the slip date (the day the load leaves); invoice lines count
+  // on the invoice date only when they are not linked to a Megha slip (older loads), so no load counts twice.
+  const meghaIds = new Set((lists.companies || []).filter((company) => isMeghaTrading(company.name || company.companyName)).map((company) => String(company.id)));
+  const isMegha = (record: any) => meghaIds.has(String(record.companyId)) || isMeghaTrading(record.companyName);
+  const meghaSlips = slips.filter(isMegha);
+  const meghaSlipIds = new Set(meghaSlips.map((slip) => String(slip.id)));
+  const scrapSales: ExtraRecord[] = [];
+  meghaSlips.forEach((slip) => (slip.lines || []).forEach((line: any) => {
+    if (!isCorrugatedScrap(line?.itemName)) return;
+    scrapSales.push([isoDateText(slip.date), firmName.get(String(slip.firmId)) || "", "", "", "", round(n(line?.loadedQty))]);
+  }));
+  const scrapInvoices = new Map(invoiceRows.filter(isMegha).map((invoice) => [String(invoice.id), invoice]));
+  (lists.invoiceLines || []).forEach((line) => {
+    const invoice = scrapInvoices.get(String(line.invoiceId));
+    if (!invoice || !isCorrugatedScrap(line.itemName)) return;
+    if (meghaSlipIds.has(String(line.loadingSlipId || invoice.loadingSlipId || ""))) return; // counted from its slip
+    scrapSales.push([isoDateText(invoice.date), firmName.get(String(invoice.firmId)) || "", "", "", "", round(n(line.qty))]);
+  });
+  // Reel issue − reel return by date (kg), for Total Production.
+  const reelUsage: ExtraRecord[] = [];
+  const addUsage = (entries: any[] | undefined, lines: any[] | undefined, idKey: string, sign: 1 | -1) => {
+    const entryById = new Map((entries || []).filter((entry) => !isCancelled(entry)).map((entry) => [String(entry.id), entry]));
+    (lines || []).forEach((line) => {
+      const entry = entryById.get(String(line[idKey]));
+      if (!entry) return;
+      reelUsage.push([isoDateText(entry.date), firmName.get(String(entry.firmId)) || "", "", "", "", round(sign * n(line.weightKg))]);
+    });
+  };
+  addUsage(lists.reelIssues, lists.reelIssueLines, "materialIssueId", 1);
+  addUsage(lists.reelReturns, lists.reelReturnLines, "materialReturnId", -1);
+  // Sales include Megha Trading (scrap) invoices; inter-firm invoices are left out.
+  const netSales: ExtraRecord[] = invoiceRows
+    .filter((invoice) => !isInterFirm(invoice))
+    .map((invoice) => [isoDateText(invoice.date), firmName.get(String(invoice.firmId || invoice.orderFirmId)) || "", s(invoice.companyName) || companyName.get(String(invoice.companyId)) || "", "", "", round(n(invoice.totalBeforeGst))] as ExtraRecord);
+  return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
 }
+
 
 /** Filters that apply to the extra records (party / item / ERP only where the record has them). */
 export type TileFilters = { firm: string; party: string; item: string; erp: string };

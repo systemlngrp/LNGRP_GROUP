@@ -36,8 +36,11 @@ function isOpeningMrrNo(value?: string | number | null) {
 
 export function MaterialInItemMaster() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, hasAccess } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  // Owner's rule (1-Dec-2026): whoever can make MRRs may edit any MRR while it waits for Plant Head approval.
+  const canMakeMrr = hasAccess("/material-in/form") || hasAccess("/material-receipt/pending-mrr");
+  const canEditMrr = (status: unknown) => canManage || (canMakeMrr && String(status || "") === "Pending PH");
   const [activeTab, setActiveTab] = useState<"others" | "reel-summary" | "reel-details">("others");
   const [materialIn, setMaterialIn] = useData<MaterialIn>("material-in", [], { firmScope: "all" });
   const [packingSlips] = useData<MaterialInPackingSlip>("material-in-packing-slips", [], { firmScope: "all", enabled: false, cacheToLocalStorage: false });
@@ -532,7 +535,7 @@ export function MaterialInItemMaster() {
         <tbody className="divide-y divide-black bg-white">
           {data.map((line: any) => {
             const itemName = itemNameOf(line.itemId) || "Unknown";
-            const canEditInline = canManage && line.parentStatus === "Pending PH";
+            const canEditInline = (canManage || canMakeMrr) && line.parentStatus === "Pending PH";
             const isEditing = editingLineId === line.id;
 
             return (
@@ -580,7 +583,7 @@ export function MaterialInItemMaster() {
                     </div>
                   ) : (
                     <div className="flex items-center justify-center gap-2">
-                      {canManage ? (
+                      {canEditMrr(line.parentStatus) ? (
                         <button
                           type="button"
                           onClick={() => navigate(`/material-in/form?edit=${line.parentId}`)}

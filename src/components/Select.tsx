@@ -20,10 +20,11 @@ interface SelectProps {
   disabled?: boolean;
   compact?: boolean;
   wrapLabels?: boolean;
+  minimal?: boolean;
   noOptionsMessage?: string;
 }
 
-export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, noOptionsMessage = "No items found" }: SelectProps) {
+export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, minimal = false, noOptionsMessage = "No items found" }: SelectProps) {
   const selectedOption = options.find(opt => opt.value === value) || null;
 
   const handleChange = (newValue: SingleValue<OptionType>, actionMeta: ActionMeta<OptionType>) => {
@@ -63,21 +64,23 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
           styles={{
             control: (base, state) => ({
               ...base,
-              borderWidth: '2px',
-              borderColor: state.isFocused ? '#4f46e5' : '#000000',
-              boxShadow: state.isFocused ? '0 0 0 1px #4f46e5' : 'none',
+              borderWidth: minimal ? '0px' : '2px',
+              borderColor: minimal ? 'transparent' : state.isFocused ? '#4f46e5' : '#000000',
+              boxShadow: minimal ? 'none' : state.isFocused ? '0 0 0 1px #4f46e5' : 'none',
               '&:hover': {
-                borderColor: state.isFocused ? '#4f46e5' : '#000000'
+                borderColor: minimal ? 'transparent' : state.isFocused ? '#4f46e5' : '#000000'
               },
               padding: compact ? '0px' : '2px',
               borderRadius: '0.25rem',
               color: '#000000',
               backgroundColor: state.isDisabled ? '#e5e7eb' : '#ffffff',
-              minHeight: compact ? '34px' : '42px',
+              minHeight: minimal ? '27px' : compact ? '34px' : '42px',
               height: wrapLabels ? 'auto' : base.height
             }),
             valueContainer: (base) => ({
               ...base,
+              textAlign: minimal ? 'left' : base.textAlign,
+              justifyContent: minimal ? 'flex-start' : base.justifyContent,
               alignItems: wrapLabels ? 'flex-start' : base.alignItems,
               flexWrap: wrapLabels ? 'wrap' : base.flexWrap,
               paddingTop: wrapLabels ? '3px' : base.paddingTop,
@@ -87,7 +90,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
               ...base,
               backgroundColor: state.isSelected ? '#4f46e5' : state.isFocused ? '#f0f0ff' : 'white',
               color: state.isSelected ? 'white' : 'black',
-              fontSize: compact ? '12px' : '14px',
+              fontSize: minimal ? '14px' : compact ? '12px' : '14px',
               fontWeight: state.isSelected ? '700' : '500',
               padding: compact ? '7px 9px' : '10px 12px',
               cursor: 'pointer',
@@ -106,9 +109,11 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
             }),
             singleValue: (base) => ({
               ...base,
+              textAlign: minimal ? 'left' : base.textAlign,
+              marginLeft: minimal ? 0 : base.marginLeft,
               color: '#000000',
               fontWeight: '700',
-              fontSize: compact ? '12px' : '14px',
+              fontSize: minimal ? '14px' : compact ? '12px' : '14px',
               whiteSpace: wrapLabels ? 'normal' : base.whiteSpace,
               overflow: wrapLabels ? 'visible' : base.overflow,
               textOverflow: wrapLabels ? 'clip' : base.textOverflow,
@@ -118,11 +123,12 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
             placeholder: (base) => ({
               ...base,
               color: '#64748b',
-              fontSize: compact ? '12px' : '14px',
+              fontSize: minimal ? '14px' : compact ? '12px' : '14px',
               fontWeight: '600'
             }),
             input: (base) => ({
               ...base,
+              textAlign: minimal ? 'left' : base.textAlign,
               color: '#000000'
             })
           }}

@@ -36,7 +36,8 @@ import { getRequiredMachinesForProduction, resolveProductionProcessingRoute } fr
 import { normalizeMachineName } from "./productionMachineNames";
 import { getCurrentProcessingMachine, isCorrugationLinerComplete, isMachineStepFull } from "./productionProcessingProgress";
 import { buildScheduleConsumptionByScheduleId } from "./productionScheduleQty";
-import { isJobDueByToday, isProductionPendingMaterialIssue, isProductionPendingPH, isProductionReadyForTally } from "./productionStageFilters";
+import { computePendingLinkedPlanningRows } from "./pendingLinkedPlanning";
+import { isJobDueByToday, isJobOnOrAfterPendingReturnStart, isProductionClosed, isProductionPendingMaterialIssue, isProductionPendingPH, isProductionReadyForTally } from "./productionStageFilters";
 import { withIndentTotals } from "./indentTotals";
 import { getPendingReturnJobReelLines } from "./materialMovement";
 import { buildReelTransferContext, DEFAULT_REEL_TRANSFER_WINDOW_HOURS, getCorrugationFullTime } from "./reelTransfer";
@@ -45,6 +46,7 @@ import { isPendingDailyConsumableTally } from "./materialIssueClassification";
 import { buildPendingInvoicingContext, getPendingInvoicingSlip } from "./pendingInvoicing";
 import { buildLoadedQtyByScheduleId, getScheduleDispatchPendingQty } from "./dispatchPlanBalances";
 import { normalizeOrderItemSource } from "./orderItems";
+import { slipAwaitsWastageConfirmation } from "./loadingWastageConfirmation";
 
 type OrderCatalogItem = {
   id: string;
@@ -104,6 +106,7 @@ export const PENDING_TASK_DEFINITIONS = [
   { section: "Sales", name: "Pending Loading", countKey: "/loading/pending" },
   { section: "Sales", name: "Pending PHP Loading Tally", countKey: "/loading/php/pending-tally" },
   { section: "Sales", name: "Pending Plate Loading Tally", countKey: "/loading/plate/pending-tally" },
+  { section: "Sales", name: "Pending Loading Wastage", countKey: "/billing/pending-loading-wastage" },
   { section: "Sales", name: "Pending Invoicing", countKey: "/billing/pending" },
   { section: "Sales", name: "Pending Billing Tally Posting", countKey: "/billing/pending-tally" },
   { section: "Gate Pass", name: "Pending Returnable Gate Pass Items", countKey: "/gate-pass/pending-returnable" },
@@ -262,44 +265,21 @@ function getPendingLinkedPlanningCount(
   source: "PHP" | "PLATE",
   schedules: OrderSchedule[],
   orders: Order[],
-  fgProductions: Production[],
+  _fgProductions: Production[],
   phpJobs: Production[],
   plateJobs: Production[],
   resolveOrderItem?: (order?: Order) => OrderCatalogItem | undefined,
   itemsBySource: Record<string, OrderCatalogItem[]> = {}
 ) {
-  const sourceItems = itemsBySource[source] || [];
-  const jobRows = source === "PHP" ? phpJobs : plateJobs;
-  const plannedQtyByScheduleId = new Map<string, number>();
-
-  jobRows.forEach((row) => {
-    if (!row.scheduleId) return;
-    if (row.status === "Cancelled" || row.cancelTimestamp) return;
-    const effectiveQty = Math.max(0, Number(row.plannedQty || row.qty || 0));
-    if (effectiveQty <= 0) return;
-    plannedQtyByScheduleId.set(row.scheduleId, (plannedQtyByScheduleId.get(row.scheduleId) || 0) + effectiveQty);
-  });
-
-  const orderById = firstBy(orders, (order) => order.id);
-  const sourceItemById = firstBy(sourceItems, (item) => item.id);
-  const sourceItemByErp = indexItemsByErp(sourceItems);
-
-  return schedules.filter((schedule) => {
-    const order = orderById.get(schedule.orderId);
-    const fgItem = resolveOrderItem?.(order);
-    const scheduledQty = getScheduledQty(schedule);
-    const isDirectSourceOrder = order?.itemSource === source;
-    const scheduleErp = String(order?.erpCode || fgItem?.erp || "").trim();
-    const linkedItem = isDirectSourceOrder
-      ? sourceItemById.get(String(order?.itemId || "").trim())
-      : findItemByErpIndexed(sourceItemByErp, scheduleErp);
-    const setsPerBox = getSetsPerBox(linkedItem);
-    const requiredQty = isDirectSourceOrder ? scheduledQty : linkedItem && setsPerBox ? Number((scheduledQty * setsPerBox).toFixed(2)) : 0;
-    const alreadyPlannedQty = Number(plannedQtyByScheduleId.get(schedule.id) || 0);
-    const remainingQty = Math.max(0, Number((requiredQty - alreadyPlannedQty).toFixed(2)));
-
-    if (scheduledQty <= 0 || !linkedItem || remainingQty <= 0) return false;
-    return isDirectSourceOrder || Boolean(setsPerBox);
+  // Same rows as the page (one per schedule and PHP / Plate item).
+  return computePendingLinkedPlanningRows({
+    source,
+    schedules,
+    orders,
+    companies: [],
+    jobRows: source === "PHP" ? phpJobs : plateJobs,
+    sourceItems: (itemsBySource[source] || []) as any,
+    resolveOrderItem: (resolveOrderItem || (() => undefined)) as any,
   }).length;
 }
 
@@ -333,7 +313,7 @@ function getPendingMachineProcessingCount(
   const processingByProductionId = groupBy(processing, (row) => row.productionId);
 
   return productions
-    .filter((p) => p.status !== "Completed" && p.status !== "Cancelled" && !p.cancelTimestamp && !p.tallyTimestamp)
+    .filter((p) => p.status !== "Completed" && p.status !== "Cancelled" && !isProductionClosed(p as any) && !p.cancelTimestamp && !p.tallyTimestamp)
     .reduce((count, production) => {
       // Only this job's processing rows; every helper below filters by productionId anyway.
       const processing = processingByProductionId.get(production.id) || [];
@@ -448,6 +428,8 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     ...args.plateJobMaster.filter((job) => !linkedPlateIds.has(String(job.id))).map((job) => ({ ...job, itemSource: "PLATE" as const })),
   ];
 
+  // Loading slips (17-Nov-2026 on) whose FG jobs still need the wastage / Pending FG ticks: one count per slip.
+  const pendingLoadingWastageCount = args.loadingSlips.filter((slip) => slipAwaitsWastageConfirmation(slip)).length;
   return {
     "/material-receipt/approvals": args.materialIn.filter((m) => ["Pending PH", "Pending Accounts", "Pending MD"].includes(m.status)).length,
     "/material-receipt/pending-ph-approval": args.materialIn.filter((m) => m.status === "Pending PH").length,
@@ -476,7 +458,7 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     ).length,
     "/production/pending-material-return": new Set(
       getPendingReturnJobReelLines(args.materialIssueReelLines, args.materialReturnReelLines, args.productions)
-        .filter((line) => activeProductionIds.has(line.productionId) && isJobDueByToday(productionById.get(line.productionId) || {}) && isCorrugationLinerComplete(args.processing || [], line.productionId))
+        .filter((line) => activeProductionIds.has(line.productionId) && isJobDueByToday(productionById.get(line.productionId) || {}) && isJobOnOrAfterPendingReturnStart(productionById.get(line.productionId) || {}))
         .map((line) => line.productionId)
     ).size,
     "/production/pending-job-transfer": (() => {
@@ -614,6 +596,8 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
         return Boolean(company || (pending as any).companyName || firstLine.companyName);
       }).length;
     })(),
+    "/billing/pending-loading-wastage": pendingLoadingWastageCount,
+    "/loading/pending-loading-wastage": pendingLoadingWastageCount,
     "/billing/pending-tally": args.invoices.filter((invoice) => !invoice.tallyTimestamp).length,
     "/gate-pass/pending-returnable": getPendingReturnableGatePassCount(args.gatePasses, args.gateEntries, args.materialIn),
     "/orders/upcoming": args.schedules.filter((schedule) => {

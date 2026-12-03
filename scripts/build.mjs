@@ -37,6 +37,20 @@ try {
     entryPoints: [join(root, "src/lib/reports/serverReports.ts")],
     outfile: join(root, "server-dist/report-compute.mjs"),
     bundle: true,
+    // PDF libraries come from the server's node_modules (WhatsApp report PDFs).
+    external: ["jspdf", "jspdf-autotable"],
+    platform: "node",
+    format: "esm",
+    target: "node18",
+    logLevel: "warning",
+  });
+
+  // Loading slip PDF for WhatsApp: same template as the Loading Master download.
+  await esbuild({
+    entryPoints: [join(root, "src/lib/loadingSlipPdf.ts")],
+    outfile: join(root, "server-dist/loading-slip-pdf.mjs"),
+    bundle: true,
+    external: ["jspdf", "jspdf-autotable"],
     platform: "node",
     format: "esm",
     target: "node18",

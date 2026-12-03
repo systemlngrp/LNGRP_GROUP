@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getFirmDisplayName } from "../lib/firmDisplay";
+import { findUnitOneFirm } from "../lib/unitOneFirm";
 import { useNavigate, useParams } from "react-router-dom";
 import { useData } from "../hooks/useData";
 import { Firm, Indent, IndentLine, Material, PurchaseOrder, PurchaseOrderLine, Supplier } from "../types";
@@ -9,6 +10,7 @@ import { Select } from "../components/Select";
 import { formatDate, generateTransactionNo } from "../lib/serial";
 import { normalizeIndentLine, summarizeIndentLines, withIndentTotals } from "../lib/indentTotals";
 import { computePurchaseOrderTaxes, summarizePurchaseOrderLines } from "../lib/purchaseOrderTaxes";
+import { approvedRateFor, isApprovalRequired, parseApprovedVendors, poLineApprovalError } from "../lib/approvedVendors";
 
 type RowDraft = {
   supplierId: string;
@@ -46,9 +48,12 @@ export function PurchaseOrderCreate() {
   const [rowDrafts, setRowDrafts] = useState<Record<string, RowDraft>>({});
   const [poFirmId, setPoFirmId] = useState("");
 
+  // Reel indents are purchased in Unit-I only (owner of reel stock).
+  const reelUnitOneFirmId = indent?.indentType === "Reel" ? String(findUnitOneFirm(firms)?.id || "") : "";
   useEffect(() => {
+    if (reelUnitOneFirmId) { if (poFirmId !== reelUnitOneFirmId) setPoFirmId(reelUnitOneFirmId); return; }
     if (indent && !poFirmId) setPoFirmId(String(indent.firmId || ""));
-  }, [indent, poFirmId]);
+  }, [indent, poFirmId, reelUnitOneFirmId]);
 
   const supplierOptions = useMemo(
     () =>
@@ -60,6 +65,12 @@ export function PurchaseOrderCreate() {
   );
 
   const materialMap = useMemo(() => new Map(materials.map((material) => [material.id, material])), [materials]);
+  // Approval Required materials: only their approved vendors, at the approved rate.
+  const supplierOptionsFor = (material?: Material) => {
+    if (!isApprovalRequired(material)) return supplierOptions;
+    const allowed = new Set(parseApprovedVendors(material?.approvedVendors).map((entry) => entry.supplierId));
+    return supplierOptions.filter((option) => allowed.has(option.value));
+  };
   const purchaseOrderMap = useMemo(() => new Map(purchaseOrders.map((po) => [po.id, po])), [purchaseOrders]);
   const supplierMap = useMemo(() => new Map(suppliers.map((supplier) => [supplier.id, supplier])), [suppliers]);
 
@@ -175,6 +186,13 @@ export function PurchaseOrderCreate() {
       if (poQty > 0 && rate <= 0) {
         alert("Please enter a rate greater than 0 for each ordered line.");
         return;
+      }
+      if (poQty > 0) {
+        const approvalError = poLineApprovalError(materialMap.get(line.materialId), draft.supplierId, rate, supplierMap.get(draft.supplierId)?.name);
+        if (approvalError) {
+          alert(approvalError);
+          return;
+        }
       }
       if (poQty > 0 && gstRate < 0) {
         alert("Please enter a GST Rate greater than or equal to 0 for each ordered line.");
@@ -346,7 +364,7 @@ export function PurchaseOrderCreate() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="space-y-2">
             <label className="text-blue-700 font-bold">Purchase Firm</label>
-            <select value={poFirmId} onChange={(e) => setPoFirmId(e.target.value)} className="w-full rounded border-2 border-black bg-white px-4 py-3 text-black">
+            <select value={poFirmId} onChange={(e) => setPoFirmId(e.target.value)} disabled={Boolean(reelUnitOneFirmId)} title={reelUnitOneFirmId ? "Reel POs are always raised in Unit-I." : undefined} className="w-full rounded border-2 border-black bg-white px-4 py-3 text-black disabled:bg-slate-100">
               <option value="">Select firm...</option>
               {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
             </select>
@@ -421,10 +439,14 @@ export function PurchaseOrderCreate() {
                     <td className="border-2 border-black px-3 py-3">
                       <Select
                         value={draft.supplierId}
-                        onChange={(value) => setDraftField(line.id, { supplierId: value })}
-                        options={supplierOptions}
-                        placeholder="Select supplier"
+                        onChange={(value) => {
+                          const approvedRate = approvedRateFor(material, String(value || ""));
+                          setDraftField(line.id, approvedRate !== null ? { supplierId: value, rate: String(approvedRate) } : { supplierId: value });
+                        }}
+                        options={supplierOptionsFor(material)}
+                        placeholder={isApprovalRequired(material) ? "Select approved vendor" : "Select supplier"}
                       />
+                      {isApprovalRequired(material) ? <div className="mt-1 text-[10px] font-bold text-amber-700">Approval required: approved vendors only</div> : null}
                     </td>
                     <td className="border-2 border-black px-3 py-3">
                       <input
@@ -452,8 +474,10 @@ export function PurchaseOrderCreate() {
                         min="0"
                         step="0.01"
                         value={draft.rate}
+                        readOnly={isApprovalRequired(material)}
+                        title={isApprovalRequired(material) ? "Approved rate from Material Master. Change it there." : undefined}
                         onChange={(e) => setDraftField(line.id, { rate: e.target.value })}
-                        className="w-[120px] rounded border border-slate-300 px-3 py-2 text-right text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                        className="w-[120px] rounded border border-slate-300 px-3 py-2 text-right text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 read-only:bg-slate-100"
                       />
                     </td>
                     <td className="border-2 border-black px-3 py-3">

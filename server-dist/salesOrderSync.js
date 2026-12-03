@@ -1,3 +1,4 @@
+import { companyOrderFirmError } from "./companyOrderFirm.js";
 import crypto from "node:crypto";
 import { ORDER_SYNC_SECRET } from "./config.js";
 const SHEET_ID = "1IP3xnNElvdvNLDYPK9Za6E8Nl8nnw3CByeLDUSCD4BY";
@@ -125,6 +126,11 @@ async function syncOne(conn, raw) {
         : firms.length === 1 ? firms[0] : null);
     if (!firm)
         throw new Error(`Firm for ERP ${parsed.erp}: ${firms.length ? "ambiguous" : "not found"}`);
+    if (!old) {
+        const lockError = await companyOrderFirmError(conn, company.id, firm.id);
+        if (lockError)
+            throw new Error(lockError);
+    }
     let orderBy = old?.orderBy || "";
     if (parsed.orderBy) {
         const [userRows] = await conn.query("SELECT id FROM users WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 2", [parsed.orderBy]);

@@ -1,5 +1,7 @@
+import { poLineApprovalError } from "../lib/approvedVendors";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import jsPDF from "jspdf";
+import { poTermsForOrder, type PoTerms } from "../lib/poTerms";
 import autoTable from "jspdf-autotable";
 import Select from "react-select";
 import { Select as FirmSelect } from "../components/Select";
@@ -17,6 +19,7 @@ import { Spinner } from "../components/Spinner";
 import { ClientPagination } from "../components/ClientPagination";
 import { PageHeader } from "../components/PageHeader";
 import { useData } from "../hooks/useData";
+import { useAuth } from "../auth/AuthContext";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { computePurchaseOrderTaxes, summarizePurchaseOrderLines } from "../lib/purchaseOrderTaxes";
@@ -52,6 +55,7 @@ type EditingHeader = {
   poDate: string;
   requiredDate: string;
   roundOff: string;
+  supplierId: string;
 };
 
 type EditingLineDraft = {
@@ -150,7 +154,21 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
   const [editingLines, setEditingLines] = useState<Record<string, EditingLineDraft>>({});
 
   const currentSetting = settings[0];
+  // Changing the supplier: users picked in Settings > Edit Settings, and the System Admin.
+  const { user: authUser } = useAuth();
+  const canEditPoSupplier = useMemo(() => {
+    const email = String((authUser as any)?.email || authUser?.userId || "").trim().toLowerCase();
+    const isSystemAdmin = authUser?.role === "Admin" && [authUser?.userId, (authUser as any)?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+    if (isSystemAdmin) return true;
+    try {
+      const parsed = JSON.parse(currentSetting?.allowPoSupplierEditUsers || "[]");
+      return Array.isArray(parsed) && parsed.map((value) => String(value || "").trim().toLowerCase()).includes(email);
+    } catch {
+      return false;
+    }
+  }, [authUser, currentSetting?.allowPoSupplierEditUsers]);
   const materialMap = useMemo(() => new Map(materials.map((m) => [m.id, m])), [materials]);
+  const [poTerms] = useData<PoTerms>("po-terms", [], { firmScope: "all" });
   const supplierMap = useMemo(() => new Map(suppliers.map((s) => [s.id, s])), [suppliers]);
   const supplierNameMap = useMemo(() => new Map(suppliers.map((s) => [s.id, s.name])), [suppliers]);
   const resolvePurchaseFirmName = useCallback((order: PurchaseOrder) => {
@@ -560,6 +578,7 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
       poDate: order.poDate || "",
       requiredDate: order.requiredDate || "",
       roundOff: String(Number(order.roundOff || 0)),
+      supplierId: order.supplierId || "",
     });
     setEditingLines(
       Object.fromEntries(
@@ -582,7 +601,7 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
 
   const getRenderedLines = useCallback((order: PurchaseOrder, lines: PurchaseOrderLine[]) => {
     if (editingOrderId !== order.id) return lines;
-    const supplyType = supplierMap.get(order.supplierId)?.gstSupplyType;
+    const supplyType = supplierMap.get(editingHeader?.supplierId || order.supplierId)?.gstSupplyType;
 
     return lines.map((line) => {
       const draft = editingLines[line.id];
@@ -610,7 +629,7 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         targetDeliveryDate: draft.targetDeliveryDate || undefined,
       };
     });
-  }, [editingLines, editingOrderId, getLineCancelledQty, supplierMap]);
+  }, [editingLines, editingOrderId, editingHeader?.supplierId, getLineCancelledQty, supplierMap]);
 
   const getRenderedTotals = useCallback((order: PurchaseOrder, lines: PurchaseOrderLine[]) => {
     const previewLines = getLinesForTotals(order, getRenderedLines(order, lines));
@@ -636,7 +655,20 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
     }
 
     const timestamp = new Date().toISOString();
-    const supplyType = supplierMap.get(order.supplierId)?.gstSupplyType;
+    const nextSupplierId = String(editingHeader.supplierId || order.supplierId || "");
+    const supplierChanged = nextSupplierId !== String(order.supplierId || "");
+    if (supplierChanged) {
+      if (!canEditPoSupplier) {
+        alert("You are not allowed to change the supplier on a PO.");
+        return;
+      }
+      const received = lines.reduce((sum, line) => sum + getLineReceivedQty(line.id), 0);
+      if (received > 0) {
+        alert("Supplier cannot be changed: material is already received against this PO.");
+        return;
+      }
+    }
+    const supplyType = supplierMap.get(nextSupplierId)?.gstSupplyType;
 
     try {
       const updatedLines = lines.map((line) => {
@@ -658,6 +690,12 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         }
         if (!Number.isFinite(gstRate) || gstRate < 0) {
           throw new Error(`Please enter a valid GST Rate for ${itemName}.`);
+        }
+        // Approval Required materials: approved vendor and approved rate only (checked when
+        // the supplier or rate changes, so older POs can still be edited otherwise).
+        if (supplierChanged || Math.abs(rate - Number(line.rate || 0)) > 0.004) {
+          const approvalError = poLineApprovalError(materialMap.get(line.materialId), nextSupplierId, rate, supplierMap.get(nextSupplierId)?.name);
+          if (approvalError) throw new Error(approvalError);
         }
 
         const activeQty = Math.max(0, qty - getLineCancelledQty(line));
@@ -684,6 +722,7 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         ...order,
         poDate: editingHeader.poDate || order.poDate,
         requiredDate: editingHeader.requiredDate || order.requiredDate,
+        supplierId: nextSupplierId || order.supplierId,
         totalQty: totals.totalQty,
         totalAmount: totals.taxableAmount,
         taxableAmount: totals.taxableAmount,
@@ -1152,9 +1191,13 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
       const igst = Number(order.igst || 0);
       const roundOff = Number(order.roundOff || 0);
       const grandTotal = Number(order.grandTotal ?? order.totalAmount ?? 0);
-      const summaryY = finalY + 8;
+      const pageHeight = doc.internal.pageSize.getHeight();
+      // Summary needs about 36 mm; start a new page only when it does not fit.
+      let summaryY = finalY + 8;
+      if (summaryY + 36 > pageHeight - 12) { doc.addPage(); summaryY = 16; }
 
       doc.setFont("helvetica", "bold");
+      doc.setFontSize(10);
       doc.setTextColor(0);
       doc.text("Summary", 140, summaryY);
       drawMeta("Taxable Amount", formatMoney(taxableAmount), 140, summaryY + 6);
@@ -1167,6 +1210,28 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         drawMeta("SGST", formatMoney(sgst), 140, summaryY + 18);
         drawMeta("Round Off", formatMoney(roundOff), 140, summaryY + 24);
         drawMeta("Grand Total", formatMoney(grandTotal), 140, summaryY + 32);
+      }
+
+      // PO Terms of the first item's material group (PO Terms view), in the space left of the
+      // Summary (x 14 to about 132 mm) so they stay on the same page; long terms continue on
+      // the next page.
+      const terms = poTermsForOrder(lines, materialMap as any, poTerms);
+      if (terms.text) {
+        let termsY = summaryY;
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.setTextColor(0);
+        doc.text("Terms & Conditions", 14, termsY);
+        termsY += 5.5;
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        const termLines: string[] = doc.splitTextToSize(terms.text, 118);
+        termLines.forEach((textLine) => {
+          if (termsY > pageHeight - 12) { doc.addPage(); termsY = 16; }
+          doc.text(textLine, 14, termsY);
+          termsY += 3.8;
+        });
+        doc.setFontSize(10);
       }
 
       doc.save(`PO_${order.poNo || order.id}.pdf`);
@@ -1415,7 +1480,25 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
                           formatDate(order.requiredDate)
                         )}
                       </td>
-                      <td className="px-4 py-4 text-sm text-black font-medium">{supplierNameMap.get(order.supplierId) || "Unknown"}</td>
+                      <td className="px-4 py-4 text-sm text-black font-medium">
+                        {isEditing && canEditPoSupplier ? (
+                          qtySummary.totalReceived > 0 ? (
+                            <span title="Material is received against this PO, so its supplier cannot be changed.">{supplierNameMap.get(order.supplierId) || "Unknown"}</span>
+                          ) : (
+                            <div className="min-w-[220px]">
+                              <FirmSelect
+                                compact
+                                value={editingHeader?.supplierId || order.supplierId || ""}
+                                onChange={(value) => setEditingHeader((prev) => (prev ? { ...prev, supplierId: String(value || "") } : prev))}
+                                options={[...suppliers].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))).map((supplier) => ({ value: supplier.id, label: supplier.name || supplier.id }))}
+                                placeholder="Select supplier"
+                              />
+                            </div>
+                          )
+                        ) : (
+                          supplierNameMap.get(order.supplierId) || "Unknown"
+                        )}
+                      </td>
                       <td className="px-4 py-4 text-sm text-black text-right font-bold">
                         {qtySummary.totalQty.toLocaleString()}
                       </td>

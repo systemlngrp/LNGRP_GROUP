@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { friendlyWhatsappError } from "../lib/whatsappErrorText";
 import { useNavigate } from "react-router-dom";
 import { Eye, Pencil, Plus, Search, X, XCircle } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -6,7 +7,7 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { Select } from "../components/Select";
 import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
-import { useData } from "../hooks/useData";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { Company, Firm, GateEntry, GateEntryPhoto, Production, ProductionProcessing, Supplier } from "../types";
 import { hasGateEntryMrr, isGateEntryCancelled } from "../lib/gateEntryState";
 import { getFirmDisplayName, getFirmDisplayNameById } from "../lib/firmDisplay";
@@ -32,11 +33,40 @@ function formatGateEntryDate(value?: string | null) {
   return formatted === "-" ? "" : formatted.replace(/-/g, "/");
 }
 
+/** Time the Gate Entry was first saved; older entries (before this was recorded) show their last-saved time. */
+function gateEntryTimestamp(entry: { createdAt?: string; updateTimestamp?: string }) {
+  return String(entry.createdAt || entry.updateTimestamp || "");
+}
+
+function formatGateEntryTimestamp(value: string) {
+  const time = Date.parse(value);
+  if (!value || !Number.isFinite(time)) return "-";
+  return new Date(time).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true }).replace(/,/, "");
+}
+
 export function GateEntryMaster({ cancelledOnly = false }: GateEntryMasterProps = {}) {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const navigate = useNavigate();
   const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", [], { firmScope: "all" });
+  // WhatsApp Resend (message, PDF, photos) from this list.
+  const [whatsappStatusById, setWhatsappStatusById] = useState<Record<string, string>>({});
+  const resendWhatsapp = async (gateEntryId: string) => {
+    if (!window.confirm("Send this Gate Entry on WhatsApp again?")) return;
+    setWhatsappStatusById((prev) => ({ ...prev, [gateEntryId]: "Sending" }));
+    try {
+      const response = await fetch(`/api/gate-entries/${encodeURIComponent(gateEntryId)}/whatsapp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getDataAuthHeaders() },
+        body: JSON.stringify({ resend: true }),
+      });
+      const result = await response.json().catch(() => ({}));
+      setWhatsappStatusById((prev) => ({ ...prev, [gateEntryId]: String(result.status || "Failed") }));
+      if (result.status !== "Sent") alert(friendlyWhatsappError(result.error, "Gate Entry"));
+    } catch {
+      setWhatsappStatusById((prev) => ({ ...prev, [gateEntryId]: "Failed" }));
+    }
+  };
   const [gateEntryPhotos] = useData<GateEntryPhoto>("gate-entry-photos", []);
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [companies] = useData<Company>("companies", []);
@@ -132,6 +162,7 @@ export function GateEntryMaster({ cancelledOnly = false }: GateEntryMasterProps 
         case "Firm": return getFirmNameById(entry.firmId || entry.destinationFirmId, firms) || "Unassigned";
         case "Job No": return getJobNo(entry);
         case "Date": return entry.date;
+        case "Timestamp": return gateEntryTimestamp(entry);
         case "Supplier": return getSupplierNameById(entry.supplierId, suppliers, companies, firms);
         case "Invoice No.": return entry.invoiceNo;
         case "Invoice Value": return Number(entry.invoiceValue || 0);
@@ -208,8 +239,8 @@ export function GateEntryMaster({ cancelledOnly = false }: GateEntryMasterProps 
   };
 
   const tableHeadings = cancelledOnly
-    ? ["Gate Entry No", "Firm", "Job No", "Date", "Supplier", "Invoice No.", "Invoice Value", "Truck No", "Cancel Remarks", "Photos", "Action"]
-    : ["Gate Entry No", "Firm", "Job No", "Date", "Supplier", "Invoice No.", "Invoice Value", "Truck No", "MRR No", "Cancel Remarks", "Photos", "Action"];
+    ? ["Gate Entry No", "Firm", "Job No", "Date", "Timestamp", "Supplier", "Invoice No.", "Invoice Value", "Truck No", "Cancel Remarks", "Photos", "Action"]
+    : ["Gate Entry No", "Firm", "Job No", "Date", "Timestamp", "Supplier", "Invoice No.", "Invoice Value", "Truck No", "MRR No", "Cancel Remarks", "Photos", "Action"];
   const emptyColSpan = tableHeadings.length;
 
   return (
@@ -296,6 +327,7 @@ export function GateEntryMaster({ cancelledOnly = false }: GateEntryMasterProps 
                       <td className="border border-black px-4 py-3 text-sm font-semibold text-black">{getFirmNameById(entry.firmId || entry.destinationFirmId, firms) || "Unassigned"}</td>
                       <td className="border border-black px-4 py-3 text-sm font-semibold text-black">{getJobNo(entry)}</td>
                       <td className="border border-black px-4 py-3 text-sm text-black">{formatGateEntryDate(entry.date)}</td>
+                      <td className="whitespace-nowrap border border-black px-4 py-3 text-sm text-black" title={entry.createdAt ? "Time the Gate Entry was saved" : "Last saved (entry made before the time was recorded)"}>{formatGateEntryTimestamp(gateEntryTimestamp(entry))}</td>
                       <td className="border border-black px-4 py-3 text-sm text-black" title={getSupplierName(entry.supplierId)}><div className="line-clamp-2">{getSupplierName(entry.supplierId)}</div></td>
                       <td className="border border-black px-4 py-3 text-sm text-black">{entry.invoiceNo}</td>
                       <td className="border border-black px-4 py-3 text-sm text-black">{Number(entry.invoiceValue || 0).toFixed(2)}</td>
@@ -310,7 +342,18 @@ export function GateEntryMaster({ cancelledOnly = false }: GateEntryMasterProps 
                           </div>
                         ) : ""}
                       </td>
-                      <td className="border border-black px-4 py-3 text-sm text-black">{getPhotoCount(entry.id) > 0 ? `${getPhotoCount(entry.id)} Photos` : ""}</td>
+                      <td className="border border-black px-4 py-3 text-sm text-black">
+                        <div>{getPhotoCount(entry.id) > 0 ? `${getPhotoCount(entry.id)} Photos` : ""}</div>
+                        {!cancelled && (entry.whatsappSentAt || entry.whatsappSendStatus) ? (
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] font-bold">
+                            {(() => {
+                              const status = whatsappStatusById[entry.id] || (entry.whatsappSentAt ? "Sent" : entry.whatsappSendStatus || "");
+                              return <span title={entry.whatsappSendError || ""} className={status === "Sent" ? "text-green-700" : status === "Sending" || status === "Pending" ? "text-amber-700" : "text-red-600"}>WhatsApp: {status}</span>;
+                            })()}
+                            {canManage ? <button type="button" onClick={() => void resendWhatsapp(entry.id)} disabled={whatsappStatusById[entry.id] === "Sending"} className="rounded border border-green-700 px-1.5 text-green-700 hover:bg-green-50 disabled:opacity-40">Resend</button> : null}
+                          </div>
+                        ) : null}
+                      </td>
                       <td className="border border-black px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <button

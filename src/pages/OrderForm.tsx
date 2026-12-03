@@ -11,6 +11,7 @@ import { User } from "../types";
 import { getFinancialYear } from "../lib/serial";
 import * as XLSX from "xlsx";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
+import { useAuth } from "../auth/AuthContext";
 import {
   getOrderItemDisplayName,
   getOrderItemSourceLabel,
@@ -66,7 +67,12 @@ export function OrderForm() {
     const rateNumber = Number(rate || 0);
     return Number.isFinite(qtyNumber) && Number.isFinite(rateNumber) ? qtyNumber * rateNumber : 0;
   })();
+  // Order By is always the logged-in user (an edited order keeps its original Order By).
+  const { user: currentUser } = useAuth();
   const [orderBy, setOrderBy] = useState("");
+  useEffect(() => {
+    if (!editingId && currentUser?.id) setOrderBy(String(currentUser.id));
+  }, [currentUser?.id, editingId]);
   const [remarks, setRemarks] = useState("");
   const location = useLocation();
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -159,13 +165,15 @@ export function OrderForm() {
   const companyOptions = useMemo(() => {
     return companies
       .filter((company) => isCompanyActive(company) || (editingId && company.id === companyId))
+      // A customer locked to one firm is offered only for that firm.
+      .filter((company) => !company.orderFirmId || !firmId || company.orderFirmId === firmId || (editingId && company.id === companyId))
       .slice()
       .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
       .map((company) => ({
         value: company.id,
         label: `${company.name}${isCompanyActive(company) ? "" : " (Inactive)"}`,
       }));
-  }, [companies, companyId, editingId]);
+  }, [companies, companyId, editingId, firmId]);
 
   const normalizeCompanyName = (value: string | null | undefined) =>
     String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
@@ -544,7 +552,7 @@ export function OrderForm() {
     setErpCode("");
     setQty("");
     setRate("");
-    setOrderBy("");
+    setOrderBy(currentUser?.id ? String(currentUser.id) : "");
     setRemarks("");
   };
 
@@ -575,6 +583,13 @@ export function OrderForm() {
       return;
     }
     if (!companyId || !itemId || !qty) return;
+    const lockedFirmId = String(companies.find((company) => company.id === companyId)?.orderFirmId || "");
+    const editingOrder = editingId ? orders.find((order) => order.id === editingId) : undefined;
+    const unchangedOrder = editingOrder && editingOrder.firmId === firmId && editingOrder.companyId === companyId;
+    if (lockedFirmId && lockedFirmId !== firmId && !unchangedOrder) {
+      alert(`Orders for this customer can be taken only by ${getFirmName(lockedFirmId) || "its assigned firm"}.`);
+      return;
+    }
     if (!orderBy) {
       alert("Order By is mandatory.");
       return;
@@ -755,6 +770,10 @@ export function OrderForm() {
 
       {isFormOpen && (
         <form onSubmit={handleSubmit} className="bg-white p-6 rounded shadow-lg border border-slate-200 space-y-6 max-w-4xl mx-auto">
+          <div className="flex justify-end gap-3">
+            <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-2 rounded-md font-semibold">Cancel</button>
+            <button type="submit" disabled={isSubmitting} className="bg-emerald-600 text-white px-6 py-2 rounded-md font-semibold shadow">{isSubmitting ? <Spinner /> : "Save"}</button>
+          </div>
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-1">Firm <span className="text-red-500">*</span></label>
@@ -865,7 +884,12 @@ export function OrderForm() {
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-1">Order By <span className="text-red-500">*</span></label>
               <div className="w-full">
-                <Select value={orderBy} onChange={setOrderBy} options={userOptions} placeholder="Select user..." required />
+                <input
+                  value={users.find((entry) => entry.id === orderBy)?.name || (orderBy && orderBy === String(currentUser?.id || "") ? currentUser?.name || "" : "") || (orderBy ? "—" : "")}
+                  readOnly
+                  className="w-full border border-slate-300 rounded-md p-3 bg-slate-50 text-slate-700"
+                  title="Filled with the logged-in user"
+                />
               </div>
             </div>
 
@@ -875,10 +899,6 @@ export function OrderForm() {
             </div>
           </div>
 
-          <div className="flex gap-3 pt-2">
-            <button type="submit" disabled={isSubmitting} className="bg-emerald-600 text-white px-6 py-2 rounded-md font-semibold shadow">{isSubmitting ? <Spinner /> : "Save"}</button>
-            <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-2 rounded-md font-semibold">Cancel</button>
-          </div>
         </form>
       )}
 

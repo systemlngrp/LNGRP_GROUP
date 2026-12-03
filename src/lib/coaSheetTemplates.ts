@@ -1,6 +1,8 @@
 // COA templates as laid out in the "COA 17 NOV MIG" sheet, one per company tab.
-// Standards come from the job / NPD item; observations follow the sheet's
-// formulas through each cell's `auto` rule (see CoaAutoRule).
+// Standards come from the job / NPD item. OBSERVATIONS are not generated: when a COA is
+// filled, rows known to the COA Parameter Master (coaParameters.ts) take the real reading
+// (PDI / Boardline QC / Printing QC) or are left blank for QC to type. The sheet's
+// RAND ranges kept below in `auto` rules are ignored by evaluateCoaAutoRule.
 import type { CoaAutoRule, CoaTemplateCell, CoaTemplateLayout, CoaTemplateRow } from "../types";
 
 const PINK = "#f4d7e5";
@@ -117,7 +119,8 @@ const QUALITY_PRINTING: CbbParam = ["QUALITY OF PRINTING", "AS PER STANDARD", "c
 const DIMENSION: CbbParam = ["INTERNAL BOX DIMENSION (LXBXH) (MM) (+-3 MM)", DIMS, DIMS_OBS];
 const PLY: CbbParam = ["PLY OF CFB", { bind: "production.ply" }, "copy"];
 const GLUED: CbbParam = ["STAPLE/GLUED", "GLUED", "copy"];
-const FLUTE_A: CbbParam = ["TYPE OF FLUTE", "A", "copy"];
+// The sheet fixes "A" in several tabs; the standard is the job / item flute everywhere.
+const FLUTE_A: CbbParam = ["TYPE OF FLUTE", { bind: "production.flute" }, "copy"];
 const FLUTE_JOB: CbbParam = ["TYPE OF FLUTE", { bind: "production.flute" }, "copy"];
 const FLUTES_30CM: CbbParam = ["NUMBER OF FLUTES / 30CM (BROAD FLUTE/NARRO FLUTE)", "35 (+-3)", "37"];
 const FLUTE_HEIGHT: CbbParam = ["FLUTE HEIGHT (MM)", "4.6(+-0.1)", "4.7"];
@@ -238,6 +241,21 @@ export function coaSheetTemplates(): Record<string, CoaTemplateLayout> {
       ["BOARD THICKNESS", { bind: "standard.boardThickness" }, { rule: THICKNESS_BY_FLUTE }],
       moisture("7-10%", 8, 9),
     ]),
+    // Same rows as COMMON COA (sheet tab "Emergency COA").
+    "Emergency COA": cbb([
+      COLOUR_CBB, QUALITY_PRINTING, DIMENSION, PLY, JOINT_28_32, FLAP_GAP, FLUTE_JOB,
+      ["BOARD THICKNESS", { bind: "standard.boardThickness" }, { rule: THICKNESS_BY_FLUTE }],
+      moisture("7-10%", 8, 9),
+    ]),
+    // Sheet tab "New Sample COA": COMMON rows plus CS, BS and paper BF.
+    "New Sample COA": cbb([
+      COLOUR_CBB, QUALITY_PRINTING, DIMENSION, PLY, JOINT_28_32, FLAP_GAP, FLUTE_JOB,
+      ["BOARD THICKNESS", { bind: "standard.boardThickness" }, { rule: THICKNESS_BY_FLUTE }],
+      moisture("7-10%", 8, 9),
+      csRow(),
+      ["BS OF CFB (KG/CM2)", { bind: "item.bsStandard" }, "copy"],
+      ["BF OF PAPER", "AS REQUIRED", "copy"],
+    ]),
     "Pragati Liquor": cbb([
       COLOUR_CBB, QUALITY_PRINTING, DIMENSION, PLY, JOINT_28_32, FLAP_GAP, FLUTE_JOB,
       ["BOARD THICKNESS", { bind: "standard.boardThickness" }, { rule: THICKNESS_BY_FLUTE }],
@@ -263,9 +281,9 @@ export function coaSheetTemplates(): Record<string, CoaTemplateLayout> {
       COLOUR_CBB, COLOUR_PRINTING, QUALITY_PRINTING,
       ["STACK NORMS", { bind: "item.stackNorms" }, "copy"],
       DIMENSION, PLY,
-      ["PHP", "", "copy"],
-      // BS of PHP: std+0.2 .. std+0.4.
-      ["BS OF PHP", "", { rule: { from: "", min: 0.2, max: 0.4, decimals: 2 } }],
+      ["PHP", { bind: "item.php" }, "copy"],
+      // BS of PHP: std+0.2 .. std+0.4 (std = PHP Item Master required BS).
+      ["BS OF PHP", { bind: "item.bsPhp" }, { rule: { from: "", min: 0.2, max: 0.4, decimals: 2 } }],
       csRow(), GLUED, FLUTE_A, FLUTES_30CM, FLUTE_HEIGHT,
       moisture("7-9%", 7, 8), BS_CFB,
     ]),
@@ -286,13 +304,14 @@ export function coaSheetTemplates(): Record<string, CoaTemplateLayout> {
       moisture("7-10%", 8, 9),
     ]),
     Hector: cbb([
-      COLOUR_CBB, COLOUR_PRINTING, QUALITY_PRINTING, DIMENSION, PLY, JOINT_28_32, FLAP_GAP,
+      COLOUR_CBB, COLOUR_PRINTING, QUALITY_PRINTING, DIMENSION, PLY,
+      ["Paper GSM", { bind: "production.gsm" }, "copy"], JOINT_28_32, FLAP_GAP,
       csRow(), GLUED, FLUTE_JOB,
       ["BOARD THICKNESS", { bind: "standard.boardThickness" }, { rule: THICKNESS_BY_FLUTE }],
       moisture("6-8%", 6, 8),
     ], [["ERP CODE", "erpCode"], ["ITEM NAME:", "itemName"], ["BATCH NO.", "batchNo"], ["DATE OF MANUFACTURING", "production.date"], ["COA DATE", "coaDate"], ["INVOICE NO.", "invoiceNo"], ["INVOICE QTY.", "invoiceQty"]]),
     NRL: cbb([
-      COLOUR_PRINTING, QUALITY_PRINTING, DIMENSION, PLY,
+      COLOUR_CBB, COLOUR_PRINTING, QUALITY_PRINTING, DIMENSION, PLY,
       ["BURSTING STRENGTH", { bind: "item.bsStandard" }, { rule: { min: 16, max: 19 } }],
       ["BOARD GSM", { bind: "item.compositeGsm" }, "150/150/150/150/150"],
       csRow(), GLUED,

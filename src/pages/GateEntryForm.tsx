@@ -1,8 +1,10 @@
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { optimizeImageForUpload } from "../lib/imageOptimize";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Camera, Loader2, Trash2 } from "lucide-react";
 import { Select } from "../components/Select";
-import { useData } from "../hooks/useData";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
+import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
 import { Company, Firm, GateEntry, GateEntryPhoto, GatePass, Supplier } from "../types";
 import { useAuth } from "../auth/AuthContext";
 import { getPendingQtyForGatePass, hasSavedReturnableReceiptGateEntry, isReturnableGatePass } from "../lib/gatePassState";
@@ -45,7 +47,8 @@ export function GateEntryForm() {
   const sourceGatePassId = searchParams.get("sourceGatePassId") || "";
   const purposeFromQuery = searchParams.get("purpose") === "Returnable Receipt" ? "Returnable Receipt" : "Material Receipt";
 
-  const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", []);
+  // All firms: a gate entry opened for editing must be found whatever firm is selected at the top.
+  const [gateEntries, setGateEntries] = useData<GateEntry>("gate-entries", [], { firmScope: "all", storageKey: "gate-entries-all-firms-form" });
   const [gateEntryPhotos, setGateEntryPhotos, gateEntryPhotosLoading] = useData<GateEntryPhoto>("gate-entry-photos", []);
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [companies] = useData<Company>("companies", []);
@@ -77,6 +80,25 @@ export function GateEntryForm() {
   const initializedContextRef = useRef("");
   const initializedPhotosEntryRef = useRef("");
   const selectedFirm = firms.find((firm) => firm.id === firmId);
+  const [firmChanging, setFirmChanging] = useState(false);
+  // Owner's rule (2-Dec-2026): a saved gate entry in the wrong firm is moved here (new number in
+  // the new firm's series, old number kept as a note). Once an MRR exists it is moved from the MRR.
+  const moveToFirm = async (newFirmId: string) => {
+    if (!editingEntry || !newFirmId || newFirmId === editingEntry.firmId) return;
+    const target = firms.find((firm) => firm.id === newFirmId);
+    if (!window.confirm(`Move gate entry ${editingEntry.gateEntryNo || ""} to ${target ? getFirmDisplayName(target) : "the selected firm"}?\nIt gets a new number in that firm's series; the old number is kept as a note.`)) return;
+    setFirmChanging(true);
+    try {
+      const result = await requestFirmChange({ gateEntryId: editingEntry.id }, newFirmId);
+      if (target) setActiveFirm(target);
+      alert(firmChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Firm change failed.");
+    } finally {
+      setFirmChanging(false);
+    }
+  };
 
   const eligibleReturnableRecipientIds = useMemo(() => {
     return new Set(
@@ -181,32 +203,26 @@ export function GateEntryForm() {
   const handlePhotoUpload = async (index: number, file?: File | null) => {
     if (!file) return;
     updateSlot(index, { uploading: true });
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const token = window.localStorage.getItem("authToken");
-        const response = await fetch("/api/upload-artwork", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ base64: reader.result, filename: file.name }),
-        });
-        if (!response.ok) throw new Error("Upload failed");
-        const result = await response.json();
-        updateSlot(index, { filename: result.filename, uploading: false });
-      } catch (error) {
-        console.error("Failed to upload gate entry photo:", error);
-        updateSlot(index, { uploading: false, filename: "" });
-        alert("Failed to upload photo.");
-      }
-    };
-    reader.onerror = () => {
-      updateSlot(index, { uploading: false });
-      alert("Failed to read photo.");
-    };
-    reader.readAsDataURL(file);
+    try {
+      // Photos are shrunk on the device first (1600 px JPEG); PDFs are sent as they are.
+      const optimized = await optimizeImageForUpload(file);
+      const token = window.localStorage.getItem("authToken");
+      const response = await fetch("/api/upload-artwork", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ base64: optimized.dataUrl, filename: optimized.filename }),
+      });
+      if (!response.ok) throw new Error("Upload failed");
+      const result = await response.json();
+      updateSlot(index, { filename: result.filename, uploading: false });
+    } catch (error) {
+      console.error("Failed to upload gate entry photo:", error);
+      updateSlot(index, { uploading: false, filename: "" });
+      alert("Failed to upload photo. Check the internet and try again.");
+    }
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -222,8 +238,10 @@ export function GateEntryForm() {
     try {
       const timestamp = new Date().toISOString();
       const gateEntryId = editingEntry?.id || crypto.randomUUID();
+      // WhatsApp send status belongs to the server: never write back a stale copy.
+      const { whatsappSendStatus: _sendStatus, whatsappSendError: _sendError, whatsappSentAt: _sentAt, ...editingFields } = (editingEntry || {}) as GateEntry;
       const nextEntry: GateEntry = {
-        ...(editingEntry || {}),
+        ...editingFields,
         id: gateEntryId,
         date,
         supplierId,
@@ -237,6 +255,8 @@ export function GateEntryForm() {
         sourceGatePassNo: sourceGatePass?.gatePassNo || editingEntry?.sourceGatePassNo,
         updatedBy: "System User",
         updateTimestamp: timestamp,
+        // First-save time; kept as is on edits.
+        createdAt: editingEntry ? editingEntry.createdAt : timestamp,
       };
 
       const currentPhotos = photoSlots
@@ -262,6 +282,16 @@ export function GateEntryForm() {
         ...nextPhotos,
       ]);
 
+      // New entry: send it on WhatsApp (message, PDF, photos). Runs on the server; the
+      // server retries a failed send, so the page does not wait for it.
+      if (!editingEntry) {
+        void fetch(`/api/gate-entries/${encodeURIComponent(gateEntryId)}/whatsapp`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getDataAuthHeaders() },
+          body: "{}",
+          keepalive: true,
+        }).catch(() => undefined);
+      }
       navigate("/gate-entry/master");
     } catch (error) {
       console.error("Failed to save gate entry:", error);
@@ -304,10 +334,11 @@ export function GateEntryForm() {
             </Field>
 
             <Field label="Firm" required>
-              <select value={firmId} disabled={purposeLocked} onChange={(e) => { setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg disabled:bg-slate-50">
+              <select value={firmId} disabled={isEditing ? Boolean(effectiveSourceGatePassId) || firmChanging : purposeLocked} onChange={(e) => { if (isEditing && editingEntry) { void moveToFirm(e.target.value); return; } setFirmId(e.target.value); const firm = firms.find((item) => item.id === e.target.value); if (firm) setActiveFirm(firm); }} required className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg disabled:bg-slate-50">
                 <option value=""></option>
                 {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
               </select>
+              {editingEntry?.firmChangeNote ? <p className="mt-1 whitespace-pre-line text-xs text-slate-600">{editingEntry.firmChangeNote}</p> : null}
             </Field>
 
             <Field label="Party Name" required>
@@ -354,7 +385,7 @@ export function GateEntryForm() {
                   </div>
                   <label className="flex w-full min-w-0 min-h-[56px] cursor-pointer overflow-hidden items-center gap-3 rounded-2xl border border-slate-300 bg-white px-5 py-3 text-left transition hover:border-indigo-400 hover:bg-indigo-50/40 md:min-h-[84px] md:flex-col md:justify-center md:gap-1 md:rounded-xl md:border-dashed md:px-2 md:py-2 md:text-center">
                     {slot.uploading ? (
-                      <Loader2 className="animate-spin text-indigo-700" size={22} />
+                      <span className="inline-flex items-center gap-2 text-sm font-bold text-indigo-700 md:flex-col md:gap-1 md:text-xs"><Loader2 className="animate-spin" size={22} />Uploading…</span>
                     ) : (
                       <Camera size={22} className="shrink-0 text-slate-500" />
                     )}

@@ -1,5 +1,5 @@
 import { displayJobNo } from "../lib/jobNumber";
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Plus, Trash2, Package2 } from "lucide-react";
 import { useData } from "../hooks/useData";
 import { useSearchParams, useNavigate } from "react-router-dom";
@@ -22,7 +22,7 @@ import { generateTransactionNo } from "../lib/serial";
 import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 
-import { getAvailableReelPackingSlips } from "../lib/materialMovement";
+import { getAllAvailableReelPackingSlips, getAvailableReelPackingSlips } from "../lib/materialMovement";
 import {
   buildProductionCorrugatedSheetUsageMap,
   buildProductionMaterialUsageMap,
@@ -136,15 +136,72 @@ export function ReelIssueReturnForm() {
     [materials, reelGroupIds]
   );
 
+  // Available reels grouped by material, worked out once per data change.
+  const availableReelsByMaterial = useMemo(() => {
+    const map = new Map<string, MaterialInPackingSlip[]>();
+    getAllAvailableReelPackingSlips(packingSlips, materialIssueReelLines, materialReturnReelLines, materials, ourReelNoStartNumber).forEach((slip) => {
+      const list = map.get(slip.materialId);
+      if (list) list.push(slip);
+      else map.set(slip.materialId, [slip]);
+    });
+    return map;
+  }, [packingSlips, materialIssueReelLines, materialReturnReelLines, materials, ourReelNoStartNumber]);
+
   const getIssueAvailableReels = (materialId: string, currentLineId: string) => {
     const selectedElsewhere = new Set(
       Object.entries(selectedIssueReels)
         .filter(([lineId]) => lineId !== currentLineId)
         .flatMap(([, ids]) => ids)
     );
-    return getAvailableReelPackingSlips(materialId, packingSlips, materialIssueReelLines, materialReturnReelLines, materials, ourReelNoStartNumber).filter(
-      (slip) => !selectedElsewhere.has(slip.id)
-    );
+    return (availableReelsByMaterial.get(materialId) || []).filter((slip) => !selectedElsewhere.has(slip.id));
+  };
+
+  // Find Reel: search any available reel by our reel no. or supplier reel no.
+  // and add it straight to the issue (its material line is added if needed).
+  const [reelSearch, setReelSearch] = useState("");
+  const reelMaterialIds = useMemo(() => new Set(reelMaterialOptions.map((option) => option.value)), [reelMaterialOptions]);
+  // All available reels, worked out once when the data changes (not per keystroke).
+  const allAvailableReels = useMemo(
+    () => Array.from(availableReelsByMaterial.entries()).filter(([materialId]) => reelMaterialIds.has(materialId)).flatMap(([, slips]) => slips),
+    [availableReelsByMaterial, reelMaterialIds]
+  );
+  const materialLabelById = useMemo(() => new Map(reelMaterialOptions.map((option) => [option.value, option.label])), [reelMaterialOptions]);
+  const deferredReelSearch = useDeferredValue(reelSearch);
+  const reelSearchResults = useMemo(() => {
+    const query = deferredReelSearch.trim().toLowerCase();
+    if (query.length < 2) return [];
+    const selected = new Set(Object.values(selectedIssueReels).flat());
+    const results: Array<{ slip: MaterialInPackingSlip; materialName: string }> = [];
+    for (const slip of allAvailableReels) {
+      if (selected.has(slip.id)) continue;
+      const ours = String(slip.ourReelNo || "").toLowerCase();
+      const supplier = String(slip.supplierReelNo || "").toLowerCase();
+      if (ours.includes(query) || supplier.includes(query)) results.push({ slip, materialName: materialLabelById.get(slip.materialId) || "" });
+    }
+    return results
+      .sort((a, b) => {
+        const exactA = [a.slip.ourReelNo, a.slip.supplierReelNo].some((value) => String(value || "").toLowerCase() === query) ? 0 : 1;
+        const exactB = [b.slip.ourReelNo, b.slip.supplierReelNo].some((value) => String(value || "").toLowerCase() === query) ? 0 : 1;
+        return exactA - exactB || String(a.slip.ourReelNo).localeCompare(String(b.slip.ourReelNo), undefined, { numeric: true });
+      })
+      .slice(0, 20);
+  }, [deferredReelSearch, allAvailableReels, materialLabelById, selectedIssueReels]);
+
+  const addReelFromSearch = (slip: MaterialInPackingSlip) => {
+    const existingLine = issueLines.find((line) => line.materialId === slip.materialId);
+    const emptyLine = issueLines.find((line) => !line.materialId);
+    const targetLine = existingLine || emptyLine || createEmptyReelLine();
+    if (!existingLine) {
+      setIssueLines((prev) => (prev.some((line) => line.id === targetLine.id)
+        ? prev.map((line) => (line.id === targetLine.id ? { ...line, materialId: slip.materialId } : line))
+        : [...prev, { ...targetLine, materialId: slip.materialId }]));
+    }
+    setSelectedIssueReels((prev) => {
+      const current = new Set(prev[targetLine.id] || []);
+      current.add(slip.id);
+      return { ...prev, [targetLine.id]: Array.from(current) };
+    });
+    setReelSearch("");
   };
 
   const addIssueLine = () => setIssueLines((prev) => [...prev, createEmptyReelLine()]);
@@ -181,7 +238,7 @@ export function ReelIssueReturnForm() {
 
   const computeIssueLineWeight = (line: ReelLineDraft) => {
     const ids = selectedIssueReels[line.id] || [];
-    return getAvailableReelPackingSlips(line.materialId, packingSlips, materialIssueReelLines, materialReturnReelLines, materials, ourReelNoStartNumber)
+    return (availableReelsByMaterial.get(line.materialId) || [])
       .filter((slip) => ids.includes(slip.id))
       .reduce((sum, slip) => sum + Number(slip.weightKg || 0), 0);
   };
@@ -385,6 +442,41 @@ export function ReelIssueReturnForm() {
               </button>
             </div>
 
+            <div className="mt-4 rounded-[22px] border border-indigo-200 bg-indigo-50/40 p-4">
+              <label className="text-sm font-bold text-slate-700">Find Reel</label>
+              <input
+                type="text"
+                value={reelSearch}
+                onChange={(event) => setReelSearch(event.target.value)}
+                placeholder="Type our reel no. or supplier reel no."
+                className="mt-1 h-11 w-full rounded-2xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none focus:ring-4 focus:ring-indigo-100"
+              />
+              {reelSearch.trim().length >= 2 ? (
+                reelSearchResults.length === 0 ? (
+                  <div className="mt-2 text-xs font-semibold text-slate-500">No available reel matches "{reelSearch.trim()}".</div>
+                ) : (
+                  <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                    <table className="min-w-full border-collapse text-sm">
+                      <thead className="bg-slate-800 text-white">
+                        <tr>{["Our Reel No.", "Supplier Reel No.", "Material", "Available KG", ""].map((heading) => <th key={heading} className="px-3 py-2 text-left text-[11px] font-black uppercase">{heading}</th>)}</tr>
+                      </thead>
+                      <tbody>
+                        {reelSearchResults.map(({ slip, materialName }) => (
+                          <tr key={slip.id} className="border-t border-slate-200">
+                            <td className="px-3 py-2 font-bold">{slip.ourReelNo}</td>
+                            <td className="px-3 py-2">{slip.supplierReelNo || "-"}</td>
+                            <td className="px-3 py-2 text-xs">{materialName}</td>
+                            <td className="px-3 py-2 font-semibold text-emerald-700">{Number(slip.weightKg || 0).toFixed(2)}</td>
+                            <td className="px-3 py-2 text-right"><button type="button" onClick={() => addReelFromSearch(slip)} className="rounded-xl bg-indigo-600 px-3 py-1 text-xs font-bold text-white hover:bg-indigo-700">Add</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              ) : null}
+            </div>
+
             {issueLines.map((line) => {
               const availableReels = line.materialId ? getIssueAvailableReels(line.materialId, line.id) : [];
               const selectedIds = selectedIssueReels[line.id] || [];
@@ -430,7 +522,7 @@ export function ReelIssueReturnForm() {
       <table className="min-w-full border-collapse">
                             <thead className="sticky top-0 z-30 bg-slate-800 text-white">
                               <tr>
-                                {["Select", "Our Reel No.", "Available Weight KG"].map((heading) => (
+                                {["Select", "Our Reel No.", "Supplier Reel No.", "Available Weight KG"].map((heading) => (
                                   <th key={heading} className="px-4 py-3 text-left text-[11px] font-black uppercase tracking-[0.16em]">
                                     {heading}
                                   </th>
@@ -440,7 +532,7 @@ export function ReelIssueReturnForm() {
                             <tbody>
                               {availableReels.length === 0 ? (
                                 <tr>
-                                  <td colSpan={3} className="px-4 py-8 text-center text-sm font-medium text-slate-500">
+                                  <td colSpan={4} className="px-4 py-8 text-center text-sm font-medium text-slate-500">
                                     No available reels for this material.
                                   </td>
                                 </tr>
@@ -458,6 +550,7 @@ export function ReelIssueReturnForm() {
                                       />
                                     </td>
                                     <td className="border-t border-slate-200 px-4 py-3 text-sm font-semibold text-slate-800 align-top">{slip.ourReelNo}</td>
+                                    <td className="border-t border-slate-200 px-4 py-3 text-sm text-slate-700 align-top">{slip.supplierReelNo || "-"}</td>
                                     <td className="border-t border-slate-200 px-4 py-3 text-sm font-semibold text-emerald-700">{availableQty.toFixed(2)}</td>
                                   </tr>
                                 )})

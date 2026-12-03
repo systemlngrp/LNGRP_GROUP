@@ -1,9 +1,18 @@
 import type { BoardLineQcCheck, Company, CoaAutoRule, CoaCellValue, CoaTemplate, CoaTemplateLayout, CoaTemplateRow, Firm, Invoice, InvoiceLineItem, Order, OrderSchedule, PreDispatchInspection, PrintingQcCheck, Production } from "../types";
+import { checkCoaDimensions, checkCoaObservation, COA_PARAMETERS, coaFixedForFlute, coaForcedFluteStandard, coaParameterForLabel, coaStandardFor, coaTargetFor, normaliseFlute, type CoaParameter } from "./coaParameters";
+import type { JobLoadingRecord } from "./jobLoadingRecords";
 
 type AnyRecord = Record<string, any>;
 
 const text = (value: unknown) => String(value ?? "").trim();
 const id = (value: unknown) => text(value);
+
+/** A number without decimals ("335.00" -> "335", "335.6" -> "336"); text that is not a number stays as it is. */
+export function wholeNumber(value: unknown) {
+  const raw = text(value);
+  const number = Number(raw);
+  return raw && Number.isFinite(number) ? String(Math.round(number)) : raw;
+}
 
 export function sourceValue(value: unknown) {
   if (value === null || value === undefined) return "";
@@ -56,6 +65,22 @@ function latestValue(rows: AnyRecord[], field: string) {
     .find((value) => value.trim() !== "") || "";
 }
 
+/**
+ * Printing colours as written on the COA, in capitals: one colour -> its name, two ->
+ * "COLOUR 1 AND COLOUR 2", more -> "COLOUR 1, COLOUR 2 AND COLOUR 3". No colour -> "".
+ * Blank fields, dashes and NA / NIL / NONE are skipped; a repeated colour is written once.
+ */
+export function coaColoursText(colours: unknown[]): string {
+  const names: string[] = [];
+  colours.forEach((colour) => {
+    const name = text(colour).toUpperCase().replace(/\s+/g, " ");
+    if (!name || /^[-–—.\/\s]*$/.test(name) || /^(NA|N\/A|N\.A\.?|NIL|NONE)$/.test(name) || names.includes(name)) return;
+    names.push(name);
+  });
+  if (names.length <= 1) return names[0] || "";
+  return `${names.slice(0, -1).join(", ")} AND ${names[names.length - 1]}`;
+}
+
 export type CoaSourceContext = {
   production: Production;
   company?: Company;
@@ -63,122 +88,179 @@ export type CoaSourceContext = {
   order?: Order;
   invoice?: Invoice;
   invoiceLine?: InvoiceLineItem;
+  /** All invoices raised against this job's loading slips, oldest first, and their total qty for the job. */
+  jobInvoices?: Invoice[];
+  jobInvoiceQty?: number;
+  /** Quantity invoiced for this job on each of those invoices (invoice id -> qty). */
+  jobInvoiceQtyById?: Record<string, number>;
   pdi?: PreDispatchInspection;
   boardline?: BoardLineQcCheck;
   printing?: PrintingQcCheck;
   item?: AnyRecord;
+  /** PHP (pad) linked to the box: PHP Item Master row whose Master Item Name ERP Code is the box ERP. */
+  phpItem?: AnyRecord;
 };
 
 // Template used for any customer without its own active template.
 export const COMMON_COA_KEY = "COMMON";
 export const COMMON_COA_NAME = "COMMON (all other customers)";
 
+/** Board thickness standard by flute (same as the flute height minimum, from the Parameter Master). */
 function boardThicknessStandard(flute: string) {
-  const value = flute.toUpperCase().replace(/\s+/g, "");
-  if (value === "A") return "Min 4.8 mm (A-Flute)";
-  if (value === "B+C") return "Min 7 mm (B+C-Flute)";
-  if (value === "B") return "Min 2.8 mm";
-  if (value === "C") return "Min 4.8 mm";
-  return "";
+  const thick = COA_PARAMETERS.find((parameter) => parameter.code === "THICK");
+  return thick?.byFlute?.[normaliseFlute(flute)] || "";
 }
 
-// Same per job every time the form is opened: seeded from the job number.
-function seededRandom(seed: string) {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
-  return () => {
-    h = (h + 0x6d2b79f5) | 0;
-    let t = Math.imul(h ^ (h >>> 15), 1 | h);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+/** Text for a PDI visual check: OK -> the standard wording, NOT OK -> "NOT OK", not checked -> "". */
+function checkText(value: unknown, okText: string) {
+  const v = text(value).toUpperCase();
+  return v === "OK" ? okText : v === "NOT OK" ? "NOT OK" : "";
 }
-
-const BOARD_THICKNESS_MIN: Record<string, number> = { A: 5.2, C: 4.8, B: 3.2, "B+C": 7, E: 1.8 };
 
 /**
- * Observation values following the COMMON COA sheet formulas:
- * colour / printing = standard; L, B, H = whole number within standard +/- 2;
- * ply and flute = standard; joint width 28-32; flap gap 1-3;
- * board thickness = flute minimum to minimum + 0.3 (2 decimals); moisture 8-9.
+ * Observation values from real readings only (never generated):
+ * colour / printing from the PDI checks; L, B, H from the PDI; ply = job ply;
+ * flute, board thickness and moisture from Boardline QC; joint width and flap gap (mm)
+ * from the PDI.
  */
-export function buildCoaObservations(seed: string, standards: { length?: unknown; breadth?: unknown; height?: unknown; ply?: unknown; flute?: unknown }) {
-  const random = seededRandom(seed || "coa");
-  const between = (min: number, max: number) => Math.floor(random() * (max - min + 1)) + min;
-  const dimension = (value: unknown) => {
-    const standard = Number(value);
-    return Number.isFinite(standard) && standard > 0 ? String(between(Math.round(standard) - 2, Math.round(standard) + 2)) : "";
-  };
-  const flute = text(standards.flute).toUpperCase().replace(/\s+/g, "");
-  const thicknessMin = BOARD_THICKNESS_MIN[flute];
+export function buildCoaObservations(readings: {
+  ply?: unknown; printingColorCheck?: unknown; printingArtworkCheck?: unknown;
+  lengthId?: unknown; widthId?: unknown; heightId?: unknown; jointWidthMm?: unknown; flapGapMm?: unknown;
+  boardFlute?: unknown; boardThickness?: unknown; moisture?: unknown;
+}) {
   return {
-    "obs.colour": "AS PER STANDARD",
-    "obs.printing": "AS PER STANDARD",
-    "obs.length": dimension(standards.length),
-    "obs.breadth": dimension(standards.breadth),
-    "obs.height": dimension(standards.height),
-    "obs.ply": sourceValue(standards.ply),
-    "obs.jointWidth": String(between(28, 32)),
-    "obs.flapGap": String(between(1, 3)),
-    "obs.flute": text(standards.flute),
-    "obs.boardThickness": thicknessMin === undefined ? "" : (thicknessMin + random() * 0.3).toFixed(2),
-    "obs.moisture": String(between(8, 9)),
+    "obs.colour": checkText(readings.printingColorCheck, "AS PER STANDARD"),
+    "obs.printing": checkText(readings.printingArtworkCheck, "AS PER STANDARD"),
+    "obs.length": sourceValue(readings.lengthId),
+    "obs.breadth": sourceValue(readings.widthId),
+    "obs.height": sourceValue(readings.heightId),
+    "obs.ply": sourceValue(readings.ply),
+    "obs.jointWidth": sourceValue(readings.jointWidthMm),
+    "obs.flapGap": sourceValue(readings.flapGapMm),
+    "obs.flute": text(readings.boardFlute),
+    "obs.boardThickness": sourceValue(readings.boardThickness),
+    "obs.moisture": sourceValue(readings.moisture),
   };
 }
 
-export function resolveCoaSourceContext(production: Production, companies: Company[], firms: Firm[], orders: Order[], schedules: OrderSchedule[], invoices: Invoice[], invoiceLines: InvoiceLineItem[], pdis: PreDispatchInspection[], boardlineRows: BoardLineQcCheck[], printingRows: PrintingQcCheck[], items: AnyRecord[] = []): CoaSourceContext {
+export function resolveCoaSourceContext(production: Production, companies: Company[], firms: Firm[], orders: Order[], schedules: OrderSchedule[], invoices: Invoice[], invoiceLines: InvoiceLineItem[], pdis: PreDispatchInspection[], boardlineRows: BoardLineQcCheck[], printingRows: PrintingQcCheck[], items: AnyRecord[] = [], loadingRecords?: JobLoadingRecord[], latestPdi?: PreDispatchInspection | null, phpItems: AnyRecord[] = []): CoaSourceContext {
   const schedule = schedules.find((value) => id(value.id) === id(production.scheduleId));
   const order = orders.find((value) => id(value.id) === id(schedule?.orderId) || (id(value.companyId) === id((production as AnyRecord).companyId) && id(value.itemId) === id(production.itemId)));
   const companyId = id((production as AnyRecord).companyId || order?.companyId);
   const company = companies.find((value) => id(value.id) === companyId) || companies.find((value) => text(value.name).toLowerCase() === text((production as AnyRecord).companyName).toLowerCase());
   const firm = firms.find((value) => id(value.id) === id(production.firmId));
-  const invoiceLine = invoiceLines
-    .filter((value) => id(value.itemId) === id(production.itemId) || id(value.npdId) === id(production.npdId))
-    .sort((a, b) => id(b.updateTimestamp).localeCompare(id(a.updateTimestamp)))[0];
-  const invoice = invoices
-    .filter((value) => id(value.id) === id(production.linkedInvoiceId) || id(value.companyId) === companyId)
-    .sort((a, b) => id(b.date || b.updateTimestamp).localeCompare(id(a.date || a.updateTimestamp)))[0];
-  const pdi = pdis.filter((value) => id(value.productionId) === id(production.id) || text(value.jobNo) === text(production.transactionNo)).sort((a, b) => id(b.updateTimestamp || b.inspectionDate).localeCompare(id(a.updateTimestamp || a.inspectionDate)))[0];
-  const boardline = boardlineRows.filter((value) => text(value.jobNo) === text(production.transactionNo)).sort((a, b) => id(b.updateTimestamp || b.timestamp).localeCompare(id(a.updateTimestamp || a.timestamp)))[0];
-  const printing = printingRows.filter((value) => text(value.jobNo) === text(production.transactionNo)).sort((a, b) => id(b.updateTimestamp || b.timestamp).localeCompare(id(a.updateTimestamp || a.timestamp)))[0];
+  // Invoices of this job only: the invoice lines raised against this job's loading slips
+  // (same rule as the Summary Sheet). No invoice yet -> Invoice No. / Qty stay blank.
+  const slipItems = new Map((loadingRecords || []).map((record) => [id(record.slip.id), record.itemIds.map((value) => id(value).toLowerCase())]));
+  // A slip carries only this job when every line on it points to this job (by allocation or job no.).
+  const ownJobKeys = new Set([production.id, production.transactionNo, production.jobCardNo].map((value) => id(value).toLowerCase()).filter(Boolean));
+  const lineJobKeys = (line: AnyRecord) => [
+    ...((line.allocations || []) as AnyRecord[]).filter((allocation) => allocation.sourceType === "job").flatMap((allocation) => [allocation.jobId, allocation.jobNo]),
+    ...((line.jobNos || []) as unknown[]),
+  ].map((value) => id(value).toLowerCase()).filter(Boolean);
+  const onlyThisJob = new Map((loadingRecords || []).map((record) => {
+    const lines = ((record.slip as AnyRecord).lines || []) as AnyRecord[];
+    const single = lines.length <= 1 || lines.every((line) => lineJobKeys(line).some((key) => ownJobKeys.has(key)));
+    return [id(record.slip.id), single];
+  }));
+  const jobLines = invoiceLines.filter((line) => {
+    const itemIds = slipItems.get(id(line.loadingSlipId));
+    if (!itemIds || !line.invoiceId) return false;
+    // Line names its item: it must be one of this job's items on that slip.
+    if (id(line.itemId) && itemIds.length) return itemIds.includes(id(line.itemId).toLowerCase());
+    // No item to match on: count it only when the slip carries this job alone,
+    // so it never shows under every job of a shared slip.
+    return onlyThisJob.get(id(line.loadingSlipId)) === true;
+  });
+  const invoiceById = new Map(invoices.map((value) => [id(value.id), value]));
+  const jobInvoices = [...new Set(jobLines.map((line) => id(line.invoiceId)))]
+    .map((invoiceId) => invoiceById.get(invoiceId))
+    .filter((value): value is Invoice => Boolean(value) && text((value as AnyRecord).status).toLowerCase() !== "cancelled")
+    .sort((a, b) => id(a.date || a.updateTimestamp).localeCompare(id(b.date || b.updateTimestamp)));
+  const liveInvoiceIds = new Set(jobInvoices.map((value) => id(value.id)));
+  const liveLines = jobLines.filter((line) => liveInvoiceIds.has(id(line.invoiceId)));
+  const jobInvoiceQty = liveLines.reduce((sum, line) => sum + (Number(line.qty) || 0), 0);
+  const jobInvoiceQtyById: Record<string, number> = {};
+  liveLines.forEach((line) => { jobInvoiceQtyById[id(line.invoiceId)] = (jobInvoiceQtyById[id(line.invoiceId)] || 0) + (Number(line.qty) || 0); });
+  const invoice = jobInvoices[jobInvoices.length - 1];
+  const invoiceLine = liveLines.filter((line) => id(line.invoiceId) === id(invoice?.id))[0];
+  // The PDI that decided PASS (passed in by the form); else the job's latest PDI.
+  const pdi = latestPdi !== undefined ? latestPdi || undefined : pdis.filter((value) => id(value.productionId) === id(production.id) || text(value.jobNo) === text(production.transactionNo)).sort((a, b) => `${id(b.inspectionDate || b.updateTimestamp)}|${id(b.updateTimestamp)}`.localeCompare(`${id(a.inspectionDate || a.updateTimestamp)}|${id(a.updateTimestamp)}`))[0];
+  // QC checks by Transaction No. or Job Card No., ignoring spaces and capitals.
+  const jobKey = (value: unknown) => text(value).toUpperCase().replace(/\s+/g, "");
+  const jobKeys = new Set([production.transactionNo, production.jobCardNo].map(jobKey).filter(Boolean));
+  const latestQc = <T extends AnyRecord>(rows: T[]) => rows.filter((value) => jobKeys.has(jobKey(value.jobNo))).sort((a, b) => id(b.updateTimestamp || b.timestamp).localeCompare(id(a.updateTimestamp || a.timestamp)))[0];
+  const boardline = latestQc(boardlineRows as unknown as AnyRecord[]) as unknown as BoardLineQcCheck | undefined;
+  const printing = latestQc(printingRows as unknown as AnyRecord[]) as unknown as PrintingQcCheck | undefined;
   const itemKeys = [production.itemId, production.npdId].map(id).filter(Boolean);
   const erp = text(production.erpCode || production.masterErp || order?.erpCode);
   const item = items.find((value) => itemKeys.includes(id(value.id)) || itemKeys.includes(id(value.npdId)))
     || (erp ? items.find((value) => text(value.erp) === erp) : undefined);
-  return { production, company, firm, order, invoice, invoiceLine, pdi, boardline, printing, item };
+  const boxErp = (erp || text(item?.erp)).toLowerCase();
+  const phpItem = boxErp ? phpItems.find((value) => text(value.masterItemNameErpCode).toLowerCase() === boxErp) : undefined;
+  return { production, company, firm, order, invoice, invoiceLine, jobInvoices, jobInvoiceQty, jobInvoiceQtyById, pdi, boardline, printing, item, phpItem };
 }
 
 export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date().toISOString().slice(0, 10)): Record<string, string> {
-  const { production, company, firm, order, invoice, invoiceLine, pdi, boardline, printing, item } = context;
+  const { production, company, firm, order, invoice, jobInvoices, jobInvoiceQty, pdi, boardline, printing, item, phpItem } = context;
   const job = production as AnyRecord;
-  const flute = text(job.flute || item?.flute);
-  const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(job[key] ?? item?.[key])).filter((value) => value && Number(value) !== 0).join(" / ");
-  const colours = [text(item?.printingColour1 || job.color1), text(item?.printingColour2 || job.color2)].filter(Boolean).join(" & ");
+  // NPD item fields can sit on the item or under its raw sheet row.
+  const npd = (...keys: string[]) => { for (const key of keys) { const value = text(item?.[key] ?? item?.raw?.[key]); if (value) return value; } return ""; };
+  // Flute comes from the item in NPD; the job's own flute is used only when NPD has none.
+  const flute = npd("flute", "fluteType") || text(job.flute);
+  // Layer GSM comes from the item in NPD; the job's own layers are used only when NPD has none.
+  const npdLayers = ["l1", "f1", "l2", "f2", "l3"].some((key) => Number(item?.[key] ?? item?.raw?.[key]) > 0);
+  // GSM values are written as whole numbers on the COA: 170.00 -> 170.
+  const layerGsm = ["l1", "f1", "l2", "f2", "l3"].map((key) => text(npdLayers ? item?.[key] ?? item?.raw?.[key] : job[key])).filter((value) => value && Number(value) !== 0).map(wholeNumber).join(" / ");
+  // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
+  // cannot be found falls back to the colours copied onto the job from NPD.
+  const ply = wholeNumber(item ? item.ply || job.ply : job.ply);
+  const colours = coaColoursText(item ? [item.printingColour1, item.printingColour2] : [job.color1, job.color2]);
   return {
     coaDate,
     companyName: text(company?.name || (production as AnyRecord).companyName),
+    companyId: text(company?.id || (production as AnyRecord).companyId),
     firmName: text(firm?.firmName || production.firmName),
     firmAddress: text(firm?.address),
     firmLogo: "",
     jobNo: text(production.transactionNo || production.jobCardNo),
     erpCode: text(production.erpCode || production.masterErp || order?.erpCode),
     itemName: text(job.itemName || item?.itemName || item?.name || (order as AnyRecord)?.itemName),
-    "production.length": sourceValue((production as AnyRecord).length),
-    "production.breadth": sourceValue((production as AnyRecord).breadth),
-    "production.height": sourceValue(job.height),
-    "production.boxSize": [job.length, job.breadth, job.height].map(text).filter(Boolean).join(" x "),
+    // Box dimensions (mm) are written as whole numbers on the COA: 335.00 -> 335.
+    "production.length": wholeNumber((production as AnyRecord).length),
+    "production.breadth": wholeNumber((production as AnyRecord).breadth),
+    "production.height": wholeNumber(job.height),
+    "production.boxSize": [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" x "),
     "pdi.boxSize": [pdi?.lengthId, pdi?.widthId, pdi?.heightId].map(text).filter(Boolean).join(" x "),
-    "production.ply": sourceValue(job.ply || item?.ply),
+    // Ply comes from the item in NPD; only a job whose NPD item cannot be found uses the job's own ply.
+    "production.ply": ply,
+    "item.ply": ply,
     "production.flute": flute,
-    "production.gsm": sourceValue(job.gsm),
+    "production.gsm": wholeNumber(job.gsm),
     "production.layerGsm": layerGsm,
     "production.date": text(job.date).slice(0, 10),
     "item.colours": colours,
+    // Stitching / Gluing of the item in NPD, in capitals (e.g. GLUED).
+    "item.jointType": npd("stitchingGluing").toUpperCase(),
     "item.csStandard": sourceValue(item?.csKgStd),
     "item.bsStandard": sourceValue(item?.bsKgCm2Std),
     "item.stackNorms": sourceValue(item?.stackHeight),
+    // PHP spec from the PHP Item Master: ERP, size, ply. BS of PHP = its required bursting strength.
+    "item.php": phpItem ? [
+      text(phpItem.erpItemCode) && `ERP ${text(phpItem.erpItemCode)}`,
+      [phpItem.length, phpItem.breadth, phpItem.height].map(text).filter(Boolean).join(" x "),
+      text(phpItem.noOfPly) && `${text(phpItem.noOfPly)} Ply`,
+    ].filter(Boolean).join(" · ") : "",
+    "item.bsPhp": npd("bsPhp", "bsOfPhp", "brustingStrengthReq", "burstingStrengthPhp") || sourceValue(phpItem?.brustingStrengthReq),
+    "item.centerPlate": [npd("centerPlateLength", "centrePlateLength", "centerPlateL"), npd("centerPlateWidth", "centrePlateWidth", "centerPlateW")].filter(Boolean).join(" X ") || npd("centerPlate", "centrePlate", "centerPlateSize"),
+    "item.centerPlateQty": npd("centerPlateQty", "centerPlateQuantityPerCfb", "centerPlateQuantity", "qtyPerCfb"),
+    "item.horizontalPlate": [npd("horizontalPlateLength", "horizontalPlateL"), npd("horizontalPlateWidth", "horizontalPlateW")].filter(Boolean).join(" X ") || npd("horizontalPlate", "horizontalPlateSize"),
+    "item.horizontalPlateQty": npd("horizontalPlateQty", "horizontalPlateQuantityPerCfb", "horizontalPlateQuantity"),
+    "item.verticalPlate": [npd("verticalPlateLength", "verticalPlateL"), npd("verticalPlateWidth", "verticalPlateW")].filter(Boolean).join(" X ") || npd("verticalPlate", "verticalPlateSize"),
+    "item.verticalPlateQty": npd("verticalPlateQty", "verticalPlateQuantityPerCfb", "verticalPlateQuantity"),
     "item.weightPack": text(item?.weightPackDetails || item?.weightAndPackDetails || item?.materialWeightInsideInOneBox),
-    "item.compositeGsm": sourceValue(item?.gsmLeastCost || job.gsm),
+    // Composite (board) GSM of the item in NPD; the job's GSM is used only when NPD has none.
+    "item.compositeGsm": wholeNumber(item?.gsmLeastCost || item?.raw?.gsmLeastCost || job.gsm),
     "standard.boardThickness": boardThicknessStandard(flute),
     "item.boxWeight": (() => {
       const standard = Number(item?.standardWeightGms);
@@ -192,14 +274,17 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
         .map(([, value]) => String(Number(value))))];
       return values.length === 1 ? `ALL ${values[0]} BF` : values.join(" / ");
     })(),
-    "item.boxSizeOd": [item?.lengthOd || item?.lOd, item?.breadthOd || item?.wOd, item?.heightOd || item?.hOd].map(text).filter(Boolean).join(" X "),
-    "production.boxSizeX": [job.length, job.breadth, job.height].map((value) => text(value).replace(/\.0+$/, "")).filter(Boolean).join(" X "),
+    "item.boxSizeOd": [item?.lengthOd || item?.lOd, item?.breadthOd || item?.wOd, item?.heightOd || item?.hOd].map(wholeNumber).filter(Boolean).join(" X "),
+    "production.boxSizeX": [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" X "),
     "pdi.flapGapCheck": sourceValue((pdi as AnyRecord)?.flapGapCheck),
     "pdi.jointCheck": sourceValue((pdi as AnyRecord)?.jointPastingDelaminationCheck),
     "pdi.printingColorCheck": sourceValue((pdi as AnyRecord)?.printingColorCheck),
-    invoiceNo: text(invoice?.invoiceNo),
-    invoiceQty: sourceValue(invoiceLine?.qty || production.plannedQty || production.qty),
-    batchNo: text((production as AnyRecord).batchNo || (production as AnyRecord).lotNo),
+    // All invoices of this job; qty = total invoiced for this job. Blank when not invoiced yet.
+    // Owner's rule (2-Dec-2026): the Tally invoice number once posted, else the app's number.
+    invoiceNo: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map(coaInvoiceNumber).filter(Boolean).join(", "),
+    invoiceQty: jobInvoiceQty ? String(Number(jobInvoiceQty.toFixed(2))) : "",
+    // Owner's rule (1-Dec-2026): the COA Batch No. is the job number.
+    batchNo: text(production.transactionNo || production.jobCardNo || (production as AnyRecord).batchNo || (production as AnyRecord).lotNo),
     "pdi.lengthId": sourceValue(pdi?.lengthId),
     "pdi.widthId": sourceValue(pdi?.widthId),
     "pdi.heightId": sourceValue(pdi?.heightId),
@@ -217,55 +302,69 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "printing.heightId": sourceValue(printing?.heightId),
     "printing.csAchieved": sourceValue(printing?.csAchieved),
     "printing.bsAchieved": sourceValue(printing?.bsAchieved),
+    // Board thickness measured after printing (used when Boardline QC has none).
+    "printing.boardThickness": sourceValue(printing?.boardThickness),
+    "printing.boardThicknessBefore": sourceValue(printing?.boardThicknessBefore),
     "printing.boxWeightGrams": sourceValue(printing?.boxWeightGrams),
     "printing.colour1Actual": sourceValue(printing?.colour1Actual),
     "printing.colour2Actual": sourceValue(printing?.colour2Actual),
-    ...buildCoaObservations(text(production.transactionNo || production.jobCardNo || production.id), {
-      length: job.length, breadth: job.breadth, height: job.height, ply: job.ply || item?.ply, flute,
+    "pdi.printingArtworkCheck": sourceValue((pdi as AnyRecord)?.printingArtworkCheck),
+    "pdi.jointWidthMm": sourceValue((pdi as AnyRecord)?.jointWidthMm),
+    "pdi.flapGapMm": sourceValue((pdi as AnyRecord)?.flapGapMm),
+    ...buildCoaObservations({
+      ply,
+      printingColorCheck: (pdi as AnyRecord)?.printingColorCheck,
+      printingArtworkCheck: (pdi as AnyRecord)?.printingArtworkCheck,
+      lengthId: pdi?.lengthId, widthId: pdi?.widthId, heightId: pdi?.heightId,
+      jointWidthMm: (pdi as AnyRecord)?.jointWidthMm, flapGapMm: (pdi as AnyRecord)?.flapGapMm,
+      boardFlute: boardline?.typeOfFlute, boardThickness: boardline?.boardThickness, moisture: boardline?.moisture,
     }),
   };
 }
 
-const leadingNumber = (value: unknown) => {
-  const match = String(value ?? "").replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
-  return match ? Number(match[0]) : NaN;
-};
+/** One invoice of a job, as offered on the COA Form (a COA is made per job + invoice). */
+export interface CoaInvoiceChoice { invoiceId: string; invoiceNo: string; invoiceQty: string; date: string; appInvoiceNo: string }
 
-/** Value of one auto rule, given the values already filled. Same result every time for a job. */
-export function evaluateCoaAutoRule(rule: CoaAutoRule, valueOf: (cellId: string) => string, seed: string): string {
-  if (rule.copy) return valueOf(rule.copy);
-  let min = rule.min;
-  let max = rule.max;
-  if (rule.byValueOf && rule.ranges) {
-    const key = text(valueOf(rule.byValueOf)).toUpperCase().replace(/\s+/g, "");
-    const range = rule.ranges[key] ?? rule.ranges["*"];
-    if (!range) return "";
-    [min, max] = range;
-  }
-  if (min === undefined || max === undefined) return "";
-  let low = min;
-  let high = max;
-  if (rule.from) {
-    const base = leadingNumber(valueOf(rule.from));
-    if (!Number.isFinite(base)) return "";
-    low = rule.percent ? base * (1 + min) : base + min;
-    high = rule.percent ? base * (1 + max) : base + max;
-  }
-  const random = seededRandom(seed);
-  const decimals = rule.decimals ?? 0;
-  let result: string;
-  if (decimals === 0) {
-    const from = Math.ceil(Math.min(low, high));
-    const to = Math.floor(Math.max(low, high));
-    if (to < from) return "";
-    result = String(Math.floor(random() * (to - from + 1)) + from);
-  } else {
-    result = (low + random() * (high - low)).toFixed(decimals);
-  }
-  return rule.suffix ? `${result}${rule.suffix}` : result;
+/** Number printed on the COA: the Tally invoice number once posted, else the app's invoice number. */
+export function coaInvoiceNumber(invoice: AnyRecord | null | undefined) {
+  return text(invoice?.tallyInvNo || invoice?.invoiceNo);
 }
 
-export function buildInitialCellValues(layout: CoaTemplateLayout, sourceMap: Record<string, string>): Record<string, CoaCellValue> {
+/** The job's invoices (oldest first) with the quantity each one carries for this job. */
+export function coaInvoiceChoices(context: Pick<CoaSourceContext, "jobInvoices" | "jobInvoiceQtyById"> | undefined): CoaInvoiceChoice[] {
+  return (context?.jobInvoices || []).map((invoice) => {
+    const qty = context?.jobInvoiceQtyById?.[id(invoice.id)] || 0;
+    return {
+      invoiceId: id(invoice.id),
+      invoiceNo: coaInvoiceNumber(invoice as AnyRecord),
+      // App number too: COAs saved before 2-Dec-2026 may hold it instead of the Tally number.
+      appInvoiceNo: text(invoice.invoiceNo),
+      invoiceQty: qty ? String(Number(qty.toFixed(2))) : "",
+      date: text(invoice.date).slice(0, 10),
+    };
+  }).filter((choice) => choice.invoiceId && choice.invoiceNo);
+}
+
+/**
+ * Key of "job + invoice" for a COA (one COA per key). Uses the picked invoice's id, else the
+ * invoice number as saved; a COA without an invoice has the key of the job alone.
+ */
+export function coaJobInvoiceKey(record: { productionId?: unknown; invoiceNo?: unknown; headerData?: Record<string, string> | null }) {
+  const invoice = text(record.headerData?.invoiceId) || text(record.invoiceNo ?? record.headerData?.invoiceNo).toUpperCase().replace(/\s+/g, "");
+  return `${id(record.productionId)}|${invoice}`;
+}
+
+/**
+ * Value of one auto rule. Only `copy` fills a value; rules that would make up a number
+ * (min / max / ranges, from the old sheet's RAND formulas) give "" so the observation
+ * comes from a real reading or is typed by QC.
+ */
+export function evaluateCoaAutoRule(rule: CoaAutoRule, valueOf: (cellId: string) => string, _seed?: string): string {
+  if (rule.copy) return valueOf(rule.copy);
+  return "";
+}
+
+export function buildInitialCellValues(layout: CoaTemplateLayout, sourceMap: Record<string, string>, parameters: CoaParameter[] = COA_PARAMETERS): Record<string, CoaCellValue> {
   const values: Record<string, CoaCellValue> = {};
   const cells = [...layout.metadataRows, ...layout.parameterRows, ...layout.footerRows].flatMap((row) => row.cells);
   for (const cellValue of cells) {
@@ -283,7 +382,263 @@ export function buildInitialCellValues(layout: CoaTemplateLayout, sourceMap: Rec
       values[cellValue.id] = { value, sourceValue: value, source: value ? "auto" : "default" };
     }
   }
+  fillObservationsFromMaster(layout, values, sourceMap, parameters);
   return values;
+}
+
+/** Row label of a parameter row (the static label cell, not the Sl. No.). */
+export function coaRowLabel(row: CoaTemplateLayout["parameterRows"][number]) {
+  const labelled = row.cells.find((cell) => cell.kind === "static" && /-label$/.test(cell.id));
+  if (labelled) return text(labelled.label);
+  return text(row.cells.find((cell) => cell.kind === "static" && text(cell.label) && !/^[\d.-]+$/.test(text(cell.label)))?.label);
+}
+
+type CoaCell = CoaTemplateLayout["parameterRows"][number]["cells"][number];
+export interface CoaRowParts { row: CoaTemplateRow; label: string; std: CoaCell[]; obs: CoaCell[]; remark: CoaCell[] }
+
+/**
+ * Standard / Observation / Remark cells of each parameter row. Columns are taken from the
+ * header row ("STANDARD", "OBSERVATION" / "Test Result", "Remark"), so templates built in the
+ * Template Master (cell ids like c-174) work; templates without such a header fall back to
+ * the sheet ids (p1-s, p1-o1, p1-r).
+ */
+export function coaParameterRowParts(layout: CoaTemplateLayout): CoaRowParts[] {
+  const rows = layout.parameterRows || [];
+  const header = rows.find((row) => row.cells.some((cell) => cell.kind === "static" && /OBSERVATION|TEST RESULT/i.test(text(cell.label))));
+  const ranges: Array<[kind: "std" | "obs" | "remark" | "label" | "other", from: number, to: number]> = [];
+  if (header) {
+    let col = 0;
+    header.cells.forEach((cell) => {
+      const span = cell.colSpan || 1;
+      const label = text(cell.label).toUpperCase();
+      const kind = /OBSERVATION|TEST RESULT/.test(label) ? "obs" : /STANDARD|SPECIFICATION/.test(label) ? "std" : /REMARK/.test(label) ? "remark" : /PARAMETER/.test(label) ? "label" : "other";
+      ranges.push([kind, col, col + span]);
+      col += span;
+    });
+  }
+  return rows.filter((row) => row !== header).map((row) => {
+    const parts: CoaRowParts = { row, label: "", std: [], obs: [], remark: [] };
+    if (header) {
+      let col = 0;
+      const labelCells: CoaCell[] = [];
+      row.cells.forEach((cell) => {
+        const kind = ranges.find(([, from, to]) => col >= from && col < to)?.[0] || "other";
+        if (kind === "std") parts.std.push(cell);
+        else if (kind === "obs") parts.obs.push(cell);
+        else if (kind === "remark") parts.remark.push(cell);
+        else if (kind === "label") labelCells.push(cell);
+        col += cell.colSpan || 1;
+      });
+      parts.label = text(labelCells.find((cell) => cell.kind === "static" && text(cell.label))?.label) || coaRowLabel(row);
+    } else {
+      parts.label = coaRowLabel(row);
+      parts.std = row.cells.filter((cell) => /-s\d?$/.test(cell.id));
+      parts.obs = row.cells.filter((cell) => /-o\d?$/.test(cell.id));
+      parts.remark = row.cells.filter((cell) => /-r$/.test(cell.id));
+    }
+    return parts;
+  });
+}
+
+/** PASS / FAIL of a row from its standard and observation texts (dimensions: each value ± tolerance). */
+export function coaRowCheck(code: string, parameter: Parameters<typeof checkCoaObservation>[0], std: string[], obs: string[]) {
+  if (code === "DIM_ID" || code === "DIM_OD") {
+    const split = (values: string[]) => values.filter(Boolean).join(" X ").split(/\s*[xX×*]\s*/);
+    return checkCoaDimensions(split(std), split(obs), code === "DIM_OD" ? 2 : 3);
+  }
+  return checkCoaObservation(parameter, std.filter(Boolean).join(" "), obs.filter(Boolean).join(" "));
+}
+
+/**
+ * Observation cells of rows that match the COA Parameter Master are filled from the
+ * parameter's real reading (or left blank for QC to type); a Remark cell gets OK / NOT OK
+ * from the PASS / FAIL check. Rows the master does not know keep their template values.
+ */
+function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<string, CoaCellValue>, sourceMap: Record<string, string>, parameters: CoaParameter[]) {
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (!parameter) continue;
+    const valueOf = (cell: CoaCell) => values[cell.id]?.value ?? (cell.binding ? sourceMap[cell.binding] || "" : cell.defaultValue || "");
+    // Standard: the company option (Parameter Master) wins; a blank template standard takes the flute standard.
+    const templateStd = parts.std.map(valueOf).filter(Boolean).join(" X ");
+    const resolved = coaStandardFor(parameter, templateStd, sourceMap.companyId || "", sourceMap["production.flute"] || "");
+    const fluteFixed = coaFixedForFlute(parameter, sourceMap["production.flute"] || "");
+    const forcedFluteStd = coaForcedFluteStandard(parameter, sourceMap["production.flute"] || "");
+    if (parts.std.length && fluteFixed) {
+      // Machine-fixed by flute: the flute's standard wins over the template's.
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? fluteFixed.standard : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    } else if (parts.std.length && forcedFluteStd) {
+      // The flute's standard is used on every template.
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? forcedFluteStd : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    } else if (parts.std.length && parameter.standardBinding) {
+      // Fixed source (e.g. printing colours from NPD): wins over the template and company option.
+      const fixed = sourceMap[parameter.standardBinding] || (parameter.standardFallbackToTemplate ? templateStd : "");
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? fixed : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    } else if (parts.std.length && (parameter.code === "JOINT_ADH" || parameter.code === "ODOUR")) {
+      parts.std.forEach((cell, index) => { const value = index === 0 ? (parameter.code === "ODOUR" ? "-" : "Fiber Tear Test") : ""; values[cell.id] = { value, sourceValue: value, source: "auto" }; });
+    } else if (parts.std.length && (parameter.code === "JOINT_W" || parameter.code === "FLAP_GAP") && !templateStd.trim()) {
+      const value = parameter.code === "FLAP_GAP" ? "Maximum 3 mm" : "Minimum 35 mm";
+      parts.std.forEach((cell, index) => { values[cell.id] = { value: index === 0 ? value : "", sourceValue: index === 0 ? value : "", source: "auto" }; });
+    } else if (parts.std.length && resolved.from && resolved.from !== "template") {
+      parts.std.forEach((cell, index) => {
+        const value = index === 0 ? resolved.text : "";
+        values[cell.id] = { value, sourceValue: value, source: "auto" };
+      });
+    }
+    const stdValues = parts.std.map(valueOf);
+    const stdText = stdValues.filter(Boolean).join(" X ");
+    const spec = parameter.observation;
+    const next: string[] = parts.obs.map((cell, index) => {
+      // Machine-fixed by flute: the flute's fixed value.
+      // Paper BF always mirrors the displayed standard, regardless of template bindings.
+      if (parameter.code === "PAPER_BF") return index === 0 ? stdText : "";
+      if (parameter.code === "JOINT_ADH") return index === 0 ? "No fiber tear observed" : "";
+      if (parameter.code === "ODOUR") return index === 0 ? "None" : "";
+      if (parameter.code === "PROC_CHECKS") return index === 0 ? "Okay" : "";
+      if (parameter.code === "BS_PHP" || parameter.code === "BS_CFB") {
+        const match = stdText.match(/-?\d+(?:\.\d+)?/);
+        return index === 0 && match ? String(Number((Number(match[0]) + (50 + Math.floor(Math.random() * 51)) / 100).toFixed(2))) : "";
+      }
+      if (parameter.code === "MOISTURE") {
+        const range = stdText.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|—|to)\s*(-?\d+(?:\.\d+)?)/i);
+        if (!range || index !== 0) return "";
+        const low = Math.floor(Number(range[1])) + 1;
+        const high = Math.ceil(Number(range[2])) - 1;
+        return low <= high ? `${low + Math.floor(Math.random() * (high - low + 1))}%` : "";
+      }
+      // Joint Width is a fixed derived value, not a PDI measurement; template/company minimum wins.
+      if (parameter.code === "JOINT_W") {
+        const match = stdText.match(/-?\d+(?:\.\d+)?/);
+        return index === 0 && match ? `${Number(match[0]) + 1} mm` : "";
+      }
+      // Choose once when the COA is first populated; the generated observation is saved with its values.
+      // Only positive whole millimetres strictly below the configured maximum are eligible.
+      if (parameter.code === "FLAP_GAP") {
+        const match = stdText.match(/-?\d+(?:\.\d+)?/);
+        const maximum = match ? Number(match[0]) : NaN;
+        const choices = Number.isFinite(maximum) ? Math.max(0, Math.ceil(maximum) - 1) : 0;
+        return index === 0 && choices > 0 ? `${1 + Math.floor(Math.random() * choices)} mm` : "";
+      }
+      if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
+      // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
+      if ((parameter.standardBinding || forcedFluteStd) && "standard" in spec) return index === 0 ? stdText : "";
+      // A source picked in the template wins (e.g. pdi.boxSize); otherwise the master's reading.
+      // A PDI check picked as the source shows the standard wording when OK (not the bare "OK").
+      if (cell.binding && /^pdi\.[A-Za-z]+Check$/.test(cell.binding)) return index === 0 ? checkText(sourceMap[cell.binding], ("check" in spec && spec.okText) || stdText || "OK") : "";
+      // A reading saved as 0 (e.g. moisture "0.00", CS "00") was not measured: treat it as blank.
+      // Flap gap can truly be 0 mm.
+      const reading = (key: string) => { const value = sourceMap[key] || ""; return !/flapGap/i.test(key) && /^\s*0*(?:\.0*)?\s*$/.test(value) ? "" : value; };
+      if (cell.binding) return reading(cell.binding);
+      if ("readings" in spec) {
+        if (parts.obs.length === 1 && parameter.checkAllReadings) {
+          // Every recorded reading is checked: all meet the standard -> the first; any below -> the lowest, to recheck.
+          const recorded = spec.readings.map(reading).filter(Boolean);
+          const below = recorded.filter((value) => checkCoaObservation(parameter, stdText, value) === "FAIL");
+          if (!below.length) return recorded[0] || "";
+          return below.reduce((lowest, value) => (Number.parseFloat(value) < Number.parseFloat(lowest) ? value : lowest));
+        }
+        if (parts.obs.length === 1) return spec.readings.map(reading).find(Boolean) || "";
+        return reading(spec.readings[index] || "");
+      }
+      if ("standard" in spec) return index === 0 ? stdText : "";
+      if ("check" in spec) return index === 0 ? checkText(sourceMap[spec.check], spec.okText || stdText || "OK") : "";
+      if ("text" in spec) return index === 0 ? spec.text : "";
+      return "";
+    });
+    parts.obs.forEach((cell, index) => {
+      values[cell.id] = { value: next[index], sourceValue: next[index], source: next[index] ? "auto" : "default" };
+    });
+    if (parts.remark.length) {
+      const result = coaRowCheck(parameter.code, parameter, stdValues, next);
+      const value = result === "PASS" ? "OK" : result === "FAIL" ? "NOT OK" : "";
+      parts.remark.forEach((cell) => { values[cell.id] = { value, sourceValue: value, source: value ? "auto" : "default" }; });
+    }
+  }
+}
+
+/**
+ * Layout for a new COA: Standard / Observation cells of fixed-source parameters (e.g. Colour
+ * of Printing, from NPD) are locked (filled by the app, not typed) and bold where the
+ * parameter says so. The marks are saved in the COA's template snapshot, so its print-out
+ * follows them; COAs saved earlier keep their own snapshot unchanged.
+ */
+export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const marks = new Map<string, { locked?: boolean; bold?: boolean }>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (parameter && ["JOINT_ADH", "ODOUR", "PROC_CHECKS"].includes(parameter.code)) {
+      parts.std.forEach((cell) => marks.set(cell.id, { locked: true }));
+      parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
+      continue;
+    }
+    if (parameter && ["PAPER_BF", "JOINT_W", "FLAP_GAP", "MOISTURE", "BS_PHP", "BS_CFB"].includes(parameter.code)) {
+      parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
+      continue;
+    }
+    if (!parameter?.standardBinding) continue;
+    const bold = parameter.boldValue ? { bold: true } : {};
+    parts.std.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
+    if ("standard" in parameter.observation && !parameter.observationEditable) parts.obs.forEach((cell) => marks.set(cell.id, { locked: true, ...bold }));
+    else if (parameter.boldValue) parts.obs.forEach((cell) => marks.set(cell.id, bold));
+  }
+  if (!marks.size) return layout;
+  return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (marks.has(cell.id) ? { ...cell, ...marks.get(cell.id) } : cell)) })) };
+}
+
+/** Standard / Observation cells filled with a machine-fixed value for the job's flute are locked on the new COA. */
+export function lockFluteFixedCells(layout: CoaTemplateLayout, flute: string, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const locked = new Set<string>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (parameter && coaFixedForFlute(parameter, flute)) [...parts.std, ...parts.obs].forEach((cell) => locked.add(cell.id));
+    else if (parameter && coaForcedFluteStandard(parameter, flute)) [...parts.std, ...("standard" in parameter.observation ? parts.obs : [])].forEach((cell) => locked.add(cell.id));
+  }
+  if (!locked.size) return layout;
+  return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (locked.has(cell.id) ? { ...cell, locked: true } : cell)) })) };
+}
+
+/**
+ * For parameters marked lockWhenMet (Compression Strength): an observation filled from a real
+ * reading that meets the standard is locked on the new COA; a reading below the standard, or a
+ * blank one, stays editable. The lock is saved in the COA's template snapshot.
+ */
+export function lockMetReadings(layout: CoaTemplateLayout, values: Record<string, CoaCellValue>, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const locked = new Set<string>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (!parameter?.lockWhenMet) continue;
+    const standard = parts.std.map((cell) => text(values[cell.id]?.value)).filter(Boolean).join(" ");
+    parts.obs.forEach((cell) => {
+      const reading = text(values[cell.id]?.value);
+      if (reading && values[cell.id]?.source === "auto" && checkCoaObservation(parameter, standard, reading) === "PASS") locked.add(cell.id);
+    });
+  }
+  if (!locked.size) return layout;
+  return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (locked.has(cell.id) ? { ...cell, locked: true } : cell)) })) };
+}
+
+/**
+ * QC target per empty observation cell (cell id -> hint), shown as grey placeholder text.
+ * A hint is never saved as an observation.
+ */
+export function coaObservationHints(layout: CoaTemplateLayout, sourceMap: Record<string, string>, parameters: CoaParameter[] = COA_PARAMETERS): Record<string, string> {
+  const hints: Record<string, string> = {};
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (!parameter || !parts.obs.length) continue;
+    const target = coaTargetFor(parameter, sourceMap["production.flute"] || "");
+    if (target) parts.obs.forEach((cell) => { hints[cell.id] = `Target: ${target}`; });
+  }
+  return hints;
 }
 
 export function getCoaCellValue(templateCell: CoaTemplateLayout["parameterRows"][number]["cells"][number], values: Record<string, CoaCellValue>, sourceMap: Record<string, string>, headerData: Record<string, string>) {

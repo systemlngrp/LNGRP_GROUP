@@ -1,3 +1,10 @@
+// src/lib/jobNumber.ts
+function displayJobNo(value) {
+  const raw = String(value ?? "").trim();
+  const match = raw.match(/^(?:[A-Za-z0-9-]+\/)?JOB\/\d{2}-\d{2}\/0*(\d+)$/i);
+  return match ? match[1] : raw;
+}
+
 // src/lib/productionMaterialUsage.ts
 function hasWorkflowValue(value) {
   if (value === null || value === void 0) return false;
@@ -61,8 +68,8 @@ function buildProductionMaterialUsageMap(materialIssues, materialIssueLines, mat
     if (!productionId) return;
     totals.set(productionId, (totals.get(productionId) || 0) - Number(line.weightKg || 0));
   });
-  totals.forEach((value, key) => {
-    totals.set(key, Math.max(0, Number(value.toFixed(5))));
+  totals.forEach((value, key2) => {
+    totals.set(key2, Math.max(0, Number(value.toFixed(5))));
   });
   return totals;
 }
@@ -89,8 +96,8 @@ function buildProductionCorrugatedSheetUsageMap(materials, materialIssues, mater
     if (!productionId) return;
     totals.set(productionId, (totals.get(productionId) || 0) - Number(line.qty || 0));
   });
-  totals.forEach((value, key) => {
-    totals.set(key, Math.max(0, Number(value.toFixed(5))));
+  totals.forEach((value, key2) => {
+    totals.set(key2, Math.max(0, Number(value.toFixed(5))));
   });
   return totals;
 }
@@ -159,10 +166,19 @@ function isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage = fal
 }
 function isProductionPendingConsumption(production, actualPaperUsed = production.actualPaperUsed, hasCorrugatedSheetUsage = false) {
   if (isMigratedCompletedJobWithoutOrder(production)) return false;
+  if (isProductionClosed(production)) return false;
   return !production.cancelTimestamp && !production.tallyTimestamp && !isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage);
+}
+function isProductionClosed(production) {
+  return production.status === "Completed" || String(production.closeBy || "").trim().toLowerCase() === "yes";
 }
 function isMigratedCompletedJobWithoutOrder(production) {
   return !String(production.scheduleId || "").trim() && production.status === "Completed";
+}
+var PENDING_RETURN_FIRST_JOB_DATE = "2026-11-17";
+function isJobOnOrAfterPendingReturnStart(production) {
+  const jobDate = getJobDateKey(production.date);
+  return !jobDate || jobDate >= PENDING_RETURN_FIRST_JOB_DATE;
 }
 function isProductionReadyForTally(production, actualPaperUsed = production.actualPaperUsed, hasCorrugatedSheetUsage = false) {
   return !production.cancelTimestamp && !production.tallyTimestamp && isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage) && hasWorkflowValue(production.prodFromFFG);
@@ -263,7 +279,7 @@ function buildReturnedReelKeys(returnReelLines, resolveProductionId) {
   const keys = /* @__PURE__ */ new Set();
   returnReelLines.forEach((line) => {
     if (Number(line.weightKg || 0) <= REEL_BALANCE_TOLERANCE_KG) return;
-    reelIdentityKeys(resolveProductionId(line), line).forEach((key) => keys.add(key));
+    reelIdentityKeys(resolveProductionId(line), line).forEach((key2) => keys.add(key2));
   });
   return keys;
 }
@@ -273,9 +289,9 @@ function getAllReturnableReelLines(issueReelLines, returnReelLines, productions 
   const latestIssueLineByJobAndSlip = /* @__PURE__ */ new Map();
   issueReelLines.forEach((line) => {
     const productionId = resolveProductionId(line);
-    const key = reelBalanceKey(productionId, line);
-    if (!key || reelIdentityKeys(productionId, line).some((identity) => returnedReelKeys.has(identity))) return;
-    latestIssueLineByJobAndSlip.set(key, { ...line, productionId });
+    const key2 = reelBalanceKey(productionId, line);
+    if (!key2 || reelIdentityKeys(productionId, line).some((identity) => returnedReelKeys.has(identity))) return;
+    latestIssueLineByJobAndSlip.set(key2, { ...line, productionId });
   });
   return Array.from(latestIssueLineByJobAndSlip.values()).flatMap((line) => {
     const issuedWeight = round2(Number(line.weightKg || 0));
@@ -335,27 +351,27 @@ function buildReelStockRows({
   const filteredReturnLines = returnReelLines.filter(includeReturnLine);
   const issueLinesByPackingSlipId = /* @__PURE__ */ new Map();
   filteredIssueLines.forEach((line) => {
-    const key = String(line.packingSlipId || "");
-    if (!key) return;
-    const rows = issueLinesByPackingSlipId.get(key) || [];
+    const key2 = String(line.packingSlipId || "");
+    if (!key2) return;
+    const rows = issueLinesByPackingSlipId.get(key2) || [];
     rows.push(line);
-    issueLinesByPackingSlipId.set(key, rows);
+    issueLinesByPackingSlipId.set(key2, rows);
   });
   const returnLinesByPackingSlipId = /* @__PURE__ */ new Map();
   filteredReturnLines.forEach((line) => {
-    const key = String(line.packingSlipId || "");
-    if (!key) return;
-    const rows = returnLinesByPackingSlipId.get(key) || [];
+    const key2 = String(line.packingSlipId || "");
+    if (!key2) return;
+    const rows = returnLinesByPackingSlipId.get(key2) || [];
     rows.push(line);
-    returnLinesByPackingSlipId.set(key, rows);
+    returnLinesByPackingSlipId.set(key2, rows);
   });
   const getRelatedLines = (map, keys) => {
     const rows = [];
     const seen = /* @__PURE__ */ new Set();
-    keys.forEach((key) => {
-      if (seen.has(key)) return;
-      seen.add(key);
-      rows.push(...map.get(key) || []);
+    keys.forEach((key2) => {
+      if (seen.has(key2)) return;
+      seen.add(key2);
+      rows.push(...map.get(key2) || []);
     });
     return rows;
   };
@@ -877,52 +893,6 @@ function getPendingDailyConsumables(firms, productions, issues, today = (/* @__P
   return pending.sort((a, b) => b.date.localeCompare(a.date) || a.firmName.localeCompare(b.firmName));
 }
 
-// src/lib/gatePassState.ts
-function round23(value) {
-  return Number(Number(value || 0).toFixed(2));
-}
-function isReturnableGatePass(gatePass) {
-  return (gatePass.gatePassType || "Non-Returnable") === "Returnable";
-}
-function getReturnableReceiptLines(materialIn, gatePassId, excludeMaterialInId) {
-  return materialIn.filter((entry) => entry.id !== excludeMaterialInId).filter((entry) => entry.mrrType === "Service Return" && entry.sourceGatePassId === gatePassId).flatMap((entry) => entry.lines || []);
-}
-function getReturnedQtyForGatePassLine(materialIn, gatePassId, gatePassLineId, excludeMaterialInId) {
-  return round23(
-    getReturnableReceiptLines(materialIn, gatePassId, excludeMaterialInId).filter((line) => line.sourceGatePassLineId === gatePassLineId).reduce((sum, line) => sum + Number(line.actualQty ?? line.qty ?? 0), 0)
-  );
-}
-function getGatePassLinesWithReturns(gatePass, materialIn, excludeMaterialInId) {
-  return (gatePass.lines || []).map((line) => {
-    const returnedQty = isReturnableGatePass(gatePass) ? getReturnedQtyForGatePassLine(materialIn, gatePass.id, line.id, excludeMaterialInId) : 0;
-    const pendingQty = round23(Number(line.qty || 0) - returnedQty);
-    return {
-      ...line,
-      returnedQty,
-      pendingQty: pendingQty > 0 ? pendingQty : 0
-    };
-  });
-}
-function deriveGatePassState(gatePass, materialIn) {
-  if (!isReturnableGatePass(gatePass)) return "Closed";
-  if (gatePass.clearOffReason && gatePass.clearedOffAt) return "Cleared Off";
-  const lines = getGatePassLinesWithReturns(gatePass, materialIn);
-  const totalQty = round23(lines.reduce((sum, line) => sum + Number(line.qty || 0), 0));
-  const returnedQty = round23(lines.reduce((sum, line) => sum + Number(line.returnedQty || 0), 0));
-  if (returnedQty <= 0) return "Open";
-  if (returnedQty >= totalQty) return "Closed";
-  return "Partially Returned";
-}
-function hasSavedReturnableReceiptGateEntry(gatePass, gateEntries) {
-  const gatePassId = String(gatePass.id || "").trim();
-  if (!gatePassId) return false;
-  return gateEntries.some((entry) => {
-    const purpose = String(entry.purpose || "").trim();
-    const sourceGatePassId = String(entry.sourceGatePassId || "").trim();
-    return purpose === "Returnable Receipt" && sourceGatePassId === gatePassId;
-  });
-}
-
 // src/lib/gateEntryState.ts
 function hasGateEntryMrr(entry) {
   return Boolean(
@@ -934,6 +904,57 @@ function isGateEntryCancelled(entry) {
 }
 function canCreateMrrForGateEntry(entry) {
   return Boolean(entry) && !isGateEntryCancelled(entry) && !hasGateEntryMrr(entry);
+}
+
+// src/lib/gatePassState.ts
+var RETURN_MRR_TYPES = /* @__PURE__ */ new Set(["Service Return", "Job Work Return"]);
+function round23(value) {
+  return Number(Number(value || 0).toFixed(2));
+}
+function isReturnableGatePass(gatePass) {
+  return (gatePass.gatePassType || "Non-Returnable") === "Returnable";
+}
+function getReturnableReceiptLines(materialIn, gatePassId, excludeMaterialInId) {
+  return materialIn.filter((entry) => entry.id !== excludeMaterialInId).filter((entry) => RETURN_MRR_TYPES.has(String(entry.mrrType || "")) && entry.sourceGatePassId === gatePassId).filter((entry) => !["cancelled", "canceled"].includes(String(entry.status || "").trim().toLowerCase())).flatMap((entry) => entry.lines || []);
+}
+function getReturnedQtyForGatePassLine(materialIn, gatePassId, gatePassLineId, excludeMaterialInId) {
+  return round23(
+    getReturnableReceiptLines(materialIn, gatePassId, excludeMaterialInId).filter((line) => line.sourceGatePassLineId === gatePassLineId).reduce((sum, line) => sum + Number(line.actualQty ?? line.qty ?? 0), 0)
+  );
+}
+function getGatePassLinesWithReturns(gatePass, materialIn, excludeMaterialInId) {
+  const receiptLines = isReturnableGatePass(gatePass) ? getReturnableReceiptLines(materialIn, gatePass.id, excludeMaterialInId) : [];
+  return (gatePass.lines || []).map((line) => {
+    const returnedQty = isReturnableGatePass(gatePass) ? getReturnedQtyForGatePassLine(materialIn, gatePass.id, line.id, excludeMaterialInId) : 0;
+    const closedComplete = receiptLines.some((entry) => entry.sourceGatePassLineId === line.id && entry.jobWorkStatus === "Complete");
+    const openQty = Math.max(0, round23(Number(line.qty || 0) - returnedQty));
+    return {
+      ...line,
+      returnedQty,
+      pendingQty: closedComplete ? 0 : openQty,
+      shortQty: closedComplete ? openQty : 0,
+      closedComplete
+    };
+  });
+}
+function deriveGatePassState(gatePass, materialIn) {
+  if (!isReturnableGatePass(gatePass)) return "Closed";
+  if (gatePass.clearOffReason && gatePass.clearedOffAt) return "Cleared Off";
+  const lines = getGatePassLinesWithReturns(gatePass, materialIn);
+  const pendingQty = round23(lines.reduce((sum, line) => sum + Number(line.pendingQty || 0), 0));
+  const returnedQty = round23(lines.reduce((sum, line) => sum + Number(line.returnedQty || 0), 0));
+  if (pendingQty <= 0) return "Closed";
+  if (returnedQty <= 0) return "Open";
+  return "Partially Returned";
+}
+function hasSavedReturnableReceiptGateEntry(gatePass, gateEntries) {
+  const gatePassId = String(gatePass.id || "").trim();
+  if (!gatePassId) return false;
+  return gateEntries.some((entry) => {
+    const purpose = String(entry.purpose || "").trim();
+    const sourceGatePassId = String(entry.sourceGatePassId || "").trim();
+    return purpose === "Returnable Receipt" && sourceGatePassId === gatePassId && canCreateMrrForGateEntry(entry);
+  });
 }
 
 // src/lib/mandatoryMachines.ts
@@ -949,9 +970,9 @@ function parseMandatoryMachinesByType(setting) {
       if (!typeName || typeof typeName !== "string") continue;
       const list = Array.isArray(value) ? value : [];
       const machines = list.map((v) => normalizeMachineName(String(v || "")).trim()).filter(Boolean);
-      const key = typeName.trim();
-      if (!key) continue;
-      normalized2[key] = Array.from(new Set(machines));
+      const key2 = typeName.trim();
+      if (!key2) continue;
+      normalized2[key2] = Array.from(new Set(machines));
     }
     return normalized2;
   } catch {
@@ -959,11 +980,11 @@ function parseMandatoryMachinesByType(setting) {
   }
 }
 function getRequiredMachinesForType(mapping, typeName) {
-  const key = String(typeName || "").trim();
-  if (!key) return [];
-  const exact = mapping[key];
+  const key2 = String(typeName || "").trim();
+  if (!key2) return [];
+  const exact = mapping[key2];
   if (exact) return exact;
-  const matchingKey = Object.keys(mapping).find((candidate) => candidate.toUpperCase() === key.toUpperCase());
+  const matchingKey = Object.keys(mapping).find((candidate) => candidate.toUpperCase() === key2.toUpperCase());
   return matchingKey ? mapping[matchingKey] : [];
 }
 
@@ -1018,11 +1039,6 @@ function isMachineStepFull(processing, productionId, machineName) {
   const normalizedName = normalizeMachineName(machineName);
   return processing.some(
     (entry) => entry.productionId === productionId && normalizeMachineName(entry.machineName) === normalizedName && isProcessingStepFull(entry)
-  );
-}
-function isCorrugationLinerComplete(processing, productionId) {
-  return Boolean(productionId) && processing.some(
-    (entry) => entry.productionId === productionId && normalizeMachineName(entry.machineName) === "Corrugation Liner" && isProcessingStepFull(entry)
   );
 }
 function getCurrentProcessingMachine(processing, productionId, requiredMachines) {
@@ -1116,6 +1132,92 @@ function buildScheduleConsumptionByScheduleId(productions, phpJobs = [], plateJo
     });
   }
   return map;
+}
+
+// src/lib/pendingLinkedPlanning.ts
+var normalizeErpCode = (value) => String(value || "").trim().toLowerCase();
+function toOptionalNumber(value) {
+  const numberValue2 = Number(value);
+  return Number.isFinite(numberValue2) && numberValue2 > 0 ? numberValue2 : void 0;
+}
+var round24 = (value) => parseFloat(value.toFixed(2));
+var getScheduledQty = (schedule) => Math.max(Number(schedule.qty || 0) - Number(schedule.canceledQty || 0), 0);
+function findItemsByErp(items, erpCode) {
+  const normalizedErp = normalizeErpCode(erpCode);
+  if (!normalizedErp) return [];
+  return items.filter((item) => {
+    const raw = item.raw || {};
+    return [item.erp, raw.erpItemCode, raw.masterItemNameErpCode].some((value) => normalizeErpCode(value) === normalizedErp);
+  });
+}
+function plannedQtyByScheduleItem(jobRows) {
+  const byItem = /* @__PURE__ */ new Map();
+  const unassigned = /* @__PURE__ */ new Map();
+  jobRows.forEach((row) => {
+    if (!row.scheduleId) return;
+    if (row.status === "Cancelled" || row.cancelTimestamp) return;
+    const effectiveQty = Math.max(0, Number(row.plannedQty || row.qty || 0));
+    if (effectiveQty <= 0) return;
+    const itemId = String(row.itemId || "").trim();
+    const key2 = `${row.scheduleId}::${itemId}`;
+    byItem.set(key2, (byItem.get(key2) || 0) + effectiveQty);
+    if (!itemId) unassigned.set(row.scheduleId, (unassigned.get(row.scheduleId) || 0) + effectiveQty);
+  });
+  return (scheduleId, itemIds, itemId) => {
+    let qty = byItem.get(`${scheduleId}::${itemId}`) || 0;
+    if (itemIds[0] === itemId) {
+      byItem.forEach((value, key2) => {
+        const [sid, iid] = [key2.slice(0, key2.indexOf("::")), key2.slice(key2.indexOf("::") + 2)];
+        if (sid === scheduleId && iid && !itemIds.includes(iid)) qty += value;
+      });
+      qty += unassigned.get(scheduleId) || 0;
+    }
+    return qty;
+  };
+}
+var getSetsPerBox = (item) => toOptionalNumber((item?.raw || {}).numberOfSetsPerBox);
+var LINKED_PLANNING_FIRST_DATE = "2026-11-17";
+function isScheduleInLinkedPlanningWindow(_source, schedule) {
+  return String(schedule.scheduledDate || "").slice(0, 10) >= LINKED_PLANNING_FIRST_DATE;
+}
+function computePendingLinkedPlanningRows(args) {
+  const { source, schedules, sourceItems } = args;
+  const orderById = new Map(args.orders.map((order) => [order.id, order]));
+  const companyById = new Map(args.companies.map((company) => [company.id, company]));
+  const plannedFor = plannedQtyByScheduleItem(args.jobRows);
+  return schedules.filter((schedule) => isScheduleInLinkedPlanningWindow(source, schedule)).flatMap((schedule) => {
+    const order = orderById.get(schedule.orderId);
+    const fgItem = args.resolveOrderItem(order);
+    const company = order?.companyId ? companyById.get(order.companyId) : void 0;
+    const scheduledQty = getScheduledQty(schedule);
+    const isDirectSourceOrder = order?.itemSource === source;
+    const scheduleErp = String(order?.erpCode || fgItem?.erp || "").trim();
+    const linkedItems = isDirectSourceOrder ? sourceItems.filter((item) => item.id === String(order?.itemId || "").trim()).slice(0, 1) : findItemsByErp(sourceItems, scheduleErp);
+    const itemIds = linkedItems.map((item) => item.id);
+    return (linkedItems.length ? linkedItems : [void 0]).map((linkedItem) => {
+      const setsPerBox = getSetsPerBox(linkedItem);
+      const requiredQty = isDirectSourceOrder ? scheduledQty : linkedItem && setsPerBox ? round24(scheduledQty * setsPerBox) : 0;
+      const alreadyPlannedQty = linkedItem ? plannedFor(schedule.id, itemIds, linkedItem.id) : 0;
+      const remainingQty = Math.max(0, round24(requiredQty - alreadyPlannedQty));
+      let matchStatus = "Ready";
+      let selectable = true;
+      if (!linkedItem) {
+        matchStatus = isDirectSourceOrder ? `No ${source} item found for direct order` : `No ${source} master match for ERP`;
+        selectable = false;
+      } else if (!isDirectSourceOrder && !setsPerBox) {
+        matchStatus = "Sets/Pcs per box missing";
+        selectable = false;
+      } else if (remainingQty <= 0) {
+        matchStatus = "Already fully planned";
+        selectable = false;
+      }
+      const rowKey = `${schedule.id}::${linkedItem?.id || ""}`;
+      return { rowKey, schedule, order, company, fgItem, linkedItem, isDirectSourceOrder, scheduledQty, setsPerBox, requiredQty, alreadyPlannedQty, remainingQty, selectable, matchStatus };
+    });
+  }).filter((row) => {
+    if (row.scheduledQty <= 0 || !row.selectable || !row.linkedItem || row.remainingQty <= 0) return false;
+    return row.isDirectSourceOrder || Boolean(row.setsPerBox);
+  });
 }
 
 // src/lib/indentTotals.ts
@@ -1319,8 +1421,8 @@ function firstText(...values) {
   return "";
 }
 function addKey(keys, value) {
-  const key = normalizeKey(value);
-  if (key) keys.add(key);
+  const key2 = normalizeKey(value);
+  if (key2) keys.add(key2);
 }
 function itemKeys(item, order) {
   const keys = /* @__PURE__ */ new Set();
@@ -1360,6 +1462,10 @@ function getJobFirmId(production) {
 function isTruthyMarker(value) {
   return ["yes", "true", "1", "posted", "tallied", "completed", "closed"].includes(normalizeKey(value));
 }
+function isCancelledJob(production) {
+  const status = normalizeKey(production.status);
+  return ["cancelled", "canceled"].includes(status) || Boolean(normalizeText(production.cancelTimestamp));
+}
 function isClosedOrTallied(production) {
   const status = normalizeKey(production.status);
   return ["cancelled", "canceled", "completed", "closed", "tallied"].includes(status) || Boolean(normalizeText(production.cancelTimestamp)) || Boolean(normalizeText(production.tallyTimestamp)) || Boolean(normalizeText(production.closeDate)) || normalizeKey(production.closeBy) === "yes" || isTruthyMarker(production.tallyPostingStatus);
@@ -1381,6 +1487,20 @@ function loadedQtyByJobId(slips) {
   });
   return loaded;
 }
+function loadingWastageByJobId(slips) {
+  const wastage = /* @__PURE__ */ new Map();
+  slips.forEach((slip) => {
+    if (["cancelled", "canceled"].includes(normalizeKey(slip.status))) return;
+    (slip.jobWastage || []).forEach((row) => {
+      const jobId = normalizeKey(row?.jobId);
+      const quantity = Number(row?.qty || 0);
+      if (!jobId || !Number.isFinite(quantity) || quantity <= 0) return;
+      wastage.set(jobId, (wastage.get(jobId) || 0) + quantity);
+    });
+  });
+  return wastage;
+}
+var LOADING_CLOSED_JOB_FIRST_DATE = "2026-11-17";
 function getDispatchPlanPendingQty(plan) {
   const pending = Number(plan.plannedQty || 0) - Number(plan.loadedQty || 0) - Number(plan.canceledQty || 0);
   return Number.isFinite(pending) ? Math.max(
@@ -1397,16 +1517,16 @@ function jobIndexFor(jobs) {
   if (index) return index;
   index = /* @__PURE__ */ new Map();
   jobs.forEach((production, position) => {
-    productionItemKeys(production).forEach((key) => {
-      const list = index.get(key);
+    productionItemKeys(production).forEach((key2) => {
+      const list = index.get(key2);
       if (list) list.push(position);
-      else index.set(key, [position]);
+      else index.set(key2, [position]);
     });
   });
   jobIndexCache.set(jobs, index);
   return index;
 }
-function eligibleLoadingJobs(itemSource, itemId, firmId, productions, phpJobs, plateJobs, alreadyLoaded, itemAliases = [], corrugationQtyByJobId) {
+function eligibleLoadingJobs(itemSource, itemId, firmId, productions, phpJobs, plateJobs, alreadyLoaded, itemAliases = [], corrugationQtyByJobId, atJobWorkerByJobId, wastageByJobId) {
   const jobQty = (production) => {
     if (source !== "FG") return Number(production.productionOutputQty || 0);
     if (corrugationQtyByJobId) return corrugationQtyByJobId.get(String(production.id || "").trim()) || 0;
@@ -1420,28 +1540,33 @@ function eligibleLoadingJobs(itemSource, itemId, firmId, productions, phpJobs, p
   if (targetItemKeys.size === 0) return [];
   const index = jobIndexFor(sourceJobs);
   const positions = /* @__PURE__ */ new Set();
-  targetItemKeys.forEach((key) => index.get(key)?.forEach((position) => positions.add(position)));
+  targetItemKeys.forEach((key2) => index.get(key2)?.forEach((position) => positions.add(position)));
   const candidates = Array.from(positions).sort((a, b) => a - b).map((position) => sourceJobs[position]);
   return candidates.filter((production) => {
     const jobFirm = normalizeKey(getJobFirmId(production));
     if (targetFirm && jobFirm && targetFirm !== jobFirm) return false;
     if (!targetFirm && jobFirm) return false;
-    if (isClosedOrTallied(production)) return false;
+    if (isCancelledJob(production)) return false;
+    if (isClosedOrTallied(production) && String(production.date || "").slice(0, 10) < LOADING_CLOSED_JOB_FIRST_DATE) return false;
     const productionQty = jobQty(production);
     return Number.isFinite(productionQty) && productionQty > 0;
   }).map((production) => {
     const productionQty = jobQty(production);
     const loaded = alreadyLoaded.get(normalizeKey(production.id)) || 0;
+    const atJobWorker = atJobWorkerByJobId?.get(String(production.id || "").trim()) || 0;
+    const loadingWastage = wastageByJobId?.get(normalizeKey(production.id)) || 0;
     return {
       jobId: production.id,
       jobNo: getLoadingJobNumber(production),
       productionQty,
       alreadyLoaded: loaded,
-      yetToLoad: Math.max(0, productionQty - loaded)
+      loadingWastage,
+      atJobWorker,
+      yetToLoad: Math.max(0, productionQty - loaded - loadingWastage - atJobWorker)
     };
   }).filter((job) => Boolean(job.jobNo) && job.yetToLoad > 0).sort(
     (a, b) => b.jobNo.localeCompare(a.jobNo, void 0, { numeric: true, sensitivity: "base" })
-  ).slice(0, 3);
+  );
 }
 function resolveFirmId(plan, schedule, order, firms = []) {
   const raw = firstText(plan.orderFirmId, plan.firmId, schedule?.firmId, order?.firmId);
@@ -1453,6 +1578,7 @@ function getPendingLoadingPlanProjections(args) {
   const scheduleById = new Map(args.schedules.map((schedule) => [normalizeKey(schedule.id), schedule]));
   const companyById = new Map((args.companies || []).map((company) => [normalizeKey(company.id), company]));
   const loaded = loadedQtyByJobId(args.loadingSlips);
+  const wastage = loadingWastageByJobId(args.loadingSlips);
   return args.plans.flatMap((plan) => {
     const pendingQty = getDispatchPlanPendingQty(plan);
     if (pendingQty <= 0) return [];
@@ -1475,7 +1601,9 @@ function getPendingLoadingPlanProjections(args) {
       args.plateJobs,
       loaded,
       Array.from(itemKeys(item, order)),
-      args.corrugationQtyByJobId
+      args.corrugationQtyByJobId,
+      args.atJobWorkerByJobId,
+      wastage
     );
     return [{
       plan,
@@ -1509,10 +1637,10 @@ function firstById(rows) {
 function buildPendingInvoicingContext(args) {
   const lineItemsBySlipId = /* @__PURE__ */ new Map();
   args.invoiceLineItems.forEach((line) => {
-    const key = String(line.loadingSlipId || "").trim();
-    const list = lineItemsBySlipId.get(key);
+    const key2 = String(line.loadingSlipId || "").trim();
+    const list = lineItemsBySlipId.get(key2);
     if (list) list.push(line);
-    else lineItemsBySlipId.set(key, [line]);
+    else lineItemsBySlipId.set(key2, [line]);
   });
   return {
     planById: firstById(args.plans),
@@ -1545,8 +1673,8 @@ function getPendingInvoicingSlip(ctx, slip, includeInvoiceId = "") {
     const itemSource = normalizeOrderItemSource(line.itemSource || "FG");
     const itemId = String(line.npdId || line.itemId || "").trim();
     if (!itemId) return;
-    const key = `${itemSource}::${itemId}`;
-    billedByLineKey.set(key, (billedByLineKey.get(key) || 0) + Number(line.qty || 0));
+    const key2 = `${itemSource}::${itemId}`;
+    billedByLineKey.set(key2, (billedByLineKey.get(key2) || 0) + Number(line.qty || 0));
   });
   const pendingLines = (slip.lines || []).map((line) => {
     const plan = ctx.planById.get(line.dispatchPlanId);
@@ -1584,6 +1712,61 @@ var buildLoadedQtyByScheduleId = (dispatchPlans, loadingSlips) => {
 };
 var getScheduleDispatchPendingQty = (schedule, loadedQty) => amount(schedule.qty) - amount(schedule.canceledQty) - amount(loadedQty);
 
+// src/lib/loadingWastageConfirmation.ts
+var LOADING_WASTAGE_CONFIRMATION_FIRST_DATE = "2026-11-17";
+var key = (value) => String(value ?? "").trim().toLowerCase();
+var isCancelled = (status) => ["cancelled", "canceled"].includes(key(status));
+function parseJobConfirmations(slip) {
+  const raw = slip.jobConfirmations;
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+function slipFgJobs(slip) {
+  const byJob = /* @__PURE__ */ new Map();
+  (slip.lines || []).forEach((line) => {
+    if (String(line.itemSource || "FG").trim().toUpperCase() !== "FG") return;
+    (line.allocations || []).forEach((allocation) => {
+      if (key(allocation?.sourceType) !== "job") return;
+      const jobId = String(allocation.jobId || "").trim();
+      if (!jobId) return;
+      const qty = Number(allocation.qty || 0);
+      const current = byJob.get(jobId) || {
+        jobId,
+        jobNo: String(allocation.jobNo || ""),
+        loadedQty: 0,
+        itemName: String(line.itemName || ""),
+        erpCode: String(line.erpCode || line.masterErp || line.erp || "")
+      };
+      current.loadedQty += Number.isFinite(qty) ? qty : 0;
+      byJob.set(jobId, current);
+    });
+  });
+  return Array.from(byJob.values());
+}
+function slipUnderWastageRule(slip) {
+  if (isCancelled(slip.status)) return false;
+  if (String(slip.date || "").slice(0, 10) < LOADING_WASTAGE_CONFIRMATION_FIRST_DATE) return false;
+  return slipFgJobs(slip).length > 0;
+}
+var isJobConfirmed = (confirmation) => Boolean(confirmation && String(confirmation.confirmedAt || "").trim());
+function unconfirmedSlipJobs(slip) {
+  if (!slipUnderWastageRule(slip)) return [];
+  const confirmations = parseJobConfirmations(slip);
+  return slipFgJobs(slip).filter((job) => !isJobConfirmed(confirmations.find((row) => key(row.jobId) === key(job.jobId))));
+}
+function slipAwaitsWastageConfirmation(slip) {
+  if (["cancelled", "canceled"].includes(String(slip.status || "").toLowerCase())) return false;
+  return unconfirmedSlipJobs(slip).length > 0;
+}
+
 // src/lib/pendingTaskCounts.ts
 var isPendingPH = (status) => !status || status === "Pending PH";
 function parseLocalYmd(dateStr) {
@@ -1598,52 +1781,23 @@ function parseLocalYmd(dateStr) {
   date.setHours(0, 0, 0, 0);
   return date;
 }
-function normalizeErpCode(value) {
-  return String(value || "").trim().toLowerCase();
-}
-function toOptionalNumber(value) {
-  const numberValue2 = Number(value);
-  return Number.isFinite(numberValue2) && numberValue2 > 0 ? numberValue2 : void 0;
-}
 function groupBy(rows, getKey) {
   const groups = /* @__PURE__ */ new Map();
   rows.forEach((row) => {
-    const key = getKey(row);
-    const group = groups.get(key);
+    const key2 = getKey(row);
+    const group = groups.get(key2);
     if (group) group.push(row);
-    else groups.set(key, [row]);
+    else groups.set(key2, [row]);
   });
   return groups;
 }
 function firstBy(rows, getKey) {
   const index = /* @__PURE__ */ new Map();
   rows.forEach((row) => {
-    const key = getKey(row);
-    if (!index.has(key)) index.set(key, row);
+    const key2 = getKey(row);
+    if (!index.has(key2)) index.set(key2, row);
   });
   return index;
-}
-function indexItemsByErp(items) {
-  const index = /* @__PURE__ */ new Map();
-  items.forEach((item) => {
-    const raw = item.raw || {};
-    [item.erp, raw.erpItemCode, raw.masterItemNameErpCode].forEach((value) => {
-      const key = normalizeErpCode(value);
-      if (!index.has(key)) index.set(key, item);
-    });
-  });
-  return index;
-}
-function findItemByErpIndexed(index, erpCode) {
-  const normalizedErp = normalizeErpCode(erpCode);
-  if (!normalizedErp) return void 0;
-  return index.get(normalizedErp);
-}
-function getSetsPerBox(item) {
-  return toOptionalNumber(item?.raw?.numberOfSetsPerBox);
-}
-function getScheduledQty(schedule) {
-  return Math.max(Number(schedule.qty || 0) - Number(schedule.canceledQty || 0), 0);
 }
 function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips) {
   const today = /* @__PURE__ */ new Date();
@@ -1663,33 +1817,15 @@ function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJob
     return scheduledDate.getTime() <= cutoffDate.getTime();
   }).length;
 }
-function getPendingLinkedPlanningCount(source, schedules, orders, fgProductions, phpJobs, plateJobs, resolveOrderItem, itemsBySource = {}) {
-  const sourceItems = itemsBySource[source] || [];
-  const jobRows = source === "PHP" ? phpJobs : plateJobs;
-  const plannedQtyByScheduleId = /* @__PURE__ */ new Map();
-  jobRows.forEach((row) => {
-    if (!row.scheduleId) return;
-    if (row.status === "Cancelled" || row.cancelTimestamp) return;
-    const effectiveQty = Math.max(0, Number(row.plannedQty || row.qty || 0));
-    if (effectiveQty <= 0) return;
-    plannedQtyByScheduleId.set(row.scheduleId, (plannedQtyByScheduleId.get(row.scheduleId) || 0) + effectiveQty);
-  });
-  const orderById = firstBy(orders, (order) => order.id);
-  const sourceItemById = firstBy(sourceItems, (item) => item.id);
-  const sourceItemByErp = indexItemsByErp(sourceItems);
-  return schedules.filter((schedule) => {
-    const order = orderById.get(schedule.orderId);
-    const fgItem = resolveOrderItem?.(order);
-    const scheduledQty = getScheduledQty(schedule);
-    const isDirectSourceOrder = order?.itemSource === source;
-    const scheduleErp = String(order?.erpCode || fgItem?.erp || "").trim();
-    const linkedItem = isDirectSourceOrder ? sourceItemById.get(String(order?.itemId || "").trim()) : findItemByErpIndexed(sourceItemByErp, scheduleErp);
-    const setsPerBox = getSetsPerBox(linkedItem);
-    const requiredQty = isDirectSourceOrder ? scheduledQty : linkedItem && setsPerBox ? Number((scheduledQty * setsPerBox).toFixed(2)) : 0;
-    const alreadyPlannedQty = Number(plannedQtyByScheduleId.get(schedule.id) || 0);
-    const remainingQty = Math.max(0, Number((requiredQty - alreadyPlannedQty).toFixed(2)));
-    if (scheduledQty <= 0 || !linkedItem || remainingQty <= 0) return false;
-    return isDirectSourceOrder || Boolean(setsPerBox);
+function getPendingLinkedPlanningCount(source, schedules, orders, _fgProductions, phpJobs, plateJobs, resolveOrderItem, itemsBySource = {}) {
+  return computePendingLinkedPlanningRows({
+    source,
+    schedules,
+    orders,
+    companies: [],
+    jobRows: source === "PHP" ? phpJobs : plateJobs,
+    sourceItems: itemsBySource[source] || [],
+    resolveOrderItem: resolveOrderItem || (() => void 0)
   }).length;
 }
 function getPendingPhpPlateProductionCount(phpJobs, plateJobs) {
@@ -1708,7 +1844,7 @@ function getPendingMachineProcessingCount(productions, machines = [], processing
   };
   const visibleMachineIds = new Set(machines.filter(isMachineAssignedToOperator).map((machine) => machine.id));
   const processingByProductionId = groupBy(processing, (row) => row.productionId);
-  return productions.filter((p) => p.status !== "Completed" && p.status !== "Cancelled" && !p.cancelTimestamp && !p.tallyTimestamp).reduce((count, production) => {
+  return productions.filter((p) => p.status !== "Completed" && p.status !== "Cancelled" && !isProductionClosed(p) && !p.cancelTimestamp && !p.tallyTimestamp).reduce((count, production) => {
     const processing2 = processingByProductionId.get(production.id) || [];
     const item = findItemAcrossSources?.(String(production.itemId || "").trim(), production.itemSource, production.erpCode);
     const requiredMachines = Array.from(
@@ -1799,6 +1935,7 @@ function buildPendingTaskCounts(args) {
     ...args.phpJobMaster.filter((job) => !linkedPhpIds.has(String(job.id))).map((job) => ({ ...job, itemSource: "PHP" })),
     ...args.plateJobMaster.filter((job) => !linkedPlateIds.has(String(job.id))).map((job) => ({ ...job, itemSource: "PLATE" }))
   ];
+  const pendingLoadingWastageCount = args.loadingSlips.filter((slip) => slipAwaitsWastageConfirmation(slip)).length;
   return {
     "/material-receipt/approvals": args.materialIn.filter((m) => ["Pending PH", "Pending Accounts", "Pending MD"].includes(m.status)).length,
     "/material-receipt/pending-ph-approval": args.materialIn.filter((m) => m.status === "Pending PH").length,
@@ -1829,7 +1966,7 @@ function buildPendingTaskCounts(args) {
       (p) => isProductionPendingMaterialIssue(p, getProductionActualPaperUsed(p, productionUsageMap), hasProductionCorrugatedSheetUsage(p, productionCorrugatedSheetUsageMap))
     ).length,
     "/production/pending-material-return": new Set(
-      getPendingReturnJobReelLines(args.materialIssueReelLines, args.materialReturnReelLines, args.productions).filter((line) => activeProductionIds.has(line.productionId) && isJobDueByToday(productionById.get(line.productionId) || {}) && isCorrugationLinerComplete(args.processing || [], line.productionId)).map((line) => line.productionId)
+      getPendingReturnJobReelLines(args.materialIssueReelLines, args.materialReturnReelLines, args.productions).filter((line) => activeProductionIds.has(line.productionId) && isJobDueByToday(productionById.get(line.productionId) || {}) && isJobOnOrAfterPendingReturnStart(productionById.get(line.productionId) || {})).map((line) => line.productionId)
     ).size,
     "/production/pending-job-transfer": (() => {
       const windowHours = Number(args.settings?.[0]?.reelTransferWindowHours || DEFAULT_REEL_TRANSFER_WINDOW_HOURS);
@@ -1963,6 +2100,8 @@ function buildPendingTaskCounts(args) {
         return Boolean(company || pending.companyName || firstLine.companyName);
       }).length;
     })(),
+    "/billing/pending-loading-wastage": pendingLoadingWastageCount,
+    "/loading/pending-loading-wastage": pendingLoadingWastageCount,
     "/billing/pending-tally": args.invoices.filter((invoice) => !invoice.tallyTimestamp).length,
     "/gate-pass/pending-returnable": getPendingReturnableGatePassCount(args.gatePasses, args.gateEntries, args.materialIn),
     "/orders/upcoming": args.schedules.filter((schedule) => {
@@ -2050,9 +2189,9 @@ function createOrderItemCatalog({ fgRows, phpRows, plateRows, materialRows }) {
     const map = /* @__PURE__ */ new Map();
     Object.keys(itemsBySource).forEach((source) => {
       itemsBySource[source].forEach((item) => {
-        getLookupKeys(source, item).forEach((key) => {
-          if (!map.has(key)) {
-            map.set(key, item);
+        getLookupKeys(source, item).forEach((key2) => {
+          if (!map.has(key2)) {
+            map.set(key2, item);
           }
         });
       });
@@ -2073,8 +2212,8 @@ function createOrderItemCatalog({ fgRows, phpRows, plateRows, materialRows }) {
       for (const item of itemsBySource[source] || []) {
         const raw = item.raw || {};
         for (const value of [item.erp, raw.erpCode, raw.erpItemCode, raw.masterItemNameErpCode]) {
-          const key = String(value || "").trim().toLowerCase();
-          if (key && !index.has(key)) index.set(key, item);
+          const key2 = String(value || "").trim().toLowerCase();
+          if (key2 && !index.has(key2)) index.set(key2, item);
         }
       }
       erpIndexBySource.set(source, index);
@@ -2147,7 +2286,7 @@ function calculateInternalUps(rapcForSingleBox) {
   if (!Number.isFinite(rapcValue) || rapcValue <= 0) return void 0;
   return Math.floor(1320 / rapcValue);
 }
-function round24(value) {
+function round25(value) {
   return Math.round(value * 100) / 100;
 }
 function positiveNumber(...values) {
@@ -2165,7 +2304,7 @@ function calculateProductionRapc(input) {
   const ply = Number(input.ply || 0);
   const idToOd = ply === 3 ? 6 : ply === 5 ? 10 : 0;
   const rapc = calculateProductionReel({ breadth, height, ups, idToOd });
-  return Number.isFinite(rapc) && rapc > 0 ? round24(rapc) : void 0;
+  return Number.isFinite(rapc) && rapc > 0 ? round25(rapc) : void 0;
 }
 function calculateInternalRapc(item) {
   const savedInternalUps = Number(item.internalUps);
@@ -2220,11 +2359,11 @@ function clearCollectionCache(changed = ["*"]) {
     completedNpdLoads.clear();
     return;
   }
-  for (const [key, entry] of completedLoads) {
-    if (realtimeChangeAffects(changed, Array.from(entry.tables), entry.derived)) completedLoads.delete(key);
+  for (const [key2, entry] of completedLoads) {
+    if (realtimeChangeAffects(changed, Array.from(entry.tables), entry.derived)) completedLoads.delete(key2);
   }
-  for (const [key, entry] of completedNpdLoads) {
-    if (!entry.catalog || realtimeChangeAffects(changed, ["npd_catalog"])) completedNpdLoads.delete(key);
+  for (const [key2, entry] of completedNpdLoads) {
+    if (!entry.catalog || realtimeChangeAffects(changed, ["npd_catalog"])) completedNpdLoads.delete(key2);
   }
 }
 if (typeof window !== "undefined" && !window.__lngrpCollectionCacheHooks) {
@@ -2365,8 +2504,8 @@ function computePendingCounts(lists) {
 function firstById2(rows, getKey) {
   const index = /* @__PURE__ */ new Map();
   rows.forEach((row) => {
-    const key = getKey(row);
-    if (!index.has(key)) index.set(key, row);
+    const key2 = getKey(row);
+    if (!index.has(key2)) index.set(key2, row);
   });
   return index;
 }
@@ -2534,8 +2673,8 @@ function computeOperationDashboard(lists, options) {
     const firmCounts = computePendingCounts(lists);
     if (!options.pendingLists) return firmCounts;
     const counts = computePendingCounts(options.pendingLists);
-    FIRM_SCOPED_PENDING_KEYS.forEach((key) => {
-      counts[key] = firmCounts[key] || 0;
+    FIRM_SCOPED_PENDING_KEYS.forEach((key2) => {
+      counts[key2] = firmCounts[key2] || 0;
     });
     return counts;
   })();
@@ -2576,7 +2715,7 @@ function computeOperationDashboard(lists, options) {
   const exportRows = options.includeExportRows ? (() => {
     return rows.map((r) => ({
       "Sr. No.": r.srNo,
-      "Job No.": r.production.transactionNo || "-",
+      "Job No.": displayJobNo(r.production.transactionNo) || "-",
       "Order No.": r.order?.orderNo || "-",
       "ERP Code": r.production.erpCode || "-",
       Company: r.company?.name || "-",

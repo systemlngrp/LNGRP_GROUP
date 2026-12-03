@@ -1,22 +1,24 @@
 import { displayJobNo } from "../lib/jobNumber";
 import React, { useEffect, useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
-import { Production, Machine, ProductionProcessing } from "../types";
+import { Production, Machine, ProductionProcessing, Setting } from "../types";
 import { Spinner } from "../components/Spinner";
 import { Select } from "../components/Select";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { normalizeMachineName } from "../lib/productionMachineNames";
+import { isProductionClosed } from "../lib/productionStageFilters";
 import { MandatoryLabel } from "../components/Mandatory";
 import { ProcessingQtyFields } from "../components/ProcessingQtyFields";
 import { isMandatoryField } from "../lib/mandatoryFields";
 import { useAuth } from "../auth/AuthContext";
-import { usesPartFullProgress } from "../lib/productionProcessingProgress";
+import { isProcessingStepFull, usesPartFullProgress } from "../lib/productionProcessingProgress";
 import { useProductionMaterialUsage } from "../hooks/useProductionMaterialUsage";
 import { hasProductionMaterialUsage } from "../lib/productionMaterialUsage";
 import { CorrugationWastageFields } from "../components/CorrugationWastageFields";
 import { buildCorrugationWastageValues, EMPTY_CORRUGATION_WASTAGE_DRAFT, getAutomaticNoHisabKg, type CorrugationWastageDraft } from "../lib/corrugationWastage";
 import { PrintingWastageFields } from "../components/PrintingWastageFields";
-import { buildPrintingWastageValues, EMPTY_PRINTING_WASTAGE_DRAFT, type PrintingWastageDraft } from "../lib/printingWastage";
+import { buildPrintingWastageValues, EMPTY_PRINTING_WASTAGE_DRAFT, PRINTING_WASTAGE_FIELDS, type PrintingWastageDraft } from "../lib/printingWastage";
+import { PRINTING_MACHINES } from "../lib/printingMachines";
 
 // Printing and Corrugation Liner can be reported only after material / reels are issued to the job.
 const materialNeededMessage = (step: string) => `Issue material or reels against this job before reporting ${step}.`;
@@ -34,6 +36,72 @@ function confirmCompleteBelowPlan(plannedQty: number, alreadyCompletedQty: numbe
   );
 }
 
+const printingWastageBoxes = (entry: Partial<Record<string, unknown>>) =>
+  PRINTING_WASTAGE_FIELDS.reduce((sum, key) => sum + (Number(entry[key] || 0) || 0), 0);
+
+/** Corrugated, printed and printing-wastage totals of an FG job; null when the limit does not apply. */
+function printingLimitTotals(processing: ProductionProcessing[], production: Production | undefined, productionId: string) {
+  if (!production || production.itemSource === "PHP" || production.itemSource === "PLATE") return null;
+  let corrugated = 0, printed = 0, wastage = 0, corrugationComplete = false;
+  processing.forEach((entry) => {
+    if (entry.productionId !== productionId) return;
+    const machine = normalizeMachineName(entry.machineName);
+    if (machine === "Corrugation Liner") { corrugated += Number(entry.qty || 0); if (isProcessingStepFull(entry)) corrugationComplete = true; }
+    if (machine === "Printing") { printed += Number(entry.qty || 0); wastage += printingWastageBoxes(entry as any); }
+  });
+  return { corrugated, printed, wastage, corrugationComplete };
+}
+
+/** Printed + printing wastage may not exceed the boxes corrugated on the same FG job (server enforces this too). */
+function printingOverCorrugationMessage(processing: ProductionProcessing[], production: Production | undefined, productionId: string, qtyNow: number, wastageNow: number, isComplete = false) {
+  const totals = printingLimitTotals(processing, production, productionId);
+  if (!totals) return "";
+  const { corrugated, printed, wastage, corrugationComplete } = totals;
+  const used = printed + wastage;
+  if (isComplete && !corrugationComplete) return "Printing cannot be marked Complete: Corrugation Liner is not Complete yet for this job.\n\nSave this entry as In Progress, or complete Corrugation first.";
+  const finalUsed = used + qtyNow + wastageNow;
+  if (isComplete && corrugated > 0 && finalUsed + 0.0001 < corrugated) return `Printed + printing wastage must equal corrugated when Printing is Complete.\n\nCorrugated: ${corrugated.toLocaleString()}\nPrinted + wastage (with this entry): ${finalUsed.toLocaleString()}\nNot accounted for: ${(corrugated - finalUsed).toLocaleString()} boxes\n\nEnter the missing boxes as printed or as wastage.`;
+  if (used + qtyNow + wastageNow <= corrugated + 0.0001) return "";
+  if (corrugated <= 0) return "Printing cannot be reported: no Corrugation Liner quantity is reported for this job yet.";
+  return `Printed + printing wastage is more than corrugated.\n\nCorrugated: ${corrugated.toLocaleString()}\nAlready printed: ${printed.toLocaleString()}\nPrinting wastage so far: ${wastage.toLocaleString()}\nBalance: ${Math.max(0, corrugated - used).toLocaleString()}\n\nYou entered: ${qtyNow.toLocaleString()} printed + ${wastageNow.toLocaleString()} wastage`;
+}
+
+/** Limit figures shown on the Printing form; undefined when not a Printing entry on an FG job. */
+function printingLimitForForm(isPrinting: boolean, processing: ProductionProcessing[], production: Production | undefined, productionId: string) {
+  if (!isPrinting) return undefined;
+  if (!production) return null;
+  return printingLimitTotals(processing, production, productionId) ?? undefined;
+}
+
+/**
+ * Printing Complete: good printed qty must be at least the minimum % of corrugated.
+ * Returns { ok, reason } — a non-Admin is stopped; an Admin must give a reason.
+ */
+function checkPrintedYield(processing: ProductionProcessing[], production: Production | undefined, productionId: string, qtyNow: number, minPercent: number, isAdmin: boolean) {
+  const totals = printingLimitTotals(processing, production, productionId);
+  if (!totals || totals.corrugated <= 0) return { ok: true, reason: "" };
+  const printed = totals.printed + qtyNow;
+  const minPrinted = totals.corrugated * minPercent / 100;
+  if (printed + 0.0001 >= minPrinted) return { ok: true, reason: "" };
+  const percent = Math.round(printed / totals.corrugated * 10000) / 100;
+  const summary = `Printed ${printed.toLocaleString()} is ${percent}% of corrugated ${totals.corrugated.toLocaleString()}, below the minimum ${minPercent}% (${minPrinted.toLocaleString()}).`;
+  if (!isAdmin) {
+    alert(`${summary}\n\nOnly an Admin can mark this Printing Complete, with a reason. Save as In Progress or ask the Admin.`);
+    return { ok: false, reason: "" };
+  }
+  const reason = (window.prompt(`${summary}\n\nAdmin: enter the reason to complete Printing anyway:`) || "").trim();
+  if (reason.length < 5) {
+    alert("A reason (at least 5 characters) is required to complete Printing below the minimum.");
+    return { ok: false, reason: "" };
+  }
+  return { ok: true, reason };
+}
+
+const minPrintedPercent = (setting?: Setting) => {
+  const raw = setting?.minPrintedPercentOfCorrugated;
+  return raw === null || raw === undefined || raw === "" || !Number.isFinite(Number(raw)) ? 90 : Number(raw);
+};
+
 function getAuditUser(user: { id?: string; name?: string } | null | undefined) {
   return {
     id: user?.id || "system",
@@ -48,6 +116,7 @@ function getProcessingBackUrl(machineId: string) {
 function LockedReportForm() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const [settingsRows] = useData<Setting>("settings", [], { cacheToLocalStorage: false });
   const [searchParams] = useSearchParams();
 
   const productionId = searchParams.get("productionId") || "";
@@ -67,6 +136,7 @@ function LockedReportForm() {
   const [completionStatus, setCompletionStatus] = useState<"Part" | "Full">("Full");
   const [wastageDraft, setWastageDraft] = useState<CorrugationWastageDraft>({ ...EMPTY_CORRUGATION_WASTAGE_DRAFT });
   const [printingWastageDraft, setPrintingWastageDraft] = useState<PrintingWastageDraft>({ ...EMPTY_PRINTING_WASTAGE_DRAFT });
+  const [printingMachine, setPrintingMachine] = useState(""); // which printer (Printing machine only, mandatory)
   const [productions] = useData<Production>("productions", []);
   const [processing] = useData<ProductionProcessing>("production_processing", []);
   const [phpJobs, setPhpJobs] = useData<Production>("php_job_master", [], { firmScope: "all", storageKey: "php-job-master-all-firms" });
@@ -130,6 +200,7 @@ function LockedReportForm() {
     if (isMandatoryField("production_processing_form", "qty") && !qty) missing.push("Quantity");
     if (!productionId) missing.push("Job No");
     if (!machineId) missing.push("Machine");
+    if (isPrinting && !printingMachine) missing.push("Printing Machine");
 
     if (missing.length) {
       alert(`Please fill mandatory fields: ${missing.join(", ")}`);
@@ -140,6 +211,16 @@ function LockedReportForm() {
     if (!Number.isFinite(qtyNumber) || qtyNumber <= 0) {
       alert("Please enter a quantity greater than 0.");
       return;
+    }
+    if (isPrinting) {
+      const overMessage = printingOverCorrugationMessage(processing, selectedProduction, productionId, qtyNumber, showPrintingWastage ? printingWastageBoxes(buildPrintingWastageValues(printingWastageDraft)) : 0, completionStatus === "Full");
+      if (overMessage) { alert(overMessage); return; }
+    }
+    let lowYieldReason = "";
+    if (isPrinting && completionStatus === "Full") {
+      const yieldCheck = checkPrintedYield(processing, selectedProduction, productionId, qtyNumber, minPrintedPercent(settingsRows[0]), user?.role === "Admin");
+      if (!yieldCheck.ok) return;
+      lowYieldReason = yieldCheck.reason;
     }
     if (requiresCompletionStatus && completionStatus === "Full" && selectedProduction &&
         !confirmCompleteBelowPlan(plannedQty, alreadyCompletedQty, qtyNumber)) {
@@ -169,6 +250,8 @@ function LockedReportForm() {
       erp: erp || undefined,
       ...(showCorrugationWastage ? buildCorrugationWastageValues(wastageDraft, selectedProduction) : {}),
       ...(showPrintingWastage ? buildPrintingWastageValues(printingWastageDraft) : {}),
+      ...(isPrinting ? { printingMachine } : {}),
+      ...(lowYieldReason ? { lowYieldReason } : {}),
     };
 
     setIsSubmitting(true);
@@ -281,6 +364,9 @@ function LockedReportForm() {
             <ProcessingQtyFields
               plannedQty={selectedProduction ? plannedQty : null}
               alreadyCompletedQty={selectedProduction ? alreadyCompletedQty : null}
+              printingLimit={printingLimitForForm(isPrinting, processing, selectedProduction, productionId)}
+              wastageNow={showPrintingWastage ? printingWastageBoxes(buildPrintingWastageValues(printingWastageDraft)) : 0}
+              printingComplete={isPrinting && completionStatus === "Full"}
               qty={qty}
               onQtyChange={setQty}
             />
@@ -292,6 +378,15 @@ function LockedReportForm() {
                   production={selectedProduction}
                   onChange={(key, value) => setWastageDraft((current) => ({ ...current, [key]: value }))}
                 />
+              </div>
+            ) : null}
+            {isPrinting ? (
+              <div className="order-6 space-y-1">
+                <label className="block text-sm font-bold text-black">Printing Machine <span className="text-red-600">*</span></label>
+                <select value={printingMachine} onChange={(event) => setPrintingMachine(event.target.value)} className={`w-full rounded border-2 px-3 py-2 text-sm font-semibold ${printingMachine ? "border-black bg-white" : "border-red-600 bg-red-50"}`}>
+                  <option value="">Select printer...</option>
+                  {PRINTING_MACHINES.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
               </div>
             ) : null}
             {showPrintingWastage ? (
@@ -330,6 +425,7 @@ function LockedReportForm() {
 function FullReportForm() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const [settingsRows] = useData<Setting>("settings", [], { cacheToLocalStorage: false });
   const [searchParams] = useSearchParams();
   const initialProductionId = searchParams.get("productionId") || "";
   const initialMachineId = searchParams.get("machineId") || "";
@@ -354,6 +450,7 @@ function FullReportForm() {
   const [completionStatus, setCompletionStatus] = useState<"Part" | "Full">("Full");
   const [wastageDraft, setWastageDraft] = useState<CorrugationWastageDraft>({ ...EMPTY_CORRUGATION_WASTAGE_DRAFT });
   const [printingWastageDraft, setPrintingWastageDraft] = useState<PrintingWastageDraft>({ ...EMPTY_PRINTING_WASTAGE_DRAFT });
+  const [printingMachine, setPrintingMachine] = useState(""); // which printer (Printing machine only, mandatory)
   const allProductions = useMemo(() => {
     const linkedPhpIds = new Set(productions.map((row) => String(row.phpScheduledJobId || "")).filter(Boolean));
     const linkedPlateIds = new Set(productions.map((row) => String(row.plateScheduledJobId || "")).filter(Boolean));
@@ -363,13 +460,16 @@ function FullReportForm() {
   }, [plateJobs, phpJobs, productions]);
 
   const jobOptions = useMemo(() => {
+    // Closed jobs (incl. every job dated before 17-Nov-2026, bulk-closed on 21-Nov) are
+    // not offered, so no new FG is reported on them. The job this form was opened for
+    // stays in the list.
     return allProductions
-      .filter(p => p.status !== "Cancelled")
+      .filter(p => p.status !== "Cancelled" && (!isProductionClosed(p as any) || p.id === initialProductionId))
       .map(p => ({
         value: p.id,
         label: `Job: ${displayJobNo(String(p.jobCardNo || "").trim() || p.transactionNo)} (Qty: ${p.qty})`
       }));
-  }, [allProductions]);
+  }, [allProductions, initialProductionId]);
 
   const machineOptions = useMemo(() => {
     return [...machines]
@@ -461,6 +561,7 @@ function FullReportForm() {
     if (isMandatoryField("production_processing_form", "machineId") && !machineId) missing.push("Machine");
     if (isMandatoryField("production_processing_form", "shift") && !shift) missing.push("Shift");
     if (isMandatoryField("production_processing_form", "qty") && !qty) missing.push("Quantity");
+    if (isPrinting && !printingMachine) missing.push("Printing Machine");
 
     if (missing.length) {
       alert(`Please fill mandatory fields: ${missing.join(", ")}`);
@@ -473,6 +574,16 @@ function FullReportForm() {
     if (!Number.isFinite(qtyNumber) || qtyNumber <= 0) {
       alert("Please enter a quantity greater than 0.");
       return;
+    }
+    if (isPrinting) {
+      const overMessage = printingOverCorrugationMessage(processing, selectedProduction, productionId, qtyNumber, showPrintingWastage ? printingWastageBoxes(buildPrintingWastageValues(printingWastageDraft)) : 0, completionStatus === "Full");
+      if (overMessage) { alert(overMessage); return; }
+    }
+    let lowYieldReason = "";
+    if (isPrinting && completionStatus === "Full") {
+      const yieldCheck = checkPrintedYield(processing, selectedProduction, productionId, qtyNumber, minPrintedPercent(settingsRows[0]), user?.role === "Admin");
+      if (!yieldCheck.ok) return;
+      lowYieldReason = yieldCheck.reason;
     }
     if (requiresCompletionStatus && completionStatus === "Full" && qtyContext &&
         !confirmCompleteBelowPlan(qtyContext.plannedQty, qtyContext.alreadyProcessedQty, qtyNumber)) {
@@ -504,6 +615,8 @@ function FullReportForm() {
         interFirmFlow: selectedProduction.interFirmFlow,
         ...(showCorrugationWastage ? { ...buildCorrugationWastageValues(wastageDraft, selectedProduction), noHisabKg: automaticNoHisab } : {}),
         ...(showPrintingWastage ? buildPrintingWastageValues(printingWastageDraft) : {}),
+        ...(isPrinting ? { printingMachine } : {}),
+        ...(lowYieldReason ? { lowYieldReason } : {}),
       };
 
       await setProcessing((prev) => [...prev, newEntry]);
@@ -607,6 +720,9 @@ function FullReportForm() {
             <ProcessingQtyFields
               plannedQty={qtyContext ? qtyContext.plannedQty : null}
               alreadyCompletedQty={qtyContext ? qtyContext.alreadyProcessedQty : null}
+              printingLimit={printingLimitForForm(isPrinting, processing, selectedProduction, productionId)}
+              wastageNow={showPrintingWastage ? printingWastageBoxes(buildPrintingWastageValues(printingWastageDraft)) : 0}
+              printingComplete={isPrinting && completionStatus === "Full"}
               qty={qty}
               onQtyChange={setQty}
             />
@@ -619,6 +735,15 @@ function FullReportForm() {
                   onChange={(key, value) => setWastageDraft((current) => ({ ...current, [key]: value }))}
                   automaticNoHisabKg={automaticNoHisab}
                 />
+              </div>
+            ) : null}
+            {isPrinting ? (
+              <div className="order-6 space-y-1">
+                <label className="block text-sm font-bold text-black">Printing Machine <span className="text-red-600">*</span></label>
+                <select value={printingMachine} onChange={(event) => setPrintingMachine(event.target.value)} className={`w-full rounded border-2 px-3 py-2 text-sm font-semibold ${printingMachine ? "border-black bg-white" : "border-red-600 bg-red-50"}`}>
+                  <option value="">Select printer...</option>
+                  {PRINTING_MACHINES.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
               </div>
             ) : null}
             {showPrintingWastage ? (

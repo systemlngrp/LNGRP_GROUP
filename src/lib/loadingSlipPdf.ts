@@ -1,10 +1,10 @@
-import jsPDF from "jspdf";
+import { jsPDF } from "jspdf";
 import autoTable, { type UserOptions } from "jspdf-autotable";
 import { formatDate } from "./serial";
 import type { Company, DispatchPlan, Firm, Item, LoadingSlip, Order, PackingDetail, Setting, Truck } from "../types";
 import { summarizeLoadingSlip } from "./loadingSlipContext";
 import { normalizeOrderCatalogItem } from "./orderItems";
-import { renderOrganizationHeader } from "./pdfOrganizationHeader";
+import { drawOrganizationHeaderBlock, renderOrganizationHeader, type OrganizationHeaderBlock } from "./pdfOrganizationHeader";
 
 const PAGE_X = 12;
 const PAGE_Y = 8;
@@ -255,34 +255,18 @@ function drawSignatures(doc: jsPDF) {
   });
 }
 
-export async function downloadLoadingSlipPdf({
-  slip,
-  setting,
-  trucks,
-  plans,
-  orders,
-  npdItems,
-  companies,
-  firms,
-}: {
+type LoadingSlipPdfData = {
   slip: LoadingSlip;
-  setting?: Setting | null;
   trucks: Truck[];
   plans: DispatchPlan[];
   orders: Order[];
   npdItems: Item[];
   companies: Company[];
-  firms?: Firm[];
-}) {
-  const doc = new jsPDF("p", "mm", "a4");
+};
 
-  let currentY = (await renderOrganizationHeader(doc, setting, {
-    startY: PAGE_Y + 3,
-    drawDivider: false,
-    firmId: slip.firmId,
-    firms,
-  } as any)).currentY;
-
+/** Everything below the firm header. Shared by the download and the WhatsApp PDF. */
+function drawLoadingSlipBody(doc: jsPDF, startY: number, { slip, trucks, plans, orders, npdItems, companies }: LoadingSlipPdfData) {
+  let currentY = startY;
   const resolveOrderItem = (order?: Partial<Order> | null) => resolveFgItem(order, npdItems);
   const summary = summarizeLoadingSlip({ slip, plans, orders, companies, resolveOrderItem: (order) => resolveOrderItem(order) as any });
   const firstContext = summary.lineContexts[0];
@@ -322,6 +306,45 @@ export async function downloadLoadingSlipPdf({
   currentY = drawTotalPhpPlate(doc, currentY, totalPhpPlate);
 
   drawSignatures(doc);
+}
+
+/** Server (WhatsApp): same PDF as the download, header data passed in. */
+export function buildLoadingSlipPdfBuffer(data: LoadingSlipPdfData & { header: OrganizationHeaderBlock }): ArrayBuffer {
+  const doc = new jsPDF("p", "mm", "a4");
+  const { currentY } = drawOrganizationHeaderBlock(doc, data.header, { startY: PAGE_Y + 3, drawDivider: false });
+  drawLoadingSlipBody(doc, currentY, data);
+  return doc.output("arraybuffer") as ArrayBuffer;
+}
+
+export async function downloadLoadingSlipPdf({
+  slip,
+  setting,
+  trucks,
+  plans,
+  orders,
+  npdItems,
+  companies,
+  firms,
+}: {
+  slip: LoadingSlip;
+  setting?: Setting | null;
+  trucks: Truck[];
+  plans: DispatchPlan[];
+  orders: Order[];
+  npdItems: Item[];
+  companies: Company[];
+  firms?: Firm[];
+}) {
+  const doc = new jsPDF("p", "mm", "a4");
+
+  const currentY = (await renderOrganizationHeader(doc, setting, {
+    startY: PAGE_Y + 3,
+    drawDivider: false,
+    firmId: slip.firmId,
+    firms,
+  } as any)).currentY;
+
+  drawLoadingSlipBody(doc, currentY, { slip, trucks, plans, orders, npdItems, companies });
 
   const safeSlipNo = String(slip.slipNo || "LoadingSlip").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "");
   doc.save(`LoadingSlip_${safeSlipNo}_${String(slip.date || "").slice(0, 10)}.pdf`);

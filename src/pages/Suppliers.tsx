@@ -1,6 +1,9 @@
-import React, { useMemo, useState, useRef } from "react";
+import React, { useEffect, useMemo, useState, useRef } from "react";
 import { Supplier, StateMaster } from "../types";
-import { useData } from "../hooks/useData";
+import { useData, getDataAuthHeaders } from "../hooks/useData";
+import { MultiSelect } from "../components/MultiSelect";
+import { PhotoUploadField } from "../components/PhotoUploadField";
+import { hasSpecialPermission, PERMISSION_APPROVE_VENDOR } from "../lib/specialPermissions";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { Spinner } from "../components/Spinner";
@@ -27,6 +30,18 @@ type SupplierFormState = {
   district: string;
   pinCode: string;
   address: string;
+  tallyGroup: string;
+  gstRegistrationType: string;
+  approvedBy: string;
+  panNo: string;
+  udyamNo: string;
+  gstCertificate: string;
+  bankAccountHolder: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
+  bankBranch: string;
+  cancelledCheque: string;
   active: "Yes" | "No";
 };
 
@@ -41,12 +56,44 @@ const createInitialFormState = (): SupplierFormState => ({
   district: "",
   pinCode: "",
   address: "",
+  tallyGroup: "",
+  gstRegistrationType: "",
+  approvedBy: "",
+  panNo: "",
+  udyamNo: "",
+  gstCertificate: "",
+  bankAccountHolder: "",
+  bankName: "",
+  bankAccountNo: "",
+  bankIfsc: "",
+  bankBranch: "",
+  cancelledCheque: "",
   active: "Yes",
 });
 
-export function Suppliers() {
+// Approved By is kept as names joined with ", ". A vendor with at least one name is approved.
+const splitApprovers = (value?: string) => String(value || "").split(",").map((name) => name.trim()).filter(Boolean);
+const joinApprovers = (names: string[]) => names.map((name) => name.trim()).filter(Boolean).join(", ");
+
+export type VendorView = "all" | "approved" | "unapproved";
+const VIEW_TITLES: Record<VendorView, string> = { all: "Vendors", approved: "Approved Vendors", unapproved: "Unapproved Vendors" };
+
+export function Suppliers({ view = "all" }: { view?: VendorView }) {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  const canApprove = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
+  const [docUploadBusy, setDocUploadBusy] = useState(false);
+  const [approvers, setApprovers] = useState<string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/vendor-approvers", { headers: getDataAuthHeaders(false) })
+      .then((response) => (response.ok ? response.json() : []))
+      .then((rows) => { if (!cancelled && Array.isArray(rows)) setApprovers(rows.map((row: any) => String(row?.name || "")).filter(Boolean)); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  const approverOptions = (current: string[]) =>
+    [...approvers, ...current.filter((name) => !approvers.includes(name))].map((name) => ({ value: name, label: name }));
   const [suppliers, setSuppliers, suppliersLoading] = useData<Supplier>("suppliers", []);
   const [states] = useData<StateMaster>("states", []);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -55,6 +102,7 @@ export function Suppliers() {
   const [stateFilter, setStateFilter] = useState("");
   const [supplyFilter, setSupplyFilter] = useState("");
   const [activeFilter, setActiveFilter] = useState("");
+  const [tallyGroupFilter, setTallyGroupFilter] = useState("");
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -83,6 +131,11 @@ export function Suppliers() {
       (supplier.stateId && stateNameById.get(supplier.stateId)) || "",
       supplier.district,
       supplier.pinCode,
+      supplier.tallyGroup,
+      supplier.gstRegistrationType,
+      supplier.approvedBy,
+      supplier.panNo,
+      supplier.udyamNo,
       supplier.active || "Yes",
     ],
     [stateNameById],
@@ -93,10 +146,12 @@ export function Suppliers() {
         .filter((supplier) =>
           (!stateFilter || supplier.stateId === stateFilter) &&
           (!supplyFilter || (supplier.gstSupplyType || "INTRA_STATE") === supplyFilter) &&
-          (!activeFilter || (supplier.active || "Yes") === activeFilter)
+          (!activeFilter || (supplier.active || "Yes") === activeFilter) &&
+          (!tallyGroupFilter || (supplier.tallyGroup || "") === tallyGroupFilter) &&
+          (view === "all" || (view === "approved") === (splitApprovers(supplier.approvedBy).length > 0))
         )
         .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" })),
-    [searchedSuppliers, stateFilter, supplyFilter, activeFilter]
+    [searchedSuppliers, stateFilter, supplyFilter, activeFilter, tallyGroupFilter, view]
   );
   const SUPPLIER_SORT_KEYS: Record<string, string> = {
     "Supplier Name": "name",
@@ -108,6 +163,9 @@ export function Suppliers() {
     State: "state",
     District: "district",
     "PIN Code": "pinCode",
+    "Tally Group": "tallyGroup",
+    "GST Registration Type": "gstRegistrationType",
+    "Approved By": "approvedBy",
     Active: "active",
   };
   const { sorted: sortedSuppliers, sort, toggle: toggleSort } = useTableSort(filteredSuppliers, (supplier, key) => {
@@ -152,6 +210,18 @@ export function Suppliers() {
       district: supplier.district || "",
       pinCode: supplier.pinCode || "",
       address: supplier.address || "",
+      tallyGroup: supplier.tallyGroup || "",
+      gstRegistrationType: supplier.gstRegistrationType || "",
+      approvedBy: supplier.approvedBy || "",
+      panNo: supplier.panNo || "",
+      udyamNo: supplier.udyamNo || "",
+      gstCertificate: supplier.gstCertificate || "",
+      bankAccountHolder: supplier.bankAccountHolder || "",
+      bankName: supplier.bankName || "",
+      bankAccountNo: supplier.bankAccountNo || "",
+      bankIfsc: supplier.bankIfsc || "",
+      bankBranch: supplier.bankBranch || "",
+      cancelledCheque: supplier.cancelledCheque || "",
       active: supplier.active === "No" ? "No" : "Yes",
     });
     setIsFormOpen(true);
@@ -178,6 +248,8 @@ export function Suppliers() {
         "District": "Pune",
         "PIN Code": "411001",
         "Address": "456 Industrial Area",
+        "Tally Group": "SUNDRY CREDITORS - PAPER",
+        "GST Registration Type": "Regular",
         "Active": "Yes"
       }
     ];
@@ -226,6 +298,16 @@ export function Suppliers() {
             district: String(row["District"] || "").trim() || undefined,
             pinCode: String(row["PIN Code"] || "").trim() || undefined,
             address: String(row["Address"] || "").trim() || undefined,
+            tallyGroup: String(row["Tally Group"] || "").trim() || undefined,
+            gstRegistrationType: String(row["GST Registration Type"] || "").trim() || undefined,
+            approvedBy: String(row["Approved By"] || "").trim() || undefined,
+            panNo: String(row["PAN"] || "").trim() || undefined,
+            udyamNo: String(row["Udyam No."] || "").trim() || undefined,
+            bankAccountHolder: String(row["Account Holder Name"] || "").trim() || undefined,
+            bankName: String(row["Bank Name"] || "").trim() || undefined,
+            bankAccountNo: String(row["Bank Account No."] || "").trim() || undefined,
+            bankIfsc: String(row["IFSC"] || "").trim() || undefined,
+            bankBranch: String(row["Bank Branch"] || "").trim() || undefined,
             active: row["Active"] === "No" ? "No" : "Yes" as "Yes" | "No",
             ...audit,
           };
@@ -271,6 +353,16 @@ export function Suppliers() {
       "District": s.district || "",
       "PIN Code": s.pinCode || "",
       "Address": s.address || "",
+      "Tally Group": s.tallyGroup || "",
+      "GST Registration Type": s.gstRegistrationType || "",
+      "Approved By": s.approvedBy || "",
+      "PAN": s.panNo || "",
+      "Udyam No.": s.udyamNo || "",
+      "Account Holder Name": s.bankAccountHolder || "",
+      "Bank Name": s.bankName || "",
+      "Bank Account No.": s.bankAccountNo || "",
+      "IFSC": s.bankIfsc || "",
+      "Bank Branch": s.bankBranch || "",
       "Active": s.active || "Yes"
     }));
 
@@ -278,6 +370,17 @@ export function Suppliers() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Suppliers");
     XLSX.writeFile(wb, "Suppliers_Master_Export.xlsx");
+  };
+
+  const saveApprovedBy = async (supplier: Supplier, names: string[]) => {
+    const approvedBy = joinApprovers(names);
+    if (approvedBy === joinApprovers(splitApprovers(supplier.approvedBy))) return;
+    try {
+      const next: Supplier = { ...supplier, approvedBy, updatedBy: user?.name || "System User", updateTimestamp: new Date().toISOString() };
+      await setSuppliers(suppliers.map((row) => (row.id === supplier.id ? next : row)));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not save Approved By.");
+    }
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -293,6 +396,20 @@ export function Suppliers() {
     );
     if (duplicate) {
       alert("A supplier with this name already exists.");
+      return;
+    }
+    const pan = formData.panNo.trim().toUpperCase();
+    if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      alert("PAN should look like ABCDE1234F.");
+      return;
+    }
+    const ifsc = formData.bankIfsc.trim().toUpperCase();
+    if (ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) {
+      alert("IFSC should be 11 characters, like PUNB0319000.");
+      return;
+    }
+    if (docUploadBusy) {
+      alert("Please wait until the upload finishes.");
       return;
     }
 
@@ -312,6 +429,18 @@ export function Suppliers() {
         district: formData.district.trim() || undefined,
         pinCode: formData.pinCode.trim() || undefined,
         address: formData.address.trim() || undefined,
+        tallyGroup: formData.tallyGroup.trim() || undefined,
+        gstRegistrationType: formData.gstRegistrationType.trim() || undefined,
+        approvedBy: formData.approvedBy.trim(),
+        panNo: formData.panNo.trim() || undefined,
+        udyamNo: formData.udyamNo.trim() || undefined,
+        gstCertificate: formData.gstCertificate.trim() || undefined,
+        bankAccountHolder: formData.bankAccountHolder.trim() || undefined,
+        bankName: formData.bankName.trim() || undefined,
+        bankAccountNo: formData.bankAccountNo.trim() || undefined,
+        bankIfsc: formData.bankIfsc.trim() || undefined,
+        bankBranch: formData.bankBranch.trim() || undefined,
+        cancelledCheque: formData.cancelledCheque.trim() || undefined,
         active: formData.active,
         updatedBy: "System User",
         updateTimestamp: timestamp,
@@ -445,6 +574,100 @@ export function Suppliers() {
                   className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"
                 />
               </Field>
+              <Field label="Tally Group (Under)">
+                <input
+                  value={formData.tallyGroup}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, tallyGroup: e.target.value }))}
+                  placeholder="e.g. SUNDRY CREDITORS - PAPER"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="GST Registration Type">
+                <select
+                  value={formData.gstRegistrationType}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, gstRegistrationType: e.target.value }))}
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="">Select</option>
+                  {["Regular", "Unregistered/Consumer", "Composition", "Unknown"].map((type) => <option key={type} value={type}>{type}</option>)}
+                  {formData.gstRegistrationType && !["Regular", "Unregistered/Consumer", "Composition", "Unknown"].includes(formData.gstRegistrationType) ? <option value={formData.gstRegistrationType}>{formData.gstRegistrationType}</option> : null}
+                </select>
+              </Field>
+              <div className="md:col-span-2 border-b-2 border-black pb-1 text-sm font-black uppercase tracking-wider text-indigo-700">Documents and Bank Details</div>
+              <Field label="PAN">
+                <input
+                  value={formData.panNo}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, panNo: e.target.value.toUpperCase() }))}
+                  placeholder={/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]/.test(formData.gstNo.toUpperCase()) ? `From GST: ${formData.gstNo.toUpperCase().slice(2, 12)}` : "ABCDE1234F"}
+                  onFocus={() => { const g = formData.gstNo.trim().toUpperCase(); if (!formData.panNo && /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]/.test(g)) setFormData((prev) => ({ ...prev, panNo: g.slice(2, 12) })); }}
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Udyam (MSME) No.">
+                <input
+                  value={formData.udyamNo}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, udyamNo: e.target.value.toUpperCase() }))}
+                  placeholder="UDYAM-AS-00-0000000"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <PhotoUploadField allowPdf label="GST Certificate" value={formData.gstCertificate} onChange={(filename) => setFormData((prev) => ({ ...prev, gstCertificate: filename }))} onUploadingChange={setDocUploadBusy} />
+              <PhotoUploadField allowPdf label="Cancelled Cheque" value={formData.cancelledCheque} onChange={(filename) => setFormData((prev) => ({ ...prev, cancelledCheque: filename }))} onUploadingChange={setDocUploadBusy} />
+              <Field label="Account Holder Name">
+                <input
+                  value={formData.bankAccountHolder}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankAccountHolder: e.target.value }))}
+                  placeholder="As on the cheque"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Bank Name">
+                <input
+                  value={formData.bankName}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankName: e.target.value }))}
+                  placeholder=""
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Bank Account No.">
+                <input
+                  value={formData.bankAccountNo}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankAccountNo: e.target.value }))}
+                  placeholder=""
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="IFSC">
+                <input
+                  value={formData.bankIfsc}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankIfsc: e.target.value.toUpperCase() }))}
+                  placeholder="PUNB0319000"
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Bank Branch">
+                <input
+                  value={formData.bankBranch}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, bankBranch: e.target.value }))}
+                  placeholder=""
+                  className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </Field>
+              <Field label="Approved By">
+                {canApprove ? (
+                  <MultiSelect
+                    options={approverOptions(splitApprovers(formData.approvedBy))}
+                    value={splitApprovers(formData.approvedBy)}
+                    onChange={(names) => setFormData((prev) => ({ ...prev, approvedBy: joinApprovers(names) }))}
+                    placeholder="Not approved"
+                  />
+                ) : (
+                  <div className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-5 py-4 text-lg text-slate-700">
+                    {formData.approvedBy || "Not approved"}
+                    <div className="text-xs text-slate-500">Only users with Approve Vendors permission can change this.</div>
+                  </div>
+                )}
+              </Field>
               <Field label="Active">
                 <select
                   value={formData.active}
@@ -460,11 +683,12 @@ export function Suppliers() {
         </div>
       ) : (
         <div className="space-y-5">
-          <MasterHeader title="Suppliers Master" addLabel="Add Supplier" onAdd={openCreate} />
+          <MasterHeader title={VIEW_TITLES[view]} addLabel="Add Vendor" onAdd={openCreate} />
 
-          <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || stateFilter || supplyFilter || activeFilter)} onClear={() => { setSearchTerm(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); }}>
+          <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || stateFilter || supplyFilter || activeFilter || tallyGroupFilter)} onClear={() => { setSearchTerm(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); setTallyGroupFilter(""); }}>
             <SelectFilter label="State" value={stateFilter} onChange={setStateFilter} options={stateOptions} wide />
             <SelectFilter label="GST Supply Type" value={supplyFilter} onChange={setSupplyFilter} options={toFilterOptions(suppliers.map((supplier) => supplier.gstSupplyType || "INTRA_STATE"))} />
+            <SelectFilter label="Tally Group" value={tallyGroupFilter} onChange={setTallyGroupFilter} options={toFilterOptions(suppliers.map((supplier) => supplier.tallyGroup || ""))} wide />
             <SelectFilter label="Active" value={activeFilter} onChange={setActiveFilter} options={[{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }]} />
           </ReportFilterBox>
 
@@ -484,6 +708,7 @@ export function Suppliers() {
                 {supplier.email ? <div className="break-all text-[11px] text-slate-700">{supplier.email}</div> : null}
                 <div className="mt-1 text-[11px] font-semibold text-slate-700">GST {supplier.gstNo || "-"} · {supplier.gstSupplyType || "INTRA_STATE"}</div>
                 <div className="text-[11px] text-slate-700">{[getStateName(supplier.stateId), supplier.district, supplier.pinCode].filter(Boolean).join(", ")}</div>
+                {supplier.tallyGroup || supplier.gstRegistrationType ? <div className="text-[11px] text-slate-700">{[supplier.tallyGroup, supplier.gstRegistrationType].filter(Boolean).join(" · ")}</div> : null}
                 {canManage ? (
                   <div className="mt-2 flex justify-end gap-2">
                     <button type="button" onClick={() => openEdit(supplier)} className="flex items-center gap-1 rounded border border-indigo-600 bg-indigo-50 px-2 py-1 text-[11px] font-bold uppercase text-indigo-700"><Edit size={14} /> Edit</button>
@@ -499,7 +724,7 @@ export function Suppliers() {
             <table className="min-w-max divide-y divide-black border-collapse border border-black">
               <thead className="sticky top-0 z-30 bg-slate-100 divide-x divide-black">
                 <tr className="divide-x divide-black">
-                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Active", "Actions"].map((heading) => (
+                  {["SL No", "Supplier Name", "Contact Person", "Contact Number", "Email", "GST No.", "GST Supply Type", "State", "District", "PIN Code", "Tally Group", "GST Registration Type", "PAN", "Udyam No.", "Documents", "Approved By", "Active", "Actions"].map((heading) => (
                     <th key={heading} className="px-4 py-3 text-left text-sm font-bold text-black uppercase border border-black whitespace-nowrap">
                       {SUPPLIER_SORT_KEYS[heading] ? (
                         <SortHeader label={heading} sortKey={SUPPLIER_SORT_KEYS[heading]} sort={sort} onToggle={toggleSort} align="left" />
@@ -513,7 +738,7 @@ export function Suppliers() {
               <tbody className="divide-y divide-black bg-white">
                 {filteredSuppliers.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                    <td colSpan={18} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                       {suppliersLoading || isSubmitting ? "Loading…" : "No suppliers found."}
                     </td>
                   </tr>
@@ -530,6 +755,24 @@ export function Suppliers() {
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{getStateName(supplier.stateId)}</td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.district || ""}</td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.pinCode || ""}</td>
+                      <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.tallyGroup || ""}</td>
+                      <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.gstRegistrationType || ""}</td>
+                      <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.panNo || ""}</td>
+                      <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.udyamNo || ""}</td>
+                      <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">
+                        {supplier.gstCertificate ? <a className="mr-2 font-bold text-indigo-700 underline" href={`/uploads/${encodeURIComponent(supplier.gstCertificate)}`} target="_blank" rel="noopener noreferrer">GST Cert</a> : null}
+                        {supplier.cancelledCheque ? <a className="font-bold text-indigo-700 underline" href={`/uploads/${encodeURIComponent(supplier.cancelledCheque)}`} target="_blank" rel="noopener noreferrer">Cheque</a> : null}
+                      </td>
+                      <td className="px-2 py-1 text-sm text-black border border-black min-w-[220px]">
+                        {canApprove ? (
+                          <MultiSelect
+                            options={approverOptions(splitApprovers(supplier.approvedBy))}
+                            value={splitApprovers(supplier.approvedBy)}
+                            onChange={(names) => void saveApprovedBy(supplier, names)}
+                            placeholder="Not approved"
+                          />
+                        ) : (supplier.approvedBy || "")}
+                      </td>
                       <td className="px-4 py-3 text-sm text-black border border-black whitespace-nowrap">{supplier.active || "Yes"}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-right text-sm font-medium border border-black">
                         {canManage ? <button onClick={() => openEdit(supplier)} className="text-indigo-600 hover:text-indigo-900 mr-4">

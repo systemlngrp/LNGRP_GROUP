@@ -1,3 +1,4 @@
+import { companyOrderFirmError } from "./companyOrderFirm.js";
 import crypto from "node:crypto";
 import type { Express } from "express";
 import type mysql from "mysql2/promise";
@@ -118,6 +119,10 @@ async function syncOne(conn: mysql.PoolConnection, raw: Record<string, unknown>)
       ? await oneMatch(conn, "SELECT id, firmName FROM firms WHERE id = ? LIMIT 2", [old.firmId], "Existing order firm")
       : firms.length === 1 ? firms[0] : null);
     if (!firm) throw new Error(`Firm for ERP ${parsed.erp}: ${firms.length ? "ambiguous" : "not found"}`);
+    if (!old) {
+      const lockError = await companyOrderFirmError(conn, company.id, firm.id);
+      if (lockError) throw new Error(lockError);
+    }
     let orderBy = old?.orderBy || "";
     if (parsed.orderBy) {
       const [userRows] = await conn.query("SELECT id FROM users WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 2", [parsed.orderBy]);

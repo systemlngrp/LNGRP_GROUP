@@ -13,29 +13,15 @@ import { getFirmDisplayName, getFirmDisplayNameById } from "../lib/firmDisplay";
 import { SortHeader } from "../lib/tableSort";
 import type { Company, Firm, Order, OrderItemSource, OrderSchedule, Production } from "../types";
 import type { OrderCatalogItem } from "../lib/orderItems";
+import { computePendingLinkedPlanningRows, type PlanningRow, type PlanningSource } from "../lib/pendingLinkedPlanning";
+import { SendReportWhatsappButton } from "../components/SendReportWhatsappButton";
+import { usePageDataStatus } from "../components/DataLoadingBoundary";
 
-type PlanningSource = Extract<OrderItemSource, "PHP" | "PLATE">;
 type SortKey = "scheduledDate" | "orderNo" | "companyName" | "fgItemName" | "linkedItemName" | "remainingQty"
-  | "scheduleNo" | "firm" | "mainErp" | "scheduledQty" | "setsPerBox" | "requiredQty" | "alreadyPlannedQty" | "matchStatus";
+  | "scheduleNo" | "firm" | "mainErp" | "linkedErp" | "scheduledQty" | "setsPerBox" | "requiredQty" | "alreadyPlannedQty" | "matchStatus";
 
 type PendingLinkedProductionPlanningProps = {
   source: PlanningSource;
-};
-
-type PlanningRow = {
-  schedule: OrderSchedule;
-  order?: Order;
-  company?: Company;
-  fgItem?: OrderCatalogItem;
-  linkedItem?: OrderCatalogItem;
-  isDirectSourceOrder: boolean;
-  scheduledQty: number;
-  setsPerBox?: number;
-  requiredQty: number;
-  alreadyPlannedQty: number;
-  remainingQty: number;
-  selectable: boolean;
-  matchStatus: string;
 };
 
 const getJobMasterEntityName = (source: PlanningSource) =>
@@ -71,34 +57,13 @@ function firstOptionalString(...values: unknown[]) {
   return undefined;
 }
 
-function round2(value: number) {
-  return parseFloat(value.toFixed(2));
-}
 
 function joinPrintingColors(color1?: string, color2?: string) {
   return [color1?.trim(), color2?.trim()].filter(Boolean).join(" / ");
 }
 
-function getScheduledQty(schedule: OrderSchedule) {
-  return Math.max(Number(schedule.qty || 0) - Number(schedule.canceledQty || 0), 0);
-}
 
-function findItemByErp(items: OrderCatalogItem[], erpCode: string) {
-  const normalizedErp = normalizeErpCode(erpCode);
-  if (!normalizedErp) return undefined;
 
-  return items.find((item) => {
-    const raw = item.raw || {};
-    return [item.erp, raw.erpItemCode, raw.masterItemNameErpCode].some(
-      (value) => normalizeErpCode(value) === normalizedErp
-    );
-  });
-}
-
-function getSetsPerBox(item?: OrderCatalogItem) {
-  const raw = item?.raw || {};
-  return toOptionalNumber(raw.numberOfSetsPerBox);
-}
 
 function buildPlannedProduction({
   source,
@@ -195,8 +160,9 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
   const [rowPlannedQty, setRowPlannedQty] = useState<Record<string, number | "">>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("scheduledDate");
-  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
 
+  const { loading: pageLoading } = usePageDataStatus();
   const [fgProductions] = useData<Production>("productions", []);
   const [phpJobMaster, setPhpJobMaster] = useData<Production>(getJobMasterEntityName("PHP"), []);
   const [plateJobMaster, setPlateJobMaster] = useData<Production>(getJobMasterEntityName("PLATE"), []);
@@ -215,73 +181,11 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }, []);
 
-  const plannedQtyByScheduleId = useMemo(() => {
-    const map = new Map<string, number>();
-    jobRows.forEach((row) => {
-      if (!row.scheduleId) return;
-      if (row.status === "Cancelled" || row.cancelTimestamp) return;
-      const effectiveQty = Math.max(0, Number(row.plannedQty || row.qty || 0));
-      if (effectiveQty <= 0) return;
-      map.set(row.scheduleId, (map.get(row.scheduleId) || 0) + effectiveQty);
-    });
-    return map;
-  }, [jobRows]);
-
-  const rows = useMemo<PlanningRow[]>(() => {
-    return schedules
-      .map((schedule) => {
-        const order = orders.find((row) => row.id === schedule.orderId);
-        const fgItem = resolveOrderItem(order);
-        const company = companies.find((row) => row.id === order?.companyId);
-        const scheduledQty = getScheduledQty(schedule);
-        const isDirectSourceOrder = order?.itemSource === source;
-        const scheduleErp = String(order?.erpCode || fgItem?.erp || "").trim();
-        const linkedItem = isDirectSourceOrder
-          ? sourceItems.find((item) => item.id === String(order?.itemId || "").trim())
-          : findItemByErp(sourceItems, scheduleErp);
-        const setsPerBox = getSetsPerBox(linkedItem);
-        const requiredQty = isDirectSourceOrder
-          ? scheduledQty
-          : linkedItem && setsPerBox
-            ? round2(scheduledQty * setsPerBox)
-            : 0;
-        const alreadyPlannedQty = Number(plannedQtyByScheduleId.get(schedule.id) || 0);
-        const remainingQty = Math.max(0, round2(requiredQty - alreadyPlannedQty));
-
-        let matchStatus = "Ready";
-        let selectable = true;
-        if (!linkedItem) {
-          matchStatus = isDirectSourceOrder ? `No ${source} item found for direct order` : `No ${source} master match for ERP`;
-          selectable = false;
-        } else if (!isDirectSourceOrder && !setsPerBox) {
-          matchStatus = "Sets/Pcs per box missing";
-          selectable = false;
-        } else if (remainingQty <= 0) {
-          matchStatus = "Already fully planned";
-          selectable = false;
-        }
-
-        return {
-          schedule,
-          order,
-          company,
-          fgItem,
-          linkedItem,
-          isDirectSourceOrder,
-          scheduledQty,
-          setsPerBox,
-          requiredQty,
-          alreadyPlannedQty,
-          remainingQty,
-          selectable,
-          matchStatus,
-        };
-      })
-      .filter((row) => {
-        if (row.scheduledQty <= 0 || !row.selectable || !row.linkedItem || row.remainingQty <= 0) return false;
-        return row.isDirectSourceOrder || Boolean(row.setsPerBox);
-      });
-  }, [companies, orders, plannedQtyByScheduleId, resolveOrderItem, schedules, source, sourceItems]);
+  // Same rows as the WhatsApp PDF the server sends.
+  const rows = useMemo<PlanningRow[]>(
+    () => computePendingLinkedPlanningRows({ source, schedules, orders, companies, jobRows, sourceItems, resolveOrderItem }),
+    [companies, jobRows, orders, resolveOrderItem, schedules, source, sourceItems]
+  );
 
   const availableCompanies = useMemo(() => {
     const ids = new Set(rows.map((row) => row.company?.id).filter(Boolean));
@@ -319,6 +223,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
         row.company?.name,
         row.isDirectSourceOrder ? "Direct Order" : row.fgItem?.name,
         String(row.order?.erpCode || row.fgItem?.erp || ""),
+        String(row.linkedItem?.erp || ""),
         row.linkedItem?.name,
         row.scheduledQty,
         row.isDirectSourceOrder ? "Direct" : row.setsPerBox,
@@ -365,6 +270,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
             if (sortKey === "scheduleNo") return String(row.schedule.scheduleNo || "");
             if (sortKey === "firm") return getFirmDisplayNameById(String(row.schedule.firmId || row.order?.firmId || ""), firms);
             if (sortKey === "mainErp") return String(row.order?.erpCode || row.fgItem?.erp || "");
+            if (sortKey === "linkedErp") return String(row.linkedItem?.erp || "");
             return row.matchStatus;
           };
           compare = value(a).localeCompare(value(b), undefined, { numeric: true, sensitivity: "base" });
@@ -405,12 +311,12 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
   );
 
   const selectableIds = useMemo(
-    () => new Set(filteredRows.filter((row) => row.selectable).map((row) => row.schedule.id)),
+    () => new Set(filteredRows.filter((row) => row.selectable).map((row) => row.rowKey)),
     [filteredRows]
   );
 
   const toggleSelect = (scheduleId: string) => {
-    const row = rows.find((entry) => entry.schedule.id === scheduleId);
+    const row = rows.find((entry) => entry.rowKey === scheduleId);
     if (!row?.selectable) return;
     const next = new Set(selectedIds);
     if (next.has(scheduleId)) {
@@ -433,9 +339,9 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
     const nextQty = { ...rowPlannedQty };
     filteredRows.forEach((row) => {
       if (!row.selectable) return;
-      next.add(row.schedule.id);
-      if (nextQty[row.schedule.id] === undefined) {
-        nextQty[row.schedule.id] = row.remainingQty;
+      next.add(row.rowKey);
+      if (nextQty[row.rowKey] === undefined) {
+        nextQty[row.rowKey] = row.remainingQty;
       }
     });
     setSelectedIds(next);
@@ -452,10 +358,10 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
       return;
     }
 
-    const selectedRows = rows.filter((row) => selectedIds.has(row.schedule.id));
+    const selectedRows = rows.filter((row) => selectedIds.has(row.rowKey));
     const validationErrors: string[] = [];
     selectedRows.forEach((row) => {
-      const plannedQty = Number(rowPlannedQty[row.schedule.id] ?? row.remainingQty);
+      const plannedQty = Number(rowPlannedQty[row.rowKey] ?? row.remainingQty);
       if (!row.selectable) {
         validationErrors.push(`${row.order?.orderNo || row.schedule.id}: ${row.matchStatus}`);
         return;
@@ -485,7 +391,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
             source,
             sourceItem: row.linkedItem,
             transactionNo,
-            qty: Number(rowPlannedQty[row.schedule.id] ?? row.remainingQty),
+            qty: Number(rowPlannedQty[row.rowKey] ?? row.remainingQty),
             schedule: row.schedule,
             order: row.order,
             companyName: row.company?.name,
@@ -507,18 +413,21 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
   };
 
   const title = source === "PHP" ? "Pending PHP Planning" : "Pending Plate Planning";
-  const description = source === "PHP"
-    ? "Create PHP jobs from direct PHP orders or scheduled FG orders using ERP matching and Sets/Pcs per box."
-    : "Create Plate jobs from direct Plate orders or scheduled FG orders using ERP matching and Sets/Pcs per box.";
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-2xl font-black text-black tracking-tight uppercase">{title}</h2>
-          <p className="text-sm font-medium text-slate-600 uppercase">{description}</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div data-header-action="true" className="flex flex-wrap items-center gap-3">
+          <SendReportWhatsappButton
+            report={source === "PHP" ? "php-planning" : "plate-planning"}
+            title={title}
+            loading={pageLoading}
+            disabled={!filteredRows.length}
+            buildRequest={() => ({ filters: { firm: selectedFirmId, company: selectedCompanyId, item: selectedItemId, from: fromDate, to: toDate }, label: "as on now" })}
+          />
           {selectedIds.size > 0 && (
             <button
               onClick={handleSubmit}
@@ -568,7 +477,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
                   <input
                     type="checkbox"
                     className="w-4 h-4 rounded border-black text-indigo-600 focus:ring-indigo-600"
-                    checked={paginatedItems.length > 0 && paginatedItems.filter((row) => row.selectable).every((row) => selectedIds.has(row.schedule.id))}
+                    checked={paginatedItems.length > 0 && paginatedItems.filter((row) => row.selectable).every((row) => selectedIds.has(row.rowKey))}
                     onChange={(e) => handleSelectAll(e.target.checked)}
                   />
                 </th>
@@ -579,6 +488,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
                 <th className="px-4 py-3 text-left text-xs text-black uppercase border border-black">{renderSortHeader("Company", "companyName")}</th>
                 <th className="px-4 py-3 text-left text-xs text-black uppercase border border-black whitespace-normal break-words min-w-[200px] max-w-[300px]">{renderSortHeader("FG Item", "fgItemName")}</th>
                 <th className="px-4 py-3 text-left text-xs text-black uppercase border border-black">{renderSortHeader("Main ERP", "mainErp")}</th>
+                <th className="px-4 py-3 text-left text-xs text-black uppercase border border-black">{renderSortHeader(`${source} ERP`, "linkedErp")}</th>
                 <th className="px-4 py-3 text-left text-xs text-black uppercase border border-black whitespace-normal break-words min-w-[200px] max-w-[300px]">{renderSortHeader(`${source} Item`, "linkedItemName")}</th>
                 <th className="px-4 py-3 text-right text-xs text-black uppercase border border-black">{renderSortHeader("Scheduled Qty", "scheduledQty", "right")}</th>
                 <th className="px-4 py-3 text-right text-xs text-black uppercase border border-black">{renderSortHeader("Sets/Pcs", "setsPerBox", "right")}</th>
@@ -591,10 +501,10 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
             </thead>
             <tbody className="divide-y divide-black bg-white">
               {paginatedItems.length === 0 ? (
-                <tr><td colSpan={16} className="h-16" aria-label="No records" /></tr>
+                <tr><td colSpan={17} className="h-16" aria-label="No records" /></tr>
               ) : (
                 paginatedItems.map((row) => {
-                  const scheduleId = row.schedule.id;
+                  const scheduleId = row.rowKey;
                   const plannedValue = rowPlannedQty[scheduleId] !== undefined ? rowPlannedQty[scheduleId] : row.remainingQty;
                   return (
                     <tr key={scheduleId} className={cn("hover:bg-slate-50 divide-x divide-black", selectedIds.has(scheduleId) && "bg-indigo-50/50", !row.selectable && "bg-amber-50")}>
@@ -614,6 +524,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
                       <td className="px-4 py-4 text-xs border border-black">{row.company?.name || "-"}</td>
                       <td className="px-4 py-4 text-xs border border-black whitespace-normal break-words min-w-[200px] max-w-[300px]">{row.isDirectSourceOrder ? "Direct Order" : row.fgItem?.name || "-"}</td>
                       <td className="px-4 py-4 text-xs border border-black whitespace-nowrap">{String(row.order?.erpCode || row.fgItem?.erp || "-")}</td>
+                      <td className="px-4 py-4 text-xs font-bold border border-black whitespace-nowrap">{String(row.linkedItem?.erp || "-")}</td>
                       <td className="px-4 py-4 text-xs border border-black whitespace-normal break-words min-w-[200px] max-w-[300px]">{row.linkedItem?.name || "-"}</td>
                       <td className="px-4 py-4 text-right text-xs font-bold text-indigo-700 border border-black whitespace-nowrap">{row.scheduledQty.toLocaleString()}</td>
                       <td className="px-4 py-4 text-right text-xs border border-black whitespace-nowrap">{row.isDirectSourceOrder ? "Direct" : row.setsPerBox?.toLocaleString() || "-"}</td>
@@ -640,7 +551,7 @@ function PendingLinkedProductionPlanning({ source }: PendingLinkedProductionPlan
             {selectedIds.size > 0 && (
               <tfoot className="bg-slate-100 border-t-2 border-black">
                 <tr className="divide-x divide-black font-black">
-                  <td colSpan={15} className="px-4 py-3 text-right text-xs uppercase text-slate-600">Total Planned for Submission:</td>
+                  <td colSpan={16} className="px-4 py-3 text-right text-xs uppercase text-slate-600">Total Planned for Submission:</td>
                   <td className="px-4 py-3 text-right text-sm text-indigo-700 bg-indigo-50 border border-black">{totalSelectedQty.toLocaleString()}</td>
                 </tr>
               </tfoot>

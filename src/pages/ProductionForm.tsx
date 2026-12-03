@@ -137,6 +137,9 @@ function findNpdItemForOrder(order: Order | undefined, catalogItem: any, npdItem
   return npdItems.find((item) => erpKeys.some((key) => getNpdLookupKeys(item).includes(key)));
 }
 
+/** Production In Progress counts only jobs dated on or after this date. */
+const PRODUCTION_IN_PROGRESS_FIRST_DATE = "2026-11-17";
+
 function isSameNpdItem(item: Item | undefined, value: any) {
   if (!item) return false;
   const itemKeys = getNpdLookupKeys(item);
@@ -374,23 +377,74 @@ export function ProductionForm() {
     }, 0);
   }, [selectedItem?.id, schedules, orders, plans, loadingSlips]);
 
-  const productionInProgress = useMemo(() => {
-    if (!selectedItem?.id) return 0;
-
-    return productions
-      .filter((production) => {
-        const prodFromFFGValue = production.prodFromFFG;
-        const hasFFGValue = !(prodFromFFGValue === null || prodFromFFGValue === undefined || String(prodFromFFGValue) === "");
-
-        return isSameNpdItem(selectedItem, production) && !production.cancelTimestamp && !hasFFGValue;
-      })
-      .reduce((sum, production) => sum + (Number(production.qty) || 0), 0);
+  // Jobs from 17-Nov-2026 with no Prod. from FFG yet (0 counts as blank: it only means a
+  // printing entry was deleted or moved), not cancelled and not closed. Only their
+  // not-yet-printed qty is "in progress": printed boxes are already in Current Balance.
+  const inProgressJobs = useMemo(() => {
+    if (!selectedItem?.id) return [] as Production[];
+    return productions.filter((production) => {
+      const hasFFGValue = Number(production.prodFromFFG || 0) > 0;
+      const closed = Boolean(String((production as any).closeDate || "").trim());
+      const fromCutoff = String(production.date || "").slice(0, 10) >= PRODUCTION_IN_PROGRESS_FIRST_DATE;
+      return fromCutoff && isSameNpdItem(selectedItem, production) && !production.cancelTimestamp && !closed && !hasFFGValue;
+    });
   }, [productions, selectedItem?.id]);
+  const inProgressJobIds = inProgressJobs.map((job) => String(job.id || "")).filter(Boolean).sort().join(",");
+
+  // Current Balance = the item's live stock: physical count as on 26-Nov-2026 5 PM +
+  // receipts (FG Purchase / Rejection In) + printed − loaded − loading wastage since then.
+  // (24-Nov to 27-Nov rule was Production since 17-Nov − Invoiced since 17-Nov.)
+  type LiveItem = { opening: number; production: number; receiptPurchase: number; receiptRejection: number; dispatched: number; loadingWastage: number; live: number };
+  const [liveBalance, setLiveBalance] = useState<{ erp: string; jobs: string; item: LiveItem; asOn: string; printedByJob: Record<string, number> } | null>(null);
+  const [recentBalanceError, setRecentBalanceError] = useState("");
+  useEffect(() => {
+    const erp = selectedItem ? selectedErp : "";
+    setRecentBalanceError("");
+    if (!erp) {
+      setLiveBalance(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/live-stock/item?type=FG&erp=${encodeURIComponent(erp)}&jobs=${encodeURIComponent(inProgressJobIds)}`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` },
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        if (!cancelled) setLiveBalance({ erp, jobs: inProgressJobIds, item: data.item, asOn: String(data.cutoff?.asOn || ""), printedByJob: data.printedByJob || {} });
+      })
+      .catch((error) => {
+        if (!cancelled) setRecentBalanceError(error instanceof Error ? error.message : "Unable to load");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedItem?.id, selectedErp, inProgressJobIds]);
+  const recentBalanceReady = Boolean(liveBalance && liveBalance.erp === selectedErp && liveBalance.jobs === inProgressJobIds);
+  const currentBalance = recentBalanceReady ? Math.max(Number(liveBalance!.item.live || 0), 0) : 0;
+  const productionInProgress = inProgressJobs.reduce((sum, job) => {
+    const printed = Number(liveBalance?.printedByJob?.[String(job.id || "")] || 0);
+    return sum + Math.max((Number(job.qty) || 0) - printed, 0);
+  }, 0);
 
   const maximumAllowedProduction = Math.max(
-    pendingOrderQtyForItem - Number(selectedItem?.balance || 0) - productionInProgress,
+    pendingOrderQtyForItem - currentBalance - productionInProgress,
     0
   );
+
+  // Shown in red under Maximum Allowed Production: how the figure is reached.
+  const maximumAllowedWorking = (() => {
+    const fmt = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+    const balance = currentBalance;
+    const raw = pendingOrderQtyForItem - balance - productionInProgress;
+    const uom = selectedItem?.uom ? ` ${selectedItem.uom}` : "";
+    const line = `Pending Order ${fmt(pendingOrderQtyForItem)} − Current Balance ${fmt(balance)} − Production In Progress ${fmt(productionInProgress)} = ${fmt(raw)}${uom}${raw < 0 ? " → shown as 0" : ""}`;
+    if (selectedItem && recentBalanceError) return `Current Balance could not be loaded (${recentBalanceError}); figure below uses 0.`;
+    if (selectedItem && !recentBalanceReady) return "Loading Current Balance and Production In Progress…";
+    return selectedItem
+      ? line
+      : `${line}. Item not found in NPD Master${selectedErp ? ` for ERP ${selectedErp}` : ""}, so all three are 0.`;
+  })();
 
   const currentQty = Number(formData.qty || 0);
   const isSelectedPlateItem = isPlateItemForProductionForm(selectedOrder, selectedItem);
@@ -749,10 +803,29 @@ export function ProductionForm() {
       )}
       <div className="flex justify-between items-center pb-4 border-b border-black">
         <h2 className="text-xl font-bold text-black uppercase tracking-tight">Production Form</h2>
+        <button
+              type="submit"
+              form="production-plan-form"
+              data-header-action="true"
+              disabled={
+                isSubmitting ||
+                !selectedSchedule ||
+                !formData.date ||
+                currentQty <= 0 ||
+                reelActualTrimMissing ||
+                hasMissingMandatoryLayerFields ||
+                quantityDeviationError ||
+                maximumAllowedProductionError ||
+                gsmValidationError
+              }
+              className="flex items-center justify-center min-w-[120px] bg-emerald-600 text-white px-6 py-2 rounded text-[15px] font-bold hover:bg-emerald-700 transition disabled:opacity-50 border border-black shadow"
+            >
+              {isSubmitting ? <Spinner size={20} className="text-white" /> : "Save"}
+            </button>
       </div>
 
       <div className="bg-white p-4 rounded shadow-sm border border-black w-full">
-        <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="space-y-5 text-[15px]">
+        <form id="production-plan-form" onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="space-y-5 text-[15px]">
           {selectedSchedule && selectedOrder && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 border border-black p-4 rounded">
               <InfoTile label="Schedule No" value={selectedSchedule.scheduleNo || "-"} />
@@ -791,23 +864,38 @@ export function ProductionForm() {
 
             {showField("Current Balance") && <ReadOnlyNumberField
               label="Current Balance"
-              value={Number(selectedItem?.balance || 0)}
+              value={currentBalance}
               suffix={selectedItem?.uom || ""}
-              helpText="This comes from the item balance logic used in Item Master. Formula: Opening + Receipt + Production - Invoiced."
+              helpText="Production (FFG) of jobs dated 17-Nov-2026 or later minus quantity invoiced on invoices dated 17-Nov-2026 or later. Opening and Receipt are not included. Never shown below zero."
+              note={selectedItem && recentBalanceReady ? (() => {
+                const f = (v: number) => Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+                const it = liveBalance!.item;
+                return `Physical stock ${liveBalance!.asOn ? `as on ${liveBalance!.asOn} ` : ""}${f(it.opening)} + Receipts ${f(it.receiptPurchase + it.receiptRejection)} + Printed ${f(it.production)} − Loaded ${f(it.dispatched)} − Loading Wastage ${f(it.loadingWastage)} = ${f(it.live)}${selectedItem?.uom ? ` ${selectedItem.uom}` : ""}${it.live < 0 ? " → shown as 0" : ""}`;
+              })() : undefined}
             />}
 
             {showField("Production In Progress") && <ReadOnlyNumberField
               label="Production In Progress"
               value={productionInProgress}
               suffix={selectedItem?.uom || ""}
-              helpText="For the selected item, this sums production rows where Production from FFG is blank and Cancel Timestamp is blank."
+              helpText="For the selected item: jobs dated 17-Nov-2026 or later with Production from FFG blank or 0, not cancelled and not closed. Each counts Planned qty − Printed qty so far (never below 0), because printed boxes are already in Current Balance."
+              note={selectedItem && recentBalanceReady && inProgressJobs.length ? `${inProgressJobs.length} job(s): Planned ${inProgressJobs.reduce((sum, job) => sum + (Number(job.qty) || 0), 0).toLocaleString("en-IN")} − Printed ${inProgressJobs.reduce((sum, job) => sum + Math.min(Number(liveBalance?.printedByJob?.[String(job.id || "")] || 0), Number(job.qty) || 0), 0).toLocaleString("en-IN")} = ${productionInProgress.toLocaleString("en-IN")}` : undefined}
+            />}
+
+            {/* Shown with Maximum Allowed Production (same setting). */}
+            {showField("Maximum Allowed Production") && selectedSchedule && <ReadOnlyNumberField
+              label="Schedule Qty"
+              value={Number(selectedSchedule.qty || 0)}
+              suffix={selectedItem?.uom || ""}
+              helpText="Quantity of the selected schedule."
             />}
 
             {showField("Maximum Allowed Production") && <ReadOnlyNumberField
               label="Maximum Allowed Production"
               value={maximumAllowedProduction}
               suffix={selectedItem?.uom || ""}
-              helpText={`Maximum allowed production is calculated as Pending Order Quantity (${pendingOrderQtyForItem.toLocaleString()} ${selectedItem?.uom || "units"}) - Current Balance (${Number(selectedItem?.balance || 0).toLocaleString()} ${selectedItem?.uom || "units"}) - Production In Progress (${productionInProgress.toLocaleString()} ${selectedItem?.uom || "units"}) = ${maximumAllowedProduction.toLocaleString()} ${selectedItem?.uom || "units"}. The result is never shown below zero.`}
+              note={selectedSchedule ? maximumAllowedWorking : undefined}
+              helpText={`Maximum allowed production is calculated as Pending Order Quantity (${pendingOrderQtyForItem.toLocaleString()} ${selectedItem?.uom || "units"}) - Current Balance (${currentBalance.toLocaleString()} ${selectedItem?.uom || "units"}) - Production In Progress (${productionInProgress.toLocaleString()} ${selectedItem?.uom || "units"}) = ${maximumAllowedProduction.toLocaleString()} ${selectedItem?.uom || "units"}. The result is never shown below zero.`}
             />}
 
             {showField("Sample Item") && <ReadOnlyTextField
@@ -977,25 +1065,6 @@ export function ProductionForm() {
             </ProductionFieldRow>
           </div>}
 
-          <div className="pt-2">
-            <button
-              type="submit"
-              disabled={
-                isSubmitting ||
-                !selectedSchedule ||
-                !formData.date ||
-                currentQty <= 0 ||
-                reelActualTrimMissing ||
-                hasMissingMandatoryLayerFields ||
-                quantityDeviationError ||
-                maximumAllowedProductionError ||
-                gsmValidationError
-              }
-              className="flex items-center justify-center min-w-[120px] bg-emerald-600 text-white px-6 py-2 rounded text-[15px] font-bold hover:bg-emerald-700 transition disabled:opacity-50 border border-black shadow"
-            >
-              {isSubmitting ? <Spinner size={20} className="text-white" /> : "Save"}
-            </button>
-          </div>
         </form>
       </div>
 
@@ -1084,11 +1153,13 @@ function ReadOnlyNumberField({
   value,
   suffix,
   helpText,
+  note,
 }: {
   label: string;
   value: number;
   suffix?: string;
   helpText: string;
+  note?: string;
 }) {
   return (
     <ProductionFieldRow label={label} helpText={helpText}>
@@ -1102,6 +1173,7 @@ function ReadOnlyNumberField({
         />
         {suffix ? <span className="absolute right-3 top-2.5 text-black font-bold opacity-60">{suffix}</span> : null}
       </div>
+      {note ? <p className="mt-1 text-xs font-bold text-red-600">{note}</p> : null}
     </ProductionFieldRow>
   );
 }

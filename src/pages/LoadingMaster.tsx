@@ -1,9 +1,11 @@
-import React, { useMemo, useState } from "react";
+import { parseJobConfirmations, slipFgJobs, slipJobWastage, slipUnderWastageRule } from "../lib/loadingWastageConfirmation";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useData } from "../hooks/useData";
 import { 
   LoadingSlip, 
   LoadingSlipAllocation,
+  ProductionProcessing,
   Truck, 
   DispatchPlan,
   Order,
@@ -29,7 +31,7 @@ import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { buildLinkedLoadingDetailsFromSlip } from "../lib/linkedLoading";
 import { upsertFgLinkedChildSlip } from "../lib/linkedLoadingSlipSync";
 import { downloadLoadingSlipPdf } from "../lib/loadingSlipPdf";
-import { buildPhpPlateStockAlertMessage, getPhpPlateStockShortages } from "../lib/phpPlateStockValidation";
+import { checkLiveStock, fetchPurchaseLots, type PurchaseLot } from "../lib/liveStockCheck";
 import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
@@ -37,7 +39,9 @@ import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { isDirectLoadingSlip, resolveLoadingSlipLineContext, summarizeLoadingSlip } from "../lib/loadingSlipContext";
 import { getJobLoadingSlipLimitError } from "../lib/loadingValidation";
+import { useQtyAtJobWorker } from "../hooks/useQtyAtJobWorker";
 import { getFirmDisplayNameById } from "../lib/firmDisplay";
+import { usePhpPlateReceipts } from "../hooks/usePhpPlateReceipts";
 
 function getSlipNoSortValue(slipNo: string) {
   const value = String(slipNo || "").trim();
@@ -45,9 +49,56 @@ function getSlipNoSortValue(slipNo: string) {
   return match ? Number(match[1]) : 0;
 }
 
-export function LoadingMaster() {
+/**
+ * focusSlipId: show only that slip, opened for editing (used by "Adjust Loading"
+ * in Pending Invoicing, where everyone who can open the page may adjust it).
+ */
+/** Loading wastage / Pending FG confirmations of a slip (who, when, figures). */
+function renderWastageConfirmations(slip: LoadingSlip) {
+  if (!slipUnderWastageRule(slip)) return null;
+  const confirmations = parseJobConfirmations(slip);
+  const jobs = slipFgJobs(slip);
+  const fmt = (value?: string) => (value ? new Date(value).toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+  return (
+    <div className="mt-3 rounded border border-black p-2">
+      <div className="mb-1 text-xs font-black uppercase tracking-wide text-indigo-800">Loading Wastage Confirmation</div>
+      <table className="min-w-full text-xs">
+        <thead><tr className="text-left"><th className="px-2 py-1">Job No</th><th className="px-2 py-1">Printing at loading</th><th className="px-2 py-1 text-right">Wastage</th><th className="px-2 py-1 text-right">Pending FG</th><th className="px-2 py-1">Confirmed by</th></tr></thead>
+        <tbody>
+          {jobs.map((job) => {
+            const row = confirmations.find((entry) => String(entry.jobId) === String(job.jobId));
+            const done = Boolean(row?.confirmedAt);
+            return (
+              <tr key={job.jobId} className="border-t border-slate-200">
+                <td className="px-2 py-1 font-bold">{job.jobNo || row?.jobNo || job.jobId}</td>
+                <td className="px-2 py-1">{row?.printingCompleteAtLoading ? "Complete" : row ? "In Progress" : "-"}</td>
+                <td className="px-2 py-1 text-right">{done ? Number(row?.wastage || 0).toLocaleString() : "-"}</td>
+                <td className="px-2 py-1 text-right">{done ? Number(row?.pendingFg || 0).toLocaleString() : "-"}</td>
+                <td className="px-2 py-1">{done ? `${row?.confirmedBy || "-"}, ${fmt(row?.confirmedAt)}` : <span className="font-bold text-amber-700">Pending (Pending Loading Wastage)</span>}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Per FG job: loaded qty and loading wastage, to see whether an edit changed them. */
+function jobFiguresSignature(slip: LoadingSlip) {
+  return slipFgJobs(slip)
+    .map((job) => `${job.jobId}:${job.loadedQty}:${slipJobWastage(slip, job.jobId)}`)
+    .concat((slip.jobWastage || []).filter((row) => Number(row.qty || 0) > 0).map((row) => `w:${row.jobId}:${Number(row.qty || 0)}`))
+    .sort()
+    .join("|");
+}
+
+export function LoadingMaster({ focusSlipId, onFocusDone, onFocusSaved }: { focusSlipId?: string; onFocusDone?: () => void; onFocusSaved?: (before: LoadingSlip, after: LoadingSlip) => void } = {}) {
+  // Jobs with qty still at a job worker: their loaded qty may not be raised here.
+  const atJobWorkerByJobId = useQtyAtJobWorker();
+  const phpPlateReceipts = usePhpPlateReceipts();
   const { user } = useAuth();
-  const canManage = canManageMasterRecords(user?.role);
+  const canManage = Boolean(focusSlipId) || canManageMasterRecords(user?.role);
   const confirm = useConfirm();
   const [loadingSlips, setLoadingSlips] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", storageKey: "loading-slips-all-firms" });
   const [trucks] = useData<Truck>("trucks", []);
@@ -74,7 +125,26 @@ export function LoadingMaster() {
   const [firmFilter, setFirmFilter] = useState("");
   const [expandedSlipIds, setExpandedSlipIds] = useState<Set<string>>(new Set());
   const [editingSlipIds, setEditingSlipIds] = useState<Set<string>>(new Set());
+  const [focusSaved, setFocusSaved] = useState(false);
+  // Printing totals per FG job: once Printing is Complete, loaded + loading
+  // wastage of a job cannot go above what was printed.
+  const [processingRows] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-all-firms", fields: ["id", "productionId", "machineName", "qty", "completionStatus"] });
+  const printingByJobId = useMemo(() => {
+    const map = new Map<string, { printed: number; complete: boolean }>();
+    processingRows.forEach((entry) => {
+      if (String(entry.machineName || "").trim().toLowerCase() !== "printing") return;
+      const jobId = String(entry.productionId || "").trim();
+      if (!jobId) return;
+      const current = map.get(jobId) || { printed: 0, complete: false };
+      const status = String(entry.completionStatus || "").trim().toLowerCase();
+      map.set(jobId, { printed: current.printed + (Number(entry.qty) || 0), complete: current.complete || !status || status === "full" });
+    });
+    return map;
+  }, [processingRows]);
+  const focusStartedRef = useRef(false);
   const [draftBySlipId, setDraftBySlipId] = useState<Record<string, LoadingSlip>>({});
+  // FG Purchase lots (one per FG Purchase MRR): shown as boxes on Adjust Loading, like FG Stock.
+  const [purchaseLots, setPurchaseLots] = useState<PurchaseLot[]>([]);
   const [isDownloading, setIsDownloading] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -213,6 +283,19 @@ export function LoadingMaster() {
     }
   }, [firms]);
 
+  // Totals of every slip matching the current filters (all pages); cancelled slips are not counted in the qty.
+  const filterTotals = useMemo(() => {
+    const totals = { slips: 0, qty: 0, invoicedQty: 0, notInvoicedQty: 0, cancelled: 0 };
+    sortedSlips.forEach((slip) => {
+      if (slip.status === "Cancelled") { totals.cancelled += 1; return; }
+      const qty = Number(slip.totalQty || 0);
+      totals.slips += 1;
+      totals.qty += qty;
+      if (slip.invoiceId) totals.invoicedQty += qty; else totals.notInvoicedQty += qty;
+    });
+    return totals;
+  }, [sortedSlips]);
+
   const {
     page,
     setPage,
@@ -235,12 +318,22 @@ export function LoadingMaster() {
         npdItems,
         companies
       });
+      // An edited slip reaches Pending Invoicing only after its PDF is downloaded again.
+      const stored = loadingSlips.find((row) => row.id === slip.id);
+      if (stored?.pdfRedownloadRequired === "Yes") {
+        await setLoadingSlips((prev) => prev.map((row) => row.id === slip.id ? { ...row, pdfRedownloadRequired: "No" } : row));
+      }
     } catch (err) {
       console.error("Failed to download PDF:", err);
       alert("Failed to generate PDF. Please check console for details.");
     } finally {
       setIsDownloading(null);
     }
+  };
+
+  const stockSourceRef = (source?: string): "FG Stock" | "PHP Stock" | "PLATE Stock" | "MATERIAL Stock" => {
+    const value = String(source || "FG").toUpperCase();
+    return value === "PHP" ? "PHP Stock" : value === "PLATE" ? "PLATE Stock" : value === "MATERIAL" ? "MATERIAL Stock" : "FG Stock";
   };
 
   const getSlipLines = (slip: LoadingSlip) =>
@@ -276,8 +369,40 @@ export function LoadingMaster() {
       return;
     }
     setEditingSlipIds((prev) => new Set(prev).add(slip.id));
-    setDraftBySlipId((prev) => ({ ...prev, [slip.id]: JSON.parse(JSON.stringify(slip)) }));
+    const draft: LoadingSlip = JSON.parse(JSON.stringify(slip));
+    // Give every dispatch-plan line an FG Stock box (0 = not used; dropped on save).
+    if (!isDirectLoadingSlip(draft)) {
+      draft.lines = (draft.lines || []).map((line) => {
+        if ((line.allocations || []).some((a) => a.sourceType === "opening_stock")) return line;
+        // Plans may still be loading here, so only the line itself decides; the firm is filled on save.
+        if (!String(line.dispatchPlanId || "").trim()) return line;
+        const sourceRef = stockSourceRef(line.itemSource);
+        return { ...line, allocations: [...(line.allocations || []), { sourceType: "opening_stock", sourceRef, qty: 0 }] };
+      });
+    }
+    setDraftBySlipId((prev) => ({ ...prev, [slip.id]: draft }));
     setExpandedSlipIds((prev) => new Set(prev).add(slip.id));
+    // Add a 0 box for each FG Purchase lot of the line's item with stock left (dropped on save if 0).
+    if (!isDirectLoadingSlip(draft)) {
+      void fetchPurchaseLots().then((lots) => {
+        setPurchaseLots(lots);
+        const slipFirm = String(slip.firmId || (slip as any).orderFirmId || "").trim();
+        setDraftBySlipId((prev) => {
+          const current = prev[slip.id];
+          if (!current) return prev;
+          const lines = (current.lines || []).map((line) => {
+            if (String(line.itemSource || "FG").toUpperCase() !== "FG" || !String(line.dispatchPlanId || "").trim()) return line;
+            const erp = String(line.erpCode || "").trim();
+            const have = new Set((line.allocations || []).filter((a) => a.sourceType === "purchase").map((a: any) => String(a.mrrNo)));
+            const extra = lots
+              .filter((lot) => lot.erp === erp && lot.balance > 0.0001 && !have.has(lot.mrrNo) && (!lot.firmId || !slipFirm || lot.firmId === slipFirm))
+              .map((lot) => ({ sourceType: "purchase" as const, mrrId: lot.mrrId, mrrNo: lot.mrrNo, sourceRef: `Purchase ${lot.mrrNo}`, qty: 0, sourceFirmId: lot.firmId || undefined }));
+            return extra.length ? { ...line, allocations: [...(line.allocations || []), ...extra] } : line;
+          });
+          return { ...prev, [slip.id]: { ...current, lines } };
+        });
+      });
+    }
   };
 
   const cancelEdit = (slipId: string) => {
@@ -301,6 +426,53 @@ export function LoadingMaster() {
     const lines = getSlipLines(draft);
     const allocationLimitError = getJobLoadingSlipLimitError(lines.flatMap((line) => line.allocations || []), loadingSlips, draft.id);
     if (allocationLimitError) errors.push(allocationLimitError);
+    const original = loadingSlips.find((slip) => slip.id === draft.id);
+    const jobTotals = (slipLines: Array<{ allocations?: LoadingSlipAllocation[] }>) => {
+      const totals = new Map<string, { qty: number; jobNo: string }>();
+      slipLines.flatMap((line) => line.allocations || []).forEach((allocation) => {
+        if (allocation.sourceType !== "job") return;
+        const current = totals.get(allocation.jobId) || { qty: 0, jobNo: allocation.jobNo };
+        totals.set(allocation.jobId, { qty: current.qty + Number(allocation.qty || 0), jobNo: allocation.jobNo });
+      });
+      return totals;
+    };
+    const before = jobTotals(original?.lines || []);
+    jobTotals(lines).forEach(({ qty, jobNo }, jobId) => {
+      const atWorker = atJobWorkerByJobId.get(jobId) || 0;
+      if (atWorker > 0 && qty > (before.get(jobId)?.qty || 0) + 0.0001) {
+        errors.push(`Job ${jobNo}: ${atWorker.toLocaleString()} pcs are at the job worker (Job Work gate pass). Loaded qty for this job cannot be increased until they return.`);
+      }
+    });
+    (draft.jobWastage || []).forEach((row) => {
+      if (Number(row.qty || 0) < 0) errors.push(`Job ${row.jobNo}: Loading wastage cannot be negative.`);
+    });
+    // Printing Complete: this slip's load + wastage, plus every other active
+    // slip's, cannot exceed the job's printed quantity.
+    const slipJobTotals = new Map<string, { jobNo: string; qty: number }>();
+    lines.flatMap((line) => line.allocations || []).forEach((allocation: any) => {
+      if (allocation.sourceType !== "job" || !allocation.jobId) return;
+      const current = slipJobTotals.get(allocation.jobId) || { jobNo: allocation.jobNo, qty: 0 };
+      slipJobTotals.set(allocation.jobId, { jobNo: current.jobNo, qty: current.qty + Number(allocation.qty || 0) });
+    });
+    (draft.jobWastage || []).forEach((row) => {
+      const current = slipJobTotals.get(row.jobId) || { jobNo: row.jobNo, qty: 0 };
+      slipJobTotals.set(row.jobId, { jobNo: current.jobNo, qty: current.qty + Number(row.qty || 0) });
+    });
+    slipJobTotals.forEach(({ jobNo, qty }, jobId) => {
+      const printing = printingByJobId.get(String(jobId).trim());
+      if (!printing?.complete) return;
+      let others = 0;
+      loadingSlips.forEach((other) => {
+        if (other.id === draft.id || String(other.status || "").toLowerCase() === "cancelled") return;
+        (other.lines || []).forEach((line) => (line.allocations || []).forEach((allocation: any) => {
+          if (allocation.sourceType === "job" && allocation.jobId === jobId) others += Number(allocation.qty || 0);
+        }));
+        (other.jobWastage || []).forEach((row) => { if (row.jobId === jobId) others += Number(row.qty || 0); });
+      });
+      if (others + qty > printing.printed + 0.0001) {
+        errors.push(`Job ${jobNo}: Printing is Complete. Printed ${printing.printed.toLocaleString()}, on other slips (loaded + wastage) ${others.toLocaleString()}, so this slip can have at most ${Math.max(0, printing.printed - others).toLocaleString()} loaded + wastage. You entered ${qty.toLocaleString()}.`);
+      }
+    });
     lines.forEach((line, index) => {
       const loadedQty = Number(line.loadedQty || 0);
       if (loadedQty < 0) errors.push(`Line ${index + 1}: Loaded qty cannot be negative.`);
@@ -365,23 +537,37 @@ export function LoadingMaster() {
     });
     const syncedDraft: LoadingSlip = {
       ...draft,
+      // An FG Stock box left at 0 is not saved as an allocation.
+      lines: draft.lines.map((l) => {
+        const context = resolveLoadingSlipLineContext({ slip: draft, line: l, plans, orders, companies, resolveOrderItem });
+        const sourceRef = stockSourceRef(context.itemSource);
+        const firmId = String((context.order as any)?.firmId || "");
+        const firm = firms.find((f) => f.id === firmId);
+        return {
+          ...l,
+          allocations: (l.allocations || [])
+            .filter((a) => (a.sourceType !== "opening_stock" && a.sourceType !== "purchase") || Number(a.qty || 0) > 0)
+            .map((a) => {
+              if (a.sourceType !== "opening_stock" || a.sourceFirmId) return a;
+              return { ...a, sourceRef, ...(sourceRef === "FG Stock" && firmId ? { sourceFirmId: firmId, sourceFirmName: firm?.firmName } : {}) };
+            }),
+        };
+      }),
       phpDetails,
       plateDetails,
+      jobWastage: (draft.jobWastage || []).filter((row) => Number(row.qty || 0) > 0),
+      // Not invoiced yet: the corrected PDF must be downloaded before invoicing.
+      ...(!original.invoiceId && !direct ? { pdfRedownloadRequired: "Yes" } : {}),
+      // A change to job qty or loading wastage undoes the wastage / Pending FG
+      // ticks: the slip goes back to Pending Loading Wastage.
+      ...(!original.invoiceId && jobFiguresSignature(original) !== jobFiguresSignature(draft)
+        ? { jobConfirmations: parseJobConfirmations(original).map((row) => ({ jobId: row.jobId, jobNo: row.jobNo, printingCompleteAtLoading: row.printingCompleteAtLoading })) }
+        : {}),
     };
-    const shortages = getPhpPlateStockShortages({
-      phpDetails,
-      plateDetails,
-      phpMasterRows: phpItemMaster,
-      plateMasterRows: plateItemMaster,
-      phpJobs,
-      plateJobs,
-      fgLoadingSlips: loadingSlips,
-      phpLoadingSlips,
-      plateLoadingSlips,
-      parentFgLoadingId: original.id,
-    });
-    if (shortages.length > 0) {
-      alert(buildPhpPlateStockAlertMessage(shortages));
+    // Stock (physical count + movements since) cannot go below zero, FG and linked PHP / Plate.
+    const stockMessage = await checkLiveStock("loading_slips", [syncedDraft]);
+    if (stockMessage) {
+      alert(stockMessage);
       return;
     }
 
@@ -401,8 +587,15 @@ export function LoadingMaster() {
         s.id === slipId ? { ...syncedDraft, updatedBy: "System User", updateTimestamp: now } : s
       )
     );
-    await setPhpLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: syncedDraft, details: phpDetails, source: "PHP" }));
-    await setPlateLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: syncedDraft, details: plateDetails, source: "PLATE" }));
+    // The FG slip is already saved here. If its linked PHP / Plate slip fails, say so
+    // plainly and carry on: the FG slip must not be reported as not saved.
+    try {
+      await setPhpLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: syncedDraft, details: phpDetails, source: "PHP" }));
+      await setPlateLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: syncedDraft, details: plateDetails, source: "PLATE" }));
+    } catch (linkedErr) {
+      console.error("Linked PHP / Plate slip save failed:", linkedErr);
+      alert(`Loading slip was saved, but its linked PHP / Plate slip could not be saved.${linkedErr instanceof Error && linkedErr.message ? `\n\n${linkedErr.message}` : ""}\n\nPlease tell Admin.`);
+    }
 
     if (original.invoiceId && !direct) {
       const invoiceId = original.invoiceId;
@@ -481,6 +674,8 @@ export function LoadingMaster() {
     }
 
     cancelEdit(slipId);
+    setFocusSaved(true);
+    onFocusSaved?.(original, syncedDraft);
   };
 
   const cancelSlip = async (slip: LoadingSlip) => {
@@ -540,6 +735,9 @@ export function LoadingMaster() {
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 px-4 py-3 border-b border-black">
         <div className="text-sm font-bold text-black">
           Slip {slip.slipNo} - Date {formatDate(slip.date)}
+          {slip.pdfRedownloadRequired === "Yes" && !slip.invoiceId ? (
+            <span className="ml-2 rounded bg-amber-200 px-2 py-0.5 text-[11px] font-black text-amber-900" title="The slip was edited. Download the PDF again; until then it does not appear in Pending Invoicing.">Edited: download PDF again before invoicing</span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           {canManage && slip.status !== "Cancelled" ? (
@@ -547,7 +745,7 @@ export function LoadingMaster() {
               <>
                 {canManage ? <button
                   type="button"
-                  onClick={() => void saveEdit(slip.id)}
+                  onClick={() => void saveEdit(slip.id).catch((err) => alert(`Loading slip was not saved.${err instanceof Error && err.message ? `\n\n${err.message}` : ""}`))}
                   className="px-3 py-1.5 text-xs font-bold border border-black rounded bg-emerald-600 text-white hover:bg-emerald-700"
                 >
                   Save
@@ -605,7 +803,7 @@ export function LoadingMaster() {
                   <td className="px-4 py-3 text-xs border border-black">{line.orderNo}</td>
                   <td className="px-4 py-3 text-xs border border-black">{line.itemName}</td>
                   <td className="px-4 py-3 text-xs text-right border border-black">{line.isDirect ? "-" : Number(line.plannedQty || 0).toLocaleString()}</td>
-                  <td className="px-4 py-3 text-xs text-right border border-black">
+                  <td className="px-4 py-3 text-xs text-right border border-black" style={{ minWidth: "8.5rem" }}>
                     {isEditing ? (
                       <input
                         type="number"
@@ -634,15 +832,16 @@ export function LoadingMaster() {
                     {line.isDirect ? (
                       <span className="font-bold text-sky-700">Direct Loading</span>
                     ) : Array.isArray(line.allocations) && line.allocations.length > 0 ? (
-                      <div className="space-y-1">
+                      <div style={{ display: "grid", gridTemplateColumns: "max-content 6.5rem", columnGap: "0.75rem", rowGap: "0.35rem", alignItems: "center", minWidth: "17rem", textAlign: "left", justifyItems: "stretch" }}>
                         {line.allocations.map((a, aidx) => (
-                          <div key={aidx} className="flex items-center gap-2">
-                            <span className="font-bold">{a.sourceType === "job" ? `Job No: ${a.jobNo}` : (a as any).sourceRef}</span>
+                          <React.Fragment key={aidx}>
+                            <span style={{ whiteSpace: "nowrap", textAlign: "left", justifySelf: "start" }} className={a.sourceType === "job" ? "font-bold" : a.sourceType === "purchase" ? "font-bold text-violet-800" : "font-bold text-emerald-800"}>{a.sourceType === "job" ? `Job No: ${a.jobNo}` : (a as any).sourceRef}{a.sourceType === "purchase" && isEditing ? (() => { const lot = purchaseLots.find((row) => row.mrrNo === (a as any).mrrNo && row.erp === String(line.erpCode || "").trim()); return lot ? <span className="ml-1 text-[10px] font-semibold text-slate-500">({lot.balance.toLocaleString()} left)</span> : null; })() : null}</span>
                             {isEditing ? (
                               <input
                                 type="number"
                                 min={0}
-                                value={Number(a.qty || 0)}
+                                placeholder="0"
+                                value={(a.sourceType === "opening_stock" || a.sourceType === "purchase") && !Number(a.qty || 0) ? "" : Number(a.qty || 0)}
                                 onChange={(e) => {
                                   const rawQty = e.target.value === "" ? 0 : Math.max(0, Number(e.target.value));
                                   const nextQty = rawQty;
@@ -655,13 +854,19 @@ export function LoadingMaster() {
                                     return { ...prev, [slip.id]: nextSlip };
                                   });
                                 }}
-                                className="w-20 rounded border border-black bg-yellow-200 px-2 py-1 text-xs text-right font-bold"
+                                className={`w-full rounded border px-2 py-1 text-xs text-right font-bold ${a.sourceType === "opening_stock" ? "border-emerald-600 bg-emerald-50" : a.sourceType === "purchase" ? "border-violet-600 bg-violet-50" : "border-black bg-yellow-200"}`}
                               />
                             ) : (
                               <span className="text-slate-700">Load Qty: {Number(a.qty || 0).toLocaleString()}</span>
                             )}
-                          </div>
+                          </React.Fragment>
                         ))}
+                        {isEditing ? (
+                          <>
+                            <span style={{ textAlign: "left" }} className={`border-t border-black pt-1 font-black ${balanced ? "text-slate-700" : "text-red-700"}`}>Total (Loaded {loadedValue.toLocaleString()})</span>
+                            <span style={{ textAlign: "right" }} className={`border-t border-black pt-1 text-right font-black ${balanced ? "text-slate-700" : "text-red-700"}`}>{allocTotal.toLocaleString()}</span>
+                          </>
+                        ) : null}
                       </div>
                     ) : (
                       <span className="text-slate-500">-</span>
@@ -674,6 +879,53 @@ export function LoadingMaster() {
         </table>
       </div>
 
+      {(() => {
+        // Loading wastage per FG job on this slip.
+        const jobsOnSlip = new Map<string, string>();
+        lines.forEach((line) => (line.allocations || []).forEach((a: any) => {
+          if (a.sourceType === "job" && a.jobId) jobsOnSlip.set(String(a.jobId), String(a.jobNo || a.jobId));
+        }));
+        (draft.jobWastage || []).forEach((row) => jobsOnSlip.set(row.jobId, row.jobNo));
+        if (!jobsOnSlip.size) return null;
+        const wastageFor = (jobId: string) => Number((draft.jobWastage || []).find((row) => row.jobId === jobId)?.qty || 0);
+        const totalWastage = Array.from(jobsOnSlip.keys()).reduce((sum, jobId) => sum + wastageFor(jobId), 0);
+        if (!isEditing && totalWastage <= 0) return null;
+        return (
+          <div className="border-t border-black bg-rose-50/40 px-4 py-3">
+            <div className="mb-2 text-xs font-black uppercase tracking-wide text-rose-800">Loading Wastage</div>
+            <div className="flex flex-wrap gap-4">
+              {Array.from(jobsOnSlip.entries()).map(([jobId, jobNo]) => (
+                <label key={jobId} className="flex items-center gap-2 text-xs font-bold text-black">
+                  Job No: {jobNo}
+                  {isEditing ? (
+                    <input
+                      type="number"
+                      min={0}
+                      value={wastageFor(jobId) || ""}
+                      onChange={(e) => {
+                        const nextQty = e.target.value === "" ? 0 : Math.max(0, Number(e.target.value) || 0);
+                        setDraftBySlipId((prev) => {
+                          const draftSlip = prev[slip.id];
+                          if (!draftSlip) return prev;
+                          const nextSlip: LoadingSlip = JSON.parse(JSON.stringify(draftSlip));
+                          const rows = (nextSlip.jobWastage || []).filter((row) => row.jobId !== jobId);
+                          if (nextQty > 0) rows.push({ jobId, jobNo, qty: nextQty });
+                          nextSlip.jobWastage = rows;
+                          return { ...prev, [slip.id]: nextSlip };
+                        });
+                      }}
+                      className="w-20 rounded border border-rose-400 bg-white px-2 py-1 text-right text-xs font-bold"
+                    />
+                  ) : (
+                    <span className="text-rose-800">{wastageFor(jobId).toLocaleString()}</span>
+                  )}
+                </label>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       {slip.status !== "Cancelled" && isEditing ? (
         <div className="flex justify-end gap-3 border-t border-black bg-slate-50 px-4 py-3">
           <button
@@ -685,7 +937,7 @@ export function LoadingMaster() {
           </button>
           <button
             type="button"
-            onClick={() => void saveEdit(slip.id)}
+            onClick={() => void saveEdit(slip.id).catch((err) => alert(`Loading slip was not saved.${err instanceof Error && err.message ? `\n\n${err.message}` : ""}`))}
             className="px-3 py-1.5 text-xs font-bold border border-black rounded bg-emerald-600 text-white hover:bg-emerald-700"
           >
             Save
@@ -708,6 +960,32 @@ export function LoadingMaster() {
   const statusBadge = (slip: (typeof paginatedSlips)[number]) => (
     <span className={`whitespace-nowrap rounded border px-2 py-0.5 text-[10px] font-black uppercase ${slip.statusLabel === "Cancelled" ? "border-red-700 bg-red-100 text-red-800" : slip.statusLabel === "Invoiced" ? "border-emerald-700 bg-emerald-100 text-emerald-800" : "border-slate-300 bg-slate-100 text-slate-700"}`}>{slip.statusLabel}</span>
   );
+
+  const focusSlip = focusSlipId ? slipRows.find((row) => row.id === focusSlipId) : undefined;
+  useEffect(() => {
+    if (!focusSlip || focusStartedRef.current) return;
+    focusStartedRef.current = true;
+    if (!focusSlip.invoiceId && focusSlip.status !== "Cancelled") startEdit(focusSlip);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSlip?.id]);
+
+  if (focusSlipId) {
+    if (!focusSlip) return <div className="p-6 text-sm text-slate-600">Loading slip…</div>;
+    const stored = loadingSlips.find((row) => row.id === focusSlip.id);
+    const needsPdf = stored?.pdfRedownloadRequired === "Yes" && !stored?.invoiceId;
+    return (
+      <div className="space-y-3">
+        {renderSlipDetails(focusSlip)}
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          {needsPdf ? <span className="text-xs font-black text-amber-800">Download the updated PDF; until then this slip cannot be invoiced.</span> : focusSaved ? <span className="text-xs font-black text-emerald-700">Saved.</span> : null}
+          <button type="button" onClick={() => void handleDownloadPdf(focusSlip)} disabled={isDownloading === focusSlip.id} className="flex items-center gap-2 rounded border border-indigo-600 bg-indigo-50 px-3 py-1.5 text-xs font-bold uppercase text-indigo-700 hover:bg-indigo-100 disabled:opacity-50">
+            {isDownloading === focusSlip.id ? <Spinner size={14} /> : <Download size={14} />} PDF
+          </button>
+          {!editingSlipIds.has(focusSlip.id) ? <button type="button" onClick={() => onFocusDone?.()} className="rounded border-2 border-black bg-white px-4 py-1.5 text-xs font-bold hover:bg-slate-100">Close</button> : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -734,6 +1012,16 @@ export function LoadingMaster() {
           <button type="button" data-mf-apply="true" className="h-[34px] rounded border-2 border-indigo-700 bg-indigo-700 px-4 text-xs font-bold text-white md:hidden">Apply</button>
         </div>
       </div>
+
+      {!focusSlipId ? (
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded border-2 border-black bg-indigo-50 px-4 py-2 text-xs font-bold text-slate-700">
+          <span>Slips: <span className="text-sm font-black text-black">{filterTotals.slips.toLocaleString()}</span></span>
+          <span>Total Qty: <span className="text-sm font-black text-indigo-700">{filterTotals.qty.toLocaleString()}</span></span>
+          <span>Invoiced: <span className="text-sm font-black text-emerald-700">{filterTotals.invoicedQty.toLocaleString()}</span></span>
+          <span>Not Invoiced: <span className="text-sm font-black text-amber-700">{filterTotals.notInvoicedQty.toLocaleString()}</span></span>
+          {filterTotals.cancelled ? <span className="text-slate-500">Cancelled slips (not counted): {filterTotals.cancelled}</span> : null}
+        </div>
+      ) : null}
 
       {/* Phones: one card per slip; Details opens the lines with Job No / Load Qty. */}
       <div className="space-y-2 md:hidden">
@@ -891,7 +1179,7 @@ export function LoadingMaster() {
               </tr>
               {expandedSlipIds.has(slip.id) ? (
                 <tr className="bg-white">
-                  <td colSpan={11} className="border-t border-black px-3 pb-4 pt-2">{renderSlipDetails(slip)}</td>
+                  <td colSpan={11} className="border-t border-black px-3 pb-4 pt-2">{renderSlipDetails(slip)}{renderWastageConfirmations(slip)}</td>
                 </tr>
               ) : null}
               </React.Fragment>

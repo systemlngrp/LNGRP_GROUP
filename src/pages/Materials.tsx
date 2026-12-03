@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState, useEffect } from "react";
+import { isExportGstRateMaster } from "../lib/gstExport";
 import { MasterHeader } from "../components/MasterHeader";
 import { DateRangeFilter, ReportFilterBox, SelectFilter } from "../components/ReportFilterBox";
 import { getFirmDisplayName } from "../lib/firmDisplay";
@@ -18,8 +19,12 @@ import { getNextPlainNumber } from "../lib/materialNumbering";
 import { useConfirm } from "../components/ConfirmDialog";
 import { OPENING_REEL_MATERIAL_IN_ID, isOpeningReelPackingSlip } from "../lib/materialMovement";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
+import { CREATED_MATERIAL_STORAGE_KEY } from "../lib/createdMaterialSignal";
 import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort, type SortState } from "../lib/tableSort";
+import { hasSpecialPermission, PERMISSION_APPROVE_VENDOR } from "../lib/specialPermissions";
+import { isApprovedVendor, parseApprovedVendors } from "../lib/approvedVendors";
+import { PhotoUploadField } from "../components/PhotoUploadField";
 
 type MaterialType = Material["type"];
 type ActiveValue = NonNullable<Material["active"]>;
@@ -140,17 +145,29 @@ function createInitialFormState(materials: Material[], reelGroupId = "", reelSta
     openingRate: "",
     openingValue: "",
     gstRate: "0",
+    hsnCode: "",
     remarks: "",
     active: "Yes" as ActiveValue,
+    approvalRequired: "No" as "Yes" | "No",
+    approvedVendors: [] as Array<{ supplierId: string; rate: string }>,
+    make: "",
+    specifications: "",
+    photo: "",
+    drawing: "",
   };
 }
 
 export function Materials() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  // Owner's rule (2-Dec-2026): ERP code and HSN/SAC of an existing Reel material: System Admin only.
+  const isSystemAdmin = user?.role === "Admin" && [user?.userId, (user as any)?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+  const canApproveVendors = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
+  const [materialUploadBusy, setMaterialUploadBusy] = useState(false);
   const confirm = useConfirm();
   const navigate = useNavigate();
   const returnToRef = useRef("");
+  const closeAfterSaveRef = useRef(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const [firms] = useData<Firm>("firms", []);
   const [selectedFirmId, setSelectedFirmId] = useState("");
@@ -187,6 +204,7 @@ export function Materials() {
 
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const reelCodesLocked = Boolean(editingId) && !isSystemAdmin && materials.find((material) => material.id === editingId)?.type === "Reel";
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -194,6 +212,7 @@ export function Materials() {
   const [sizeFilter, setSizeFilter] = useState("All");
   const [gsmFilter, setGsmFilter] = useState("All");
   const [colorFilter, setColorFilter] = useState("All");
+  const [groupFilter, setGroupFilter] = useState("All");
   const [sortKey, setSortKey] = useState<MaterialSortKey>("updated");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [fromDate, setFromDate] = useState("");
@@ -416,7 +435,8 @@ export function Materials() {
         const matchesColor =
           colorFilter === "All" ||
           (colorFilter === "Blank" ? normalizedColor === "" : normalizedColor === colorFilter);
-        return matchesType && matchesSize && matchesGsm && matchesColor;
+        const matchesGroup = groupFilter === "All" || String(material.materialGroupId || "") === groupFilter;
+        return matchesType && matchesSize && matchesGsm && matchesColor && matchesGroup;
       })
       .sort((a, b) => {
         let compare = 0;
@@ -438,7 +458,7 @@ export function Materials() {
 
         return sortDirection === "asc" ? compare : -compare;
       });
-  }, [colorFilter, gsmFilter, materialDisplayRows, sizeFilter, sortDirection, sortKey, typeFilter]);
+  }, [colorFilter, gsmFilter, groupFilter, materialDisplayRows, sizeFilter, sortDirection, sortKey, typeFilter]);
 
   const getMaterialStockValues = (material: MaterialDisplayRow, firmId?: string) => {
     const movement = movementSummaryMap.get(`${material.id}::${String(firmId || "")}`) || { openingQty: 0, openingRate: 0, openingValue: 0, receipts: 0, receiptValue: 0, issues: 0, issueValue: 0, returns: 0, returnValue: 0 };
@@ -478,6 +498,10 @@ export function Materials() {
   const displayFirms = useMemo(() => typeFilter === "Reel" ? visibleFirms.filter((firm) => String(firm.id) === String(unitOneFirm?.id || "")) : visibleFirms, [typeFilter, unitOneFirm?.id, visibleFirms]);
   const showReturnsColumn = typeFilter !== "Other";
   const firmColumnCount = showReturnsColumn ? 7 : 6;
+  const showGroupColumn = typeFilter !== "Reel";
+  const groupNameById = useMemo(() => new Map(materialGroups.map((group) => [String(group.id), group.name])), [materialGroups]);
+  // Columns before the firm blocks: SL, Type, ERP, Name, [Group], [Size, GSM, BF], GST, HSN, [Color].
+  const leadingColumnCount = 6 + (showGroupColumn ? 1 : 0) + (typeFilter !== "Other" ? 4 : 0);
   const getMaterialFirmStocks = (material: MaterialDisplayRow) => {
     return visibleFirms.map((firm) => ({
       firm,
@@ -501,17 +525,19 @@ export function Materials() {
         isVirtualReceiptItem ? "FG" : material.type,
         material.erpCode,
         material.name,
+        groupNameById.get(String(material.materialGroupId || "")) || "",
         showSpecs ? material.size : "",
         showSpecs ? material.gsm : "",
         showSpecs ? material.bf : "",
         `${gstRate.toLocaleString(undefined, { maximumFractionDigits: 2 })}%`,
         gstRate,
+        material.hsnCode,
         showSpecs ? material.color : "",
         ...firmValues,
         material.uom,
       ];
     },
-    [typeFilter, displayFirms, showReturnsColumn, visibleFirms, movementSummaryMap, materialFirmOpenings, unitOneFirm],
+    [typeFilter, displayFirms, showReturnsColumn, visibleFirms, movementSummaryMap, materialFirmOpenings, unitOneFirm, groupNameById],
   );
 
   const metrics = useMemo(() => {
@@ -556,9 +582,9 @@ export function Materials() {
   const FIRM_STOCK_FIELDS: Record<string, keyof ReturnType<typeof getMaterialStockValues>> = {
     "Opening Qty": "openingQty",
     "Opening Rate": "openingRate",
-    "Receipts Qty": "receiptQty",
-    "Issues Qty": "issueQty",
-    "Returns Qty": "returnQty",
+    "Receipt Qty": "receiptQty",
+    "Issued Qty": "issueQty",
+    "Return Qty": "returnQty",
     "Closing Stock Qty": "balance",
     "Closing Value": "closingValue",
   };
@@ -571,9 +597,10 @@ export function Materials() {
     switch (key) {
       case "type": return material.isVirtualReceiptItem ? "FG" : material.type;
       case "gstRate": return Number(material.gstRate ?? 0);
+      case "group": return groupNameById.get(String(material.materialGroupId || "")) || "";
       default: return (material as any)[key];
     }
-  }, [movementSummaryMap, materialFirmOpenings, unitOneFirm, visibleFirms]);
+  }, [movementSummaryMap, materialFirmOpenings, unitOneFirm, visibleFirms, groupNameById]);
   useEffect(() => { setColumnSort(null); }, [typeFilter, setColumnSort]);
   // Size / GSM keep the page's own sort (with its tie-breaks); every other column uses the table sort. Only one is active at a time.
   const materialSort: SortState = columnSort ?? (sortKey !== "updated" ? { key: sortKey, direction: sortDirection } : null);
@@ -615,11 +642,14 @@ export function Materials() {
     // Opened from another form's + button: go back there after saving.
     const returnTo = searchParams.get("returnTo") || "";
     returnToRef.current = returnTo.startsWith("/") ? returnTo : "";
+    // Opened in a new tab from the MRR form's + button: tell that tab and close after saving.
+    closeAfterSaveRef.current = searchParams.get("closeAfter") === "1";
     setIsFormOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete("new");
     next.delete("type");
     next.delete("returnTo");
+    next.delete("closeAfter");
     setSearchParams(next, { replace: true });
   }, [firms, isFormOpen, materials, reelErpStartNumber, reelGroup, searchParams, setSearchParams]);
 
@@ -649,7 +679,7 @@ export function Materials() {
 
   const gstRateOptions = useMemo(
     () => gstRateMasters
-      .filter((entry) => entry.active !== "No")
+      .filter((entry) => entry.active !== "No" && !isExportGstRateMaster(entry))
       .sort((a, b) => Number(a.rate || 0) - Number(b.rate || 0))
       .map((entry) => ({ value: String(Number(entry.rate || 0)), label: entry.name })),
     [gstRateMasters]
@@ -704,6 +734,32 @@ export function Materials() {
       openingRate: formatOptionalNumber(opening?.openingRate),
     }];
   };
+
+  const [firmOpeningDrafts, setFirmOpeningDrafts] = useState<Record<string, { qty: string; rate: string }>>({});
+  const firmOpeningTouchedRef = useRef(false);
+  const firmOpeningFormKeyRef = useRef("");
+  useEffect(() => {
+    if (!isFormOpen) {
+      firmOpeningFormKeyRef.current = "";
+      return;
+    }
+    const key = editingId || "new";
+    if (firmOpeningFormKeyRef.current !== key) {
+      firmOpeningFormKeyRef.current = key;
+      firmOpeningTouchedRef.current = false;
+    } else if (firmOpeningTouchedRef.current) {
+      return;
+    }
+    const next: Record<string, { qty: string; rate: string }> = {};
+    if (editingId) {
+      materialFirmOpenings
+        .filter((row) => row.materialId === editingId)
+        .forEach((row) => {
+          next[String(row.firmId)] = { qty: formatOptionalNumber(row.openingQty), rate: formatOptionalNumber(row.openingRate) };
+        });
+    }
+    setFirmOpeningDrafts(next);
+  }, [editingId, isFormOpen, materialFirmOpenings]);
 
   useEffect(() => {
     if (!isFormOpen || !editingId) return;
@@ -767,7 +823,7 @@ export function Materials() {
 
   useEffect(() => {
     setPage(1);
-  }, [colorFilter, gsmFilter, searchTerm, setPage, sizeFilter, sortDirection, sortKey, typeFilter]);
+  }, [colorFilter, gsmFilter, groupFilter, searchTerm, setPage, sizeFilter, sortDirection, sortKey, typeFilter]);
 
   function resetForm(nextMaterials = materials, nextReelGroupId = reelGroup?.id || "") {
     setFormData(createInitialFormState(nextMaterials, nextReelGroupId, reelErpStartNumber));
@@ -863,8 +919,15 @@ export function Materials() {
       openingRate: "",
       openingValue: "",
       gstRate: formatOptionalNumber(material.gstRate) || "0",
+      hsnCode: String(material.hsnCode || ""),
       remarks: material.remarks || "",
       active: material.active === "No" ? "No" : "Yes",
+      approvalRequired: material.approvalRequired === "Yes" ? "Yes" : "No",
+      approvedVendors: parseApprovedVendors(material.approvedVendors).map((entry) => ({ supplierId: entry.supplierId, rate: String(entry.rate) })),
+      make: material.make || "",
+      specifications: material.specifications || "",
+      photo: material.photo || "",
+      drawing: material.drawing || "",
     });
     setOpeningReels([]);
     setOpeningReelSupplierId("");
@@ -914,6 +977,7 @@ export function Materials() {
       setNewGroupName("");
     } catch (error) {
       console.error("Failed to save material group:", error);
+      alert(`Material group could not be saved: ${(error as Error)?.message || "please try again."}`);
     } finally {
       setSavingGroup(false);
     }
@@ -948,7 +1012,22 @@ export function Materials() {
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     const normalizedType = formData.type;
-    const firmId = normalizedType === "Reel" ? String(unitOneFirm?.id || "") : String(formData.firmId || "").trim();
+    // Other materials keep opening stock per firm in the Opening Stock table;
+    // only Reel uses the single Unit-I firm below.
+    const firmId = normalizedType === "Reel" ? String(unitOneFirm?.id || "") : "";
+    const firmOpeningRows = normalizedType === "Other"
+      ? visibleFirms.map((firm) => {
+          const draft = firmOpeningDrafts[String(firm.id)] || { qty: "", rate: "" };
+          return { firmId: String(firm.id), firmName: getFirmDisplayName(firm), qtyText: String(draft.qty || "").trim(), rateText: String(draft.rate || "").trim() };
+        })
+      : [];
+    const badOpening = firmOpeningRows.find((row) =>
+      [row.qtyText, row.rateText].some((text) => text !== "" && (!Number.isFinite(Number(text)) || Number(text) < 0))
+    );
+    if (badOpening) {
+      alert(`Opening Qty and Opening Rate for ${badOpening.firmName} must be zero or greater.`);
+      return;
+    }
     if (normalizedType === "Reel" && !firmId) {
       alert("Unit-I is not configured in Firm Master. Reel opening stock cannot be saved.");
       return;
@@ -1099,6 +1178,21 @@ export function Materials() {
     const savedOpeningRate = !firmId ? undefined : useFirmReelBalance ? reelOpeningRate : openingRate === "" ? undefined : Number(openingRate);
     const savedOpeningValue = !firmId ? undefined : useFirmReelBalance ? reelOpeningValue : openingValue;
 
+    if (materialUploadBusy) {
+      alert("Please wait until the photo / drawing finishes uploading.");
+      return;
+    }
+    if (canApproveVendors && formData.approvalRequired === "Yes") {
+      const picked = formData.approvedVendors.filter((row) => row.supplierId);
+      if (picked.length === 0) {
+        alert("Approval Required is Yes: add at least one approved vendor with its rate.");
+        return;
+      }
+      if (picked.some((row) => !(Number(row.rate) > 0))) {
+        alert("Enter an approved rate greater than 0 for every approved vendor.");
+        return;
+      }
+    }
     setIsSubmitting(true);
     try {
       let reelGroupId = reelGroup?.id || "";
@@ -1124,13 +1218,52 @@ export function Materials() {
         openingRate: existing?.openingRate,
         openingValue: existing?.openingValue,
         gstRate,
+        hsnCode: String(formData.hsnCode || "").trim() || null,
         remarks: String(formData.remarks || "").trim() || undefined,
         active: formData.active,
+        make: String(formData.make || "").trim() || undefined,
+        specifications: String(formData.specifications || "").trim() || undefined,
+        photo: formData.photo || undefined,
+        drawing: formData.drawing || undefined,
+        ...(canApproveVendors
+          ? {
+              approvalRequired: formData.approvalRequired,
+              approvedVendors: formData.approvedVendors
+                .filter((row) => row.supplierId)
+                .map((row) => ({ supplierId: row.supplierId, rate: Math.round(Number(row.rate || 0) * 100) / 100 })),
+            }
+          : {}),
         updatedBy: "System User",
         updateTimestamp: timestamp,
       };
       const nextMaterials = editingId ? materials.map((material) => (material.id === editingId ? nextMaterial : material)) : [nextMaterial, ...materials];
       await setMaterials(nextMaterials);
+      if (normalizedType === "Other") {
+        const changedOpenings: MaterialFirmOpening[] = [];
+        firmOpeningRows.forEach((row) => {
+          const existingOpening = materialFirmOpenings.find((opening) => opening.materialId === materialId && String(opening.firmId || "") === row.firmId);
+          if (!existingOpening && row.qtyText === "" && row.rateText === "") return;
+          const qty = row.qtyText === "" ? 0 : round2(Number(row.qtyText));
+          const rate = row.rateText === "" ? 0 : round2(Number(row.rateText));
+          const value = round2(qty * rate);
+          if (existingOpening && Number(existingOpening.openingQty || 0) === qty && Number(existingOpening.openingRate || 0) === rate && Number(existingOpening.openingValue || 0) === value) return;
+          changedOpenings.push({
+            ...(existingOpening || {}),
+            id: existingOpening?.id || crypto.randomUUID(),
+            materialId,
+            firmId: row.firmId,
+            openingQty: qty,
+            openingRate: rate,
+            openingValue: value,
+            updatedBy: "System User",
+            updateTimestamp: timestamp,
+          });
+        });
+        if (changedOpenings.length > 0) {
+          const changedIds = new Set(changedOpenings.map((row) => row.id));
+          await setMaterialFirmOpenings([...materialFirmOpenings.filter((row) => !changedIds.has(row.id)), ...changedOpenings]);
+        }
+      }
       if (firmId) {
         const existingOpening = materialFirmOpenings.find((row) => row.materialId === materialId && String(row.firmId || "") === firmId);
         const nextOpening: MaterialFirmOpening = {
@@ -1179,6 +1312,12 @@ export function Materials() {
         await setPackingSlips(packingSlips.filter((slip) => !(slip.materialId === editingId && slip.firmId === firmId && isOpeningReelPackingSlip(slip))));
       }
       resetForm(nextMaterials, reelGroupId);
+      if (closeAfterSaveRef.current && !editingId) {
+        closeAfterSaveRef.current = false;
+        try { window.localStorage.setItem(CREATED_MATERIAL_STORAGE_KEY, JSON.stringify({ id: materialId, at: Date.now() })); } catch { /* storage blocked */ }
+        window.close();
+        return;
+      }
       if (returnToRef.current && !editingId) {
         const target = returnToRef.current;
         returnToRef.current = "";
@@ -1201,6 +1340,20 @@ export function Materials() {
     const values = Array.from(new Set(materials.map((material) => formatOptionalNumber(material.gsm)).filter(Boolean)));
     return values.sort((a, b) => Number(a) - Number(b));
   }, [materials]);
+
+  // Groups that have at least one material of the selected type.
+  const groupFilterOptions = useMemo(() => {
+    const usedGroupIds = new Set(
+      materials
+        .filter((material) => typeFilter === "All" || material.type === typeFilter)
+        .map((material) => String(material.materialGroupId || ""))
+        .filter(Boolean)
+    );
+    return materialGroups
+      .filter((group) => usedGroupIds.has(String(group.id)))
+      .map((group) => ({ value: String(group.id), label: group.name }))
+      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }));
+  }, [materialGroups, materials, typeFilter]);
 
   const colorFilterOptions = useMemo(() => {
     const values = Array.from(
@@ -1283,6 +1436,7 @@ export function Materials() {
       "Unit": "",
       "Opening Stock": "",
       "Opening Rate": "",
+      "HSN/SAC": "",
     }];
     const ws = XLSX.utils.json_to_sheet(templateData);
     const wb = XLSX.utils.book_new();
@@ -1529,19 +1683,18 @@ export function Materials() {
         const workbook = XLSX.read(event.target?.result, { type: "binary" });
         const worksheet = workbook.Sheets[workbook.SheetNames[0]];
         const headerRow = (XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" })[0] || []) as unknown[];
-        const expectedHeaders = ["Firm Name / Short Name", "ERP Code", "Item Name", "Item Group", "Unit", "Opening Stock", "Opening Rate"];
+        const expectedHeaders = ["ERP Code", "Item Name", "Item Group", "Unit"];
+        const optionalHeaders = ["Firm Name / Short Name", "Opening Stock", "Opening Rate", "HSN/SAC"];
         const legacyFirmHeader = "Firm Name";
         const uploadedHeaders = headerRow.map((value) => String(value).trim()).filter(Boolean);
-        const unsupportedHeaders = uploadedHeaders.filter((header) => !expectedHeaders.includes(header) && header !== legacyFirmHeader);
-        const missingHeaders = expectedHeaders.filter((header) => header === "Firm Name / Short Name"
-          ? !uploadedHeaders.includes(header) && !uploadedHeaders.includes(legacyFirmHeader)
-          : !uploadedHeaders.includes(header));
+        const unsupportedHeaders = uploadedHeaders.filter((header) => !expectedHeaders.includes(header) && !optionalHeaders.includes(header) && header !== legacyFirmHeader);
+        const missingHeaders = expectedHeaders.filter((header) => !uploadedHeaders.includes(header));
         if (unsupportedHeaders.length > 0 || missingHeaders.length > 0) {
           throw new Error(`Use the Other Material template only. ${unsupportedHeaders.length ? `Unsupported column(s): ${unsupportedHeaders.join(", ")}. ` : ""}${missingHeaders.length ? `Missing column(s): ${missingHeaders.join(", ")}.` : ""}`.trim());
         }
         const parsedRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, { defval: "" })
           .map((row, index) => ({ ...row, rowNumber: index + 2 }))
-          .filter((row) => expectedHeaders.some((header) => String(row[header] ?? "").trim() !== "") || String(row[legacyFirmHeader] ?? "").trim() !== "");
+          .filter((row) => [...expectedHeaders, ...optionalHeaders].some((header) => String(row[header] ?? "").trim() !== "") || String(row[legacyFirmHeader] ?? "").trim() !== "");
         if (parsedRows.length === 0) throw new Error("Enter at least one Other material row.");
 
         setIsUploading(true);
@@ -1581,7 +1734,9 @@ export function Materials() {
         Type: isVirtualReceiptItem ? "FG" : material.type,
         "ERP Code": material.erpCode || "",
         "Item Name": material.name || "",
+        Group: groupNameById.get(String(material.materialGroupId || "")) || "",
         "GST Rate (%)": Number(material.gstRate ?? 0),
+        "HSN/SAC": material.hsnCode || "",
         UOM: material.uom || "-",
         Active: material.active || "Yes",
       };
@@ -1595,9 +1750,9 @@ export function Materials() {
         const prefix = firm.firmName;
         row[`${prefix} - Opening Qty`] = Number(values.openingQty || 0);
         row[`${prefix} - Opening Rate`] = Number(values.openingRate || 0);
-        row[`${prefix} - Receipts Qty`] = Number(values.receiptQty || 0);
-        row[`${prefix} - Issues Qty`] = Number(values.issueQty || 0);
-        if (material.type === "Reel") row[`${prefix} - Returns Qty`] = Number(values.returnQty || 0);
+        row[`${prefix} - Receipt Qty`] = Number(values.receiptQty || 0);
+        row[`${prefix} - Issued Qty`] = Number(values.issueQty || 0);
+        if (material.type === "Reel") row[`${prefix} - Return Qty`] = Number(values.returnQty || 0);
         row[`${prefix} - Closing Stock Qty`] = Number(values.balance || 0);
         row[`${prefix} - Closing Value`] = Number(values.closingValue || 0);
       });
@@ -1615,6 +1770,7 @@ export function Materials() {
     setSizeFilter("All");
     setGsmFilter("All");
     setColorFilter("All");
+    setGroupFilter("All");
     setFromDate("");
     setToDate("");
   }
@@ -1643,25 +1799,8 @@ export function Materials() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-7">
+            <h3 className="border-b-2 border-black pb-1 text-sm font-black uppercase tracking-wider text-indigo-700">Item Details</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-2">
-                <label className="text-blue-700 font-bold">Firm</label>
-                {formData.type === "Reel" ? (
-                  <div className="w-full rounded border-2 border-indigo-400 bg-indigo-50 px-4 py-3 font-bold text-indigo-900">
-                    {unitOneFirm?.firmName || "Unit-I firm is not configured"}
-                  </div>
-                ) : (
-                  <select
-                    value={formData.firmId}
-                    onChange={(e) => setFormData((prev) => ({ ...prev, firmId: e.target.value }))}
-                    className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
-                  >
-                    <option value="">No firm (material only)</option>
-                    {firms.slice().sort((a, b) => a.firmName.localeCompare(b.firmName)).map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
-                  </select>
-                )}
-                <p className="text-xs font-semibold text-slate-500">{formData.type === "Reel" ? "Reel opening stock is always posted to Unit-I." : "Select a firm to add or edit opening stock for that firm."}</p>
-              </div>
               <div className="space-y-2">
                 <label className="text-blue-700 font-bold">
                   Type <span className="text-red-500">*</span>
@@ -1723,12 +1862,16 @@ export function Materials() {
                   maxLength={formData.type === "Other" ? 8 : undefined}
                   required
                   value={formData.erpCode}
+                  readOnly={reelCodesLocked}
+                  onFocus={(e) => e.currentTarget.select()}
+                  title="Suggested next ERP code. You can type your own."
                   onChange={(e) => setFormData((prev) => ({
                     ...prev,
                     erpCode: prev.type === "Other" ? e.target.value.replace(/\D/g, "").slice(0, 8) : e.target.value,
                   }))}
-                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${reelCodesLocked ? "bg-slate-100" : "bg-yellow-50"}`}
                 />
+                {reelCodesLocked ? <p className="text-xs text-slate-600">Only the System Admin can change the ERP code of a Reel material.</p> : null}
               </div>
 
               <div className="space-y-2">
@@ -1738,6 +1881,17 @@ export function Materials() {
                   onChange={(value) => setFormData((prev) => ({ ...prev, gstRate: value }))}
                   options={gstRateOptions}
                   placeholder="Select GST Rate"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">HSN/SAC</label>
+                <input
+                  value={formData.hsnCode}
+                  readOnly={reelCodesLocked}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, hsnCode: e.target.value.slice(0, 20) }))}
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black ${reelCodesLocked ? "bg-slate-100" : ""} focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600`}
+                  placeholder="e.g. 32151990"
                 />
               </div>
 
@@ -1846,47 +2000,209 @@ export function Materials() {
               )}
             </div>
 
-            {(formData.type === "Other" || (formData.type === "Reel" ? unitOneFirm?.id : formData.firmId)) ? (
-              <>
-            {formData.type === "Other" && !formData.firmId ? (
-              <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
-                Select a firm to enter or edit firm-specific opening stock.
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">Remarks</label>
+                <input
+                  value={formData.remarks}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, remarks: e.target.value }))}
+                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                />
               </div>
-            ) : null}
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">RAPC</label>
+                <input
+                  value={formData.type === "Reel" ? getMaterialRapcFromSize(formData.size) : ""}
+                  readOnly
+                  className="w-full rounded border-2 border-black bg-slate-100 px-4 py-3 text-black focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-blue-700 font-bold">Active</label>
+              <select
+                value={formData.active}
+                onChange={(e) => setFormData((prev) => ({ ...prev, active: e.target.value as ActiveValue }))}
+                className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+              >
+                {ACTIVE_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">Make</label>
+                <input
+                  value={formData.make}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, make: e.target.value }))}
+                  placeholder="Brand / manufacturer"
+                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="text-blue-700 font-bold">Specifications</label>
+                <textarea
+                  value={formData.specifications}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, specifications: e.target.value }))}
+                  rows={2}
+                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
+                />
+              </div>
+              <PhotoUploadField label="Photo" value={formData.photo} onChange={(filename) => setFormData((prev) => ({ ...prev, photo: filename }))} onUploadingChange={setMaterialUploadBusy} />
+              <PhotoUploadField allowPdf label="Drawing" value={formData.drawing} onChange={(filename) => setFormData((prev) => ({ ...prev, drawing: filename }))} onUploadingChange={setMaterialUploadBusy} />
+            </div>
+
+            <div className="space-y-3 rounded border-2 border-black p-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="text-blue-700 font-bold">Approval Required</label>
+                  <select
+                    value={formData.approvalRequired}
+                    disabled={!canApproveVendors}
+                    onChange={(e) => setFormData((prev) => ({ ...prev, approvalRequired: e.target.value === "Yes" ? "Yes" : "No" }))}
+                    className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 disabled:bg-slate-100"
+                  >
+                    <option value="No">No</option>
+                    <option value="Yes">Yes</option>
+                  </select>
+                </div>
+                <div className="text-xs font-semibold text-slate-600 self-end">
+                  When Yes, a PO for this material can use only the approved vendors below, at their approved rate.
+                  {!canApproveVendors ? " Only users with Approve Vendors permission can change these." : ""}
+                </div>
+              </div>
+              {formData.approvalRequired === "Yes" ? (
+                <div className="space-y-2">
+                  <h3 className="text-sm font-black uppercase tracking-wider text-indigo-700">Approved Vendors and Rates</h3>
+                  <table className="w-full border-2 border-black text-sm">
+                    <thead className="bg-slate-100">
+                      <tr>
+                        <th className="border border-black px-2 py-1 text-left">Approved Vendor</th>
+                        <th className="border border-black px-2 py-1 text-right w-40">Approved Rate</th>
+                        {canApproveVendors ? <th className="border border-black px-2 py-1 w-16" /> : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {formData.approvedVendors.length === 0 ? (
+                        <tr><td colSpan={3} className="border border-black px-2 py-2 text-center text-slate-500">No approved vendors yet.</td></tr>
+                      ) : formData.approvedVendors.map((row, index) => (
+                        <tr key={index}>
+                          <td className="border border-black px-2 py-1">
+                            {canApproveVendors ? (
+                              <Select
+                                value={row.supplierId}
+                                onChange={(value) => setFormData((prev) => ({ ...prev, approvedVendors: prev.approvedVendors.map((entry, i) => (i === index ? { ...entry, supplierId: String(value || "") } : entry)) }))}
+                                options={suppliers
+                                  .filter((supplier) => (supplier.active !== "No" && isApprovedVendor(supplier)) || supplier.id === row.supplierId)
+                                  .filter((supplier) => supplier.id === row.supplierId || !formData.approvedVendors.some((entry) => entry.supplierId === supplier.id))
+                                  .sort((a, b) => a.name.localeCompare(b.name))
+                                  .map((supplier) => ({ value: supplier.id, label: supplier.name }))}
+                                placeholder="Select approved vendor"
+                              />
+                            ) : (suppliers.find((supplier) => supplier.id === row.supplierId)?.name || row.supplierId)}
+                          </td>
+                          <td className="border border-black px-2 py-1 text-right">
+                            {canApproveVendors ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={row.rate}
+                                onChange={(e) => setFormData((prev) => ({ ...prev, approvedVendors: prev.approvedVendors.map((entry, i) => (i === index ? { ...entry, rate: e.target.value } : entry)) }))}
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-right"
+                              />
+                            ) : Number(row.rate || 0).toFixed(2)}
+                          </td>
+                          {canApproveVendors ? (
+                            <td className="border border-black px-2 py-1 text-center">
+                              <button type="button" onClick={() => setFormData((prev) => ({ ...prev, approvedVendors: prev.approvedVendors.filter((_, i) => i !== index) }))} className="text-red-600 font-bold">Remove</button>
+                            </td>
+                          ) : null}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {canApproveVendors ? (
+                    <button type="button" onClick={() => setFormData((prev) => ({ ...prev, approvedVendors: [...prev.approvedVendors, { supplierId: "", rate: "" }] }))} className="rounded border-2 border-black px-3 py-1 text-xs font-black uppercase hover:bg-indigo-50">+ Add Approved Vendor</button>
+                  ) : null}
+                  <div className="text-[11px] text-slate-500">Only vendors marked approved (Vendors &gt; Approved By) can be picked. Every change is kept in Approval History.</div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="space-y-4">
+              <h3 className="border-b-2 border-black pb-1 text-sm font-black uppercase tracking-wider text-indigo-700">Opening Stock</h3>
+              {formData.type === "Other" ? (
+              <div className="overflow-x-auto">
+                <table className="min-w-full border-2 border-black text-sm">
+                  <thead className="bg-indigo-700 text-white">
+                    <tr className="divide-x divide-indigo-900">
+                      <th className="px-3 py-2 text-left text-[11px] font-black uppercase">Firm</th>
+                      <th className="px-3 py-2 text-left text-[11px] font-black uppercase">Opening Qty{formData.uom ? ` (${formData.uom})` : ""}</th>
+                      <th className="px-3 py-2 text-left text-[11px] font-black uppercase">Opening Rate</th>
+                      <th className="px-3 py-2 text-right text-[11px] font-black uppercase">Opening Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-black">
+                    {visibleFirms.map((firm) => {
+                      const draft = firmOpeningDrafts[String(firm.id)] || { qty: "", rate: "" };
+                      const value = round2(Number(draft.qty || 0) * Number(draft.rate || 0));
+                      const setDraft = (field: "qty" | "rate", next: string) => {
+                        firmOpeningTouchedRef.current = true;
+                        setFirmOpeningDrafts((current) => ({ ...current, [String(firm.id)]: { ...(current[String(firm.id)] || { qty: "", rate: "" }), [field]: next } }));
+                      };
+                      return (
+                        <tr key={`opening-${firm.id}`} className="divide-x divide-black">
+                          <td className="px-3 py-2 font-bold text-black whitespace-nowrap">{getFirmDisplayName(firm)}</td>
+                          <td className="px-2 py-1.5"><input inputMode="decimal" value={draft.qty} onChange={(e) => setDraft("qty", e.target.value)} placeholder="0" className="w-full min-w-[110px] rounded border-2 border-black px-3 py-2 text-black focus:outline-none focus:border-indigo-600" /></td>
+                          <td className="px-2 py-1.5"><input inputMode="decimal" value={draft.rate} onChange={(e) => setDraft("rate", e.target.value)} placeholder="0" className="w-full min-w-[110px] rounded border-2 border-black px-3 py-2 text-black focus:outline-none focus:border-indigo-600" /></td>
+                          <td className="px-3 py-2 text-right font-bold text-black whitespace-nowrap">{value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <p className="mt-2 text-xs font-semibold text-slate-500">Leave a firm blank if it has no opening stock. Value = Qty × Rate.</p>
+              </div>
+              ) : unitOneFirm?.id ? (
+                <>
+              <p className="text-xs font-semibold text-slate-500">Reel opening stock is always posted to {unitOneFirm.firmName}.</p>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <div className="space-y-2">
                 <label className="text-blue-700 font-bold">Opening Qty</label>
                 <input
                   value={hasOpeningReelRows ? String(openingReelTotals.openingQty) : formData.openingQty}
-                  readOnly={hasOpeningReelRows || (formData.type === "Other" && !formData.firmId)}
-                  disabled={formData.type === "Other" && !formData.firmId}
+                  readOnly={hasOpeningReelRows}
                   onChange={(e) => setFormData((prev) => ({ ...prev, openingQty: e.target.value }))}
-                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${hasOpeningReelRows || (formData.type === "Other" && !formData.firmId) ? "bg-slate-100" : ""}`}
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${hasOpeningReelRows ? "bg-slate-100" : ""}`}
                 />
               </div>
               <div className="space-y-2">
                 <label className="text-blue-700 font-bold">Opening Rate</label>
                 <input
                   value={hasOpeningReelRows ? String(openingReelTotals.openingRate) : formData.openingRate}
-                  readOnly={hasOpeningReelRows || (formData.type === "Other" && !formData.firmId)}
-                  disabled={formData.type === "Other" && !formData.firmId}
+                  readOnly={hasOpeningReelRows}
                   onChange={(e) => setFormData((prev) => ({ ...prev, openingRate: e.target.value }))}
-                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${hasOpeningReelRows || (formData.type === "Other" && !formData.firmId) ? "bg-slate-100" : ""}`}
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${hasOpeningReelRows ? "bg-slate-100" : ""}`}
                 />
               </div>
               <div className="space-y-2">
                 <label className="text-blue-700 font-bold">Opening Value</label>
                 <input
                   value={hasOpeningReelRows ? String(openingReelTotals.openingValue) : formData.openingValue}
-                  readOnly={hasOpeningReelRows || (formData.type === "Other" && !formData.firmId)}
-                  disabled={formData.type === "Other" && !formData.firmId}
+                  readOnly={hasOpeningReelRows}
                   onChange={(e) => setFormData((prev) => ({ ...prev, openingValue: e.target.value }))}
                   placeholder={
                     !hasOpeningReelRows && formData.openingQty && formData.openingRate && !formData.openingValue
                       ? String(Number(formData.openingQty || 0) * Number(formData.openingRate || 0))
                       : ""
                   }
-                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${hasOpeningReelRows || (formData.type === "Other" && !formData.firmId) ? "bg-slate-100" : ""}`}
+                  className={`w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 ${hasOpeningReelRows ? "bg-slate-100" : ""}`}
                 />
               </div>
             </div>
@@ -2044,47 +2360,10 @@ export function Materials() {
                 ) : null}
               </div>
             ) : null}
-              </>
-            ) : (
-              <div className="rounded border border-indigo-300 bg-indigo-50 px-4 py-3 text-sm font-semibold text-indigo-900">
-                {formData.type === "Reel"
-                  ? "Opening reel stock is maintained by Unit-I and cannot be assigned to another firm."
-                  : "This material can be saved without a firm. Select a firm later to enter opening quantity or value."}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-2">
-                <label className="text-blue-700 font-bold">Remarks</label>
-                <input
-                  value={formData.remarks}
-                  onChange={(e) => setFormData((prev) => ({ ...prev, remarks: e.target.value }))}
-                  className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-blue-700 font-bold">RAPC</label>
-                <input
-                  value={formData.type === "Reel" ? getMaterialRapcFromSize(formData.size) : ""}
-                  readOnly
-                  className="w-full rounded border-2 border-black bg-slate-100 px-4 py-3 text-black focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <label className="text-blue-700 font-bold">Active</label>
-              <select
-                value={formData.active}
-                onChange={(e) => setFormData((prev) => ({ ...prev, active: e.target.value as ActiveValue }))}
-                className="w-full rounded border-2 border-black px-4 py-3 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600"
-              >
-                {ACTIVE_OPTIONS.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </select>
+                </>
+              ) : (
+                <div className="rounded border border-indigo-300 bg-indigo-50 px-4 py-3 text-sm font-semibold text-indigo-900">Unit-I firm is not configured, so reel opening stock cannot be entered.</div>
+              )}
             </div>
 
             <div className="pt-2 flex items-center justify-end">
@@ -2137,10 +2416,11 @@ export function Materials() {
           <ReportFilterBox
             search={searchTerm}
             onSearch={setSearchTerm}
-            hasFilters={Boolean(searchTerm.trim() || typeFilter !== "Reel" || sizeFilter !== "All" || gsmFilter !== "All" || colorFilter !== "All" || fromDate || toDate)}
+            hasFilters={Boolean(searchTerm.trim() || typeFilter !== "Reel" || sizeFilter !== "All" || gsmFilter !== "All" || colorFilter !== "All" || groupFilter !== "All" || fromDate || toDate)}
             onClear={clearFilters}
           >
-            <SelectFilter label="Material Type" value={typeFilter === "All" ? "" : typeFilter} onChange={(value) => setTypeFilter(value || "All")} options={TYPE_OPTIONS.map((option) => ({ value: option.value, label: option.label || option.value }))} />
+            <SelectFilter label="Material Type" value={typeFilter === "All" ? "" : typeFilter} onChange={(value) => { setTypeFilter(value || "All"); setGroupFilter("All"); }} options={TYPE_OPTIONS.map((option) => ({ value: option.value, label: option.label || option.value }))} />
+            {typeFilter !== "Reel" ? <SelectFilter label="Group" value={groupFilter === "All" ? "" : groupFilter} onChange={(value) => setGroupFilter(value || "All")} options={groupFilterOptions} /> : null}
             {typeFilter !== "Other" ? <SelectFilter label="Size" value={sizeFilter === "All" ? "" : sizeFilter} onChange={(value) => setSizeFilter(value || "All")} options={sizeOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             {typeFilter !== "Other" ? <SelectFilter label="GSM" value={gsmFilter === "All" ? "" : gsmFilter} onChange={(value) => setGsmFilter(value || "All")} options={gsmOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             {typeFilter !== "Other" ? <SelectFilter label="Color" value={colorFilter === "All" ? "" : colorFilter} onChange={(value) => setColorFilter(value || "All")} options={colorFilterOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
@@ -2152,33 +2432,33 @@ export function Materials() {
               <table className="min-w-full border-collapse">
                 <thead className="sticky top-0 z-20">
                   <tr className="bg-indigo-700 text-white divide-x divide-indigo-800">
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">SL</th>
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Type" sortKey="type" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="ERP Code" sortKey="erpCode" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Item Name" sortKey="name" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    {typeFilter !== "Other" && <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">SL</th>
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Type" sortKey="type" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="ERP Code" sortKey="erpCode" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Item Name" sortKey="name" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    {showGroupColumn && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Group" sortKey="group" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
+                    {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">
                       <SortHeader label="Size" sortKey="size" sort={materialSort} onToggle={toggleMaterialSort} align="left" />
                     </th>}
-                    {typeFilter !== "Other" && <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">
+                    {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">
                       <SortHeader label="GSM" sortKey="gsm" sort={materialSort} onToggle={toggleMaterialSort} align="left" />
                     </th>}
-                    {typeFilter !== "Other" && <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="BF" sortKey="bf" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="GST Rate (%)" sortKey="gstRate" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    {typeFilter !== "Other" && <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Color" sortKey="color" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
-                    {displayFirms.map((firm) => <th key={`firm-head-${firm.id}`} colSpan={7} className="sticky top-0 z-20 bg-indigo-700 px-4 py-2 text-center text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{firm.firmName}</th>)}
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="UOM" sortKey="uom" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    <th className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">Actions</th>
+                    {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="BF" sortKey="bf" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="GST Rate (%)" sortKey="gstRate" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="HSN/SAC" sortKey="hsnCode" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Color" sortKey="color" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
+                    {displayFirms.map((firm) => <th key={`firm-head-${firm.id}`} colSpan={firmColumnCount} className="sticky top-0 z-20 bg-indigo-700 px-4 py-2 text-center text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{firm.firmName}</th>)}
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="UOM" sortKey="uom" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">Actions</th>
                   </tr>
                   <tr className="bg-indigo-600 text-white divide-x divide-indigo-800">
-                    {Array.from({ length: typeFilter === "Other" ? 6 : 10 }).map((_, index) => <th key={`spacer-${index}`} />)}
-                    {displayFirms.map((firm) => ["Opening Qty", "Opening Rate", "Receipts Qty", "Issues Qty", ...(showReturnsColumn ? ["Returns Qty"] : []), "Closing Stock Qty", "Closing Value"].map((label) => <th key={`${firm.id}-${label}`} className="px-3 py-2 text-[10px] font-black uppercase whitespace-nowrap"><SortHeader label={label} sortKey={`firm::${firm.id}::${FIRM_STOCK_FIELDS[label]}`} sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>))}
-                    <th /><th />
+                    {displayFirms.map((firm) => ["Opening Qty", "Opening Rate", "Receipt Qty", "Issued Qty", ...(showReturnsColumn ? ["Return Qty"] : []), "Closing Stock Qty", "Closing Value"].map((label) => <th key={`${firm.id}-${label}`} className="px-3 py-2 text-[10px] font-black uppercase whitespace-nowrap"><SortHeader label={label} sortKey={`firm::${firm.id}::${FIRM_STOCK_FIELDS[label]}`} sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-black">
                   {filteredMaterials.length === 0 ? (
                     <tr>
-                      <td colSpan={(typeFilter === "Other" ? 8 : 12) + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
+                      <td colSpan={leadingColumnCount + 2 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
                         No materials matching your search criteria.
                       </td>
                     </tr>
@@ -2192,10 +2472,12 @@ export function Materials() {
                           <td className="px-4 py-3 text-black text-[10px] font-bold uppercase">{isVirtualReceiptItem ? "FG" : material.type}</td>
                           <td className="px-4 py-3 text-black text-xs font-black tracking-tight">{material.erpCode || ""}</td>
                           <td className="px-4 py-3 text-black text-xs font-bold min-w-[300px]">{material.name}</td>
+                          {showGroupColumn && <td className="px-4 py-3 text-black text-xs font-semibold whitespace-nowrap">{groupNameById.get(String(material.materialGroupId || "")) || "-"}</td>}
                           {typeFilter !== "Other" && <td className="px-4 py-3 text-black text-xs">{material.size ?? "-"}</td>}
                           {typeFilter !== "Other" && <td className="px-4 py-3 text-black text-xs">{material.gsm ?? "-"}</td>}
                           {typeFilter !== "Other" && <td className="px-4 py-3 text-black text-xs">{material.bf ?? "-"}</td>}
                           <td className="px-4 py-3 text-black text-xs font-semibold">{Number(material.gstRate ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}%</td>
+                          <td className="px-4 py-3 text-black text-xs font-semibold">{material.hsnCode || "-"}</td>
                           {typeFilter !== "Other" && <td className="px-4 py-3 text-black text-xs font-bold">{material.color || "-"}</td>}
                           {getMaterialFirmStocks(material).filter(({ firm }) => displayFirms.some((displayFirm) => String(displayFirm.id) === String(firm.id))).map(({ firm, values: firmValues }) => <React.Fragment key={`${material.id}-${firm.id}`}>
                             {[firmValues.openingQty, firmValues.openingRate, firmValues.receiptQty, firmValues.issueQty, ...(showReturnsColumn ? [firmValues.returnQty] : []), firmValues.balance, firmValues.closingValue].map((value, fieldIndex) => <td key={fieldIndex} className={`px-4 py-3 text-xs font-bold whitespace-nowrap ${fieldIndex === 0 ? "bg-slate-50" : fieldIndex === 1 ? "text-cyan-700 bg-cyan-50/30" : fieldIndex === 2 ? "text-emerald-700 bg-emerald-50/30" : fieldIndex === 3 ? "text-rose-700 bg-rose-50/30" : fieldIndex === 4 && showReturnsColumn ? "text-indigo-700 bg-indigo-50/30" : fieldIndex === (showReturnsColumn ? 5 : 4) ? "text-slate-900 bg-amber-50/50" : "text-violet-700 bg-violet-50/30"}`}>{Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: fieldIndex === 1 || fieldIndex >= (showReturnsColumn ? 5 : 4) ? 2 : 0, maximumFractionDigits: 2 })}</td>)}

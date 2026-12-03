@@ -19,6 +19,22 @@ import { getProductionEffectiveType, getRequiredMachinesForProduction, resolvePr
 import { buildJobClosureStatusMap, formatJobCloseBlockedMessage } from "../lib/jobClosureValidation";
 import { getFirmDisplayNameById } from "../lib/firmDisplay";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import { exportsAllowed } from "../lib/exportPolicy";
+
+// Plan Date edits (Pending Job Closure): never before today in India, and kept in
+// the job number's financial year. The server checks the same rules.
+const indiaToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+const financialYearOf = (dateKey: string) => {
+  const year = Number(dateKey.slice(0, 4));
+  const start = Number(dateKey.slice(5, 7)) >= 4 ? year : year - 1;
+  return `${String(start % 100).padStart(2, "0")}-${String((start + 1) % 100).padStart(2, "0")}`;
+};
+const financialYearEnd = (jobNo: unknown) => {
+  const match = String(jobNo ?? "").match(/(\d{2})-(\d{2})\/\d+$/);
+  return match ? `20${match[2]}-03-31` : "";
+};
 
 function firstById<T extends { id: string }>(rows: T[]) {
   const map = new Map<string, T>();
@@ -33,6 +49,7 @@ function fmtCard(value: unknown) {
 export function PendingJobClosure() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const isAdmin = user?.role === "Admin"; // only Admin closes / uncloses jobs
   const [productions, setProductions] = useData<Production>("productions", [], { firmScope: "all" });
   const [phpJobs] = useData<Production>("php_job_master", [], { firmScope: "all" });
   const [plateJobs] = useData<Production>("plate_job_master", [], { firmScope: "all" });
@@ -139,23 +156,41 @@ export function PendingJobClosure() {
     }
     const nextDate = productionDateDraft.trim();
     if (!nextDate) {
-      alert("Production Date is mandatory.");
+      alert("Plan Date is mandatory.");
+      return;
+    }
+    const job = productions.find((row) => row.id === id);
+    if (!job) return cancelEditingProductionDate();
+    if (nextDate === String(job.date || "").slice(0, 10)) return cancelEditingProductionDate();
+    const today = indiaToday();
+    if (nextDate < today) {
+      alert(`Plan Date cannot be before today (${formatDate(today)}).`);
+      return;
+    }
+    const jobYear = String(job.transactionNo || "").match(/(\d{2}-\d{2})\/\d+$/)?.[1];
+    if (jobYear && financialYearOf(nextDate) !== jobYear) {
+      alert(`Plan Date must stay in financial year ${jobYear} (the job number's year).`);
       return;
     }
     const timestamp = new Date().toISOString();
-    await setProductions((prev) =>
-      prev.map((row) =>
-        row.id === id
-          ? {
-              ...row,
-              date: nextDate,
-              updateTimestamp: timestamp,
-              updatedBy: user?.name || "System User",
-            }
-          : row
-      )
-    );
-    cancelEditingProductionDate();
+    try {
+      await setProductions((prev) =>
+        prev.map((row) =>
+          row.id === id
+            ? ({
+                ...row,
+                date: nextDate,
+                planDateRule: "not-before-today",
+                updateTimestamp: timestamp,
+                updatedBy: user?.name || "System User",
+              } as Production)
+            : row
+        )
+      );
+      cancelEditingProductionDate();
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Could not change the Plan Date.");
+    }
   };
 
   const processingTotalsMap = useMemo(() => {
@@ -302,6 +337,7 @@ export function PendingJobClosure() {
   };
 
   const handleCloseJob = async (id: string) => {
+    if (!isAdmin) { alert("Only Admin can close a job."); return; }
     const target = productions.find((p) => p.id === id);
     if (!target || target.status === "Completed" || target.status === "Cancelled") return;
 
@@ -445,7 +481,7 @@ export function PendingJobClosure() {
   const companyOptions = useMemo(() => Array.from(new Map(pendingClosureRows.map((row) => { const schedule = scheduleById.get(row.scheduleId); const order = orderById.get(schedule?.orderId as string); const company = companyById.get(order?.companyId as string); return [order?.companyId || "", { value: order?.companyId || "", label: company?.name || "" }]; })).values()).filter((option) => option.value && option.label).sort((a, b) => a.label.localeCompare(b.label)), [companyById, pendingClosureRows, orderById, scheduleById]);
   const itemOptions = useMemo(() => Array.from(new Map(pendingClosureRows.map((row) => { const item = resolveProductionItem(row); const erp = String(row.erpCode || ""); const name = item?.name || ""; const key = item?.id || `${name}::${erp}`; return [key, { value: key, label: erp && name && !name.toLowerCase().includes(erp.toLowerCase()) ? `${name} - ${erp}` : name || erp, searchText: `${name} ${erp}` }]; })).values()).filter((option) => option.value && option.label).sort((a, b) => a.label.localeCompare(b.label)), [pendingClosureRows, findItemAcrossSources]);
 
-  const { sorted: sortedList, sort, toggle: toggleSort } = useTableSort(filteredList, (p, key) => {
+  const columnValue = (p: Production, key: string): unknown => {
     const schedule = scheduleById.get(p.scheduleId);
     const order = orderById.get(schedule?.orderId as string);
     const item = resolveProductionItem(p);
@@ -511,7 +547,114 @@ export function PendingJobClosure() {
       case "actualPaper": return Number(p.actualPaperUsed || 0);
       default: return "";
     }
-  }, [scheduleById, orderById, companyById, firms, jobClosureStatusMap, loadedQtyByProductionId, processingTotalsMap, erpLeastGsmMap, findItemAcrossSources], { key: "date", direction: "desc" });
+  };
+  const { sorted: sortedList, sort, toggle: toggleSort } = useTableSort(filteredList, columnValue, [scheduleById, orderById, companyById, firms, jobClosureStatusMap, loadedQtyByProductionId, processingTotalsMap, erpLeastGsmMap, findItemAcrossSources], { key: "date", direction: "desc" });
+
+  // Red row: job has mandatory machines and none of them is reported yet (Pending 0/N).
+  const isMandatoryNone = (p: Production) => {
+    const status = jobClosureStatusMap.get(p.id);
+    return (status?.required?.length || 0) > 0 && Number(status?.done || 0) === 0;
+  };
+
+  const allowExports = exportsAllowed();
+  const EXPORT_COLUMNS: { key: string; label: string; num?: boolean; total?: boolean; pdf?: boolean }[] = [
+    { key: "jobNo", label: "Job No", pdf: true }, { key: "firm", label: "Firm", pdf: true }, { key: "orderNo", label: "Order No", pdf: true },
+    { key: "erp", label: "ERP Code", pdf: true }, { key: "company", label: "Company", pdf: true }, { key: "date", label: "Plan Date", pdf: true },
+    { key: "item", label: "Item Name", pdf: true }, { key: "sample", label: "Sample" }, { key: "type", label: "Type", pdf: true },
+    { key: "mandatory", label: "Mandatory", pdf: true }, { key: "qty", label: "Planned Qty", num: true, total: true, pdf: true },
+    { key: "ups", label: "UPS" }, { key: "loaded", label: "Loaded Qty", num: true, total: true, pdf: true },
+    { key: "paper", label: "Paper", num: true, total: true, pdf: true }, { key: "liner", label: "Liner", num: true, total: true, pdf: true },
+    { key: "printing", label: "Print", num: true, total: true, pdf: true }, { key: "pasting", label: "Paste", num: true, total: true, pdf: true },
+    { key: "stitching", label: "Stitch", num: true, total: true, pdf: true }, { key: "punching", label: "Punch", num: true, total: true, pdf: true },
+    { key: "gluing", label: "Glue", num: true, total: true, pdf: true },
+    { key: "length", label: "L" }, { key: "breadth", label: "B" }, { key: "height", label: "H" },
+    { key: "lOd", label: "L (OD)" }, { key: "wOd", label: "W (OD)" }, { key: "hOd", label: "H (OD)" },
+    { key: "ply", label: "Ply" }, { key: "flute", label: "Flute" }, { key: "l1", label: "L1" }, { key: "f1", label: "F1" },
+    { key: "l2", label: "L2" }, { key: "f2", label: "F2" }, { key: "l3", label: "L3" }, { key: "gsm", label: "GSM" },
+    { key: "leastGsm", label: "Least GSM" }, { key: "color1", label: "Color 1" }, { key: "color2", label: "Color 2" },
+    { key: "printingColor", label: "Printing Color" }, { key: "totalWt", label: "Total Wt" }, { key: "realKg", label: "Real/KG" },
+    { key: "reelCalc", label: "Reel (Calc)" }, { key: "reelTrim", label: "Reel Trim" }, { key: "cuttingTrim", label: "Cutting Trim" },
+    { key: "plannedProd", label: "Planned Prod (M)" }, { key: "sheetWt", label: "Sheet Wt" }, { key: "fluteBatch", label: "Flute Batch" },
+    { key: "rate", label: "Rate" }, { key: "value", label: "Value", num: true, total: true, pdf: true },
+    { key: "ffg", label: "Production FFG", num: true, total: true, pdf: true }, { key: "actualPaper", label: "Actual Paper (KG)", num: true, total: true, pdf: true },
+  ];
+  const exportCell = (p: Production, column: { key: string; num?: boolean }): string | number => {
+    if (column.key === "jobNo") return displayJobNo(p.transactionNo);
+    if (column.key === "date") return formatDate(p.date);
+    if (column.key === "mandatory") {
+      const status = jobClosureStatusMap.get(p.id);
+      const required = status?.required || [];
+      const missing = status?.missing || [];
+      if (!required.length) return "";
+      return missing.length === 0 ? `Done ${status?.done || 0}/${required.length}` : `Pending ${status?.done || 0}/${required.length} - Missing: ${missing.join(", ")}`;
+    }
+    const value = columnValue(p, column.key);
+    if (column.num) { const n = Number(value || 0); return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0; }
+    return value === undefined || value === null ? "" : String(value);
+  };
+  const buildExport = (pdfOnly: boolean) => {
+    const columns = EXPORT_COLUMNS.filter((column) => !pdfOnly || column.pdf);
+    const rows = sortedList.map((p) => columns.map((column) => exportCell(p, column)));
+    const red = sortedList.map((p) => isMandatoryNone(p));
+    const totals: (string | number)[] = columns.map((column, index) => column.total ? Math.round(rows.reduce((sum, row) => sum + Number(row[index] || 0), 0) * 100) / 100 : "");
+    totals[0] = "TOTAL";
+    return { columns, rows, red, totals };
+  };
+  const exportFileName = () => `Pending_Job_Closure_${new Date().toISOString().slice(0, 10)}`;
+  const handleExportExcel = async () => {
+    const { columns, rows, red, totals } = buildExport(false);
+    if (!rows.length) { alert("No jobs to download."); return; }
+    const XLSX = await import("xlsx-js-style");
+    const headers = columns.map((column) => column.label);
+    const ws = XLSX.utils.aoa_to_sheet([["Pending Job Closure"], [`Date: ${formatDate(new Date().toISOString())} - ${rows.length} jobs`], headers, ...rows, totals]);
+    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: headers.length - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: headers.length - 1 } }];
+    ws["!cols"] = columns.map((column) => ({ wch: column.key === "item" ? 40 : column.key === "company" ? 30 : column.key === "mandatory" ? 34 : Math.max(9, column.label.length + 2) }));
+    const border = { top: { style: "thin" }, bottom: { style: "thin" }, left: { style: "thin" }, right: { style: "thin" } };
+    const setStyle = (r: number, style: any) => {
+      for (let c = 0; c < headers.length; c += 1) {
+        const ref = XLSX.utils.encode_cell({ r, c });
+        if (!ws[ref]) ws[ref] = { t: "s", v: "" };
+        ws[ref].s = { ...style, border };
+      }
+    };
+    ws["A1"].s = { font: { bold: true, sz: 14 }, alignment: { horizontal: "center" } };
+    setStyle(2, { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "065F46" } } });
+    red.forEach((isRed, index) => setStyle(3 + index, isRed ? { fill: { fgColor: { rgb: "FECACA" } }, font: { color: { rgb: "7F1D1D" } } } : {}));
+    setStyle(3 + rows.length, { font: { bold: true }, fill: { fgColor: { rgb: "E2E8F0" } } });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Pending Job Closure");
+    XLSX.writeFile(wb, `${exportFileName()}.xlsx`);
+  };
+  const handleExportPdf = () => {
+    const { columns, rows, red, totals } = buildExport(true);
+    if (!rows.length) { alert("No jobs to download."); return; }
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a3" });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(14);
+    doc.text("Pending Job Closure", pageWidth / 2, 12, { align: "center" });
+    doc.setFontSize(9);
+    doc.text(`Date: ${formatDate(new Date().toISOString())} - ${rows.length} jobs`, pageWidth / 2, 18, { align: "center" });
+    const fmt = (cell: string | number) => (typeof cell === "number" ? cell.toLocaleString("en-IN") : String(cell));
+    autoTable(doc, {
+      startY: 22,
+      head: [columns.map((column) => column.label)],
+      body: rows.map((row) => row.map(fmt)),
+      foot: [totals.map(fmt)],
+      showFoot: "lastPage",
+      footStyles: { fillColor: [226, 232, 240], textColor: 0, fontStyle: "bold" },
+      styles: { fontSize: 7, cellPadding: 1.2, lineColor: [0, 0, 0], lineWidth: 0.1 },
+      headStyles: { fillColor: [6, 95, 70], textColor: 255, fontStyle: "bold" },
+      columnStyles: Object.fromEntries(columns.map((column, index) => [index, column.num ? { halign: "right" as const } : column.key === "item" ? { cellWidth: 45 } : {}])),
+      didParseCell: (data) => {
+        if (data.section === "body" && red[data.row.index]) {
+          data.cell.styles.fillColor = [254, 202, 202];
+          data.cell.styles.textColor = [127, 29, 29];
+        }
+      },
+    });
+    doc.save(`${exportFileName()}.pdf`);
+  };
 
   const {
     page,
@@ -575,12 +718,18 @@ export function PendingJobClosure() {
             <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Plan From Date</span><input type="date" value={fromDateFilter} max={toDateFilter || undefined} onChange={(e) => setFromDateFilter(e.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></label>
           <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Plan To Date</span><input type="date" value={toDateFilter} min={fromDateFilter || undefined} onChange={(e) => setToDateFilter(e.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></label>
           </div>
-        </div>
-        <div data-mf-actions="true" className="flex justify-end gap-2">
+          <div data-mf-actions="true" className="col-span-2 flex min-w-0 items-end justify-end gap-2 md:col-span-1">
           {hasActiveFilters ? (
             <button type="button" onClick={clearFilters} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button>
           ) : null}
+          {allowExports ? (
+            <>
+              <button type="button" onClick={() => void handleExportExcel()} className="h-[34px] rounded border-2 border-black bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700">Excel</button>
+              <button type="button" onClick={handleExportPdf} className="h-[34px] rounded border-2 border-black bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700">PDF</button>
+            </>
+          ) : null}
           <button type="button" data-mf-apply="true" className="h-[34px] rounded border-2 border-indigo-700 bg-indigo-700 px-4 text-xs font-bold text-white md:hidden">Apply</button>
+          </div>
         </div>
       </div>
 
@@ -601,7 +750,7 @@ export function PendingJobClosure() {
                 const mandatory = getMandatoryStatus(p, item);
                 
                 return (
-                  <div key={p.id} className={`${isHighGsm ? "bg-amber-50" : "bg-white"} border-2 border-black p-4 space-y-2 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] rounded relative`}>
+                  <div key={p.id} className={`${isMandatoryNone(p) ? "bg-red-100 border-red-600 text-red-900" : isHighGsm ? "bg-amber-50 border-black" : "bg-white border-black"} border-2 p-4 space-y-2 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] rounded relative`}>
                        <div className="flex justify-between items-center">
                           <div className="font-bold text-sm">Job: {displayJobNo(p.transactionNo)}</div>
                       </div>
@@ -671,8 +820,10 @@ export function PendingJobClosure() {
                             <input
                               type="date"
                               value={productionDateDraft}
+                              min={indiaToday()}
+                              max={financialYearEnd(p.transactionNo) || undefined}
                               onChange={(e) => setProductionDateDraft(e.target.value)}
-                              className="min-w-[140px] border border-black rounded px-2 py-1 text-xs bg-white"
+                              className="min-w-[140px] border border-black rounded px-2 py-1 text-xs bg-[#fff9c4]"
                             />
                             <button
                               onClick={() => void saveProductionDate(p.id)}
@@ -697,7 +848,7 @@ export function PendingJobClosure() {
                             Change Date
                           </button>
                         )}
-                        {mandatoryCloseDataComplete ? (
+                        {isAdmin && mandatoryCloseDataComplete ? (
                           <button
                             onClick={() => handleCloseJob(p.id)}
                             className={`flex-1 font-bold inline-flex items-center justify-center p-2 border border-black text-xs ${
@@ -806,21 +957,48 @@ export function PendingJobClosure() {
                   const closureStatus = jobClosureStatusMap.get(p.id);
                   const mandatoryCloseDataComplete = closureStatus?.canClose === true;
                   const baseCloseFieldsDisabled = !Number(p.actualPaperUsed || 0);
-                  const closeFieldsDisabled = baseCloseFieldsDisabled || !mandatoryCloseDataComplete;
-                  const closeFieldsDisabledTitle = !mandatoryCloseDataComplete
+                  const closeFieldsDisabled = !isAdmin || baseCloseFieldsDisabled || !mandatoryCloseDataComplete;
+                  const closeFieldsDisabledTitle = !isAdmin
+                    ? "Only Admin can close a job"
+                    : !mandatoryCloseDataComplete
                     ? "Complete all mandatory machine processing data to enable job closer"
                     : baseCloseFieldsDisabled
                       ? "Actual Paper Used is required to enable job closer"
                       : undefined;                  
                     return (
-                    <tr key={p.id} className={`${isHighGsm ? "bg-amber-50" : "hover:bg-slate-50"} divide-x divide-black transition-colors`}>
+                    <tr key={p.id} className={`${isMandatoryNone(p) ? "bg-red-100 *:bg-red-100! *:text-red-900!" : isHighGsm ? "bg-amber-50" : "hover:bg-slate-50"} divide-x divide-black transition-colors`}>
                       <td className="px-4 py-4 text-xs font-bold text-black border border-black whitespace-nowrap">{srNo}</td>
                       <td className="px-4 py-4 text-xs font-bold text-black border border-black whitespace-nowrap">{displayJobNo(p.transactionNo)}</td>
                       <td className="px-4 py-4 text-xs font-semibold text-black border border-black whitespace-nowrap">{getFirmDisplayNameById(String(schedule?.firmId || p.firmId || p.orderFirmId || order?.firmId || ""), firms)}</td>
                       <td className="px-4 py-4 text-xs text-black border border-black whitespace-nowrap">{order?.orderNo || "-"}</td>
                       <td className="px-4 py-4 text-xs text-black border border-black whitespace-nowrap">{p.erpCode || "-"}</td>
                       <td className="px-4 py-4 text-xs text-black border border-black whitespace-nowrap">{company?.name || "-"}</td>
-                      <td className="px-4 py-4 text-xs text-black border border-black whitespace-nowrap">{formatDate(p.date)}</td>
+                      <td
+                        className={`px-2 py-2 text-xs text-black border border-black whitespace-nowrap ${editingProductionDateId === p.id ? "min-w-[160px] bg-[#fff9c4]" : hasMaterialIssue(p.id) ? "" : "cursor-pointer hover:bg-[#fff9c4]"}`}
+                        title={editingProductionDateId === p.id ? "" : hasMaterialIssue(p.id) ? "Plan Date is locked after Material Issue" : "Click to change Plan Date (today or later)"}
+                        onClick={() => { if (editingProductionDateId !== p.id && !hasMaterialIssue(p.id)) startEditingProductionDate(p); }}
+                      >
+                        {editingProductionDateId === p.id ? (
+                          <div className="flex w-[150px] flex-col gap-1">
+                            <input
+                              type="date"
+                              autoFocus
+                              value={productionDateDraft}
+                              min={indiaToday()}
+                              max={financialYearEnd(p.transactionNo) || undefined}
+                              onChange={(e) => setProductionDateDraft(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === "Enter") void saveProductionDate(p.id); if (e.key === "Escape") cancelEditingProductionDate(); }}
+                              className="w-full border-2 border-black rounded px-2 py-1 text-xs bg-white"
+                            />
+                            <div className="grid grid-cols-2 gap-1">
+                              <button type="button" onClick={(e) => { e.stopPropagation(); void saveProductionDate(p.id); }} className="rounded border border-black bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Save</button>
+                              <button type="button" onClick={(e) => { e.stopPropagation(); cancelEditingProductionDate(); }} className="rounded border border-black bg-white px-2 py-1 text-[11px] font-bold text-black hover:bg-slate-100">Cancel</button>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className={hasMaterialIssue(p.id) ? "" : "underline decoration-dotted underline-offset-2"}>{formatDate(p.date)}</span>
+                        )}
+                      </td>
                       <td className="px-4 py-4 text-xs text-black border border-black min-w-[150px]">{item?.name || "Unknown"}</td>
                       <td className="px-4 py-4 text-xs text-black border border-black whitespace-nowrap">{(item as any)?.isSample ? "Yes" : "-"}</td>
                       <td className="px-4 py-4 text-xs text-black border border-black whitespace-nowrap">{getProductionEffectiveType(p, item) || "-"}</td>
@@ -947,30 +1125,7 @@ export function PendingJobClosure() {
                           >
                             <ClipboardList size={16} />
                           </button>
-                          {editingProductionDateId === p.id ? (
-                            <>
-                              <input
-                                type="date"
-                                value={productionDateDraft}
-                                onChange={(e) => setProductionDateDraft(e.target.value)}
-                                className="w-36 border border-black rounded px-2 py-1 text-xs bg-white"
-                              />
-                              <button
-                                onClick={() => void saveProductionDate(p.id)}
-                                title="Save production date"
-                                className="text-slate-700 hover:text-slate-900 transition-all px-2 py-1 border border-black rounded text-[11px] font-bold bg-white"
-                              >
-                                Save
-                              </button>
-                              <button
-                                onClick={cancelEditingProductionDate}
-                                title="Cancel date edit"
-                                className="text-slate-700 hover:text-slate-900 transition-all px-2 py-1 border border-black rounded text-[11px] font-bold bg-white"
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
+                          {editingProductionDateId === p.id ? null : (
                             <button
                               onClick={() => startEditingProductionDate(p)}
                               disabled={hasMaterialIssue(p.id)}
@@ -980,7 +1135,7 @@ export function PendingJobClosure() {
                               Date
                             </button>
                           )}
-                          {p.status !== "Completed" && p.status !== "Cancelled" && mandatoryCloseDataComplete ? (
+                          {isAdmin && p.status !== "Completed" && p.status !== "Cancelled" && mandatoryCloseDataComplete ? (
                             <button
                               onClick={() => handleCloseJob(p.id)}
                               title={closingId === p.id ? "Click to confirm close" : "Close job"}

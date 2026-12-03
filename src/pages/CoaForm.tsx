@@ -1,18 +1,24 @@
 import { displayJobNo } from "../lib/jobNumber";
-import { useEffect, useMemo, useState } from "react";
-import { Eye, Save } from "lucide-react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Copy, Eye, Save } from "lucide-react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { activeTemplateForCompany, buildCoaSourceMap, buildInitialCellValues, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
+import { activeTemplateForCompany, applyCoaParameterMarks, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
+import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { printCoaRecord } from "../lib/coaPrint";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
-import type { BoardLineQcCheck, Company, CoaCellValue, CoaRecord, CoaTemplate, Firm, Invoice, InvoiceLineItem, Order, OrderSchedule, PreDispatchInspection, PrintingQcCheck, Production, Setting } from "../types";
+import { resolveCsStandard } from "../lib/pdiResult";
+import { COA_PDI_MESSAGE, coaPdiBlockMessage, latestPdiByProduction, pdiStatusByProduction, type JobPdiStatus } from "../lib/coaPdiGate";
+import { buildJobLoadingRecords } from "../lib/jobLoadingRecords";
+import type { BoardLineQcCheck, Company, CoaCellValue, CoaRecord, CoaTemplate, DispatchPlan, Firm, Invoice, InvoiceLineItem, LoadingSlip, Order, OrderSchedule, PreDispatchInspection, PrintingQcCheck, Production, Setting } from "../types";
 
 const field = "w-full rounded border-2 border-black bg-white px-3 py-2 text-sm";
+// Filled by the app, not typed: grey background (app convention).
+const lockedField = field.replace("bg-white", "bg-slate-200");
 const text = (value: unknown) => String(value ?? "").trim();
 
 function cellRows(layout: ReturnType<typeof defaultCoaLayout>) {
@@ -24,6 +30,9 @@ export function CoaForm() {
   const navigate = useNavigate();
   const { user, activeFirm } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
+  // Owner's rule (1-Dec-2026): on the COA Form only an Admin may edit values the app
+  // fetches (item, ERP, customer, invoice no./qty and every locked reading). Others cannot.
+  const isAdmin = user?.role === "Admin";
   const [productions] = useData<Production>("productions", [], { firmScope: "all" });
   const [companies] = useData<Company>("companies", [], { firmScope: "all" });
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
@@ -32,6 +41,13 @@ export function CoaForm() {
   const [invoices] = useData<Invoice>("invoices", [], { firmScope: "all" });
   const [invoiceLines] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all" });
   const [pdis] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all" });
+  // COA Parameter Master (built-in list + saved edits).
+  const [phpItems] = useData<any>("php_item_master", [], { firmScope: "all" });
+  const [parameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
+  const coaParameters = useMemo(() => mergeCoaParameters(parameterRecords), [parameterRecords]);
+  // Loading slips and plans: which invoices belong to the job.
+  const [loadingSlips] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all" });
+  const [dispatchPlans] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all" });
   const [boardlineRows] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all" });
   const [printingRows] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all" });
   const [templates] = useData<CoaTemplate>("coa-templates", []);
@@ -40,58 +56,232 @@ export function CoaForm() {
   const [records, , , api] = useData<CoaRecord>("coa-records", []);
   const [productionId, setProductionId] = useState("");
   const [templateId, setTemplateId] = useState("");
+  const [copiedFromTemplate, setCopiedFromTemplate] = useState(false);
   const [layout, setLayout] = useState(defaultCoaLayout());
   const [headerData, setHeaderData] = useState<Record<string, string>>({ coaDate: new Date().toISOString().slice(0, 10) });
   const [cellValues, setCellValues] = useState<Record<string, CoaCellValue>>({});
   const [editingRecord, setEditingRecord] = useState<CoaRecord | null>(null);
   const [loadedId, setLoadedId] = useState("");
   const [message, setMessage] = useState("");
+  // A job picked whose PDI is FAIL / not recorded: only its message is shown, no data.
+  const [blocked, setBlocked] = useState<{ jobId: string; status: JobPdiStatus; text: string } | null>(null);
   const production = productions.find((value) => value.id === productionId);
-  const context = useMemo<CoaSourceContext | undefined>(() => production ? resolveCoaSourceContext(production, companies, firms, orders, schedules, invoices, invoiceLines, pdis, boardlineRows, printingRows, npdItems as any[]) : undefined, [boardlineRows, companies, firms, invoiceLines, invoices, npdItems, orders, pdis, printingRows, production, schedules]);
+  // COA only for jobs whose latest PDI is PASS; the COA's PDI values come from that same PDI.
+  const latestPdi = useMemo(() => latestPdiByProduction(productions, pdis), [pdis, productions]);
+  // No CS Std on the item (and no CS Required on the PDI) + all checks OK also allows COA.
+  const pdiStatus = useMemo(() => {
+    const productionById = new Map(productions.map((job) => [job.id, job]));
+    return pdiStatusByProduction(productions, pdis, (jobId, inspection) => {
+      const job = productionById.get(jobId) as any;
+      const item = (npdItems as any[]).find((value) => String(value.id) === String(job?.itemId || job?.npdId) || (text(value.erp) && text(value.erp) === text(job?.erpCode || job?.masterErp || inspection.erpCode)));
+      return resolveCsStandard(item?.csKgStd, inspection.csRequired);
+    });
+  }, [npdItems, pdis, productions]);
+  const pdiPassed = (jobId: string) => pdiStatus.get(jobId) === "PASS";
+  const jobLoading = useMemo(() => buildJobLoadingRecords(productions, loadingSlips, dispatchPlans), [productions, loadingSlips, dispatchPlans]);
+  const contextFor = (job: Production) => resolveCoaSourceContext(job, companies, firms, orders, schedules, invoices, invoiceLines, pdis, boardlineRows, printingRows, npdItems as any[], jobLoading.get(job.id) || [], latestPdi.get(job.id) || null, phpItems as any[]);
+  const context = useMemo<CoaSourceContext | undefined>(() => production ? contextFor(production) : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [boardlineRows, companies, firms, invoiceLines, invoices, npdItems, orders, pdis, printingRows, production, schedules, jobLoading, latestPdi, phpItems]);
   const sourceMap = useMemo(() => context ? buildCoaSourceMap(context, headerData.coaDate || new Date().toISOString().slice(0, 10)) : {}, [context, headerData.coaDate]);
   const activeTemplate = context?.company ? activeTemplateForCompany(templates, context.company.id) : undefined;
-  const jobOptions = productions.filter((value) => value.status !== "Cancelled").map((value) => ({ value: value.id, label: displayJobNo(text(value.transactionNo || value.jobCardNo)), searchText: `${value.transactionNo || value.jobCardNo} ${displayJobNo(value.transactionNo || value.jobCardNo)} ${value.companyName || ""} ${value.erpCode || value.masterErp || ""}` }));
+  const pdiTag = (status?: JobPdiStatus) => status === "PASS" ? "✅ PDI PASS" : status === "FAIL" ? "❌ PDI FAIL" : status === "PENDING" ? "⚠️ PDI not PASS" : "⚠️ PDI not recorded";
+  const jobOptions = productions.filter((value) => value.status !== "Cancelled").map((value) => ({ value: value.id, label: `${displayJobNo(text(value.transactionNo || value.jobCardNo))} – ${pdiTag(pdiStatus.get(value.id))}`, searchText: `${value.transactionNo || value.jobCardNo} ${displayJobNo(value.transactionNo || value.jobCardNo)} ${value.companyName || ""} ${value.erpCode || value.masterErp || ""}` }));
   const isReadOnly = editingRecord?.status === "Final" && !canManage;
 
   useEffect(() => {
     if (!id || loadedId === id || !records.length) return;
     const record = records.find((value) => value.id === id);
     if (!record) return setMessage("COA record not found.");
-    setLoadedId(id); setEditingRecord(record); setProductionId(record.productionId); setTemplateId(record.templateId); setLayout(record.templateSnapshot || defaultCoaLayout()); setHeaderData(record.headerData || {}); setCellValues(record.cellValues || {});
-  }, [id, loadedId, records]);
+    if (!pdis.length || !productions.length) return; // wait for the PDIs before checking
+    // Not PASS on the data loaded so far: show the message but keep checking, because the PDIs
+    // may still be arriving (the form used to stay on "PDI not recorded" for a job that had passed).
+    if (!pdiPassed(record.productionId)) { const status = pdiStatus.get(record.productionId) || "NONE"; setBlocked({ jobId: record.productionId, status, text: coaPdiBlockMessage(status, record.jobNo || "") }); setMessage(""); return; }
+    setBlocked(null);
+    setLoadedId(id); setCopiedFromTemplate(false); setEditingRecord(record); setProductionId(record.productionId); setTemplateId(record.templateId); setLayout(record.templateSnapshot || defaultCoaLayout()); setHeaderData(record.headerData || {}); setCellValues(record.cellValues || {});
+  }, [id, loadedId, records, pdis, productions, pdiStatus]);
 
+  // "Job + invoice" keys that already have a COA (other than the one open for editing).
+  const usedKeys = useMemo(() => {
+    const keys = new Map<string, string>();
+    records.forEach((record) => {
+      if (record.id === editingRecord?.id) return;
+      keys.set(coaJobInvoiceKey(record), record.coaNo);
+      const number = text(record.invoiceNo ?? record.headerData?.invoiceNo).toUpperCase().replace(/\s+/g, "");
+      keys.set(`${record.productionId}|${number}`, record.coaNo);
+    });
+    return keys;
+  }, [records, editingRecord]);
   const selectJob = (nextProductionId: string) => {
     const nextProduction = productions.find((value) => value.id === nextProductionId);
     if (!nextProduction) return;
-    const nextContext = resolveCoaSourceContext(nextProduction, companies, firms, orders, schedules, invoices, invoiceLines, pdis, boardlineRows, printingRows, npdItems as any[]);
+    if (!pdiPassed(nextProductionId)) {
+      // FAIL / not recorded: show only the message; clear everything else.
+      const status = pdiStatus.get(nextProductionId) || "NONE";
+      setBlocked({ jobId: nextProductionId, status, text: coaPdiBlockMessage(status, displayJobNo(text(nextProduction.transactionNo || nextProduction.jobCardNo))) });
+      setEditingRecord(null); setProductionId(""); setTemplateId(""); setLayout(defaultCoaLayout()); setHeaderData({ coaDate: new Date().toISOString().slice(0, 10) }); setCellValues({}); setMessage("");
+      return;
+    }
+    setBlocked(null);
+    setCopiedFromTemplate(false);
+    const nextContext = contextFor(nextProduction);
     const nextTemplate = nextContext.company ? activeTemplateForCompany(templates, nextContext.company.id) : undefined;
-    setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate?.layout || defaultCoaLayout()); setHeaderData(buildCoaSourceMap(nextContext)); setCellValues(nextTemplate ? buildInitialCellValues(nextTemplate.layout, buildCoaSourceMap(nextContext)) : {}); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
+    // One COA per job + invoice: a single free invoice is picked by itself; with several the user picks one.
+    const free = coaInvoiceChoices(nextContext).filter((choice) => !usedKeys.has(`${nextProductionId}|${choice.invoiceId}`) && !usedKeys.has(`${nextProductionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) && !usedKeys.has(`${nextProductionId}|${choice.appInvoiceNo.toUpperCase().replace(/\s+/g, "")}`));
+    const picked = free.length === 1 ? free[0] : undefined;
+    const nextSource = { ...buildCoaSourceMap(nextContext), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
+    const nextValues = nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {};
+    setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? lockFluteFixedCells(lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters), nextSource["production.flute"] || "", coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
   };
-  const updateHeader = (key: string, value: string) => setHeaderData((current) => ({ ...current, [key]: value }));
+  // A new COA stopped for PDI opens by itself once that job's PDI shows as PASS (late-arriving PDIs).
+  useEffect(() => {
+    if (id || !blocked || pdiStatus.get(blocked.jobId) !== "PASS") return;
+    selectJob(blocked.jobId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, blocked, pdiStatus]);
+  // ?productionId= (PDI Report → Generate COA) opens the form with that job selected.
+  const [searchParams] = useSearchParams();
+  const presetDone = useRef(false);
+  useEffect(() => {
+    const preset = searchParams.get("productionId");
+    if (id || presetDone.current || !preset || productionId) return;
+    if (!productions.some((value) => value.id === preset) || !companies.length || !templates.length || !pdis.length || !loadingSlips.length) return;
+    presetDone.current = true;
+    selectJob(preset);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, searchParams, productions, companies, templates, productionId, pdis, loadingSlips]);
+  // Template fields still blank (to fill by hand or fix the source entry). Saving is still allowed.
+  const missingFields = useMemo(() => {
+    if (!templateId || !production) return [] as string[];
+    const missing: string[] = [];
+    if (!text(headerData.invoiceNo)) missing.push("Invoice No.");
+    if (!text(headerData.invoiceQty)) missing.push("Invoice Qty.");
+    // First observation cell of every master parameter (typed by QC when no reading exists).
+    const firstObs = new Map<string, string>();
+    coaParameterRowParts(layout).forEach((parts) => { if (parts.obs[0] && coaParameterForLabel(parts.label, coaParameters)) firstObs.set(parts.obs[0].id, parts.label); });
+    cellRows(layout).forEach((row) => {
+      const name = coaRowLabel(row as any) || text(row.cells.find((cell: any) => cell.kind === "static" && text(cell.label))?.label);
+      row.cells.forEach((cell: any) => {
+        if (cell.kind !== "binding" && !firstObs.has(cell.id)) return;
+        if (!text(getCoaCellValue(cell, cellValues, sourceMap, headerData))) missing.push(firstObs.get(cell.id) || name || text(cell.label) || text(cell.binding));
+      });
+    });
+    return [...new Set(missing)];
+  }, [cellValues, coaParameters, headerData, layout, production, sourceMap, templateId]);
+  // Observations outside their standard (COA Parameter Master pass rules). Shown, not blocking.
+  const outOfStandard = useMemo(() => {
+    if (!templateId || !production) return [] as string[];
+    const out: string[] = [];
+    coaParameterRowParts(layout).forEach((parts) => {
+      const parameter = coaParameterForLabel(parts.label, coaParameters);
+      if (!parameter) return;
+      const valueOf = (cell: any) => text(getCoaCellValue(cell, cellValues, sourceMap, headerData));
+      const std = parts.std.map(valueOf);
+      const obs = parts.obs.map(valueOf);
+      if (coaRowCheck(parameter.code, parameter, std, obs) === "FAIL") out.push(`${parts.label} (${obs.filter(Boolean).join(", ")} vs ${std.filter(Boolean).join(" X ")})`);
+    });
+    return out;
+  }, [cellValues, coaParameters, headerData, layout, production, sourceMap, templateId]);
+  const updateHeader = (key: string, value: string) => {
+    setHeaderData((current) => {
+      // Manually changing the invoice number removes the old invoice ID association.
+      const next = { ...current, [key]: value };
+      if (key === "invoiceNo") next.invoiceId = "";
+      return next;
+    });
+    if (["invoiceNo", "invoiceQty", "itemName", "erpCode", "companyName", "batchNo"].includes(key)) {
+      setCellValues((current) => {
+        const updated = { ...current };
+        cellRows(layout).forEach((row) => row.cells.forEach((cell: any) => {
+          if (cell.binding === key) updated[cell.id] = { ...(updated[cell.id] || {}), value, source: "manual" };
+        }));
+        return updated;
+      });
+    }
+  };
   const updateCell = (cellId: string, value: string) => setCellValues((current) => ({ ...current, [cellId]: { ...(current[cellId] || {}), value, source: "manual" } }));
+  // Invoices of the selected job; Invoice No. is picked from these, never typed.
+  const invoiceChoices = useMemo(() => coaInvoiceChoices(context), [context]);
+  const usedCoaFor = (choice: { invoiceId: string; invoiceNo: string; appInvoiceNo?: string }) => usedKeys.get(`${productionId}|${choice.invoiceId}`) || usedKeys.get(`${productionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) || (choice.appInvoiceNo ? usedKeys.get(`${productionId}|${choice.appInvoiceNo.toUpperCase().replace(/\s+/g, "")}`) : "") || "";
+  const invoiceOptions = [
+    // Shown only as a way to clear a pick; an unpicked box shows how many invoices the job has.
+    ...(invoiceChoices.length ? [{ value: "__none__", label: "No invoice (blank)" }] : []),
+    ...invoiceChoices.map((choice) => ({ value: choice.invoiceId, label: `${choice.invoiceNo}${choice.date ? ` · ${choice.date.split("-").reverse().join("-")}` : ""}${choice.invoiceQty ? ` · Qty ${choice.invoiceQty}` : ""}${usedCoaFor(choice) ? ` · COA made (${usedCoaFor(choice)})` : ""}` })),
+    // An older COA whose invoice text is not one of the job's invoices keeps showing what was saved.
+    ...(headerData.invoiceNo && !headerData.invoiceId && !invoiceChoices.some((choice) => choice.invoiceNo === headerData.invoiceNo) ? [{ value: "__saved__", label: `${headerData.invoiceNo} (as saved)` }] : []),
+  ];
+  const invoiceValue = headerData.invoiceId || (invoiceChoices.find((choice) => choice.invoiceNo === headerData.invoiceNo)?.invoiceId) || (headerData.invoiceNo ? "__saved__" : "");
+  const pickInvoice = (invoiceId: string) => {
+    if (invoiceId === "__saved__") return;
+    const choice = invoiceChoices.find((value) => value.invoiceId === invoiceId);
+    if (choice && usedCoaFor(choice)) return setMessage(`COA ${usedCoaFor(choice)} is already made for this job and invoice ${choice.invoiceNo}. Only one COA per job + invoice.`);
+    setMessage("");
+    const next = { invoiceId: choice?.invoiceId || "", invoiceNo: choice?.invoiceNo || "", invoiceQty: choice?.invoiceQty || "" };
+    setHeaderData((current) => ({ ...current, ...next }));
+    // The certificate's own Invoice No. / Qty cells follow the pick.
+    setCellValues((current) => {
+      const updated = { ...current };
+      cellRows(layout).forEach((row) => row.cells.forEach((cell: any) => {
+        if (cell.binding === "invoiceNo" || cell.binding === "invoiceQty") { const value = next[cell.binding as "invoiceNo" | "invoiceQty"]; updated[cell.id] = { value, sourceValue: value, source: value ? "auto" : "default" }; }
+      }));
+      return updated;
+    });
+  };
+  const copyFromTemplate = () => {
+    if (isReadOnly) return setMessage("You do not have permission to modify this COA.");
+    if (!activeTemplate) return setMessage("No active COA template is available for this customer.");
+    if (!window.confirm("Copy the latest customer template into this COA? This replaces the current parameter layout, standards and observations. The COA will not change until you click Save.")) return;
+    const nextValues = buildInitialCellValues(activeTemplate.layout, { ...sourceMap, ...headerData }, coaParameters);
+    const nextLayout = lockFluteFixedCells(
+      lockMetReadings(applyCoaParameterMarks(activeTemplate.layout, coaParameters), nextValues, coaParameters),
+      sourceMap["production.flute"] || "",
+      coaParameters,
+    );
+    setTemplateId(activeTemplate.id);
+    setLayout(nextLayout);
+    setCellValues(nextValues);
+    setCopiedFromTemplate(true);
+    setMessage("Latest template copied. Review the values and click Save to apply it to this COA.");
+  };
   const buildRecord = (): CoaRecord | null => {
     if (!production || !context?.company || !templateId) return null;
     const template = templates.find((value) => value.id === templateId);
     const now = new Date().toISOString();
-    return { id: editingRecord?.id || crypto.randomUUID(), coaNo: editingRecord?.coaNo || `COA-${new Date().getFullYear()}-${Date.now()}`, templateId, templateVersion: editingRecord?.templateVersion || template?.version || 1, templateSnapshot: editingRecord?.templateSnapshot || layout, companyId: context.company.id, companyName: context.company.name, firmId: activeFirm?.id || context.firm?.id, firmName: activeFirm?.firmName || context.firm?.firmName || production.firmName, productionId: production.id, jobNo: text(production.transactionNo || production.jobCardNo), erpCode: headerData.erpCode || sourceMap.erpCode, itemName: headerData.itemName || sourceMap.itemName, invoiceNo: headerData.invoiceNo || "", invoiceQty: headerData.invoiceQty || "", batchNo: headerData.batchNo || "", coaDate: headerData.coaDate || now.slice(0, 10), headerData, cellValues, status: editingRecord?.status === "Final" ? "Final" : "Draft", createdBy: editingRecord?.createdBy || text(user?.userId || user?.name), createdTimestamp: editingRecord?.createdTimestamp || now, updatedBy: text(user?.userId || user?.name) || "System User", updateTimestamp: now };
+    return { id: editingRecord?.id || crypto.randomUUID(), coaNo: editingRecord?.coaNo || `COA-${new Date().getFullYear()}-${Date.now()}`, templateId, templateVersion: copiedFromTemplate ? (template?.version || 1) : (editingRecord?.templateVersion || template?.version || 1), templateSnapshot: copiedFromTemplate ? layout : (editingRecord?.templateSnapshot || layout), companyId: context.company.id, companyName: context.company.name, firmId: activeFirm?.id || context.firm?.id, firmName: activeFirm?.firmName || context.firm?.firmName || production.firmName, productionId: production.id, jobNo: text(production.transactionNo || production.jobCardNo), erpCode: headerData.erpCode || sourceMap.erpCode, itemName: headerData.itemName || sourceMap.itemName, invoiceNo: headerData.invoiceNo || "", invoiceQty: headerData.invoiceQty || "", batchNo: (isAdmin && headerData.batchNo) || sourceMap.batchNo || headerData.batchNo || "", coaDate: headerData.coaDate || now.slice(0, 10), headerData, cellValues, status: editingRecord?.status === "Final" ? "Final" : "Draft", createdBy: editingRecord?.createdBy || text(user?.userId || user?.name), createdTimestamp: editingRecord?.createdTimestamp || now, updatedBy: text(user?.userId || user?.name) || "System User", updateTimestamp: now };
   };
   const preview = () => {
     const record = buildRecord();
     if (!record) return setMessage("Select a Job No. with a customer that has an active COA template.");
-    printCoaRecord(record, { name: record.firmName || activeFirm?.firmName || "", logo: getOrganizationLogoUrl(settings[0]) });
+    // Heading as on the app's other PDFs: logo, firm name, address and GSTIN of the PDF firm (else the job firm).
+    const firm = firms.find((value) => value.id === (record.headerData?.pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+    printCoaRecord(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) });
   };
   const save = async () => {
     if (!production || !context?.company || !templateId) return setMessage("Select a Job No. with a customer that has an active COA template.");
     if (isReadOnly) return setMessage("Final COAs cannot be edited by this user.");
+    if (!pdiPassed(production.id)) return setMessage(COA_PDI_MESSAGE);
     const record = buildRecord();
     if (!record) return setMessage("Unable to build COA record.");
+    // A COA saved earlier keeps saving while its invoice is unchanged (older data may hold repeats).
+    const existingCoa = editingRecord && coaJobInvoiceKey(editingRecord) === coaJobInvoiceKey(record) ? "" : usedKeys.get(coaJobInvoiceKey(record));
+    if (existingCoa) return setMessage(record.invoiceNo ? `COA ${existingCoa} is already made for this job and invoice ${record.invoiceNo}. Only one COA per job + invoice.` : `COA ${existingCoa} is already made for this job without an invoice. Open that COA, or pick an invoice.`);
     try { if (editingRecord) await api.saveItem(record); else await api.addItem(record); navigate("/quality/coa/master", { replace: true }); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save COA."); }
   };
+  // QC targets shown in empty observation boxes (hint only; never saved as a reading).
+  const observationHints = useMemo(() => coaObservationHints(layout, sourceMap, coaParameters), [layout, sourceMap, coaParameters]);
   const renderCell = (cell: any) => {
     const value = cell.kind === "static" ? cell.label || "" : getCoaCellValue(cell, cellValues, sourceMap, headerData);
+    // Fetched values (locked readings, item name, invoice no./qty) are editable by an Admin only.
+    const headerBound = ["invoiceNo", "invoiceQty", "itemName", "erpCode", "companyName", "batchNo"].includes(cell.binding);
+    const invoiceField = headerBound;
+    const locked = !isAdmin && (Boolean(cell.locked) || headerBound);
     const styles = { backgroundColor: cell.background || "transparent", color: cell.color || "#111", fontWeight: cell.bold ? 700 : 400, fontStyle: cell.italic ? "italic" : "normal", textAlign: cell.align || "center" } as const;
-    return <td key={cell.id} colSpan={Math.max(1, cell.colSpan || 1)} rowSpan={Math.max(1, cell.rowSpan || 1)} style={styles} className="border border-black p-1 align-middle">{cell.kind === "static" ? <span className="whitespace-pre-wrap">{value}</span> : cell.inputType === "textarea" ? <textarea className={`${field} min-h-16 border-black bg-white`} value={value} disabled={isReadOnly} onChange={(event) => updateCell(cell.id, event.target.value)} /> : <input className={`${field} border-black bg-white`} type={cell.inputType === "number" || cell.inputType === "date" ? cell.inputType : "text"} value={value} disabled={isReadOnly} required={cell.required} onChange={(event) => updateCell(cell.id, event.target.value)} />}</td>;
+    return <td key={cell.id} colSpan={Math.max(1, cell.colSpan || 1)} rowSpan={Math.max(1, cell.rowSpan || 1)} style={styles} className="border border-black p-1 align-middle">{cell.kind === "static" ? <span className="whitespace-pre-wrap">{value}</span> : cell.inputType === "textarea" ? <textarea className={`${field} min-h-16 border-black bg-white`} value={value} disabled={isReadOnly} onChange={(event) => updateCell(cell.id, event.target.value)} /> : <input className={`${locked ? lockedField : field} border-black`} style={{ fontWeight: cell.bold ? 700 : undefined, textAlign: locked ? "center" : undefined }} type={cell.inputType === "number" || cell.inputType === "date" ? cell.inputType : "text"} value={value} placeholder={observationHints[cell.id] || undefined} title={locked ? "Filled by the app (not typed)" : observationHints[cell.id] || undefined} disabled={isReadOnly} readOnly={locked} required={cell.required} onChange={(event) => {
+      if (locked) return;
+      if (invoiceField) updateHeader(cell.binding, event.target.value);
+      else updateCell(cell.id, event.target.value);
+    }} />}</td>;
   };
 
-  return <div className="space-y-5 text-black"><div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-black pb-3"><div><h2 className="text-xl font-bold uppercase">COA Form</h2><p className="text-sm font-semibold text-slate-600">Company-wise COA generation</p></div></div>{message && <div className="rounded border-2 border-amber-700 bg-amber-50 p-3 font-bold">{message}</div>}<section className="rounded border-2 border-black bg-white p-4"><h3 className="mb-4 bg-cyan-800 p-3 font-bold uppercase text-white">Job Details</h3><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"><label className="space-y-1 xl:col-span-2"><span className="font-bold">Job No. *</span><Select value={productionId} onChange={selectJob} options={jobOptions} placeholder="Select Job No." disabled={Boolean(editingRecord)} /></label><label className="space-y-1"><span className="font-bold">Customer Company</span><input className={`${field} bg-slate-200`} readOnly value={context?.company?.name || headerData.companyName || ""} /></label><label className="space-y-1"><span className="font-bold">Internal Firm</span><input className={`${field} bg-slate-200`} readOnly value={activeFirm?.firmName || context?.firm?.firmName || headerData.firmName || ""} /></label><label className="space-y-1"><span className="font-bold">ERP</span><input className={`${field} bg-slate-200`} readOnly value={headerData.erpCode || sourceMap.erpCode || ""} /></label><label className="space-y-1"><span className="font-bold">Item</span><input className={`${field} bg-slate-200`} readOnly value={headerData.itemName || sourceMap.itemName || ""} /></label><label className="space-y-1"><span className="font-bold">COA Date *</span><input type="date" className={field} value={headerData.coaDate || ""} disabled={isReadOnly} onChange={(event) => updateHeader("coaDate", event.target.value)} /></label><label className="space-y-1"><span className="font-bold">Invoice No.</span><input className={field} value={headerData.invoiceNo || ""} disabled={isReadOnly} onChange={(event) => updateHeader("invoiceNo", event.target.value)} /></label><label className="space-y-1"><span className="font-bold">Invoice Qty.</span><input className={field} value={headerData.invoiceQty || ""} disabled={isReadOnly} onChange={(event) => updateHeader("invoiceQty", event.target.value)} /></label><label className="space-y-1"><span className="font-bold">Batch No.</span><input className={field} value={headerData.batchNo || ""} disabled={isReadOnly} onChange={(event) => updateHeader("batchNo", event.target.value)} /></label></div></section>{templateId ? <section className="rounded border-2 border-black bg-white p-4"><div className="mb-4 border-b-2 border-black pb-2"><h3 className="text-lg font-black uppercase">{layout.title}</h3><p className="text-sm font-semibold text-slate-600">Template version {templates.find((value) => value.id === templateId)?.version || editingRecord?.templateVersion || "historical"}</p></div><div className="overflow-auto"><table className="min-w-[900px] border-collapse text-xs"><tbody>{cellRows(layout).map((row) => <tr key={row.id}>{row.cells.map(renderCell)}</tr>)}</tbody></table></div><div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t-2 border-black pt-3"><button type="button" onClick={preview} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-4 py-2 font-bold"><Eye size={16} /> Preview / Print</button><button type="button" onClick={() => void save()} disabled={isReadOnly} className="inline-flex items-center gap-2 rounded bg-indigo-700 px-4 py-2 font-bold text-white disabled:opacity-50"><Save size={16} /> Save Draft</button></div></section> : <div className="rounded border-2 border-black bg-white p-8 text-center font-bold">Select a Job No. to load its active company template.</div>}</div>;
+  return <div className="space-y-5 text-black"><div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-black pb-3"><div><h2 className="text-xl font-bold uppercase">COA Form</h2><p className="text-sm font-semibold text-slate-600">Company-wise COA generation</p></div></div>{message && <div className="rounded border-2 border-amber-700 bg-amber-50 p-3 font-bold">{message}</div>}{blocked ? <div role="alert" className={`rounded border-2 p-4 text-lg font-black ${blocked.status === "FAIL" ? "border-red-700 bg-red-50 text-red-800" : "border-amber-700 bg-amber-50 text-amber-900"}`}>{blocked.text}</div> : null}{!blocked && missingFields.length ? <div className="rounded border-2 border-yellow-600 bg-yellow-50 p-3 text-sm font-bold text-yellow-900">Not found (type the reading, or fix the source entry): {missingFields.join(", ")}</div> : null}{!blocked && outOfStandard.length ? <div role="alert" className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">Out of standard: {outOfStandard.join(" · ")}</div> : null}<section className="rounded border-2 border-black bg-white p-4"><h3 className="mb-4 bg-cyan-800 p-3 font-bold uppercase text-white">Job Details</h3><div className={`grid gap-3 md:grid-cols-2 xl:grid-cols-4 ${blocked ? "[&>label:not(:first-child)]:hidden" : ""}`}><label className="space-y-1 xl:col-span-2"><span className="font-bold">Job No. *</span><Select value={productionId || blocked?.jobId || ""} onChange={selectJob} options={jobOptions} placeholder="Select Job No." disabled={Boolean(editingRecord)} /></label><label className="space-y-1"><span className="font-bold">Customer Company</span><input className={lockedField} readOnly value={context?.company?.name || headerData.companyName || ""} /></label><label className="space-y-1"><span className="font-bold">Internal Firm</span><input className={lockedField} readOnly value={activeFirm?.firmName || context?.firm?.firmName || headerData.firmName || ""} /></label><label className="space-y-1"><span className="font-bold">PDF Firm Name</span><Select value={headerData.pdfFirmId || ""} onChange={(value) => { const firm = firms.find((row) => row.id === value); setHeaderData((current) => ({ ...current, pdfFirmId: value || "", pdfFirmName: firm?.firmName || "" })); }} options={[{ value: "", label: "Default (job firm)" }, ...firms.map((firm) => ({ value: firm.id, label: firm.firmName }))]} placeholder="Default (job firm)" disabled={isReadOnly} /></label><label className="space-y-1"><span className="font-bold">ERP</span><input className={isAdmin ? field : lockedField} readOnly={!isAdmin} disabled={isAdmin && isReadOnly} value={headerData.erpCode || sourceMap.erpCode || ""} onChange={(event) => { if (isAdmin) updateHeader("erpCode", event.target.value); }} /></label><label className="space-y-1"><span className="font-bold">Item</span><input className={isAdmin ? field : lockedField} readOnly={!isAdmin} disabled={isAdmin && isReadOnly} value={headerData.itemName || sourceMap.itemName || ""} onChange={(event) => { if (isAdmin) updateHeader("itemName", event.target.value); }} /></label><label className="space-y-1"><span className="font-bold">COA Date *</span><input type="date" className={field} value={headerData.coaDate || ""} disabled={isReadOnly} onChange={(event) => updateHeader("coaDate", event.target.value)} /></label><label className="space-y-1"><span className="font-bold">Invoice No.</span><Select value={invoiceValue} onChange={pickInvoice} options={invoiceOptions} placeholder={invoiceChoices.length ? `Select invoice (${invoiceChoices.length} on this job)` : "No invoice on this job yet"} noOptionsMessage="No invoice on this job yet" disabled={isReadOnly || !productionId} />{isAdmin ? <input className={field} value={headerData.invoiceNo || ""} disabled={isReadOnly} onChange={(event) => updateHeader("invoiceNo", event.target.value)} placeholder="Admin: enter or correct invoice number" aria-label="Editable invoice number" /> : null}</label><label className="space-y-1"><span className="font-bold">Invoice Qty.</span><input className={isAdmin ? field : lockedField} type="number" min="0" step="any" value={headerData.invoiceQty || ""} disabled={isAdmin && isReadOnly} readOnly={!isAdmin} onChange={(event) => { if (isAdmin) updateHeader("invoiceQty", event.target.value); }} /></label><label className="space-y-1"><span className="font-bold">Batch No. <span className="text-xs text-slate-500">(= Job No.)</span></span><input className={isAdmin ? field : lockedField} readOnly={!isAdmin} disabled={isAdmin && isReadOnly} value={(isAdmin && headerData.batchNo) || sourceMap.batchNo || headerData.batchNo || ""} onChange={(event) => { if (isAdmin) updateHeader("batchNo", event.target.value); }} /></label></div></section>{blocked ? null : templateId ? <section className="rounded border-2 border-black bg-white p-4"><div className="mb-4 border-b-2 border-black pb-2"><h3 className="text-lg font-black uppercase">{layout.title}</h3><p className="text-sm font-semibold text-slate-600">Template version {templates.find((value) => value.id === templateId)?.version || editingRecord?.templateVersion || "historical"}</p></div><div className="overflow-auto"><table className="min-w-[900px] border-collapse text-xs"><tbody>{cellRows(layout).map((row) => <tr key={row.id}>{row.cells.map(renderCell)}</tr>)}</tbody></table></div><div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t-2 border-black pt-3"><button type="button" onClick={copyFromTemplate} disabled={isReadOnly || !activeTemplate} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-4 py-2 font-bold disabled:opacity-50" title="Replace this COA layout and values with the latest active customer template"><Copy size={16} /> Copy from Template</button><button type="button" onClick={preview} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-4 py-2 font-bold"><Eye size={16} /> Preview / Print</button><button type="button" onClick={() => void save()} disabled={isReadOnly} className="inline-flex items-center gap-2 rounded bg-indigo-700 px-4 py-2 font-bold text-white disabled:opacity-50"><Save size={16} /> Save Draft</button></div></section> : <div className="rounded border-2 border-black bg-white p-8 text-center font-bold">Select a Job No. to load its active company template.</div>}</div>;
 }

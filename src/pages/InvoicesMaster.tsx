@@ -3,6 +3,8 @@ import { useData } from "../hooks/useData";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
+import { UndoInvoiceDialog, UndoneInvoicesDialog } from "../components/UndoInvoiceDialog";
+import { UndoTallyPostingDialog } from "../components/UndoTallyPostingDialog";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import {
   Invoice,
@@ -25,6 +27,7 @@ import {
   FileText,
   Truck as TruckIcon,
   Pencil,
+  Undo2,
 } from "lucide-react";
 import { formatDate } from "../lib/serial";
 import { useTableSearch } from "../lib/tableSearch";
@@ -33,6 +36,7 @@ import { Select } from "../components/Select";
 import { FirmTabs, countByFirm } from "../components/FirmTabs";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+import * as XLSX from "xlsx";
 
 type InvoiceDetailRow = {
   id: string;
@@ -76,6 +80,14 @@ function invoiceDayKey(value: unknown) {
 export function InvoicesMaster() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  // Admin: Undo Invoicing (loading slips back to Pending Invoicing) and the Undone Invoices log.
+  const isAdminUser = user?.role === "Admin";
+  const [undoInvoiceId, setUndoInvoiceId] = useState<string | null>(null);
+  // System Admin login only: Undo Tally Posting (invoice back to Pending Tally Posting, on hold).
+  const isSystemAdmin = user?.role === "Admin" && [user?.userId, user?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+  const [undoTallyId, setUndoTallyId] = useState<string | null>(null);
+  const [showUndoneInvoices, setShowUndoneInvoices] = useState(false);
+  const [undoNotice, setUndoNotice] = useState("");
   const canManage = canManageMasterRecords(user?.role);
   const [invoices, setInvoices] = useData<Invoice>("invoices", []);
   const [settings] = useData<Setting>("settings", []);
@@ -121,8 +133,14 @@ export function InvoicesMaster() {
     canManage && currentSetting?.allowInvoiceTallyEdit === "Yes" &&
     Boolean(currentUserEmail) &&
     allowedInvoiceEditUsers.includes(currentUserEmail);
+  // Invoice No / Tally Inv No inline edit: also never for invoices before 17-Nov-2026.
+  const canInlineEditInvoice = (invoice: Invoice | null | undefined) =>
+    canEditInvoiceFields && String(invoice?.date || "").slice(0, 10) >= "2026-11-17";
+  // Invoices from before the app went live (17-Nov-2026) can never be edited, by anyone.
   const canFullEditInvoice = (invoice: Invoice | null | undefined) =>
-    Boolean(canManage && invoice) && (isPankajUser || !invoice?.tallyTimestamp);
+    Boolean(canManage && invoice) &&
+    String(invoice?.date || "").slice(0, 10) >= "2026-11-17" &&
+    (isPankajUser || !invoice?.tallyTimestamp);
 
   const toggleRow = (id: string) => {
     const next = new Set(expandedRows);
@@ -278,6 +296,7 @@ export function InvoicesMaster() {
   };
 
   const startInlineEdit = (invoice: Invoice) => {
+    if (!canInlineEditInvoice(invoice)) return;
     setEditingInvoiceId(invoice.id);
     setEditDraft({
       invoiceNo: String(invoice.invoiceNo || ""),
@@ -292,6 +311,7 @@ export function InvoicesMaster() {
   };
 
   const saveInlineEdit = async (invoice: Invoice) => {
+    if (!canInlineEditInvoice(invoice)) return;
     const nextInvoiceNo = editDraft.invoiceNo.trim();
     const nextTallyInvNo = editDraft.tallyInvNo.trim();
     const baseInvoice = invoices.find((row) => row.id === invoice.id) || invoice;
@@ -453,7 +473,7 @@ export function InvoicesMaster() {
       case "grandTotal": return getGrandTotal(invoice);
       default: return "";
     }
-  });
+  }, [], { key: "date", direction: "desc" }); // opens newest invoice date first
 
   const {
     page,
@@ -473,14 +493,104 @@ export function InvoicesMaster() {
   const DATE_INPUT = "h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold";
   const TALLY_OPTIONS = [{ value: "posted", label: "Posted" }, { value: "pending", label: "Pending" }];
   const hasFilters = Boolean(searchTerm.trim() || companyFilter || itemFilter || tallyFilter || fromDate || toDate);
+  // Excel export at item level: one row per invoice line, for the invoices the
+  // current tab, filters and search show (all pages). Invoice-level figures
+  // (other charges, round off, grand total) are on the invoice's first row only.
+  const exportItemLevel = () => {
+    const firmName = new Map(firms.map((firm) => [firm.id, firm.firmName || firm.shortName || ""]));
+    const rows: Record<string, string | number>[] = [];
+    for (const invoice of sortedInvoices) {
+      const details = invoice.details.length ? invoice.details : [null];
+      details.forEach((line, index) => {
+        const first = index === 0;
+        rows.push({
+          "Invoice No.": invoice.invoiceNo || "",
+          "Tally Inv No.": invoice.tallyInvNo || "",
+          "Invoice Date": invoiceDayKey(invoice.date),
+          Firm: firmName.get(String(invoice.firmId || "")) || "",
+          Customer: invoice.companyName || "",
+          "Customer GSTIN": invoice.gstNo === "N/A" ? "" : invoice.gstNo || "",
+          Destination: invoice.destination || "",
+          "Loading Slip": line?.slipNo || "",
+          "Truck No.": line?.truckNo || "",
+          ERP: line?.erp || "",
+          Item: line?.itemName || "",
+          Qty: line ? line.qty : "",
+          Rate: line ? line.rate : "",
+          "Taxable Amount": line ? Math.round(line.amount * 100) / 100 : "",
+          "GST %": line ? line.gstRate : "",
+          CGST: line ? line.cgst : "",
+          SGST: line ? line.sgst : "",
+          IGST: line ? line.igst : "",
+          "Line Total": line ? Math.round((line.amount + line.cgst + line.sgst + line.igst) * 100) / 100 : "",
+          "Other Charges": first ? getOtherCharges(invoice) : "",
+          "Round Off": first ? getRoundOff(invoice) : "",
+          "Invoice Total": first ? invoice.grandTotal : "",
+          "Tally Posted": invoice.tallyTimestamp ? "Yes" : "No",
+        });
+      });
+    }
+    if (!rows.length) {
+      alert("No invoices to export for the current filters.");
+      return;
+    }
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "Billing (item level)");
+    XLSX.writeFile(book, `Billing_Master_Item_Level_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
   const clearFilters = () => { setSearchTerm(""); setCompanyFilter(""); setItemFilter(""); setTallyFilter(""); setFromDate(""); setToDate(""); };
   const money = (value: number) => value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   return (
     <div className="space-y-4">
-      <div className="border-b border-black pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Billing Master</h2>
+        <div data-header-action="true" className="flex items-center gap-2">
+          <button type="button" onClick={exportItemLevel} title="Excel, one row per invoice item, for the invoices shown by the current filters" className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold hover:bg-slate-100">Export Excel (Item Level)</button>
+          {isAdminUser ? (
+            <button type="button" onClick={() => setShowUndoneInvoices(true)} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold hover:bg-slate-100">Undone Invoices</button>
+          ) : null}
+        </div>
       </div>
+      {undoNotice ? (
+        <div role="status" className="flex items-center justify-between gap-3 rounded border-2 border-emerald-600 bg-emerald-50 px-4 py-2 text-sm font-bold text-emerald-800">
+          <span>{undoNotice}</span>
+          <button type="button" onClick={() => setUndoNotice("")} aria-label="Dismiss" className="text-emerald-800">×</button>
+        </div>
+      ) : null}
+      {undoInvoiceId ? (() => {
+        const invoice = invoices.find((entry) => entry.id === undoInvoiceId);
+        if (!invoice) return null;
+        return (
+          <UndoInvoiceDialog
+            target={{
+              id: invoice.id,
+              invoiceNo: invoice.invoiceNo,
+              tallyInvNo: invoice.tallyInvNo,
+              date: invoice.date,
+              companyName: lookup.companyById.get(invoice.companyId)?.name || "",
+              total: getGrandTotal(invoice),
+              slipNos: slips.filter((slip) => slip.invoiceId === invoice.id).map((slip) => String(slip.slipNo || slip.id)),
+            }}
+            onClose={() => setUndoInvoiceId(null)}
+            onDone={(message) => { setUndoInvoiceId(null); setUndoNotice(message); }}
+          />
+        );
+      })() : null}
+      {undoTallyId ? (() => {
+        const invoice = invoices.find((entry) => entry.id === undoTallyId);
+        if (!invoice) return null;
+        return (
+          <UndoTallyPostingDialog
+            target={{ id: invoice.id, invoiceNo: invoice.invoiceNo, tallyInvNo: invoice.tallyInvNo, tallyInvDate: invoice.tallyInvDate ? formatDate(invoice.tallyInvDate) : "", companyName: lookup.companyById.get(invoice.companyId)?.name || "" }}
+            onClose={() => setUndoTallyId(null)}
+            onDone={(message) => { setUndoTallyId(null); setUndoNotice(message); }}
+          />
+        );
+      })() : null}
+      {showUndoneInvoices ? <UndoneInvoicesDialog onClose={() => setShowUndoneInvoices(false)} /> : null}
 
       <FirmTabs firms={firms} counts={firmTabCounts} value={firmTab} onChange={setFirmTab} />
 
@@ -580,7 +690,7 @@ export function InvoicesMaster() {
                       </button>
                     </td>
                     <td className="px-4 py-4 whitespace-nowrap">
-                      {canEditInvoiceFields && editingInvoiceId === invoice.id ? (
+                      {canInlineEditInvoice(invoice) && editingInvoiceId === invoice.id ? (
                         <div className="space-y-1">
                           <div className="flex items-center">
                             <Receipt size={14} className="text-indigo-600 mr-2" />
@@ -603,7 +713,7 @@ export function InvoicesMaster() {
                     <td className="px-4 py-4 text-sm font-medium">{invoice.companyName}</td>
                     <td className="px-4 py-4 whitespace-nowrap text-xs text-slate-600">{formatDate(invoice.date)}</td>
                     <td className="px-4 py-4 whitespace-nowrap text-xs">
-                      {canEditInvoiceFields && editingInvoiceId === invoice.id ? (
+                      {canInlineEditInvoice(invoice) && editingInvoiceId === invoice.id ? (
                         <input
                           type="text"
                           value={editDraft.tallyInvNo}
@@ -646,7 +756,7 @@ export function InvoicesMaster() {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       <div className="flex justify-center gap-2">
-                        {canEditInvoiceFields && (
+                        {canInlineEditInvoice(invoice) && (
                           editingInvoiceId === invoice.id ? (
                             <>
                               <button
@@ -699,6 +809,24 @@ export function InvoicesMaster() {
                         >
                           <TruckIcon size={18} />
                         </button>
+                        {isSystemAdmin && invoice.tallyTimestamp ? (
+                          <button
+                            onClick={() => setUndoTallyId(invoice.id)}
+                            className="rounded border border-red-700 px-1.5 py-1 text-[10px] font-black uppercase leading-tight text-red-700 hover:bg-red-50"
+                            title="Undo Tally Posting (back to Pending Tally Posting, on hold, so it can be edited)"
+                          >
+                            Undo Tally
+                          </button>
+                        ) : null}
+                        {isAdminUser ? (
+                          <button
+                            onClick={() => setUndoInvoiceId(invoice.id)}
+                            className="p-1.5 text-red-700 hover:bg-red-50 rounded"
+                            title="Undo Invoicing (loading slips back to Pending Invoicing)"
+                          >
+                            <Undo2 size={18} />
+                          </button>
+                        ) : null}
                       </div>
                     </td>
                   </tr>

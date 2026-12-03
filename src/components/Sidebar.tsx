@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useCallback } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Boxes,
   ClipboardList,
@@ -30,6 +30,8 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { cn } from "../lib/utils";
+import { userDashboardName } from "../lib/dashboardName";
+import { useSummarySheetUserColumns } from "../hooks/useSummarySheetUserColumns";
 
 interface SidebarProps {
   isOpen: boolean;
@@ -78,6 +80,7 @@ const purchaseOrderItems: NavItem[] = [
   { name: "PO Item Not Received", href: "/purchase-orders/item-not-received", icon: Activity, countKey: "/purchase-orders/item-not-received" },
   { name: "PO Item Cancelled", href: "/purchase-orders/item-cancelled", icon: X, countKey: "/purchase-orders/item-cancelled" },
   { name: "Purchase Order Master", href: "/purchase-orders/all", icon: Database, countKey: "/purchase-orders/all" },
+  { name: "PO Terms", href: "/purchase-orders/terms", icon: ClipboardList },
 ];
 
 const gateEntryItems: NavItem[] = [
@@ -87,7 +90,6 @@ const gateEntryItems: NavItem[] = [
 ];
 
 const materialReceiptItems: NavItem[] = [
-  { name: "Direct Service Form", href: "/material-in/direct-service", icon: ClipboardList },
   { name: "Pending Material Receipt", href: "/material-receipt/pending-mrr", icon: Activity, countKey: "/material-receipt/pending-mrr" },
   { name: "Material Receipt Master", href: "/material-in/master", icon: Database },
   { name: "Material Receipt (Itemized)", href: "/material-in/item-master", icon: Database },
@@ -119,6 +121,9 @@ const orderItems: NavItem[] = [
   { name: "Scheduled Orders Master", href: "/orders/scheduled", icon: Database },
   { name: "Canceled Orders", href: "/orders/canceled", icon: X },
   { name: "Scheduled But Not Dispatched", href: "/orders/scheduled-pending", icon: Activity },
+  { name: "Scheduled But Never Dispatched", href: "/orders/scheduled-never-dispatched", icon: Activity },
+  { name: "Customer Wise Scheduled Summary", href: "/orders/scheduled-customer-summary", icon: Database },
+  { name: "Schedules to Close", href: "/orders/schedules-to-close", icon: Database },
 ];
 
 const fgProductionItems: NavItem[] = [
@@ -141,6 +146,8 @@ const phpPlateProcessItems: NavItem[] = [
   { name: "Scheduling", href: "/production/php-plate/scheduling", icon: ClipboardList },
   { name: "Sequencing", href: "/production/php-plate/sequencing", icon: ClipboardList },
   { name: "Production", href: "/production/php-plate/pending-production", icon: Hammer, countKey: "/production/php-plate/pending-production" },
+  { name: "PHP Production Plan", href: "/production/php/plan", icon: ClipboardList },
+  { name: "Plate Production Plan", href: "/production/plate/plan", icon: ClipboardList },
   { name: "PHP Production Master", href: "/production/php/master", icon: Database },
   { name: "Plate Production Master", href: "/production/plate/master", icon: Database },
 ];
@@ -196,6 +203,7 @@ const qualityItems: NavEntry[] = [
       { name: "COA Form", href: "/quality/coa/form", icon: ClipboardList },
       { name: "COA Master", href: "/quality/coa/master", icon: Database },
       { name: "COA Template Master", href: "/quality/coa/templates", icon: Database },
+      { name: "COA Parameter Master", href: "/quality/coa/parameters", icon: Database },
     ],
   },
   {
@@ -265,6 +273,8 @@ const dispatchItems: NavItem[] = [
 const loadingItems: NavItem[] = [
   { name: "Direct Loading Slip", href: "/loading/direct", icon: FilePlus },
   { name: "Pending Loading", href: "/loading/pending", icon: Truck, countKey: "/loading/pending" },
+  { name: "Pending Loading Wastage", href: "/loading/pending-loading-wastage", icon: ClipboardList, countKey: "/loading/pending-loading-wastage" },
+  { name: "Job Wise Tracker", href: "/loading/job-wise-tracker", icon: BarChart3 },
   { name: "Loading Master", href: "/loading/master", icon: FileText },
 ];
 
@@ -279,6 +289,7 @@ const plateLoadingItems: NavItem[] = [
 ];
 
 const billingItems: NavItem[] = [
+  { name: "Pending Loading Wastage", href: "/billing/pending-loading-wastage", icon: ClipboardList, countKey: "/billing/pending-loading-wastage" },
   { name: "Pending Invoicing", href: "/billing/pending", icon: Receipt, countKey: "/billing/pending" },
   { name: "Pending Tally Posting", href: "/billing/pending-tally", icon: CheckCircle, countKey: "/billing/pending-tally" },
   { name: "Billing Master", href: "/billing/master", icon: FileText },
@@ -293,6 +304,10 @@ const physicalStockItems: NavItem[] = [
 ];
 const reportStockItems: NavItem[] = [
   { name: "FG Stock", href: "/reports/fg-stock", icon: BarChart3 },
+  { name: "Live FG / PHP Stock", href: "/reports/live-stock", icon: BarChart3 },
+  { name: "Job-wise FG Stock", href: "/reports/live-stock/job-wise", icon: BarChart3 },
+  { name: "Job Wise Tracker", href: "/reports/job-wise-tracker", icon: BarChart3 },
+  { name: "Job Correction Log", href: "/reports/job-correction-log", icon: BarChart3 },
   { name: "ERP Wise Reel Stock", href: "/reports/erp-wise-reel-stock", icon: BarChart3 },
   { name: "Reel Stock", href: "/reports/reelwise-stock", icon: BarChart3 },
   { name: "Jobwise Reel Consumption", href: "/reports/jobwise-reel-consumption", icon: BarChart3 },
@@ -361,6 +376,9 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Operation Dashboard", href: "/operations-dashboard", icon: BarChart3 },
       { name: "Audit Dashboard", href: "/audit-dashboard", icon: BarChart3 },
       { name: "Production Plan", href: "/production/plan", icon: ClipboardList },
+      { name: "PHP Production Plan", href: "/production/php/plan", icon: ClipboardList },
+      { name: "Plate Production Plan", href: "/production/plate/plan", icon: ClipboardList },
+      { name: "Dispatch Plan", href: "/dispatch/plan", icon: ClipboardList },
       { name: "Summary Sheet", href: "/reports/summary-sheet", icon: BarChart3 },
     ],
   },
@@ -383,6 +401,8 @@ export const NAVIGATION: NavGroup[] = [
       { section: "Gate Pass", items: storeGatePassItems },
       { section: "Gate Entry", items: storeGateEntryItems },
       { section: "Report", items: storeReportItems },
+      { section: "Reel to Order", items: [{ name: "Reel to Order", href: "/reports/paper-requirement", icon: BarChart3 }] },
+      { section: "RAPC Range", items: [{ name: "RAPC Range Master", href: "/store/rapc-ranges", icon: Database }] },
     ],
   },
   {
@@ -447,8 +467,18 @@ export const NAVIGATION: NavGroup[] = [
     items: [
       { section: "Stock", items: reportStockItems },
       { section: "Production", items: [{ name: "Itemwise Least Cost", href: "/production/least-cost", icon: BarChart3 }, ...reportProductionItems] },
-      { section: "Purchase", items: [{ name: "Paper Requirement", href: "/reports/paper-requirement", icon: BarChart3 }] },
       { section: "Sales", items: reportSalesItems },
+    ],
+  },
+  {
+    section: "Vendors",
+    color: "bg-teal-700",
+    items: [
+      { name: "Vendors", href: "/masters/suppliers", icon: UserCog },
+      { name: "Approved Vendors", href: "/vendors/approved", icon: UserCog },
+      { name: "Unapproved Vendors", href: "/vendors/unapproved", icon: UserCog },
+      { name: "Rate List", href: "/vendors/rate-list", icon: Database },
+      { name: "Approval History", href: "/vendors/approval-history", icon: Database },
     ],
   },
   {
@@ -456,7 +486,7 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-indigo-700",
     items: [
       { name: "Material Master", href: "/masters/materials", icon: Boxes },
-      { name: "Suppliers", href: "/masters/suppliers", icon: UserCog },
+      { name: "Material Groups", href: "/masters/material-groups", icon: Database },
       { name: "States", href: "/masters/states", icon: Database },
       { name: "Units", href: "/masters/units", icon: Database },
       { name: "Colors", href: "/masters/colors", icon: Plus },
@@ -465,14 +495,21 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Expense Master", href: "/masters/expenses", icon: Database },
       { name: "Companies", href: "/masters/companies", icon: Database },
       { name: "Trucks", href: "/masters/trucks", icon: Truck },
+      { name: "Truck Category", href: "/masters/truck-categories", icon: Truck },
       { name: "Machine Master", href: "/masters/machines", icon: Hammer },
       { name: "RAPC Range Master", href: "/masters/rapc-ranges", icon: Database },
       { name: "Users", href: "/masters/users", icon: Users },
-      { name: "Services", href: "/masters/services", icon: Database },
+      { name: "Expenses", href: "/masters/services", icon: Database },
       { name: "WhatsApp Master", href: "/masters/whatsapp", icon: Database },
       { name: "Firm Master", href: "/masters/firms", icon: Database },
       { name: "Settings", href: "/masters/settings", icon: Database },
     ],
+  },
+  {
+    // Placeholder section: screens to be added later.
+    section: "Task Tracker",
+    color: "bg-slate-700",
+    items: [{ name: "Coming soon", href: "/task-tracker", icon: ClipboardList, disabled: true }],
   },
 ];
 const NAVIGATION_FOR_STANDARD_USERS: NavGroup[] = NAVIGATION;
@@ -485,7 +522,17 @@ export function Sidebar({ isOpen, onClose, isCollapsed }: SidebarProps) {
   // Menu items show no counts: the menu no longer asks the server for pending
   // counts (that ran ~25 count queries on every change across the app).
 
+  // Users other than Admin see the Summary Sheet as "Dashboard", and only once Admin has set their columns.
+  const summarySheetSetup = useSummarySheetUserColumns(Boolean(user) && user?.role !== "Admin" && user?.role !== "TruckDriver");
   const navigation = useMemo<NavGroup[]>(() => {
+    if (user?.role !== "Admin" && user?.role !== "TruckDriver" && user?.role !== "Operator") {
+      const renameEntries = (entries: NavEntry[]): NavEntry[] => entries.flatMap<NavEntry>((entry) => {
+        if (isNavSubGroup(entry)) return [{ ...entry, items: renameEntries(entry.items) }];
+        if (entry.href !== "/reports/summary-sheet") return [entry];
+        return summarySheetSetup.columns ? [{ ...entry, name: userDashboardName(user) }] : [];
+      });
+      return NAVIGATION_FOR_STANDARD_USERS.map((group) => ({ ...group, items: renameEntries(group.items) }));
+    }
     if (user?.role === "TruckDriver") {
       return [
         {
@@ -508,7 +555,7 @@ export function Sidebar({ isOpen, onClose, isCollapsed }: SidebarProps) {
         ],
       },
     ];
-  }, [user?.role]);
+  }, [user?.role, user?.name, user?.email, summarySheetSetup.columns]);
 
   const getVisibleEntries = useCallback(
     (entries: NavEntry[]): NavEntry[] =>
@@ -519,10 +566,12 @@ export function Sidebar({ isOpen, onClose, isCollapsed }: SidebarProps) {
           return visible;
         }
 
-        if (entry.disabled || hasAccess(entry.href)) visible.push(entry);
+        // A Dashboard setup by Admin also gives access to it (no separate menu permission needed).
+        const dashboardGranted = entry.href === "/reports/summary-sheet" && user?.role !== "Admin" && Boolean(summarySheetSetup.columns);
+        if (entry.disabled || hasAccess(entry.href) || dashboardGranted) visible.push(entry);
         return visible;
       }, []),
-    [hasAccess]
+    [hasAccess, summarySheetSetup.columns, user?.role]
   );
   const filteredNavigation = useMemo<NavGroup[]>(() => {
     const q = menuSearchTerm.trim().toLowerCase();
@@ -577,6 +626,12 @@ export function Sidebar({ isOpen, onClose, isCollapsed }: SidebarProps) {
     }
     setCollapsedSections(next);
   }, [location.pathname, location.search, navigation]);
+
+  // Opening these menus also opens their overview page (when the user can see it).
+  const navigate = useNavigate();
+  const SECTION_HOME: Record<string, string> = { QC: "/quality/qc-view" };
+  const hasHref = (entries: unknown, href: string): boolean =>
+    Array.isArray(entries) && entries.some((entry: any) => entry?.href === href || hasHref(entry?.items, href));
 
   const toggleSection = (section: string) => {
     setCollapsedSections((prev) => {
@@ -739,7 +794,12 @@ export function Sidebar({ isOpen, onClose, isCollapsed }: SidebarProps) {
               {!isCollapsed ? (
                 <button
                   type="button"
-                  onClick={() => toggleSection(group.section)}
+                  onClick={() => {
+                    const opening = !!collapsedSections[group.section];
+                    toggleSection(group.section);
+                    const home = SECTION_HOME[group.section];
+                    if (opening && home && hasHref(group.items, home) && location.pathname !== home) navigate(home);
+                  }}
                   className="mb-1 flex w-full items-center justify-between rounded px-1 pt-0.5 pb-1 text-left text-[10px] font-bold uppercase tracking-wider text-white/70 hover:bg-black/10"
                 >
                   <span className="whitespace-nowrap">{group.section}</span>

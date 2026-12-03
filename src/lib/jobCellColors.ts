@@ -18,8 +18,8 @@ const localDateKey = (date: Date) =>
 
 export const normalizeQcResult = (value: unknown): string => {
   const normalized = String(value ?? "").trim().toLowerCase();
-  if (["qc pass", "pass"].includes(normalized)) return "QC PASS";
-  if (["qc fail", "fail", "qc hold", "hold"].includes(normalized)) return "QC FAIL";
+  if (["qc pass", "pdi pass", "pass"].includes(normalized)) return "QC PASS";
+  if (["qc fail", "pdi fail", "fail", "qc hold", "hold"].includes(normalized)) return "QC FAIL";
   return String(value ?? "").trim();
 };
 
@@ -41,6 +41,14 @@ export const jobNumberCellClass = (date: unknown, result: unknown, now = new Dat
   const jobDate = dateKey(date);
   if (jobDate && jobDate < localDateKey(now)) return "bg-[#ffff00] text-slate-950 font-bold";
   return jobDateCellClass(date, now);
+};
+
+/** PDI Result cell: QC PASS green, QC FAIL red (PDI Master and PDI Report). */
+export const pdiResultCellClass = (result: unknown): string => {
+  const normalized = normalizeQcResult(result);
+  if (normalized === "QC PASS") return "bg-[#006100] text-white font-bold";
+  if (normalized === "QC FAIL") return "bg-[#cc0000] text-white font-bold";
+  return "";
 };
 
 export const qcResultCellClass = (result: unknown): string => ["QC PASS", "QC FAIL"].includes(normalizeQcResult(result)) ? "bg-[#006100] text-white font-bold" : "";

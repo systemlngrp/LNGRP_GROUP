@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { getPhpPlateItemErp, getPhpPlateMainErp } from "../lib/phpPlateErps";
 import { Search } from "lucide-react";
 import { useData } from "../hooks/useData";
 import { ClientPagination } from "../components/ClientPagination";
@@ -7,7 +8,7 @@ import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { getOrderItemSourceLabel } from "../lib/orderItems";
 import { Firm, Order, OrderItemSource, OrderSchedule, Production } from "../types";
 import { getFirmDisplayName } from "../lib/firmDisplay";
-import { resolvePhpPlateFirmId, workflowDate } from "../lib/phpPlateFirm";
+import { compareJobDateDesc, resolvePhpPlateFirmId, workflowDate } from "../lib/phpPlateFirm";
 import { Select } from "../components/Select";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
@@ -89,14 +90,18 @@ export function StandaloneProductionSequencing({ source }: Props) {
       .filter((job) => {
         const item = (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim());
         if (!words.length) return true;
-        return matchesTableSearch([job.jobSource, job.transactionNo, item?.name || job.itemId, job.scheduledDate, job.shift, job.methodology], words);
+        return matchesTableSearch([job.jobSource, job.transactionNo, getPhpPlateMainErp(job, item), getPhpPlateItemErp(job, item), item?.name || job.itemId, job.scheduledDate, job.shift, job.methodology], words);
       })
-      .sort((a, b) => String(a.scheduledDate || "").localeCompare(String(b.scheduledDate || "")) || String(a.transactionNo || "").localeCompare(String(b.transactionNo || "")));
+      .sort(compareJobDateDesc);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSourceFilter, firmFilter, fromDate, itemFilter, itemsBySource, methodologyFilter, orders, queueJobs, schedules, searchTerm, shiftFilter, toDate]);
 
   const { sorted: sortedJobs, sort, toggle: toggleSort } = useTableSort(pendingJobs, (job: JobRow, key) => {
     if (key === "item") return (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim())?.name || job.itemId;
+    if (key === "mainErp" || key === "itemErp") {
+      const item = (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim());
+      return key === "mainErp" ? getPhpPlateMainErp(job, item) : getPhpPlateItemErp(job, item);
+    }
     return (job as any)[key];
   }, [itemsBySource]);
   const { page, setPage, pageSize, setPageSize, totalItems, paginatedItems } = useClientPagination(sortedJobs, 25);
@@ -174,11 +179,13 @@ export function StandaloneProductionSequencing({ source }: Props) {
         </div>
       </div>
       <div className="overflow-x-auto rounded border border-black bg-white">
-        <table className="min-w-[1280px] w-full divide-y divide-black border-collapse">
+        <table className="min-w-[1280px] w-full divide-y divide-black border-collapse [&_th]:border [&_th]:border-black [&_td]:border [&_td]:border-black">
           <thead className="bg-slate-100">
             <tr>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Source" sortKey="jobSource" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Job No" sortKey="transactionNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Main ERP" sortKey="mainErp" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="PHP/Plate ERP" sortKey="itemErp" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase whitespace-normal break-words min-w-[200px] max-w-[300px]"><SortHeader label="Item" sortKey="item" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Scheduled Date" sortKey="scheduledDate" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Shift" sortKey="shift" sort={sort} onToggle={toggleSort} align="left" /></th>
@@ -188,13 +195,15 @@ export function StandaloneProductionSequencing({ source }: Props) {
           </thead>
           <tbody>
             {paginatedItems.length === 0 ? (
-              <tr><td colSpan={7} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={9} className="h-16" aria-label="No records" /></tr>
             ) : paginatedItems.map((job) => {
               const item = (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim());
               return (
                 <tr key={`${job.jobSource}:${job.id}`} className="border-t border-black">
                   <td className="px-3 py-2 text-sm font-bold">{job.jobSource}</td>
                   <td className="px-3 py-2 text-sm font-semibold">{formatCell(job.transactionNo)}</td>
+                  <td className="px-3 py-2 text-sm">{formatCell(getPhpPlateMainErp(job, item))}</td>
+                  <td className="px-3 py-2 text-sm font-bold">{formatCell(getPhpPlateItemErp(job, item))}</td>
                   <td className="px-3 py-2 text-sm whitespace-normal break-words min-w-[200px] max-w-[300px]">{formatCell(item?.name || job.itemId)}</td>
                   <td className="px-3 py-2 text-sm">{formatCell(job.scheduledDate)}</td>
                   <td className="px-3 py-2 text-sm">{formatCell(job.shift)}</td>

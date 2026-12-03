@@ -28,8 +28,18 @@ export interface Material {
   openingRate?: number;
   openingValue?: number;
   gstRate?: number;
+  hsnCode?: string | null;
   remarks?: string;
   active?: "Yes" | "No";
+  make?: string;
+  specifications?: string;
+  /** Uploaded file names (optimised images). */
+  photo?: string;
+  drawing?: string;
+  /** Yes: buy only from approvedVendors at their approved rate. Default No. */
+  approvalRequired?: "Yes" | "No";
+  /** [{ supplierId, rate }] kept as JSON. */
+  approvedVendors?: Array<{ supplierId: string; rate: number }> | string | null;
   tallyStock?: number | null;
   tallyTimestamp?: string;
   tallyMaterialId?: string;
@@ -129,8 +139,12 @@ export interface Item {
 export interface MaterialLine {
   id: string;
   itemId: string;
+  /** Direct Service / Expense lines: "No" = GST is not claimed; Tally adds it to the expense ledger. */
+  gstClaimable?: "Yes" | "No";
   itemName?: string;
   npdId?: string;
+  /** FG Purchase / Rejection In lines: which master the item is from (FG = NPD, PHP, PLATE). */
+  itemSource?: "FG" | "PHP" | "PLATE";
   lineType?: "Material" | "Service";
   serviceId?: string;
   serviceName?: string;
@@ -160,6 +174,8 @@ export interface MaterialLine {
   cgstRate?: number;
   sgstRate?: number;
   igstRate?: number;
+  /** Job Work Return line: "Complete" closes the pass line even when short. */
+  jobWorkStatus?: "In Progress" | "Complete";
   taxableAmount?: number;
   gstAmount?: number;
   cgst?: number;
@@ -496,6 +512,8 @@ export interface PurchaseOrderLine {
 }
 
 export interface GateEntry {
+  firmChangeNote?: string;
+  partyChangeNote?: string;
   id: string;
   firmId?: string;
   firmName?: string;
@@ -516,6 +534,8 @@ export interface GateEntry {
   cancelledAt?: string;
   cancelledBy?: string;
   updatedBy?: string;
+  /** When the Gate Entry was first saved (ISO). */
+  createdAt?: string;
   updateTimestamp?: string;
   orderFirmId?: string;
   sourceFirmId?: string;
@@ -527,6 +547,9 @@ export interface GateEntry {
   linkedGateEntryId?: string;
   linkedMrrId?: string;
   linkedInvoiceId?: string;
+  whatsappSendStatus?: string;
+  whatsappSendError?: string;
+  whatsappSentAt?: string;
 }
 
 export interface GateEntryPhoto {
@@ -551,6 +574,21 @@ export interface Supplier {
   district?: string;
   pinCode?: string;
   address?: string;
+  /** Tally "Under" group, e.g. SUNDRY CREDITORS - PAPER. */
+  tallyGroup?: string;
+  /** Tally GST Registration Type: Regular, Unregistered/Consumer, Composition... */
+  gstRegistrationType?: string;
+  approvedBy?: string;
+  panNo?: string;
+  udyamNo?: string;
+  gstCertificate?: string;
+  bankAccountHolder?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  cancelledCheque?: string;
+  openingBalance?: number | string | null;
   active?: "Yes" | "No";
   updatedBy?: string;
   updateTimestamp?: string;
@@ -630,6 +668,12 @@ export interface ProductionProcessing {
   operatorName: string;
   date: string;
   completionStatus?: "Part" | "Full";
+  /** Printing entries: which printer (Bobst / Big / Small Printer). */
+  printingMachine?: string;
+  /** Printing Complete below the minimum printed %: Admin's reason and approval. */
+  lowYieldReason?: string | null;
+  lowYieldApprovedBy?: string | null;
+  lowYieldApprovedAt?: string | null;
   tallyPostingStatus?: string;
   tallyTimestamp?: string;
   tallyPostingError?: string;
@@ -694,6 +738,8 @@ export interface Company {
   /** "Yes" when TCS u/s 206C is collected on sales to this company. */
   tcsApplicable?: "Yes" | "No" | string;
   tcsRate?: number | null;
+  /** When set, new orders for this customer can be taken only by this firm. */
+  orderFirmId?: string | null;
   deviationAllowed?: number;
   toleranceAllowed?: number;
   pin?: string;
@@ -767,11 +813,13 @@ export interface OrderSchedule {
 }
 
 export interface MaterialIn {
+  firmChangeNote?: string;
+  partyChangeNote?: string;
   id: string;
   firmId?: string;
   firmName?: string;
   transactionNo: string;
-  mrrType?: "Reel" | "Others" | "Rejection In" | "FG Purchase" | "Service Return" | "Direct Service";
+  mrrType?: "Reel" | "Others" | "Rejection In" | "FG Purchase" | "Service Return" | "Job Work Return" | "Direct Service";
   mrrSubType?: "Other RM" | "Spare parts" | "Others" | string;
   tallyLedgerName?: string;
   gateEntryId?: string;
@@ -782,6 +830,8 @@ export interface MaterialIn {
   entryEmailId: string;
   date: string;
   invoiceNo: string;
+  /** Free-text narration; sent to Tally as the voucher narration. */
+  narration?: string;
   invDate: string;
   supplierId: string;
   mrrSource?: "Manual" | "System Generated" | string;
@@ -1377,6 +1427,9 @@ export interface PreDispatchInspection {
   csAchieved?: number | string;
   gsmAchieved?: number | string;
   boxWeightGrams?: number | string;
+  /** Measured joint width and gap between closing flaps (mm); optional, used on the COA. */
+  jointWidthMm?: number | string;
+  flapGapMm?: number | string;
   printingArtworkCheck?: string;
   printingColorCheck?: string;
   boxSquaringCheck?: string;
@@ -1385,6 +1438,9 @@ export interface PreDispatchInspection {
   remarks?: string;
   frontPhoto?: string;
   backPhoto?: string;
+  lengthPhoto?: string;
+  widthPhoto?: string;
+  heightPhoto?: string;
   result: "Pending" | "QC PASS" | "QC FAIL" | string;
   qcPerson?: string;
   inspectionDate: string;
@@ -1416,6 +1472,8 @@ export interface CoaTemplateCell {
   align?: "left" | "center" | "right";
   /** Fills the cell automatically when a job is selected (COA sheet formulas). */
   auto?: CoaAutoRule;
+  /** Filled by the app and not typed on the COA Form (e.g. printing colours from NPD). */
+  locked?: boolean;
 }
 
 /**
@@ -1453,6 +1511,9 @@ export interface CoaTemplateLayout {
   footerRows: CoaTemplateRow[];
   // Other customer companies (e.g. a group's C/O units) that use this template.
   applyToCompanyIds?: string[];
+  // Firm printed at the top of the COA (one of our 3 firms). Blank = the job's firm.
+  pdfFirmId?: string;
+  pdfFirmName?: string;
 }
 
 export interface CoaTemplate {
@@ -1552,6 +1613,16 @@ export interface Truck {
   statusUpdatedAt?: string;
   statusUpdatedBy?: string;
   partyName?: string;
+  categoryId?: string | null;
+  updatedBy?: string;
+  updateTimestamp?: string;
+}
+
+export interface TruckCategory {
+  id: string;
+  name: string;
+  description?: string | null;
+  active: "Yes" | "No" | string;
   updatedBy?: string;
   updateTimestamp?: string;
 }
@@ -1623,6 +1694,15 @@ export type LoadingSlipAllocation =
       qty: number;
       sourceFirmId?: string;
       sourceFirmName?: string;
+    }
+  | {
+      /** FG bought on an FG Purchase MRR: loaded against that MRR, like a job. */
+      sourceType: "purchase";
+      mrrId: string;
+      mrrNo: string;
+      sourceRef: string;
+      qty: number;
+      sourceFirmId?: string;
     };
 
 export interface PackingDetail {
@@ -1643,6 +1723,27 @@ export interface LinkedLoadingDetail {
   requiredQty: number;
   packingDetails?: PackingDetail[];
   extraItemsQty?: number;
+}
+
+export interface LoadingSlipJobWastage {
+  jobId: string;
+  jobNo: string;
+  qty: number;
+}
+
+/** Per FG job on a loading slip: the two ticks (loading wastage + Pending FG). */
+export interface LoadingSlipJobConfirmation {
+  jobId: string;
+  jobNo?: string;
+  /** Was the job's Printing Complete when the slip was made? */
+  printingCompleteAtLoading?: boolean;
+  /** Loading wastage and Pending FG as confirmed. */
+  wastage?: number;
+  pendingFg?: number;
+  confirmedBy?: string;
+  confirmedById?: string;
+  /** Set = confirmed; blank = still to confirm. */
+  confirmedAt?: string;
 }
 
 export interface LoadingSlip {
@@ -1674,6 +1775,12 @@ export interface LoadingSlip {
   cancelledBy?: string;
   invoiceId?: string;
   invoiceNo?: string;
+  /** Loading wastage per FG job on this slip (boxes damaged/lost at loading). */
+  jobWastage?: LoadingSlipJobWastage[];
+  /** "Yes" after the slip is edited: the PDF must be downloaded again before invoicing. */
+  pdfRedownloadRequired?: "Yes" | "No" | string;
+  /** Loading wastage / Pending FG confirmation per FG job (slips from 17-Nov-2026). */
+  jobConfirmations?: LoadingSlipJobConfirmation[];
   packingDetails?: PackingDetail[];
   extraItemsQty?: number;
   tallyTimestamp?: string;
@@ -1736,6 +1843,8 @@ export interface Invoice {
   totalAfterGst: number;
   otherCharges?: number;
   otherChargesGstRate?: number | null;
+  // "Yes" for a zero-rated export invoice ("Export" chosen in GST Rate); posted to Tally ledger "Sales Export".
+  exportSupply?: "Yes" | "No";
   otherChargesCgst?: number;
   otherChargesSgst?: number;
   otherChargesIgst?: number;
@@ -1749,6 +1858,8 @@ export interface Invoice {
   tallyInvNo?: string;
   tallyInvDate?: string;
   tallyInvId?: string;
+  tallyHold?: string;
+  tallyUndoLog?: string;
   updatedBy?: string;
   updateTimestamp?: string;
 }
@@ -1757,6 +1868,8 @@ export interface InvoiceLineItem {
   id: string;
   invoiceId: string;
   loadingSlipId: string;
+  /** Order of the loading slip line (slip -> dispatch plan -> order). */
+  orderId?: string;
   itemId: string;
   itemSource?: OrderItemSource;
   npdId?: string;
@@ -1793,7 +1906,16 @@ export interface GatePassLine {
   loadingSlipIds: string[];
   loadingSlipNos: string[];
   remarks?: string;
+  /** Job Work pass line: the job sent out (one job per pass). */
+  productionId?: string;
+  jobNo?: string;
+  erpCode?: string;
+  hsnCode?: string;
+  orderRate?: number;
+  valuePercent?: number;
 }
+
+export type ReturnableGatePassPurpose = "Job Work" | "Repair" | "Sample" | "Other";
 
 export interface GatePass {
   id: string;
@@ -1802,6 +1924,13 @@ export interface GatePass {
   gatePassNo: string;
   date: string;
   gatePassType?: "Non-Returnable" | "Returnable";
+  /** Returnable passes: why the goods go out. Job Work passes carry one job. */
+  purpose?: ReturnableGatePassPurpose;
+  process?: string;
+  expectedReturnDate?: string;
+  productionId?: string;
+  jobNo?: string;
+  valuePercent?: number;
   invoiceId?: string;
   invoiceNo?: string;
   companyId?: string;
@@ -1830,6 +1959,8 @@ export interface Service {
   id: string;
   name: string;
   active?: "Yes" | "No";
+  /** Default for Direct Service / Expense MRR lines: can the GST be claimed as input credit? Blank = Yes. */
+  gstClaimable?: "Yes" | "No";
   updatedBy?: string;
   updateTimestamp?: string;
 }
@@ -1844,6 +1975,12 @@ export interface WhatsappConfig {
   menu: string;
   message: string;
   active?: "Yes" | "No";
+  /** Production Plan / Dispatch Plan / Pending Loading: times (HH:MM, India) to send the PDF, comma-separated. */
+  sendTimes?: string;
+  /** Production Plan: firm of the timed PDF (blank = all firms). */
+  reportFirmId?: string;
+  /** Production Plan / Dispatch Plan: which day's plan the timed PDF sends. */
+  reportDay?: "Yesterday" | "Today" | "Tomorrow" | string;
   updatedBy?: string;
   updateTimestamp?: string;
 }
@@ -1924,6 +2061,8 @@ export interface Setting {
   flapAsPerCalculation?: string;
   allowInvoiceTallyEdit?: string;
   allowInvoiceTallyEditUsers?: string;
+  /** Edit Settings: JSON list of user emails who may change the supplier on a PO. */
+  allowPoSupplierEditUsers?: string;
   tableColumnWidths?: string;
   tableColumnResizeUsers?: string;
   productionFormVisibleColumns?: string;
@@ -1931,6 +2070,14 @@ export interface Setting {
   qcViewVisibleColumns?: string;
   productionMasterVisibleColumns?: string;
   poMandatoryMrrTypes?: string;
+  /** PDI passes when CS Achieved >= CS Std x (1 + this % / 100). Blank = 10. */
+  pdiCsMarginPercent?: number | string | null;
+  /** Printing Complete: good printed qty must be at least this % of corrugated (default 90). */
+  minPrintedPercentOfCorrugated?: number | string | null;
+  /** JSON { "<ply>": <tolerance mm> } for PDI Achieved L/W/H (PDI Report). */
+  pdiPlyTolerance?: string | null;
+  /** JSON array of user ids who may change an order's PO Type / PO Number in Orders Master. */
+  orderPoUpdateUsers?: string | null;
   realizationPerKgTargets?: string;
   invoiceNumberSeries?: string;
   mandatoryMachinesByType?: string;

@@ -16,10 +16,16 @@ import { shouldExcludeFirmWiseNpdReceipt } from "./npdReceipt.js";
 import { buildNpdIndexes, computeInvoicedByItem, computeInvoiceOutputs, computeProcessedOutputs, ck as npdCk, round2 as npdRound2 } from "./npdStockFast.js";
 import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processingMachineRoute.js";
 import { registerSalesOrderSync } from "./salesOrderSync.js";
+import { companyOrderFirmError } from "./companyOrderFirm.js";
+import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
+import { changeFirm, FirmChangeError } from "./firmChange.js";
+import { mrrItemChangeStockError } from "./mrrStockGuard.js";
+import { changeParty, PartyChangeError, partyMismatchError } from "./partyChange.js";
+import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
-import { DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappTextMessage } from "./whatsappSender.js";
-import { DEFAULT_PRINTING_SHIFT_MESSAGE, PRINTING_SHIFT_MENU, duePrintingShifts, indiaNowParts, renderPrintingShiftMessage, shiftDueAt, shiftEndAt } from "./printingShiftReport.js";
+import { DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappReportMessage, sendWhatsappTextMessage, sendWhatsappGateEntryMessage, resolveWhatsappGateEntryTemplate, DEFAULT_GATE_ENTRY_MESSAGE, WHATSAPP_GATE_ENTRY_MENU } from "./whatsappSender.js";
+import { DEFAULT_PRINTING_SHIFT_MESSAGE, PREVIOUS_PRINTING_SHIFT_MESSAGE, PREVIOUS_MACHINE_PRINTING_SHIFT_MESSAGE, PRINTING_SHIFT_MENU, todaysDuePrintingShifts, latestFinishedPrintingShift, indiaNowParts, renderPrintingShiftMessage, shiftDueAt, shiftEndAt } from "./printingShiftReport.js";
 import { QC_SCORE_MENU, buildQcScoreForDate, renderQcScoreWhatsappTemplate, validQcScoreDate } from "./qcScoreWhatsapp.js";
 import { writeLoadingSlipPdf } from "./loadingSlipPdf.js";
 import { writeMrrWhatsappPdfs } from "./mrrWhatsappPdf.js";
@@ -141,6 +147,36 @@ function uploadedFileBuffer(value) {
         return undefined;
     }
 }
+// Website favicon = the organization logo from Settings (no logo -> 204, the browser shows its default).
+app.get(["/favicon.ico", "/app-favicon"], async (_req, res) => {
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(204).end();
+        const [settingRows] = await db.query("SELECT organizationLogo FROM `settings` WHERE organizationLogo IS NOT NULL AND organizationLogo <> '' ORDER BY updateTimestamp DESC LIMIT 1");
+        const filename = String(settingRows?.[0]?.organizationLogo || "").trim();
+        if (!filename)
+            return res.status(204).end();
+        // Short cache so a new logo shows within the hour.
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        const [rows] = await db.query("SELECT mimeType, data FROM `uploaded_files` WHERE filename = ? LIMIT 1", [filename]);
+        const row = rows?.[0];
+        const data = row?.data ? uploadedFileBuffer(row.data) : undefined;
+        if (data) {
+            res.setHeader("Content-Type", String(row.mimeType || "image/png"));
+            return res.send(data);
+        }
+        const uploadsDir = path.join(process.cwd(), "uploads");
+        const filePath = path.resolve(uploadsDir, filename);
+        if (!filePath.startsWith(uploadsDir + path.sep) || !fs.existsSync(filePath))
+            return res.status(204).end();
+        return res.sendFile(filePath);
+    }
+    catch (error) {
+        console.error("[favicon] Failed to serve organization logo:", error);
+        return res.status(204).end();
+    }
+});
 app.get("/uploads/:filename", async (req, res, next) => {
     const filename = String(req.params.filename || "").trim();
     if (!filename)
@@ -163,6 +199,29 @@ app.get("/uploads/:filename", async (req, res, next) => {
     }
     catch (error) {
         console.error("[uploads] Failed to serve from DB:", error);
+        return next();
+    }
+});
+// Gate Entry WhatsApp PDFs: /uploads/ge/<folder>/GE-<no>.pdf (kept in the database too).
+app.get("/uploads/ge/:folder/:filename", async (req, res, next) => {
+    const folder = String(req.params.folder || "");
+    const filename = String(req.params.filename || "");
+    if (!/^[a-f0-9]{8}$/.test(folder) || !/^GE-[A-Za-z0-9_-]+\.pdf$/.test(filename))
+        return next();
+    try {
+        const db = await getPool();
+        if (!db)
+            return next();
+        const [rows] = await db.query("SELECT mimeType, data FROM `uploaded_files` WHERE filename = ? LIMIT 1", [`ge/${folder}/${filename}`]);
+        const data = uploadedFileBuffer(rows?.[0]?.data);
+        if (!data)
+            return next();
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        return res.send(data);
+    }
+    catch (error) {
+        console.error("[uploads] Failed to serve Gate Entry PDF from DB:", error);
         return next();
     }
 });
@@ -762,6 +821,8 @@ const PHP_ITEM_MASTER_SCHEMA_COLUMNS = [
     { column: "syncStatus", type: "VARCHAR(20) DEFAULT 'active'" },
     { column: "openingQty", type: "DECIMAL(15,2) DEFAULT 0" },
     { column: "productionOutputQty", type: "DECIMAL(15,2) DEFAULT 0" },
+    // Entered in the app (the sheets have no GST column); used by inter-firm billing.
+    { column: "gstRate", type: "DECIMAL(5,2) NULL" },
 ];
 const PLATE_ITEM_MASTER_SCHEMA_COLUMNS = [
     ...[...new Set(Object.values(PLATE_ITEM_MASTER_HEADER_MAP))].map((column) => ({
@@ -772,6 +833,8 @@ const PLATE_ITEM_MASTER_SCHEMA_COLUMNS = [
     { column: "syncStatus", type: "VARCHAR(20) DEFAULT 'active'" },
     { column: "openingQty", type: "DECIMAL(15,2) DEFAULT 0" },
     { column: "productionOutputQty", type: "DECIMAL(15,2) DEFAULT 0" },
+    // Entered in the app (the sheets have no GST column); used by inter-firm billing.
+    { column: "gstRate", type: "DECIMAL(5,2) NULL" },
 ];
 const COMPANY_SCHEMA_COLUMNS = [
     { column: "pin", type: "VARCHAR(50)" },
@@ -950,7 +1013,7 @@ const USER_ROLE_MAX_LENGTH = 20;
 // existing create rules; updates and deletes require the Master management role.
 const MASTER_RECORD_ENTITIES = new Set([
     "item_groups", "material_groups", "items", "materials", "suppliers", "states", "units",
-    "color_masters", "flute_masters", "gst_rate_masters", "expense_masters", "companies", "firms", "trucks",
+    "color_masters", "flute_masters", "gst_rate_masters", "expense_masters", "companies", "firms", "trucks", "truck_categories", "coa_parameters",
     "machines", "npd", "php_item_master", "plate_item_master", "users", "services", "whatsapp_configs", "settings",
     "boardline_qc_checks", "printing_qc_checks", "pre_dispatch_inspections", "quality_complaints",
     "qc_printing_wastage_records", "qc_update_records", "qc_file_no_masters", "special_remark_records",
@@ -960,6 +1023,52 @@ const MASTER_RECORD_ENTITIES = new Set([
     "dispatch_plans", "loading_slips", "material_visit", "invoices", "gate_entries", "gate_passes",
     "sample_requests", "physical_stock_sessions",
 ]);
+const PLAN_DATE_TEXT = /^\d{4}-\d{2}-\d{2}$/;
+/** Today's date in India (YYYY-MM-DD), whatever the server's clock zone. */
+function indiaTodayKey(now = new Date()) {
+    return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+}
+/** "26-27" for a date in the Indian financial year 1-Apr-2026 .. 31-Mar-2027. */
+function financialYearLabel(dateKey) {
+    const year = Number(dateKey.slice(0, 4));
+    const month = Number(dateKey.slice(5, 7));
+    const start = month >= 4 ? year : year - 1;
+    return `${String(start % 100).padStart(2, "0")}-${String((start + 1) % 100).padStart(2, "0")}`;
+}
+/** Checks a Plan Date change made on Pending Job Closure; "" when allowed. Sets data.originalPlanDate the first time. */
+async function pendingClosurePlanDateError(db, data) {
+    const jobId = String(data.id || "").trim();
+    const nextDate = String(data.date ?? "").slice(0, 10);
+    if (!jobId)
+        return "Job not found.";
+    if (!PLAN_DATE_TEXT.test(nextDate))
+        return "Plan Date is mandatory.";
+    const [rows] = await db.query("SELECT `date`, `transactionNo`, `status`, `closeBy`, `closeDate`, `originalPlanDate` FROM `productions` WHERE id = ? LIMIT 1", [jobId]);
+    const stored = rows[0];
+    if (!stored)
+        return "Job not found.";
+    const storedDate = String(stored.date ?? "").slice(0, 10);
+    if (nextDate === storedDate)
+        return "";
+    if (String(stored.status || "").trim() === "Cancelled")
+        return "Plan Date cannot be changed for a cancelled job.";
+    if (String(stored.closeBy || "").trim().toLowerCase() === "yes" && String(stored.closeDate || "").trim())
+        return "Plan Date cannot be changed for a closed job.";
+    const today = indiaTodayKey();
+    if (nextDate < today)
+        return `Plan Date cannot be before today (${today.split("-").reverse().join("-")}).`;
+    const jobYear = String(stored.transactionNo || "").match(/(\d{2}-\d{2})\/\d+$/)?.[1];
+    if (jobYear && financialYearLabel(nextDate) !== jobYear)
+        return `Plan Date must stay in financial year ${jobYear} (the job number's year).`;
+    const [issueRows] = await db.query("SELECT COUNT(*) AS n FROM `material_issues` WHERE productionId = ?", [jobId]);
+    if (Number(issueRows[0]?.n || 0) > 0)
+        return "Plan Date cannot be changed after Material Issue is created for this job.";
+    if (!String(stored.originalPlanDate || "").trim())
+        data.originalPlanDate = storedDate;
+    else
+        delete data.originalPlanDate;
+    return "";
+}
 function hasPermission(user, required) {
     if (user.role === "Admin")
         return true;
@@ -1208,6 +1317,73 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
         return res.status(503).json({ error: safeError.message, code: safeError.code });
     }
 });
+// Vendors: the people who may approve a vendor (Users Master special permission
+// "Approve Vendors"). Their names fill the Approved By multi-select.
+const VENDOR_APPROVE_PERMISSION = "permission:vendor-approve";
+// Move a gate entry and its MRR(s) saved in the wrong firm to the right firm (rules in firmChange.ts).
+app.post("/api/firm-change", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const user = await getRequestUser(req);
+        const body = req.body || {};
+        const result = await changeFirm(db, { gateEntryId: body.gateEntryId, materialInId: body.materialInId, newFirmId: body.newFirmId }, user, { generateFirmDocumentNo });
+        res.json({ success: true, ...result });
+    }
+    catch (error) {
+        if (error instanceof FirmChangeError)
+            return res.status(error.status).json({ error: error.message });
+        console.error("[FIRM CHANGE] failed", error);
+        res.status(500).json({ error: error?.message || "Firm change failed" });
+    }
+});
+// Correct a wrong party on a gate entry and its MRR(s) together (rules in partyChange.ts).
+app.post("/api/party-change", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const user = await getRequestUser(req);
+        const body = req.body || {};
+        const result = await changeParty(db, { gateEntryId: body.gateEntryId, materialInId: body.materialInId, newPartyId: body.newPartyId }, user);
+        res.json({ success: true, ...result });
+    }
+    catch (error) {
+        if (error instanceof PartyChangeError)
+            return res.status(error.status).json({ error: error.message });
+        console.error("[PARTY CHANGE] failed", error);
+        res.status(500).json({ error: error?.message || "Party change failed" });
+    }
+});
+app.get("/api/vendor-approvers", requireAuth, async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const [rows] = await db.query("SELECT id, name, status, menuAccess FROM `users`");
+        const list = rows
+            .filter((row) => String(row.status || "Active") === "Active" && normalizeMenuAccess(row.menuAccess).includes(VENDOR_APPROVE_PERMISSION))
+            .map((row) => ({ id: String(row.id), name: String(row.name || "").trim() }))
+            .filter((row) => row.name)
+            .sort((a, b) => a.name.localeCompare(b.name));
+        res.json(list);
+    }
+    catch (error) {
+        res.status(500).json({ error: String(error?.message || error) });
+    }
+});
+app.get("/api/approval-logs", requireAuth, async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        res.json(await listApprovalLogs(db));
+    }
+    catch (error) {
+        res.status(500).json({ error: String(error?.message || error) });
+    }
+});
 app.post("/api/auth/logout", requireAuth, async (_req, res) => {
     res.clearCookie(AUTH_COOKIE_NAME, { path: "/" });
     res.json({ success: true });
@@ -1296,6 +1472,404 @@ function readNpdSort(query) {
     const key = sort.key;
     return { sort, getValue: (row) => row[key] };
 }
+// FG Stock Report: what an item's closing stock is made of — opening, each
+// FG receipt (MRR), each job's production less what was invoiced from that job,
+// and loading slips not yet invoiced. The client adds the "invoiced, not linked
+// to a job" line from the report's own Invoiced figure, so the rows always sum
+// to the Balance shown.
+// Job Wise Tracker corrections: every Admin correction of a job's corrugation,
+// printed, loaded or loading wastage is logged with old/new value and reason.
+// Summary Sheet "Temporary Close" (Admin only): hides an open job from the Summary Sheet.
+// It does not close the job (Closer / Close Date are not touched).
+app.post("/api/productions/:id/temporary-close", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can temporarily close a job." });
+    try {
+        const id = String(req.params.id || "").trim();
+        const value = req.body?.temporaryClosed === true ? "Yes" : "";
+        const [columnRows] = await db.query("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'productions' AND COLUMN_NAME = 'temporaryClosed'");
+        if (!Number(columnRows[0]?.n))
+            await db.query("ALTER TABLE `productions` ADD COLUMN `temporaryClosed` VARCHAR(5)");
+        const [result] = await db.query("UPDATE `productions` SET temporaryClosed = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [value, String(user.name || user.id || ""), new Date().toISOString(), id]);
+        if (!result.affectedRows)
+            return res.status(404).json({ error: "Job not found." });
+        publishRealtimeDataChange(["productions"]);
+        return res.json({ ok: true, id, temporaryClosed: value });
+    }
+    catch (error) {
+        console.error("[TEMPORARY CLOSE] failed:", error);
+        return res.status(500).json({ error: error.message || "Failed to save." });
+    }
+});
+app.get("/api/job-corrections", requireAuth, async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const [rows] = await db.query("SELECT * FROM `job_corrections` ORDER BY correctedAt DESC LIMIT 5000");
+        res.json(rows);
+    }
+    catch (error) {
+        res.status(500).json({ error: "Failed to load job corrections." });
+    }
+});
+app.post("/api/job-corrections", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Only an Admin can correct job figures." });
+    const body = req.body || {};
+    const reason = String(body.reason || "").trim();
+    const field = String(body.field || "").trim();
+    if (reason.length < 5)
+        return res.status(400).json({ error: "A reason of at least 5 characters is required." });
+    if (!["Corrugation", "Printed", "Loaded", "Loading Wastage"].includes(field))
+        return res.status(400).json({ error: "Unknown field." });
+    try {
+        const row = {
+            id: crypto.randomUUID(),
+            jobId: String(body.jobId || ""),
+            jobNo: String(body.jobNo || ""),
+            field,
+            entryRef: String(body.entryRef || "").slice(0, 255),
+            entryId: String(body.entryId || ""),
+            oldValue: Number(body.oldValue) || 0,
+            newValue: Number(body.newValue) || 0,
+            reason,
+            correctedBy: String(user?.name || user?.email || "Admin"),
+            correctedAt: new Date().toISOString(),
+        };
+        await db.query("INSERT INTO `job_corrections` SET ?", [row]);
+        res.json(row);
+    }
+    catch (error) {
+        console.error("Job correction log failed:", error);
+        res.status(500).json({ error: "Failed to save the correction log." });
+    }
+});
+// Admin: correct a job's Corrugation and Printing entries together (qty and
+// printing wastage). The job's rules are checked on the final figures, so a
+// job where both were entered too low can be fixed in one save.
+const PRINTING_WASTAGE_COLUMNS = ["slotting", "delaminationPrinting", "misalignmentPrinting", "drySheets", "warp", "misprinting", "jobSetting"];
+app.post("/api/job-corrections/processing", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Only an Admin can correct job figures." });
+    const body = req.body || {};
+    const jobId = String(body.jobId || "").trim();
+    const reason = String(body.reason || "").trim();
+    const changes = Array.isArray(body.changes) ? body.changes : [];
+    if (!jobId)
+        return res.status(400).json({ error: "Job is missing." });
+    if (reason.length < 5)
+        return res.status(400).json({ error: "A reason of at least 5 characters is required." });
+    if (!changes.length)
+        return res.status(400).json({ error: "Nothing to save." });
+    try {
+        const [jobRows] = await db.query("SELECT * FROM `productions` WHERE id = ? LIMIT 1", [jobId]);
+        const job = jobRows[0];
+        if (!job)
+            return res.status(404).json({ error: "Job not found." });
+        const jobNo = String(job.transactionNo || jobId);
+        const [entryRows] = await db.query("SELECT * FROM `production_processing` WHERE productionId = ?", [jobId]);
+        const entries = entryRows.map((row) => ({ ...row }));
+        const byId = new Map(entries.map((row) => [String(row.id), row]));
+        const fmt = (value) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+        const wastageOf = (row) => PRINTING_WASTAGE_COLUMNS.reduce((sum, key) => sum + (Number(row[key]) || 0), 0);
+        const logs = [];
+        const changedRows = [];
+        for (const change of changes) {
+            const row = byId.get(String(change?.id || ""));
+            if (!row)
+                return res.status(400).json({ error: "An entry does not belong to this job." });
+            const machine = normalizeMachineName(String(row.machineName || ""));
+            if (machine !== "Corrugation Liner" && machine !== "Printing")
+                return res.status(400).json({ error: "Only Corrugation Liner and Printing entries can be corrected here." });
+            const ref = `${String(row.date || "").slice(0, 10)} ${row.shift || ""} ${String(row.completionStatus || "").toLowerCase() === "part" ? "In Progress" : "Complete"}`.trim();
+            let changed = false;
+            if (change.qty !== undefined) {
+                const qty = Number(change.qty);
+                if (!Number.isFinite(qty) || qty <= 0)
+                    return res.status(400).json({ error: "Quantity must be greater than 0." });
+                if (Math.abs(qty - (Number(row.qty) || 0)) > 0.0001) {
+                    logs.push({ field: machine === "Printing" ? "Printed" : "Corrugation", entryRef: ref, entryId: String(row.id), oldValue: Number(row.qty) || 0, newValue: qty });
+                    row.qty = qty;
+                    changed = true;
+                }
+            }
+            if (machine === "Printing" && change.wastage && typeof change.wastage === "object") {
+                const before = wastageOf(row);
+                for (const key of PRINTING_WASTAGE_COLUMNS) {
+                    if (change.wastage[key] === undefined)
+                        continue;
+                    const value = Number(change.wastage[key]);
+                    if (!Number.isFinite(value) || value < 0)
+                        return res.status(400).json({ error: "Wastage cannot be negative." });
+                    row[key] = value;
+                }
+                const after = wastageOf(row);
+                if (Math.abs(after - before) > 0.0001) {
+                    logs.push({ field: "Printing Wastage", entryRef: ref, entryId: String(row.id), oldValue: before, newValue: after });
+                    changed = true;
+                }
+            }
+            if (changed)
+                changedRows.push(row);
+        }
+        if (!changedRows.length)
+            return res.status(400).json({ error: "Nothing was changed." });
+        // Rules on the final figures (FG jobs).
+        if (!["PHP", "PLATE"].includes(String(job.itemSource || "FG").trim().toUpperCase())) {
+            let corrugated = 0, printed = 0, wastage = 0, printingComplete = false, corrugationComplete = false;
+            for (const row of entries) {
+                const machine = normalizeMachineName(String(row.machineName || ""));
+                const full = ["full", ""].includes(String(row.completionStatus || "").trim().toLowerCase());
+                if (machine === "Corrugation Liner") {
+                    corrugated += Number(row.qty) || 0;
+                    if (full)
+                        corrugationComplete = true;
+                }
+                if (machine === "Printing") {
+                    printed += Number(row.qty) || 0;
+                    wastage += wastageOf(row);
+                    if (full)
+                        printingComplete = true;
+                }
+            }
+            const { loaded, invoiced, wastage: loadingWastage } = await getJobLoadedAndInvoicedQty(db, jobId);
+            if (printed + wastage > corrugated + 0.0001) {
+                return res.status(400).json({ error: `Printed + printing wastage is more than corrugated. Job ${jobNo}: corrugated ${fmt(corrugated)}, printed ${fmt(printed)} + wastage ${fmt(wastage)} = ${fmt(printed + wastage)}.` });
+            }
+            if (printingComplete && !corrugationComplete) {
+                return res.status(400).json({ error: `Job ${jobNo}: Printing is Complete but Corrugation Liner is not Complete.` });
+            }
+            if (printingComplete && Math.abs(printed + wastage - corrugated) > 0.0001) {
+                return res.status(400).json({ error: `Printed + printing wastage must equal corrugated when Printing is Complete. Job ${jobNo}: corrugated ${fmt(corrugated)}, printed ${fmt(printed)} + wastage ${fmt(wastage)} = ${fmt(printed + wastage)} (${corrugated > printed + wastage ? `${fmt(corrugated - printed - wastage)} boxes not accounted for` : `${fmt(printed + wastage - corrugated)} boxes over`}).` });
+            }
+            if (printed + 0.0001 < invoiced) {
+                return res.status(400).json({ error: `Printed cannot be less than invoiced. Job ${jobNo}: invoiced ${fmt(invoiced)}, printed would be ${fmt(printed)}.` });
+            }
+            if (printingComplete && printed + 0.0001 < loaded + loadingWastage) {
+                return res.status(400).json({ error: `Printed cannot be less than loaded + loading wastage when Printing is Complete. Job ${jobNo}: loaded ${fmt(loaded)} + loading wastage ${fmt(loadingWastage)}, printed would be ${fmt(printed)}.` });
+            }
+        }
+        const userName = String(user?.name || user?.email || "Admin");
+        const timestamp = new Date().toISOString();
+        const printingChanged = changedRows.some((row) => normalizeMachineName(String(row.machineName || "")) === "Printing");
+        await withPrintingOutputTransaction(db, printingChanged ? [jobId] : [], async (conn) => {
+            for (const row of changedRows) {
+                const isPrinting = normalizeMachineName(String(row.machineName || "")) === "Printing";
+                const columns = ["qty", ...(isPrinting ? PRINTING_WASTAGE_COLUMNS : [])];
+                await conn.query(`UPDATE \`production_processing\` SET ${columns.map((column) => `\`${column}\` = ?`).join(", ")}, updatedBy = ?, updateTimestamp = ? WHERE id = ?`, [...columns.map((column) => row[column] ?? null), userName, timestamp, row.id]);
+                await syncCorrugationLinerOutput(conn, String(row.id));
+                await syncProductionSheetPlantOutputForProcessing(conn, row, row);
+                if (isPrinting)
+                    await syncLnkiPrintingMasterOutputs(conn, row);
+            }
+            for (const log of logs) {
+                await conn.query("INSERT INTO `job_corrections` SET ?", [{
+                        id: crypto.randomUUID(), jobId, jobNo, field: log.field, entryRef: log.entryRef, entryId: log.entryId,
+                        oldValue: log.oldValue, newValue: log.newValue, reason, correctedBy: userName, correctedAt: timestamp,
+                    }]);
+            }
+        });
+        res.json({ success: true, changes: logs.length });
+    }
+    catch (error) {
+        console.error("Job processing correction failed:", error);
+        res.status(500).json({ error: error.message || "Failed to save the correction." });
+    }
+});
+// Admin: move quantity between the jobs of one loading slip line. The line
+// total never changes, so the slip's loaded qty and its invoice stay as they are.
+app.post("/api/job-corrections/resplit", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Only an Admin can re-split jobs." });
+    const body = req.body || {};
+    const slipId = String(body.slipId || "").trim();
+    const reason = String(body.reason || "").trim();
+    const lineChanges = Array.isArray(body.lines) ? body.lines : [];
+    if (reason.length < 5)
+        return res.status(400).json({ error: "A reason of at least 5 characters is required." });
+    try {
+        const [slipRows] = await db.query("SELECT id, slipNo, status, `lines` FROM `loading_slips` WHERE id = ? LIMIT 1", [slipId]);
+        const slip = slipRows[0];
+        if (!slip)
+            return res.status(404).json({ error: "Loading slip not found." });
+        if (String(slip.status || "").trim().toLowerCase() === "cancelled")
+            return res.status(400).json({ error: "Cancelled slip cannot be changed." });
+        let lines = [];
+        try {
+            lines = typeof slip.lines === "string" ? JSON.parse(slip.lines) : (slip.lines || []);
+        }
+        catch {
+            lines = [];
+        }
+        const fmt = (value) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+        const moves = [];
+        for (const change of lineChanges) {
+            const line = lines[Number(change?.lineIndex)];
+            if (!line)
+                return res.status(400).json({ error: "Slip line not found." });
+            const allocations = Array.isArray(line.allocations) ? line.allocations : [];
+            const jobAllocations = allocations.filter((allocation) => String(allocation?.sourceType || "").toLowerCase() === "job");
+            const incoming = new Map((Array.isArray(change?.allocations) ? change.allocations : []).map((row) => [String(row?.jobId || ""), Number(row?.qty)]));
+            if (incoming.size !== jobAllocations.length || jobAllocations.some((allocation) => !incoming.has(String(allocation.jobId)))) {
+                return res.status(400).json({ error: "Only the jobs already on the slip line can be re-split." });
+            }
+            const oldTotal = jobAllocations.reduce((sum, allocation) => sum + (Number(allocation.qty) || 0), 0);
+            const newTotal = Array.from(incoming.values()).reduce((sum, qty) => sum + (Number.isFinite(qty) ? qty : NaN), 0);
+            if (!Number.isFinite(newTotal) || Array.from(incoming.values()).some((qty) => qty < 0))
+                return res.status(400).json({ error: "Quantities cannot be negative." });
+            if (Math.abs(newTotal - oldTotal) > 0.0001) {
+                return res.status(400).json({ error: `The line total must stay ${fmt(oldTotal)} (you entered ${fmt(newTotal)}). Only the split between jobs can change.` });
+            }
+            for (const allocation of jobAllocations) {
+                const newQty = incoming.get(String(allocation.jobId));
+                const oldQty = Number(allocation.qty) || 0;
+                if (Math.abs(newQty - oldQty) > 0.0001)
+                    moves.push({ jobId: String(allocation.jobId), jobNo: String(allocation.jobNo || allocation.jobId), oldQty, newQty });
+                allocation.qty = newQty;
+            }
+            line.allocations = allocations.filter((allocation) => String(allocation?.sourceType || "").toLowerCase() !== "job" || Number(allocation.qty) > 0);
+        }
+        if (!moves.length)
+            return res.status(400).json({ error: "Nothing was changed." });
+        // A job that receives more may not go above its printed qty (loaded and invoiced).
+        for (const move of moves.filter((row) => row.newQty > row.oldQty)) {
+            const [printedRows] = await db.query("SELECT COALESCE(SUM(qty), 0) AS printed FROM production_processing WHERE productionId = ? AND LOWER(TRIM(machineName)) = 'printing'", [move.jobId]);
+            const printed = Number(printedRows[0]?.printed || 0);
+            const { loaded, wastage } = await getJobLoadedAndInvoicedQty(db, move.jobId);
+            const loadedAfter = loaded - move.oldQty + move.newQty;
+            if (loadedAfter + wastage > printed + 0.0001) {
+                return res.status(400).json({ error: `${move.jobNo}: printed ${fmt(printed)}, it would then have ${fmt(loadedAfter)} loaded + ${fmt(wastage)} loading wastage. A job cannot take more than it printed.` });
+            }
+        }
+        const userName = String(user?.name || user?.email || "Admin");
+        const timestamp = new Date().toISOString();
+        const conn = await db.getConnection();
+        try {
+            await conn.beginTransaction();
+            await conn.query("UPDATE `loading_slips` SET `lines` = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [JSON.stringify(lines), userName, timestamp, slipId]);
+            for (const move of moves) {
+                await conn.query("INSERT INTO `job_corrections` SET ?", [{
+                        id: crypto.randomUUID(), jobId: move.jobId, jobNo: move.jobNo, field: "Loaded", entryRef: `Slip ${slip.slipNo} (re-split)`, entryId: slipId,
+                        oldValue: move.oldQty, newValue: move.newQty, reason, correctedBy: userName, correctedAt: timestamp,
+                    }]);
+            }
+            await conn.commit();
+        }
+        catch (error) {
+            try {
+                await conn.rollback();
+            }
+            catch { }
+            throw error;
+        }
+        finally {
+            conn.release();
+        }
+        res.json({ success: true, moves });
+    }
+    catch (error) {
+        console.error("Job re-split failed:", error);
+        res.status(500).json({ error: error.message || "Failed to re-split the slip." });
+    }
+});
+app.get("/api/fg-stock-breakup/:id", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const id = String(req.params.id || "").trim();
+        const [npdRows] = await db.query("SELECT * FROM `npd` WHERE id = ? OR npdId = ? OR erp = ? LIMIT 1", [id, id, id]);
+        const npd = npdRows[0];
+        if (!npd)
+            return res.status(404).json({ error: "Item not found." });
+        const keys = Array.from(new Set([npd.id, npd.npdId, npd.erp].map((value) => String(value ?? "").trim()).filter(Boolean)));
+        const keySet = new Set(keys.map((key) => key.toLowerCase()));
+        const matches = (...values) => values.some((value) => keySet.has(String(value ?? "").trim().toLowerCase()));
+        const [firmOpeningRows] = await db.query("SELECT firmId, openingQty FROM `npd_firm_openings` WHERE npdId IN (?)", [keys]).catch(() => [[]]);
+        const opening = Number(npd.opening || 0) + firmOpeningRows.reduce((sum, row) => sum + Number(row.openingQty || 0), 0);
+        const [mrrRows] = await db.query("SELECT id, transactionNo, date, mrrType, `lines` FROM `material_in` WHERE status = 'Completed' AND mrrType IN ('Rejection In', 'FG Purchase')");
+        const receipts = [];
+        for (const row of mrrRows) {
+            let lines = [];
+            try {
+                lines = typeof row.lines === "string" ? JSON.parse(row.lines) : (row.lines || []);
+            }
+            catch {
+                lines = [];
+            }
+            const qty = (Array.isArray(lines) ? lines : []).reduce((sum, line) => {
+                if (String(line?.itemSource || "FG").trim().toUpperCase() !== "FG")
+                    return sum;
+                const masterId = String(line?.npdId || "").trim() || String(line?.itemId || "").trim();
+                return matches(masterId) ? sum + (Number(line?.invoiceQty ?? line?.qty ?? 0) || 0) : sum;
+            }, 0);
+            if (qty)
+                receipts.push({ mrrNo: String(row.transactionNo || row.id), date: String(row.date || "").slice(0, 10), mrrType: String(row.mrrType || ""), qty });
+        }
+        const [jobRows] = await db.query("SELECT id, transactionNo, jobCardNo, date, status, npdId, itemId, prodFromFFG FROM `productions` WHERE (status <> 'Cancelled' OR status IS NULL) AND (npdId IN (?) OR itemId IN (?))", [keys, keys]);
+        const jobs = jobRows
+            .filter((job) => matches(String(job.npdId || "").trim() || String(job.itemId || "").trim()))
+            .map((job) => ({ jobId: String(job.id), jobNo: String(job.transactionNo || job.jobCardNo || job.id), date: String(job.date || "").slice(0, 10), status: String(job.status || ""), produced: Number(job.prodFromFFG || 0), invoiced: 0, loadedNotInvoiced: 0 }));
+        const jobById = new Map(jobs.map((job) => [job.jobId, job]));
+        const likeArgs = keys.map((key) => `%${key}%`);
+        const [slipRows] = await db.query(`SELECT id, slipNo, invoiceId, status, \`lines\` FROM \`loading_slips\` WHERE COALESCE(status, 'Active') <> 'Cancelled' AND (${keys.map(() => "CAST(`lines` AS CHAR) LIKE ?").join(" OR ")})`, likeArgs);
+        let loadedNotInvoiced = 0;
+        for (const slip of slipRows) {
+            let lines = [];
+            try {
+                lines = typeof slip.lines === "string" ? JSON.parse(slip.lines) : (slip.lines || []);
+            }
+            catch {
+                lines = [];
+            }
+            const invoiced = Boolean(String(slip.invoiceId || "").trim());
+            for (const line of Array.isArray(lines) ? lines : []) {
+                if (String(line?.itemSource || "FG").trim().toUpperCase() !== "FG")
+                    continue;
+                if (!matches(line?.npdId, line?.itemId))
+                    continue;
+                if (!invoiced)
+                    loadedNotInvoiced += Number(line?.loadedQty || 0) || 0;
+                for (const allocation of Array.isArray(line?.allocations) ? line.allocations : []) {
+                    if (String(allocation?.sourceType || "").trim().toLowerCase() !== "job")
+                        continue;
+                    const job = jobById.get(String(allocation?.jobId || "").trim());
+                    if (!job)
+                        continue;
+                    if (invoiced)
+                        job.invoiced += Number(allocation?.qty) || 0;
+                    else
+                        job.loadedNotInvoiced += Number(allocation?.qty) || 0;
+                }
+            }
+        }
+        jobs.sort((a, b) => b.jobNo.localeCompare(a.jobNo, undefined, { numeric: true, sensitivity: "base" }));
+        res.json({ itemId: npd.id, erp: npd.erp, itemName: npd.itemName || npd.name, opening, receipts, jobs, loadedNotInvoiced });
+    }
+    catch (error) {
+        console.error("FG stock breakup failed:", error);
+        res.status(500).json({ error: "Failed to build the stock breakup." });
+    }
+});
 app.get("/api/npd-firm-wise", async (req, res) => {
     if (!isNpdFirmWiseRequestAllowed(req))
         return res.status(401).json({ error: "Unauthorized" });
@@ -1367,6 +1941,46 @@ app.get("/api/npd/catalog/item/:id", requireAuth, async (req, res) => {
     catch (error) {
         console.error("[DB] Error fetching NPD item:", error);
         return res.status(500).json({ error: error.message || "Failed to fetch NPD item" });
+    }
+});
+// Production form "Current Balance" (temporary rule from 24-Nov-2026):
+// Production from FFG of jobs dated on/after `since` minus quantity invoiced
+// on invoices dated on/after `since`. Opening and Receipt are left out.
+// Invoiced follows the same matching as the NPD stock (computeInvoicedByItem).
+app.get("/api/npd/:id/recent-balance", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const since = String(req.query.since || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(since))
+        return res.status(400).json({ error: "since must be YYYY-MM-DD" });
+    try {
+        const [npdRows] = await db.query("SELECT id FROM `npd` WHERE id = ? OR npdId = ? LIMIT 1", [req.params.id, req.params.id]);
+        const itemId = String(npdRows[0]?.id || "");
+        if (!itemId)
+            return res.status(404).json({ error: "Item not found" });
+        const [productionRows] = await db.query("SELECT COALESCE(SUM(COALESCE(prodFromFFG, 0)), 0) AS production FROM `productions` WHERE COALESCE(NULLIF(npdId, ''), itemId) = ? AND (status <> 'Cancelled' OR status IS NULL) AND LEFT(`date`, 10) >= ?", [itemId, since]);
+        const production = npdRound2(Number(productionRows[0]?.production || 0));
+        const raw = await loadNpdStockRaw(db);
+        const [recentInvoiceRows] = await db.query("SELECT id FROM `invoices` WHERE LEFT(`date`, 10) >= ?", [since]);
+        const recentInvoiceIds = new Set(recentInvoiceRows.map((row) => String(row.id)));
+        const invoicedByItem = computeInvoicedByItem({
+            npd: buildNpdIndexes(raw.npd),
+            // Keep only slip lines / invoice lines of invoices dated on/after `since`;
+            // the full invoice list stays so the matching rules are unchanged.
+            slipLines: raw.slipLines.filter((line) => recentInvoiceIds.has(String(line.invoiceId || ""))),
+            invoices: raw.invoices,
+            dispatchPlans: raw.dispatchPlans,
+            orders: raw.orders,
+            invoiceLineItems: raw.invoiceLineItems.filter((line) => recentInvoiceIds.has(String(line.invoiceId || ""))),
+            loadingSlips: raw.loadingSlips,
+        });
+        const invoiced = npdRound2(invoicedByItem.get(npdCk(itemId) ?? "") || 0);
+        return res.json({ itemId, since, production, invoiced, balance: npdRound2(production - invoiced) });
+    }
+    catch (error) {
+        console.error("[DB] recent-balance failed:", error);
+        return res.status(500).json({ error: error.message || "Failed to work out balance" });
     }
 });
 app.get("/api/npd/catalog", requireAuth, async (req, res) => {
@@ -1556,6 +2170,14 @@ Return only valid JSON with this exact shape:
   "mrrSubType": "Other RM, Spare parts, Others, or blank",
   "invoiceCurrency": "INR or USD",
   "exchangeRate": null,
+  "insurance": 0,
+  "otherCharges": 0,
+  "taxableValue": 0,
+  "cgstAmount": 0,
+  "sgstAmount": 0,
+  "igstAmount": 0,
+  "roundOff": 0,
+  "grandTotal": 0,
   "lines": [
     {
       "itemName": "",
@@ -1579,7 +2201,7 @@ Return only valid JSON with this exact shape:
     }
   ]
 }
-Use Reel only for paper reel/roll items with reel, roll, kraft, paper, GSM, BF, deckle, or size indicators. For Reel lines, if the item text contains patterns like Size 178 / GSM 140 / BF 18 or 99 CM X GSM: 120 X BF: 18, populate numeric size, gsm, and bf exactly from that text. For Reel color, find the color printed on the invoice or packing slip (search item descriptions, color fields, PO/order text, and packing slip rows) and return it as one of these codes: return "LG" when the printed color is LG, GY, Yellow or Gold; return "NS" when the printed color is NS, Natural, VK or Brown; return "WKL" when the printed color is WKL, Duplex or White Kraft Liner. Put the color exactly as printed in colorAsPrinted. Do not guess a color from the paper type (the word kraft alone is not a color). If no color is printed, or the printed color is not in these lists, return color as blank and still fill colorAsPrinted with what is printed (blank if nothing). For non-reel MRRs, populate the parent-level mrrSubType only when the invoice explicitly identifies one of Other RM, Spare parts, or Others; otherwise leave it blank. For Reel lines, extract every visible individual reel row under that item/spec into reels with supplierReelNo and weightKg; include supplierPoNo per reel when visible, otherwise blank. Keep qty as the total invoice weight for the item/spec. If individual reel rows are not visible, use reels: []. Use Other for consumables, spares, chemicals, packing material, and non-reel goods. Dates must be ISO YYYY-MM-DD when visible. Numbers must be numeric. If unsure, leave fields blank or null and lower confidence.`
+Use Reel only for paper reel/roll items with reel, roll, kraft, paper, GSM, BF, deckle, or size indicators. For Reel lines, if the item text contains patterns like Size 178 / GSM 140 / BF 18 or 99 CM X GSM: 120 X BF: 18, populate numeric size, gsm, and bf exactly from that text. For Reel color, find the color printed on the invoice or packing slip (search item descriptions, color fields, PO/order text, and packing slip rows) and return it as one of these codes: return "LG" when the printed color is LG, GY, Yellow or Gold; return "NS" when the printed color is NS, Natural, VK or Brown; return "WKL" when the printed color is WKL, Duplex or White Kraft Liner. Put the color exactly as printed in colorAsPrinted. Do not guess a color from the paper type (the word kraft alone is not a color). If no color is printed, or the printed color is not in these lists, return color as blank and still fill colorAsPrinted with what is printed (blank if nothing). For non-reel MRRs, populate the parent-level mrrSubType only when the invoice explicitly identifies one of Other RM, Spare parts, or Others; otherwise leave it blank. For Reel lines, extract every visible individual reel row under that item/spec into reels with supplierReelNo and weightKg; include supplierPoNo per reel when visible, otherwise blank. Keep qty as the total invoice weight for the item/spec. If individual reel rows are not visible, use reels: []. Use Other for consumables, spares, chemicals, packing material, and non-reel goods. Invoice charges: put the insurance amount (before GST) only in insurance. Add every other extra charge printed on the invoice (freight, cartage, transport, loading, unloading, packing, forwarding, handling, etc.) together into otherCharges (before GST). Never add charges into item lines and never create item lines for charges. Return the invoice's printed taxable value in taxableValue, the printed GST totals in cgstAmount, sgstAmount and igstAmount, the round-off exactly as printed with its sign (negative when the invoice rounds down) in roundOff, and the final invoice amount in grandTotal. If a value is not printed, return 0. Dates must be ISO YYYY-MM-DD when visible. Numbers must be numeric. If unsure, leave fields blank or null and lower confidence.`
         }];
     for (const photo of photos) {
         const base64Raw = String(photo?.base64 || "");
@@ -1863,7 +2485,13 @@ app.post("/api/npd-sync", async (req, res) => {
             }
         }
         let removed = 0;
-        if (syncMode === "full" || syncMode === "full_finalize") {
+        // The sheet script's "full" sync sends only rows whose Hostinger Sync cell
+        // is blank, so its finalize list is never the whole sheet. Marking every
+        // other row "removed" from it wrongly flagged almost all NPD, PHP and Plate
+        // items (e.g. 34 PHP items on 21-Nov 14:03). A sheet sync therefore never
+        // marks rows removed; removal is done in the app.
+        const SHEET_SYNC_MARKS_REMOVED = false;
+        if (SHEET_SYNC_MARKS_REMOVED && (syncMode === "full" || syncMode === "full_finalize")) {
             if (incomingIds.length > 0) {
                 await conn.query(`UPDATE \`${config.table}\`
            SET \`syncStatus\` = 'active',
@@ -2063,6 +2691,9 @@ let dailyConsumptionSchemaPromise = null;
 let databaseInitializationPromise = null;
 let databaseInitializationState = "not_started";
 let databaseInitializationError = "";
+// Counts connections this server opens, for /api/admin/db-connections.
+let erpConnectionsOpened = 0;
+const erpServerStartedAt = new Date().toISOString();
 const AUTH_DB_QUERY_TIMEOUT_MS = 8_000;
 const HEALTH_DB_QUERY_TIMEOUT_MS = 2_000;
 export function setTestDatabasePool(testPool) {
@@ -2192,6 +2823,7 @@ const DELETE_REFERENCES = {
         { table: "material_return_reel_lines", column: "materialReturnId", label: "Material Return Reel Lines" },
     ],
     material_issue_lines: [{ table: "material_issue_reel_lines", column: "materialIssueLineId", label: "Material Issue Reel Lines" }],
+    truck_categories: [{ table: "trucks", column: "categoryId", label: "Trucks" }],
     material_return_lines: [{ table: "material_return_reel_lines", column: "materialReturnLineId", label: "Material Return Reel Lines" }],
 };
 async function getDeleteBlockers(db, tableName, id) {
@@ -2651,7 +3283,7 @@ function normalizeNpdRowForItemConsumers(row) {
 }
 function normalizeFetchedRow(tableName, row) {
     const newRow = normalizeWorkflowStatus(tableName, row);
-    const jsonColumns = new Set(["lines", "packingDetails", "phpDetails", "plateDetails", "capaData", "filledFields", "layout", "templateSnapshot", "headerData", "cellValues"]);
+    const jsonColumns = new Set(["lines", "jobWastage", "jobConfirmations", "packingDetails", "phpDetails", "plateDetails", "capaData", "filledFields", "layout", "templateSnapshot", "headerData", "cellValues", "approvedVendors"]);
     Object.keys(newRow).forEach((key) => {
         if (jsonColumns.has(key) && typeof newRow[key] === "string") {
             try {
@@ -2753,10 +3385,12 @@ async function fetchLegacyItems(db) {
           qty DECIMAL(15,2) PATH '$.qty',
           invoiceQty DECIMAL(15,2) PATH '$.invoiceQty',
           rate DECIMAL(15,2) PATH '$.rate',
-          invoiceRate DECIMAL(15,2) PATH '$.invoiceRate'
+          invoiceRate DECIMAL(15,2) PATH '$.invoiceRate',
+          itemSource VARCHAR(20) PATH '$.itemSource'
         )
       ) jt
       WHERE mi.status = 'Completed' AND mi.mrrType IN ('Rejection In', 'FG Purchase')
+        AND COALESCE(NULLIF(jt.itemSource, ''), 'FG') = 'FG'
       GROUP BY jt.itemId
     ) r ON r.itemId COLLATE utf8mb4_unicode_ci = i.id COLLATE utf8mb4_unicode_ci
     LEFT JOIN (
@@ -2885,10 +3519,12 @@ async function fetchActiveNpdItems(db, options) {
           npdId VARCHAR(36) PATH '$.npdId',
           itemId VARCHAR(36) PATH '$.itemId',
           qty DECIMAL(15,2) PATH '$.qty',
-          invoiceQty DECIMAL(15,2) PATH '$.invoiceQty'
+          invoiceQty DECIMAL(15,2) PATH '$.invoiceQty',
+          itemSource VARCHAR(20) PATH '$.itemSource'
         )
       ) jt
       WHERE mi.status = 'Completed' AND mi.mrrType IN ('Rejection In', 'FG Purchase')
+        AND COALESCE(NULLIF(jt.itemSource, ''), 'FG') = 'FG'
       GROUP BY COALESCE(NULLIF(jt.npdId, ''), jt.itemId)
     ) r ON r.masterId COLLATE utf8mb4_unicode_ci = n.id COLLATE utf8mb4_unicode_ci
     LEFT JOIN (
@@ -2947,7 +3583,37 @@ async function fetchNpdFullRowsWithoutStock(db, options) {
     const [countRows] = await db.query(`SELECT COUNT(*) AS total FROM \`npd\` n ${whereSql}`, params);
     return { rows: rows.map((row) => normalizeNpdRowForItemConsumers(row)), total: Number(countRows[0]?.total || 0) };
 }
+// Whole NPD catalog per status, kept in memory until an NPD item changes (or 5 min).
+// Every page of /api/npd/catalog used to run 3 queries (columns, rows, count).
+const npdCatalogCache = new Map();
+const npdCatalogInflight = new Map();
+async function getNpdCatalogAllRows(db, status) {
+    const version = snapshotRawTableVersions.get("npd") || 0;
+    const cached = npdCatalogCache.get(status);
+    if (cached && cached.version === version && cached.globalVersion === snapshotGlobalVersion && Date.now() - cached.builtAt < SNAPSHOT_MAX_AGE_MS)
+        return cached.rows;
+    const pending = npdCatalogInflight.get(status);
+    if (pending)
+        return pending;
+    const globalVersion = snapshotGlobalVersion;
+    const load = fetchNpdCatalogItemsFromDb(db, { status, limit: 1_000_000, offset: 0 })
+        .then(({ rows }) => {
+        npdCatalogCache.set(status, { rows, version, globalVersion, builtAt: Date.now() });
+        return rows;
+    })
+        .finally(() => npdCatalogInflight.delete(status));
+    npdCatalogInflight.set(status, load);
+    return load;
+}
 async function fetchNpdCatalogItems(db, options) {
+    const status = String(options.status || "active").trim().toLowerCase();
+    if (!String(options.search || "").trim()) {
+        const rows = await getNpdCatalogAllRows(db, status === "removed" || status === "all" ? status : "active");
+        return { rows: rows.slice(options.offset, options.offset + options.limit), total: rows.length };
+    }
+    return fetchNpdCatalogItemsFromDb(db, options);
+}
+async function fetchNpdCatalogItemsFromDb(db, options) {
     const status = String(options.status || "active").trim().toLowerCase();
     const where = [];
     const params = [];
@@ -3089,7 +3755,7 @@ async function buildFirmWiseStockIndex(rawDb, mode = npdStockMode) {
             stocks.set(resolvedItemId, new Map());
         const byFirm = stocks.get(resolvedItemId);
         if (!byFirm.has(firmId))
-            byFirm.set(firmId, { opening: 0, receipt: 0, production: 0, invoiced: 0, tallyStock: null, tallyTimestamp: null, corrugation: 0 });
+            byFirm.set(firmId, { opening: 0, receipt: 0, receiptNonJob: 0, production: 0, invoiced: 0, tallyStock: null, tallyTimestamp: null, corrugation: 0 });
         return byFirm.get(firmId);
     };
     {
@@ -3108,7 +3774,7 @@ async function buildFirmWiseStockIndex(rawDb, mode = npdStockMode) {
             // FG Purchase/Rejection In is a physical receipt as soon as the MRR is
             // created. The Unit-I -> Unit-II automatic transfer is accounted for by
             // Unit-II production, so exclude only that auto MRR from firm-wise stock.
-            const [receipts] = await db.query(`SELECT mi.firmId, mi.sourceFirmId, mi.destinationFirmId, mi.autoGenerated, jt.itemId, jt.npdId, COALESCE(jt.invoiceQty, jt.qty, 0) qty FROM material_in mi JOIN JSON_TABLE(mi.lines, '$[*]' COLUMNS(itemId VARCHAR(36) PATH '$.itemId', npdId VARCHAR(36) PATH '$.npdId', qty DECIMAL(15,2) PATH '$.qty', invoiceQty DECIMAL(15,2) PATH '$.invoiceQty')) jt WHERE COALESCE(mi.status, '') NOT IN ('Cancelled', 'Canceled') AND mi.mrrType IN ('Rejection In', 'FG Purchase')`);
+            const [receipts] = await db.query(`SELECT mi.firmId, mi.sourceFirmId, mi.destinationFirmId, mi.autoGenerated, jt.itemId, jt.npdId, COALESCE(jt.invoiceQty, jt.qty, 0) qty FROM material_in mi JOIN JSON_TABLE(mi.lines, '$[*]' COLUMNS(itemId VARCHAR(36) PATH '$.itemId', npdId VARCHAR(36) PATH '$.npdId', qty DECIMAL(15,2) PATH '$.qty', invoiceQty DECIMAL(15,2) PATH '$.invoiceQty', itemSource VARCHAR(20) PATH '$.itemSource')) jt WHERE COALESCE(mi.status, '') NOT IN ('Cancelled', 'Canceled') AND mi.mrrType IN ('Rejection In', 'FG Purchase') AND COALESCE(NULLIF(jt.itemSource, ''), 'FG') = 'FG'`);
             for (const row of receipts) {
                 const firm = String(row.destinationFirmId || row.firmId || "").trim();
                 if (shouldExcludeFirmWiseNpdReceipt(row, unit1FirmId, unit2FirmId))
@@ -3116,6 +3782,10 @@ async function buildFirmWiseStockIndex(rawDb, mode = npdStockMode) {
                 const stock = ensure(resolveStockItemId(row.npdId, row.itemId), firm);
                 if (stock)
                     stock.receipt += Number(row.qty || 0);
+                // Auto inter-firm MRRs carry job boxes (shown on their jobs), so they
+                // are not part of the stock that has no job behind it.
+                if (stock && String(row.autoGenerated || "").trim().toLowerCase() !== "yes")
+                    stock.receiptNonJob += Number(row.qty || 0);
             }
             aggregationStage = "machine processing outputs";
             timingLabel = "stock index: machine processing outputs";
@@ -3134,8 +3804,8 @@ async function buildFirmWiseStockIndex(rawDb, mode = npdStockMode) {
         FROM production_processing pp
         JOIN productions p ON p.id = pp.productionId
         LEFT JOIN npd pn ON pn.id = p.npdId OR pn.npdId = p.npdId OR pn.erp = p.npdId OR pn.id = p.itemId OR pn.npdId = p.itemId OR pn.erp = p.itemId OR pn.erp = p.erpCode
-        WHERE LOWER(COALESCE(pp.completionStatus, '')) = 'full'
-          AND (p.status <> 'Cancelled' OR p.status IS NULL)
+        -- Every machine entry (In Progress and Complete) is real output.
+        WHERE (p.status <> 'Cancelled' OR p.status IS NULL)
       `);
             for (const row of processedOutputs) {
                 const machineName = String(row.machineName || "").trim().toLowerCase();
@@ -3253,6 +3923,7 @@ async function fetchFirmWiseNpdItems(db, options) {
             const source = rowKeys.reduce((found, key) => found || stocks.get(key)?.get(firm.id), null);
             const opening = Number(source?.opening || 0);
             const receipt = Number(source?.receipt || 0);
+            const receiptNonJob = Number(source?.receiptNonJob || 0);
             const production = Number(source?.production || 0);
             const corrugation = Number(source?.corrugation || 0);
             const invoiced = Number(source?.invoiced || 0);
@@ -3262,7 +3933,7 @@ async function fetchFirmWiseNpdItems(db, options) {
             const stockIn = firm.id === unit1FirmId ? corrugation : firm.id === unit2FirmId ? production : 0;
             const balance = opening + receipt + stockIn - invoiced;
             const rate = Number(row.rate || 0);
-            firmStocks[firm.id] = { opening, receipt, production, invoiced, balance, tallyStock: source?.tallyStock ?? null, tallyTimestamp: source?.tallyTimestamp ?? null, rate, value: balance * rate, corrugation };
+            firmStocks[firm.id] = { opening, receipt, receiptNonJob, production, invoiced, balance, tallyStock: source?.tallyStock ?? null, tallyTimestamp: source?.tallyTimestamp ?? null, rate, value: balance * rate, corrugation };
         }
         return { ...row, firmStocks };
     });
@@ -3438,6 +4109,14 @@ async function ensureInterFirmSchema(db, database) {
         }
         catch { }
     }
+    try {
+        await ensureColumnExists(db, database, "material_in", "narration", "VARCHAR(1000) NULL");
+    }
+    catch { }
+    try {
+        await ensureColumnExists(db, database, "services", "gstClaimable", "VARCHAR(5) NULL");
+    }
+    catch { }
     // How a reel issue was made: MANUAL (Manual Reel Issue form) or QR (QR scan).
     try {
         await ensureColumnExists(db, database, "material_issues", "issueMethod", "VARCHAR(20)");
@@ -3494,6 +4173,24 @@ async function ensureInterFirmSchema(db, database) {
 }
 async function ensureInternalFirmSuppliers(db, database) {
     await ensureColumnExists(db, database, "suppliers", "firmId", "VARCHAR(36)");
+    // Tally ledger details (Under group, GST registration type, opening balance).
+    await ensureColumnExists(db, database, "suppliers", "tallyGroup", "VARCHAR(191)");
+    await ensureColumnExists(db, database, "suppliers", "gstRegistrationType", "VARCHAR(64)");
+    await ensureColumnExists(db, database, "suppliers", "approvedBy", "TEXT");
+    await ensureColumnExists(db, database, "suppliers", "panNo", "VARCHAR(20)");
+    await ensureColumnExists(db, database, "gate_entries", "firmChangeNote", "TEXT");
+    await ensureColumnExists(db, database, "material_in", "firmChangeNote", "TEXT");
+    await ensureColumnExists(db, database, "material_in", "partyChangeNote", "TEXT");
+    await ensureColumnExists(db, database, "gate_entries", "partyChangeNote", "TEXT");
+    await ensureColumnExists(db, database, "suppliers", "udyamNo", "VARCHAR(40)");
+    await ensureColumnExists(db, database, "suppliers", "gstCertificate", "VARCHAR(255)");
+    await ensureColumnExists(db, database, "suppliers", "bankAccountHolder", "VARCHAR(255)");
+    await ensureColumnExists(db, database, "suppliers", "bankName", "VARCHAR(255)");
+    await ensureColumnExists(db, database, "suppliers", "bankAccountNo", "VARCHAR(255)");
+    await ensureColumnExists(db, database, "suppliers", "bankIfsc", "VARCHAR(20)");
+    await ensureColumnExists(db, database, "suppliers", "bankBranch", "VARCHAR(255)");
+    await ensureColumnExists(db, database, "suppliers", "cancelledCheque", "VARCHAR(255)");
+    await ensureColumnExists(db, database, "suppliers", "openingBalance", "DECIMAL(15,2)");
     const [firmRows] = await db.query("SELECT id, firmName FROM `firms` WHERE LOWER(firmName) LIKE '%unit%' ORDER BY firmName");
     const firms = firmRows.filter((firm) => {
         const normalized = String(firm.firmName || "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -3766,6 +4463,8 @@ function splitIntraStateGst(tax) {
 }
 // Material Master item that Unit-I transfers to Unit-II on Corrugation Liner.
 const CORRUGATED_BOARD_ERP = "99020017";
+// Corrugation / Printing reports of old jobs migrated without inter-firm automation.
+const MIGRATION_NO_INTER_FIRM = "Migration (no inter-firm)";
 async function automateInterFirmProduction(db, sourceId, sourceType = "Production", providedConnection) {
     // Some legacy deployments already have the pending table but predate its
     // component-lines column. Repair it before opening the business transaction.
@@ -3788,6 +4487,7 @@ async function automateInterFirmProduction(db, sourceId, sourceType = "Productio
             productionId = String(sourceRecord?.productionId || "");
         }
         const eligibleProcessingRecord = sourceType === "Production Processing" &&
+            String(sourceRecord?.sourceTransactionType || "") !== MIGRATION_NO_INTER_FIRM &&
             ["Corrugation Liner", "Printing"].includes(normalizeMachineName(String(sourceRecord?.machineName || ""))) &&
             String(sourceRecord?.completionStatus || "").trim().toLowerCase() === "full";
         if (!eligibleProcessingRecord) {
@@ -3911,9 +4611,38 @@ async function automateInterFirmProduction(db, sourceId, sourceType = "Productio
             ? customerOrderRate
             : Number(sourceRecord.rate || production.rate || 0);
         const rate = Number((baseRate * interFirmRatePercent / 100).toFixed(2));
-        // Inter-firm transfers use the fixed internal GST rate, independent of
-        // the customer order/item GST configuration. Manual MRRs are unaffected.
-        const gstRate = 18;
+        // GST rate (owner, 23-Nov-2026: never hard coded): the Unit-I -> Unit-II
+        // transfer takes it from Corrugated Boards in Material Master (set below);
+        // the Printing -> LNKI transfer takes it from the job's item in NPD Master.
+        let gstRate = NaN;
+        if (normalizedMachine !== "Corrugation Liner") {
+            // The job's item is an NPD item, or a PHP / Plate item for a job made
+            // from the PHP / Plate masters: take the GST Rate from whichever holds it.
+            const lookupKeys = [...new Set([itemId, String(sourceRecord.npdId || production.npdId || "")].filter(Boolean))];
+            let gstItem = null;
+            for (const source of [
+                { master: "NPD Master", sql: "SELECT itemName AS name, erp, gstRate FROM `npd` WHERE id = ? OR npdId = ? LIMIT 1" },
+                { master: "PHP Item Master", sql: "SELECT itemName AS name, erpItemCode AS erp, gstRate FROM `php_item_master` WHERE id = ? OR itemId = ? LIMIT 1" },
+                { master: "Plate Item Master", sql: "SELECT itemName AS name, erpItemCode AS erp, gstRate FROM `plate_item_master` WHERE id = ? OR itemId = ? LIMIT 1" },
+            ]) {
+                for (const key of lookupKeys) {
+                    const [gstRows] = await conn.query(source.sql, [key, key]);
+                    const found = gstRows[0];
+                    if (found) {
+                        gstItem = { master: source.master, name: String(found.name || ""), erp: String(found.erp || ""), rate: Number(found.gstRate) };
+                        break;
+                    }
+                }
+                if (gstItem)
+                    break;
+            }
+            if (!gstItem || !Number.isFinite(gstItem.rate) || gstItem.rate <= 0 || gstItem.rate > 100) {
+                throw new Error(gstItem
+                    ? `GST Rate of ${gstItem.name || "this item"} (ERP ${gstItem.erp || "-"}) is not set in ${gstItem.master}; set it there, then save this entry again.`
+                    : "This job's item was not found in NPD, PHP or Plate Item Master, so its GST Rate is unknown; inter-firm invoice not created.");
+            }
+            gstRate = gstItem.rate;
+        }
         // Unit-I's output is corrugated board, not the customer's finished box.
         // The Unit-I -> Unit-II documents (issue, MRR, invoice) therefore carry
         // the Corrugated Boards material, while the job's own NPD stays on the
@@ -3924,11 +4653,16 @@ async function automateInterFirmProduction(db, sourceId, sourceType = "Productio
         let docNpdId = jobNpdId;
         let docUom = String(sourceRecord.uom || production.uom || "");
         if (normalizedMachine === "Corrugation Liner") {
-            const [boardRows] = await conn.query("SELECT id, uom FROM `materials` WHERE TRIM(erpCode) = ? AND COALESCE(active, 'Yes') <> 'No' LIMIT 1", [CORRUGATED_BOARD_ERP]);
+            const [boardRows] = await conn.query("SELECT id, uom, gstRate FROM `materials` WHERE TRIM(erpCode) = ? AND COALESCE(active, 'Yes') <> 'No' LIMIT 1", [CORRUGATED_BOARD_ERP]);
             const board = boardRows[0];
             if (!board?.id) {
                 throw new Error(`Corrugated Boards material (ERP ${CORRUGATED_BOARD_ERP}) is missing in Material Master; inter-firm transfer cannot be created.`);
             }
+            const boardGstRate = Number(board.gstRate);
+            if (!Number.isFinite(boardGstRate) || boardGstRate <= 0 || boardGstRate > 100) {
+                throw new Error(`GST Rate of Corrugated Boards (ERP ${CORRUGATED_BOARD_ERP}) is not set in Material Master; set it there, then save this entry again.`);
+            }
+            gstRate = boardGstRate;
             docItemId = String(board.id);
             docItemSource = "MATERIAL";
             docNpdId = null;
@@ -4008,7 +4742,7 @@ async function automateInterFirmProduction(db, sourceId, sourceType = "Productio
         if (!gate) {
             const gateId = crypto.randomUUID();
             const gateDate = String(sourceRecord.date || production.date || now.slice(0, 10));
-            const gateEntryNo = await generateLockedGateEntryNo(conn, gateDate);
+            const gateEntryNo = await generateLockedGateEntryNo(conn, gateDate, destinationFirmId);
             await conn.query(`INSERT INTO gate_entries (id, gateEntryNo, firmId, date, supplierId, purpose, invoiceNo, invoiceValue, truckNo, mrrId, mrrDate, mrrNo, status, autoGenerated, interFirmFlow, sourceFirmId, destinationFirmId, sourceTransactionType, sourceTransactionId, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, 'Material Receipt', '', ?, '', ?, ?, ?, 'Active', 'Yes', 'Yes', ?, ?, ?, ?, 'System', ?)`, [gateId, gateEntryNo, destinationFirmId, gateDate, internalSupplierId, qty * rate, mrr.id, gateDate, mrr.transactionNo, sourceFirmId, destinationFirmId, sourceTransactionType, sourceTransactionId, now]);
             await conn.query("UPDATE material_in SET gateEntryNo = ? WHERE id = ?", [gateEntryNo, mrr.id]);
             gate = { id: gateId, gateEntryNo };
@@ -4087,8 +4821,9 @@ async function backfillInterFirmProductionProcessing(db) {
     LEFT JOIN material_in mi ON mi.id = pp.linkedMrrId
     WHERE LOWER(TRIM(COALESCE(pp.completionStatus, ''))) = 'full'
       AND (ge.id IS NULL OR mi.id IS NULL)
+      AND COALESCE(pp.sourceTransactionType, '') <> ?
     ORDER BY pp.date, pp.id
-  `);
+  `, [MIGRATION_NO_INTER_FIRM]);
     let repaired = 0;
     let failed = 0;
     let skipped = 0;
@@ -4158,6 +4893,52 @@ async function backfillIndentRequisitionNumbers(db) {
     console.log(`[DB] Indent requisition backfill complete: updated=${updated}, unchanged=${unchanged}, invalid=${invalid}, duplicates=${duplicates}`);
 }
 /** Synchronize the source PHP/Plate output from a completed Corrugation Liner report. */
+/** FG job quantity on active loading slips: total loaded, the part already invoiced, and loading wastage. */
+async function getJobLoadedAndInvoicedQty(db, jobId) {
+    const key = String(jobId || "").trim();
+    if (!key)
+        return { loaded: 0, invoiced: 0 };
+    const [slipRows] = await db.query("SELECT `lines`, jobWastage, invoiceId, status FROM `loading_slips` WHERE CAST(`lines` AS CHAR) LIKE ? OR CAST(COALESCE(jobWastage, '') AS CHAR) LIKE ?", [`%${key}%`, `%${key}%`]).catch(async () => db.query("SELECT `lines`, NULL AS jobWastage, invoiceId, status FROM `loading_slips` WHERE CAST(`lines` AS CHAR) LIKE ?", [`%${key}%`]));
+    let loaded = 0, invoiced = 0, wastage = 0;
+    for (const slip of slipRows) {
+        if (["cancelled", "canceled"].includes(String(slip.status || "").trim().toLowerCase()))
+            continue;
+        let lines = [];
+        try {
+            lines = typeof slip.lines === "string" ? JSON.parse(slip.lines) : (slip.lines || []);
+        }
+        catch {
+            lines = [];
+        }
+        let qty = 0;
+        for (const line of Array.isArray(lines) ? lines : []) {
+            if (String(line?.itemSource || "FG").trim().toUpperCase() !== "FG")
+                continue;
+            for (const allocation of Array.isArray(line?.allocations) ? line.allocations : []) {
+                if (String(allocation?.sourceType || "").trim().toLowerCase() !== "job")
+                    continue;
+                if (String(allocation?.jobId || "").trim() !== key)
+                    continue;
+                qty += Number(allocation?.qty) || 0;
+            }
+        }
+        loaded += qty;
+        if (String(slip.invoiceId || "").trim())
+            invoiced += qty;
+        let slipWastage = [];
+        try {
+            slipWastage = typeof slip.jobWastage === "string" ? JSON.parse(slip.jobWastage) : (slip.jobWastage || []);
+        }
+        catch {
+            slipWastage = [];
+        }
+        for (const row of Array.isArray(slipWastage) ? slipWastage : []) {
+            if (String(row?.jobId || "").trim() === key)
+                wastage += Number(row?.qty) || 0;
+        }
+    }
+    return { loaded, invoiced, wastage };
+}
 async function syncCorrugationLinerOutput(db, processingId) {
     const [processingRows] = await db.query(`SELECT pp.*, p.status AS productionStatus, p.phpScheduledJobId, p.plateScheduledJobId
      FROM production_processing pp
@@ -5503,15 +6284,20 @@ async function getPool() {
         // quota. Keep the pool deliberately small; the application is primarily
         // a single-user ERP and does not need ten concurrent DB sessions.
         connectionLimit: 3,
-        maxIdle: 2,
-        idleTimeout: 60000, // idle connections timeout, in milliseconds, the default value 60000
+        // Keep every pooled connection open and reuse it. Closing idle ones after
+        // 60 s (and dropping the third one at once) made the server open about 7 new
+        // connections a minute, close to Hostinger's hourly cap on its own.
+        maxIdle: 3,
+        idleTimeout: 10 * 60 * 1000,
         queueLimit: 20,
         connectTimeout: 10000, // 10 seconds timeout
-        enableKeepAlive: false,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 30000,
     };
     poolCreationPromise = Promise.resolve().then(() => {
         const createdPool = instrumentPool(mysql.createPool(config));
         pool = createdPool;
+        createdPool.on?.("connection", () => { erpConnectionsOpened += 1; });
         // Add error handler to the pool to prevent it from crashing the process
         createdPool.on('error', (err) => {
             console.error('[DB] Unexpected error on idle client', err);
@@ -5671,6 +6457,12 @@ function entityPermissionKey(entity) {
             return "/masters/companies";
         case "firms":
             return "/masters/firms";
+        case "truck_categories":
+            return "/masters/truck-categories";
+        case "coa_parameters":
+            return "/quality/coa/parameters";
+        case "po_terms":
+            return "/purchase-orders/terms";
         case "trucks":
             return "/masters/trucks";
         case "machines":
@@ -5757,6 +6549,10 @@ function entityPermissionKey(entity) {
         case "dispatch_plans":
             return "/dispatch";
         case "loading_slips":
+        // Linked PHP / Plate slips are written by the same loading screens right after
+        // the FG slip (they had no entry here, so only Admin could save them).
+        case "php_loading_slips":
+        case "plate_loading_slips":
             return "/loading";
         case "gate_passes":
             return "/gate-pass";
@@ -6144,6 +6940,464 @@ async function backfillMissingConsumptionTransactionNos(db) {
       `, [conNo, hasStatus ? 1 : 0, issueId]);
     }
     return rows.length;
+}
+async function mergePhpAnalysisDuplicatesIntoSheetItems(db) {
+    // One-time (21-Nov-2026, approved by the owner): 13 PHP items exist twice,
+    // an old PHP-analysis copy (which every PHP job / loading slip points to by
+    // its id, and which holds the Opening Qty) and a sheet copy (real NPD ID,
+    // no links). Keep the linked copy, give it the sheet copy's details (NPD ID,
+    // phpid, dimensions...), then delete the sheet copy. id, itemId, openingQty
+    // and productionOutputQty are never changed. All 26 rows are copied to
+    // php_item_master_merge_backup_20261121 first.
+    const migrationKey = "migration/merge-php-analysis-duplicates-v1";
+    const pairs = [
+        ["78000013", "35389675-ae71-4049-bacc-fba72f7ed306", "64fd3500-07da-4c2c-9b87-493aa3d2fee5"],
+        ["78000065", "4299deec-d1ca-4be1-b0ee-c0e6eea6f678", "a2b7ff7a-c83e-4e06-bb83-adeffd261939"],
+        ["78000067", "4544af99-8994-481a-90a9-986593d0f6ce", "78ac5b71-75cd-4e1f-94cb-c642cf7ae02e"],
+        ["78000059", "4d997eae-8918-453d-8fe0-83344867bb1f", "738aeb7e-269b-4306-a337-de9485dc6753"],
+        ["78000044", "52ea2815-b515-4387-b3db-0c31ecd02e67", "a36029c0-28fa-4bf7-9fe5-b35f7903de43"],
+        ["78000049", "79773f2b-f5db-439f-8322-8392e5001e2f", "13814fcf-3c8a-476f-8c1e-3db8eb769632"],
+        ["75010319", "7a098f7d-2274-4cb3-bc31-4d98129831a7", "7dad36e6-3ebc-44a4-89c6-54f6186a3364"],
+        ["78000053", "97735560-3190-40ab-bc1d-dc3581ad2cfc", "9a6467cc-c21f-4900-9772-403d4348d8a3"],
+        ["78000047", "9dc80c9a-8546-4ebb-a0c4-2c3a1d919eeb", "b8df1580-08c8-438e-953b-45fd3cb439d7"],
+        ["75010090", "b3a74534-a4d6-4c70-850d-0c897ca25271", "56dc3ab9-a5ac-4344-8598-31281b91a4a2"],
+        ["78000058", "b3c461e5-1b6b-4a49-b913-93c27361111c", "cd6986e8-a820-41ab-8e65-05ad5e73fd1f"],
+        ["78000054", "c842b03e-1164-4ce2-9415-07b7a01f47de", "30c9182c-b296-40b9-a3c1-c42b978f4f23"],
+        ["78000052", "ef5f2915-7ccf-493a-a355-78af2098b241", "aeeb52d2-1dfd-49e7-add8-56bb425eaf2a"],
+    ];
+    const keepColumns = new Set(["id", "itemId", "openingQty", "productionOutputQty"]);
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { merged: 0, alreadyApplied: true };
+        const allIds = pairs.flatMap(([, keepId, sheetId]) => [keepId, sheetId]);
+        const [colRows] = await conn.query("SHOW COLUMNS FROM `php_item_master`");
+        const copyColumns = colRows.map((row) => String(row.Field)).filter((column) => !keepColumns.has(column));
+        await conn.query("DROP TABLE IF EXISTS php_item_master_merge_backup_20261121");
+        await conn.query(`CREATE TABLE php_item_master_merge_backup_20261121 AS SELECT * FROM php_item_master WHERE id IN (${allIds.map(() => "?").join(", ")})`, allIds);
+        await conn.beginTransaction();
+        let merged = 0;
+        for (const [erp, keepId, sheetId] of pairs) {
+            const [rows] = await conn.query("SELECT id, syncSource, TRIM(erpItemCode) AS erp FROM php_item_master WHERE id IN (?, ?)", [keepId, sheetId]);
+            const keep = rows.find((row) => row.id === keepId);
+            const sheet = rows.find((row) => row.id === sheetId);
+            if (!keep || !sheet || keep.syncSource !== "php_analysis" || keep.erp !== erp || sheet.erp !== erp) {
+                console.warn(`[DB] PHP merge skipped ${erp}: rows not as expected.`);
+                continue;
+            }
+            const setSql = copyColumns.map((column) => `k.\`${column}\` = s.\`${column}\``).join(", ");
+            await conn.query(`UPDATE php_item_master k JOIN php_item_master s ON s.id = ? SET ${setSql} WHERE k.id = ?`, [sheetId, keepId]);
+            await conn.query("UPDATE php_item_master SET syncStatus = 'active', updatedBy = 'Merged with sheet copy', updateTimestamp = ? WHERE id = ?", [new Date().toISOString(), keepId]);
+            await conn.query("DELETE FROM php_item_master WHERE id = ?", [sheetId]);
+            merged++;
+        }
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, merged]);
+        await conn.commit();
+        console.log(`[DB] PHP analysis duplicates merged: ${merged} of ${pairs.length}.`);
+        return { merged, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function restoreSheetSyncRemovedFlags(db) {
+    // One-time (21-Nov-2026, asked by the owner): the sheet sync wrongly marked
+    // NPD, PHP and Plate items "removed" (its finalize list was partial). Only
+    // that sync ever sets "removed", so every removed row goes back to active.
+    // Only syncStatus changes; the list is kept in sync_removed_backup_20261121.
+    const migrationKey = "migration/restore-sheet-sync-removed-flags-v1";
+    const tables = ["npd", "php_item_master", "plate_item_master", "companies"];
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        await conn.query("CREATE TABLE IF NOT EXISTS sync_removed_backup_20261121 (tableName VARCHAR(64), id VARCHAR(191), syncStatus VARCHAR(20), updatedBy TEXT, updateTimestamp TEXT)");
+        await conn.beginTransaction();
+        let changed = 0;
+        for (const table of tables) {
+            const [cols] = await conn.query(`SHOW COLUMNS FROM \`${table}\` LIKE 'syncStatus'`);
+            if (!cols.length)
+                continue;
+            const where = "COALESCE(NULLIF(TRIM(`syncStatus`), ''), 'active') = 'removed'";
+            await conn.query(`INSERT INTO sync_removed_backup_20261121 (tableName, id, syncStatus, updatedBy, updateTimestamp) SELECT ?, id, syncStatus, updatedBy, updateTimestamp FROM \`${table}\` WHERE ${where}`, [table]);
+            const [result] = await conn.query(`UPDATE \`${table}\` SET \`syncStatus\` = 'active' WHERE ${where}`);
+            const n = Number(result?.affectedRows || 0);
+            changed += n;
+            console.log(`[DB] Restore removed flags: ${table} ${n} rows set active.`);
+        }
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function setMigrationClosedJobsCloseByYes(db) {
+    // One-time (21-Nov-2026, asked by the owner): 21 Completed jobs dated
+    // before 17-Nov had closeBy "Migration" from an earlier import; screens need
+    // "Yes". Originals are kept in productions_closeby_migration_backup_20261121.
+    const migrationKey = "migration/migration-closed-jobs-closeby-yes-v1";
+    const where = "closeBy = 'Migration' AND status = 'Completed' AND `date` < '2026-11-17'";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        await conn.query("DROP TABLE IF EXISTS productions_closeby_migration_backup_20261121");
+        await conn.query(`CREATE TABLE productions_closeby_migration_backup_20261121 AS SELECT * FROM productions WHERE ${where}`);
+        await conn.beginTransaction();
+        const [result] = await conn.query(`UPDATE productions SET closeBy = 'Yes' WHERE ${where}`);
+        const changed = Number(result?.affectedRows || 0);
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        console.log(`[DB] Migration-closed jobs closeBy set to Yes: ${changed}.`);
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function setBulkClosedJobsCloseByYes(db) {
+    // One-time (21-Nov-2026, asked by the owner): the bulk close wrote
+    // "Bulk close (before 17-Nov)" in closeBy; screens treat a job as closed
+    // only when closeBy is "Yes". Only that field changes (closeDate and status
+    // were already set; originals are in productions_backup_20261121).
+    const migrationKey = "migration/bulk-closed-jobs-closeby-yes-v1";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        await conn.beginTransaction();
+        const [result] = await conn.query("UPDATE productions SET closeBy = 'Yes' WHERE closeBy = 'Bulk close (before 17-Nov)'");
+        const changed = Number(result?.affectedRows || 0);
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        console.log(`[DB] Bulk-closed jobs closeBy set to Yes: ${changed}.`);
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function bulkClosePhpPlateJobsBefore17Nov(db) {
+    // One-time (21-Nov-2026, asked by the owner): close every open PHP and
+    // Plate job dated before 17-Nov-2026, as was done for FG jobs. Rows are
+    // copied to <table>_backup_20261121 first, so the change can be undone.
+    const migrationKey = "migration/bulk-close-php-plate-jobs-before-2026-11-17-v1";
+    const where = "`date` < '2026-11-17' AND status NOT IN ('Completed', 'Cancelled') AND (cancelTimestamp IS NULL OR cancelTimestamp = '')";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        const tables = ["php_job_master", "plate_job_master"];
+        for (const table of tables) {
+            await conn.query(`DROP TABLE IF EXISTS ${table}_backup_20261121`);
+            await conn.query(`CREATE TABLE ${table}_backup_20261121 AS SELECT * FROM \`${table}\` WHERE ${where}`);
+        }
+        await conn.beginTransaction();
+        let changed = 0;
+        const now = new Date().toISOString();
+        for (const table of tables) {
+            const [result] = await conn.query(`UPDATE \`${table}\` t JOIN ${table}_backup_20261121 b ON b.id = t.id SET t.status = 'Completed', t.closeBy = 'Yes', t.closeDate = '2026-11-21', t.updatedBy = 'Bulk close', t.updateTimestamp = ?`, [now]);
+            const n = Number(result?.affectedRows || 0);
+            changed += n;
+            console.log(`[DB] Bulk close before 17-Nov: ${table} ${n} jobs closed.`);
+        }
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function correctLnkiInterFirmInvoicesGstTo5(db) {
+    // One-time (23-Nov-2026, asked by the owner after correcting Tally): the 9
+    // Unit-II -> LNKI inter-firm invoices of 17-21 Nov were made at 18% GST;
+    // they are 5%. Invoice, its lines, the linked LNKI MRR and the pending record
+    // are recalculated at 5% (CGST/SGST split). Tally posting status is kept.
+    // Rows are copied to *_gst_backup_20261123 tables first.
+    const migrationKey = "migration/lnki-interfirm-invoices-gst-5-v1";
+    const invoiceNos = ["LNCB-2/26-27/02672", "LNCB-2/26-27/02678", "LNCB-2/26-27/02679", "LNCB-2/26-27/02702", "LNCB-2/26-27/02705", "LNCB-2/26-27/02706", "LNCB-2/26-27/02708", "LNCB-2/26-27/02709", "LNCB-2/26-27/02710"];
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        const marks = invoiceNos.map(() => "?").join(", ");
+        const [invoiceRows] = await conn.query(`SELECT * FROM invoices WHERE invoiceNo IN (${marks}) AND interFirmFlow = 'Yes' AND CAST(gstRate AS DECIMAL(6,2)) = 18`, invoiceNos);
+        const invoices = invoiceRows;
+        const ids = invoices.map((row) => String(row.id));
+        const mrrIds = invoices.map((row) => String(row.linkedMrrId || "")).filter(Boolean);
+        const pendingIds = invoices.map((row) => String(row.sourceTransactionId || "")).filter(Boolean);
+        const inList = (list) => (list.length ? list.map(() => "?").join(", ") : "NULL");
+        await conn.query("DROP TABLE IF EXISTS invoices_gst_backup_20261123");
+        await conn.query(`CREATE TABLE invoices_gst_backup_20261123 AS SELECT * FROM invoices WHERE id IN (${inList(ids)})`, ids);
+        await conn.query("DROP TABLE IF EXISTS invoice_line_items_gst_backup_20261123");
+        await conn.query(`CREATE TABLE invoice_line_items_gst_backup_20261123 AS SELECT * FROM invoice_line_items WHERE invoiceId IN (${inList(ids)})`, ids);
+        await conn.query("DROP TABLE IF EXISTS material_in_gst_backup_20261123");
+        await conn.query(`CREATE TABLE material_in_gst_backup_20261123 AS SELECT * FROM material_in WHERE id IN (${inList(mrrIds)})`, mrrIds);
+        await conn.query("DROP TABLE IF EXISTS inter_firm_pending_gst_backup_20261123");
+        await conn.query(`CREATE TABLE inter_firm_pending_gst_backup_20261123 AS SELECT * FROM inter_firm_pending_invoices WHERE id IN (${inList(pendingIds)})`, pendingIds);
+        await conn.beginTransaction();
+        const now = new Date().toISOString();
+        const rate = 5;
+        for (const invoice of invoices) {
+            const [lineRows] = await conn.query("SELECT id, amount FROM invoice_line_items WHERE invoiceId = ?", [invoice.id]);
+            let tax = 0;
+            for (const line of lineRows) {
+                const lineTax = Number((Number(line.amount || 0) * rate / 100).toFixed(2));
+                tax += lineTax;
+                const [cgst, sgst] = splitIntraStateGst(lineTax);
+                await conn.query("UPDATE invoice_line_items SET gstRate = ?, cgst = ?, sgst = ?, igst = 0, updateTimestamp = ? WHERE id = ?", [rate, cgst, sgst, now, line.id]);
+            }
+            const taxable = Number(invoice.totalBeforeGst || 0);
+            tax = Number((taxable * rate / 100).toFixed(2));
+            const [cgst, sgst] = splitIntraStateGst(tax);
+            await conn.query("UPDATE invoices SET gstRate = ?, cgst = ?, sgst = ?, igst = 0, totalAfterGst = ?, updatedBy = 'GST correction (18% to 5%)', updateTimestamp = ? WHERE id = ?", [rate, cgst, sgst, Number((taxable + tax).toFixed(2)), now, invoice.id]);
+            if (invoice.linkedMrrId) {
+                const [mrrRows] = await conn.query("SELECT id, totalInvoiceValue, `lines` FROM material_in WHERE id = ? LIMIT 1", [invoice.linkedMrrId]);
+                const mrr = mrrRows[0];
+                if (mrr) {
+                    const value = Number(mrr.totalInvoiceValue || taxable);
+                    const mrrTax = Number((value * rate / 100).toFixed(2));
+                    const [mrrCgst, mrrSgst] = splitIntraStateGst(mrrTax);
+                    let lines = [];
+                    try {
+                        lines = typeof mrr.lines === "string" ? JSON.parse(mrr.lines) : (mrr.lines || []);
+                    }
+                    catch {
+                        lines = [];
+                    }
+                    if (Array.isArray(lines))
+                        lines = lines.map((line) => ({ ...line, gstRate: rate }));
+                    await conn.query("UPDATE material_in SET totalInvoiceValueAfterGst = ?, totalAmount = ?, totalCgst = ?, totalSgst = ?, totalIgst = 0, `lines` = ?, updatedBy = 'GST correction (18% to 5%)', updateTimestamp = ? WHERE id = ?", [Number((value + mrrTax).toFixed(2)), Number((value + mrrTax).toFixed(2)), mrrCgst, mrrSgst, JSON.stringify(lines), now, mrr.id]);
+                }
+            }
+            if (invoice.sourceTransactionId) {
+                const [pendingRows] = await conn.query("SELECT id, `lines` FROM inter_firm_pending_invoices WHERE id = ? LIMIT 1", [invoice.sourceTransactionId]);
+                const pending = pendingRows[0];
+                if (pending) {
+                    let lines = [];
+                    try {
+                        lines = typeof pending.lines === "string" ? JSON.parse(pending.lines) : (pending.lines || []);
+                    }
+                    catch {
+                        lines = [];
+                    }
+                    if (Array.isArray(lines))
+                        lines = lines.map((line) => ({ ...line, gstRate: rate }));
+                    await conn.query("UPDATE inter_firm_pending_invoices SET gstRate = ?, `lines` = ?, updateTimestamp = ? WHERE id = ?", [rate, JSON.stringify(lines), now, pending.id]);
+                }
+            }
+        }
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, invoices.length]);
+        await conn.commit();
+        console.log(`[DB] GST correction: ${invoices.length} Unit-II -> LNKI invoices set to 5%.`);
+        return { changed: invoices.length, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function seedExportGstRateMaster(db) {
+    // GST Rate Master entry "Export" (GST 0) for zero-rated export sales invoices.
+    // Added once; if someone later edits or deactivates it, it is left alone.
+    const migrationKey = "migration/seed-gst-rate-export-v1";
+    const [markerRows] = await db.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+    if (markerRows.length)
+        return;
+    const [existing] = await db.query("SELECT id FROM gst_rate_masters WHERE LOWER(TRIM(name)) = 'export' LIMIT 1");
+    if (!existing.length) {
+        await db.query("INSERT INTO gst_rate_masters (id, name, rate, active, updatedBy, updateTimestamp) VALUES (?, 'Export', 0, 'Yes', 'System', ?)", [crypto.randomUUID(), new Date().toISOString()]);
+    }
+    await db.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, 1)", [migrationKey]);
+}
+async function setPhpItemGstRateEighteenPercent(db) {
+    // One-time (23-Nov-2026, owner's decision): PHP Item Master GST Rate is 18%.
+    // Sets 18% on every PHP item with no rate, and on the items an earlier
+    // same-day 5% fill changed (listed in php_item_master_gst_backup_20261123,
+    // if that ran). Rates typed in by users are left alone.
+    const migrationKey = "migration/set-php-item-gst-rate-18-v1";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        const [backupRows] = await conn.query("SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'php_item_master_gst_backup_20261123'");
+        const hasFiveBackup = Number(backupRows[0]?.n || 0) > 0;
+        const where = hasFiveBackup
+            ? "(gstRate IS NULL OR gstRate = 0 OR (gstRate = 5 AND id IN (SELECT id FROM php_item_master_gst_backup_20261123)))"
+            : "(gstRate IS NULL OR gstRate = 0)";
+        await conn.query("DROP TABLE IF EXISTS php_item_master_gst18_backup_20261123");
+        await conn.query(`CREATE TABLE php_item_master_gst18_backup_20261123 AS SELECT id, itemId, erpItemCode, gstRate FROM php_item_master WHERE ${where}`);
+        await conn.beginTransaction();
+        const [result] = await conn.query("UPDATE php_item_master p JOIN php_item_master_gst18_backup_20261123 b ON b.id = p.id SET p.gstRate = 18");
+        const changed = Number(result?.affectedRows || 0);
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        console.log(`[DB] PHP Item Master GST Rate set to 18% on ${changed} items.`);
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function fillNpdGstRateFivePercent(db) {
+    // One-time (23-Nov-2026, asked by the owner): corrugated boxes and scrap are
+    // billed at 5% GST, so every NPD item with no GST Rate gets 5%. Items can then
+    // be changed one by one on NPD Master. The NPD sheet has no GST column, so
+    // the sheet sync never overwrites this field.
+    const migrationKey = "migration/fill-npd-gst-rate-5-v1";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        const where = "(gstRate IS NULL OR TRIM(gstRate) = '' OR CAST(gstRate AS DECIMAL(6,2)) = 0)";
+        await conn.query("DROP TABLE IF EXISTS npd_gst_backup_20261123");
+        await conn.query(`CREATE TABLE npd_gst_backup_20261123 AS SELECT id, npdId, erp, gstRate FROM npd WHERE ${where}`);
+        await conn.beginTransaction();
+        const [result] = await conn.query(`UPDATE npd SET gstRate = '5' WHERE ${where}`);
+        const changed = Number(result?.affectedRows || 0);
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        console.log(`[DB] NPD GST Rate set to 5% on ${changed} items.`);
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function bulkCloseMrrTallyBefore17Nov(db) {
+    // One-time (23-Nov-2026, asked by the owner): close every MRR dated before
+    // 17-Nov-2026 still at Pending Tally (old receipts already entered in Tally
+    // before the app). Rejection In MRRs are left alone. Rows are copied to
+    // material_in_backup_20261123 first, so the change can be undone.
+    const migrationKey = "migration/bulk-close-mrr-tally-before-2026-11-17-v1";
+    const where = "`date` < '2026-11-17' AND status = 'Pending Tally' AND LOWER(TRIM(COALESCE(mrrType, ''))) <> 'rejection in'";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        await conn.query("DROP TABLE IF EXISTS material_in_backup_20261123");
+        await conn.query(`CREATE TABLE material_in_backup_20261123 AS SELECT * FROM material_in WHERE ${where}`);
+        await conn.beginTransaction();
+        const now = new Date().toISOString();
+        const [result] = await conn.query("UPDATE material_in m JOIN material_in_backup_20261123 b ON b.id = m.id SET m.status = 'Completed', m.tallyTimestamp = COALESCE(NULLIF(TRIM(m.tallyTimestamp), ''), ?), m.updatedBy = 'Bulk close', m.updateTimestamp = ?", [now, now]);
+        const changed = Number(result?.affectedRows || 0);
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, changed]);
+        await conn.commit();
+        console.log(`[DB] Bulk close before 17-Nov: ${changed} MRRs moved from Pending Tally to Completed.`);
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function bulkCloseJobsBefore17Nov(db) {
+    // One-time (21-Nov-2026, asked by the owner): close every open job dated
+    // before 17-Nov-2026 (Pending PH and Pending Consumption). Most are old jobs
+    // migrated from the sheets that were never moved on in the app. The rows are
+    // copied to productions_backup_20261121 first, so the change can be undone.
+    const migrationKey = "migration/bulk-close-jobs-before-2026-11-17-v1";
+    const conn = await db.getConnection();
+    try {
+        const [markerRows] = await conn.query("SELECT lastValue FROM transaction_counters WHERE counterKey = ? LIMIT 1", [migrationKey]);
+        if (markerRows.length)
+            return { changed: 0, alreadyApplied: true };
+        const where = "`date` < '2026-11-17' AND status IN ('Pending PH', 'Pending Consumption') AND (cancelTimestamp IS NULL OR cancelTimestamp = '')";
+        await conn.query("DROP TABLE IF EXISTS productions_backup_20261121");
+        await conn.query(`CREATE TABLE productions_backup_20261121 AS SELECT * FROM productions WHERE ${where}`);
+        const [countRows] = await conn.query("SELECT COUNT(*) AS n FROM productions_backup_20261121");
+        const backedUp = Number(countRows[0]?.n || 0);
+        await conn.beginTransaction();
+        const [result] = await conn.query("UPDATE productions p JOIN productions_backup_20261121 b ON b.id = p.id SET p.status = 'Completed', p.closeBy = 'Bulk close (before 17-Nov)', p.closeDate = '2026-11-21', p.updatedBy = 'Bulk close', p.updateTimestamp = ?", [new Date().toISOString()]);
+        await conn.query("INSERT INTO transaction_counters (counterKey, lastValue) VALUES (?, ?)", [migrationKey, backedUp]);
+        await conn.commit();
+        const changed = Number(result?.affectedRows || 0);
+        console.log(`[DB] Bulk close before 17-Nov: backed up ${backedUp} jobs, closed ${changed}.`);
+        return { changed, alreadyApplied: false };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
 }
 async function realignJobCounterAfterRenumberedMigration(db) {
     // One-time fix: on 17-Nov-2026 seven old plate jobs were posted without
@@ -6648,6 +7902,9 @@ app.get("/api/health", async (_req, res) => {
             server: "ok",
             database: "connected",
             userLookup: "ok",
+            // How many database connections this ERP server has opened since it started.
+            erpConnectionsOpened: erpConnectionsOpened,
+            erpServerStartedAt,
             databaseConfigured: true,
             initialization: databaseInitializationState,
             initializationError: databaseInitializationError || undefined,
@@ -6669,6 +7926,48 @@ app.get("/api/health", async (_req, res) => {
     }
 });
 // Health check endpoint to verify DB status
+// Admin-only: who is holding database connections right now (by host), and how
+// many connections this ERP server has opened since it started. Used to find
+// what uses up the database user's hourly connection quota.
+app.get("/api/admin/db-connections", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Admins only." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database connection is not configured" });
+    try {
+        const [rows] = await db.query("SELECT SUBSTRING_INDEX(HOST, ':', 1) AS host, USER AS user, COMMAND AS command, TIME AS seconds FROM information_schema.PROCESSLIST WHERE USER = CURRENT_USER() OR USER = SUBSTRING_INDEX(USER(), '@', 1)");
+        const byHost = new Map();
+        for (const row of rows) {
+            const key = String(row.host || "unknown");
+            const entry = byHost.get(key) || { host: key, connections: 0, sleeping: 0, longestSeconds: 0 };
+            entry.connections += 1;
+            if (String(row.command) === "Sleep")
+                entry.sleeping += 1;
+            entry.longestSeconds = Math.max(entry.longestSeconds, Number(row.seconds || 0));
+            byHost.set(key, entry);
+        }
+        let resourceLimits = null;
+        try {
+            const [limitRows] = await db.query("SELECT max_connections, max_user_connections FROM mysql.user WHERE CONCAT(User, '@', Host) = CURRENT_USER() LIMIT 1");
+            resourceLimits = limitRows[0] || null;
+        }
+        catch { /* not readable on shared hosting */ }
+        res.json({
+            checkedAt: new Date().toISOString(),
+            openConnections: rows.length,
+            byHost: Array.from(byHost.values()).sort((a, b) => b.connections - a.connections),
+            erpServer: { startedAt: erpServerStartedAt, connectionsOpenedSinceStart: erpConnectionsOpened },
+            resourceLimits,
+        });
+    }
+    catch (error) {
+        res.status(500).json({ error: safeDatabaseError(error).message, code: safeDatabaseError(error).code });
+    }
+});
 app.get("/api/db-status", async (req, res) => {
     const db = await getPool();
     if (!db) {
@@ -8065,6 +9364,44 @@ async function initDb(retries = 5) {
           \`updateTimestamp\` VARCHAR(255)
         )
       `);
+            // PO Terms: terms & conditions printed on the PO, one record per Material Group (id = group id).
+            await db.query(`
+        CREATE TABLE IF NOT EXISTS \`po_terms\` (
+          \`id\` VARCHAR(64) PRIMARY KEY,
+          \`materialGroupId\` VARCHAR(64) NOT NULL,
+          \`materialGroupName\` VARCHAR(255),
+          \`terms\` TEXT,
+          \`updatedBy\` VARCHAR(255),
+          \`updateTimestamp\` VARCHAR(255)
+        )
+      `);
+            // COA Parameter Master: edits over the built-in parameter list (id = parameter code).
+            await db.query(`
+        CREATE TABLE IF NOT EXISTS \`coa_parameters\` (
+          \`id\` VARCHAR(64) PRIMARY KEY,
+          \`code\` VARCHAR(64) NOT NULL,
+          \`name\` VARCHAR(255) NOT NULL,
+          \`standardText\` VARCHAR(500),
+          \`observationSource\` VARCHAR(500),
+          \`plainRule\` VARCHAR(40),
+          \`passRule\` VARCHAR(255),
+          \`labels\` TEXT,
+          \`active\` VARCHAR(10) NOT NULL DEFAULT 'Yes',
+          \`updatedBy\` VARCHAR(255),
+          \`updateTimestamp\` VARCHAR(255)
+        )
+      `);
+            // Truck Category Master (trucks.categoryId points here).
+            await db.query(`
+        CREATE TABLE IF NOT EXISTS \`truck_categories\` (
+          \`id\` VARCHAR(64) PRIMARY KEY,
+          \`name\` VARCHAR(255) NOT NULL,
+          \`description\` VARCHAR(500),
+          \`active\` VARCHAR(10) NOT NULL DEFAULT 'Yes',
+          \`updatedBy\` VARCHAR(255),
+          \`updateTimestamp\` VARCHAR(255)
+        )
+      `);
             await db.query(`
         CREATE TABLE IF NOT EXISTS \`dispatch_plans\` (
           \`id\` VARCHAR(36) PRIMARY KEY,
@@ -8383,6 +9720,48 @@ async function initDb(retries = 5) {
       `);
             await db.query("INSERT IGNORE INTO `printing_shift_report_settings` (`id`, `activatedAt`) VALUES (1, ?)", [new Date().toISOString()]);
             await db.query(`
+        CREATE TABLE IF NOT EXISTS \`invoice_undo_log\` (
+          \`id\` VARCHAR(36) PRIMARY KEY,
+          \`invoiceId\` VARCHAR(36) NOT NULL,
+          \`invoiceNo\` VARCHAR(255),
+          \`tallyInvNo\` VARCHAR(255),
+          \`invoiceDate\` VARCHAR(50),
+          \`firmId\` VARCHAR(36),
+          \`companyId\` VARCHAR(36),
+          \`companyName\` VARCHAR(255),
+          \`totalAfterGst\` DECIMAL(16,2),
+          \`reason\` TEXT,
+          \`tallyDeleted\` VARCHAR(5),
+          \`loadingSlipNos\` TEXT,
+          \`undoneBy\` VARCHAR(255),
+          \`undoneAt\` VARCHAR(40),
+          \`snapshot\` LONGTEXT,
+          KEY \`idx_invoice_undo_log_undoneAt\` (\`undoneAt\`)
+        )
+      `);
+            await db.query(`
+        CREATE TABLE IF NOT EXISTS \`whatsapp_report_sends\` (
+          \`id\` VARCHAR(80) PRIMARY KEY,
+          \`report\` VARCHAR(40) NOT NULL,
+          \`source\` VARCHAR(20) NOT NULL,
+          \`reportDate\` VARCHAR(10),
+          \`slot\` VARCHAR(5),
+          \`label\` VARCHAR(255),
+          \`fileName\` VARCHAR(255),
+          \`message\` TEXT,
+          \`status\` VARCHAR(30),
+          \`error\` VARCHAR(500),
+          \`attempts\` INT NOT NULL DEFAULT 0,
+          \`sentAt\` VARCHAR(40),
+          \`startedAt\` VARCHAR(40),
+          \`sentBy\` VARCHAR(255),
+          \`createdAt\` VARCHAR(40),
+          \`valuesJson\` TEXT,
+          \`preparedAt\` VARCHAR(40),
+          KEY \`idx_whatsapp_report_sends_report\` (\`report\`, \`createdAt\`)
+        )
+      `);
+            await db.query(`
         CREATE TABLE IF NOT EXISTS \`printing_shift_reports\` (
           \`id\` VARCHAR(40) PRIMARY KEY,
           \`shiftDate\` VARCHAR(10) NOT NULL,
@@ -8664,6 +10043,7 @@ async function initDb(retries = 5) {
           \`qcViewVisibleColumns\` LONGTEXT,
           \`productionMasterVisibleColumns\` LONGTEXT,
           \`poMandatoryMrrTypes\` LONGTEXT,
+          \`pdiCsMarginPercent\` DECIMAL(6,2) DEFAULT 10,
           \`realizationPerKgTargets\` LONGTEXT,
           \`invoiceNumberSeries\` LONGTEXT,
           \`mandatoryMachinesByType\` LONGTEXT,
@@ -8833,6 +10213,8 @@ async function initDb(retries = 5) {
                 { table: "pre_dispatch_inspections", column: "csAchieved", type: "VARCHAR(50)" },
                 { table: "pre_dispatch_inspections", column: "gsmAchieved", type: "VARCHAR(50)" },
                 { table: "pre_dispatch_inspections", column: "boxWeightGrams", type: "VARCHAR(50)" },
+                { table: "pre_dispatch_inspections", column: "jointWidthMm", type: "VARCHAR(50)" },
+                { table: "pre_dispatch_inspections", column: "flapGapMm", type: "VARCHAR(50)" },
                 { table: "pre_dispatch_inspections", column: "printingArtworkCheck", type: "VARCHAR(20)" },
                 { table: "pre_dispatch_inspections", column: "printingColorCheck", type: "VARCHAR(20)" },
                 { table: "pre_dispatch_inspections", column: "boxSquaringCheck", type: "VARCHAR(20)" },
@@ -8841,6 +10223,9 @@ async function initDb(retries = 5) {
                 { table: "pre_dispatch_inspections", column: "remarks", type: "TEXT" },
                 { table: "pre_dispatch_inspections", column: "frontPhoto", type: "TEXT" },
                 { table: "pre_dispatch_inspections", column: "backPhoto", type: "TEXT" },
+                { table: "pre_dispatch_inspections", column: "lengthPhoto", type: "TEXT" },
+                { table: "pre_dispatch_inspections", column: "widthPhoto", type: "TEXT" },
+                { table: "pre_dispatch_inspections", column: "heightPhoto", type: "TEXT" },
                 { table: "pre_dispatch_inspections", column: "result", type: "VARCHAR(20) NOT NULL DEFAULT 'Pending'" },
                 { table: "pre_dispatch_inspections", column: "qcPerson", type: "VARCHAR(255)" },
                 { table: "pre_dispatch_inspections", column: "inspectionDate", type: "VARCHAR(50)" },
@@ -8983,6 +10368,13 @@ async function initDb(retries = 5) {
                 { table: "materials", column: "tallyTimestamp", type: "VARCHAR(255)" },
                 { table: "materials", column: "tallyMaterialId", type: "VARCHAR(255)" },
                 { table: "materials", column: "tallySyncRemark", type: "TEXT" },
+                { table: "materials", column: "hsnCode", type: "VARCHAR(20)" },
+                { table: "materials", column: "approvalRequired", type: "VARCHAR(10) DEFAULT 'No'" },
+                { table: "materials", column: "approvedVendors", type: "LONGTEXT" },
+                { table: "materials", column: "make", type: "VARCHAR(255)" },
+                { table: "materials", column: "specifications", type: "TEXT" },
+                { table: "materials", column: "photo", type: "VARCHAR(255)" },
+                { table: "materials", column: "drawing", type: "VARCHAR(255)" },
                 { table: "indents", column: "firmId", type: "VARCHAR(36)" },
                 { table: "indents", column: "firmName", type: "VARCHAR(255)" },
                 { table: "indents", column: "indentNo", type: "VARCHAR(30)" },
@@ -9075,6 +10467,12 @@ async function initDb(retries = 5) {
                 { table: "gate_entries", column: "cancelledBy", type: "VARCHAR(255)" },
                 { table: "gate_entries", column: "updatedBy", type: "VARCHAR(255)" },
                 { table: "gate_entries", column: "updateTimestamp", type: "VARCHAR(255)" },
+                { table: "gate_entries", column: "whatsappSendStatus", type: "VARCHAR(30)" },
+                { table: "gate_entries", column: "createdAt", type: "VARCHAR(255)" },
+                { table: "gate_entries", column: "whatsappSendError", type: "VARCHAR(255)" },
+                { table: "gate_entries", column: "whatsappSentAt", type: "VARCHAR(255)" },
+                { table: "gate_entries", column: "whatsappSendStartedAt", type: "VARCHAR(255)" },
+                { table: "gate_entries", column: "whatsappPdfFilename", type: "VARCHAR(255)" },
                 { table: "gate_entry_photos", column: "gateEntryId", type: "VARCHAR(36) NOT NULL" },
                 { table: "gate_entry_photos", column: "photo", type: "VARCHAR(255) NOT NULL" },
                 { table: "gate_entry_photos", column: "slotNo", type: "INT NOT NULL" },
@@ -9208,6 +10606,9 @@ async function initDb(retries = 5) {
                 { table: "suppliers", column: "pinCode", type: "VARCHAR(20)" },
                 { table: "suppliers", column: "address", type: "TEXT" },
                 { table: "suppliers", column: "active", type: "VARCHAR(10) DEFAULT 'Yes'" },
+                { table: "suppliers", column: "tallyGroup", type: "VARCHAR(191)" },
+                { table: "suppliers", column: "gstRegistrationType", type: "VARCHAR(64)" },
+                { table: "suppliers", column: "openingBalance", type: "DECIMAL(15,2)" },
                 { table: "states", column: "name", type: "VARCHAR(255) NOT NULL" },
                 { table: "states", column: "active", type: "VARCHAR(10) DEFAULT 'Yes'" },
                 { table: "color_masters", column: "name", type: "VARCHAR(255) NOT NULL" },
@@ -9220,6 +10621,7 @@ async function initDb(retries = 5) {
                 { table: "gst_rate_masters", column: "active", type: "VARCHAR(10) DEFAULT 'Yes'" },
                 { table: "gst_rate_masters", column: "updatedBy", type: "VARCHAR(255)" },
                 { table: "gst_rate_masters", column: "updateTimestamp", type: "VARCHAR(255)" },
+                { table: "invoices", column: "exportSupply", type: "VARCHAR(10) DEFAULT 'No'" },
                 { table: "services", column: "name", type: "VARCHAR(255) NOT NULL" },
                 { table: "services", column: "active", type: "VARCHAR(10) DEFAULT 'Yes'" },
                 { table: "services", column: "updatedBy", type: "VARCHAR(255)" },
@@ -9232,6 +10634,11 @@ async function initDb(retries = 5) {
                 { table: "whatsapp_configs", column: "active", type: "VARCHAR(10) NOT NULL DEFAULT 'Yes'" },
                 { table: "whatsapp_configs", column: "updatedBy", type: "VARCHAR(255)" },
                 { table: "whatsapp_configs", column: "updateTimestamp", type: "VARCHAR(255)" },
+                { table: "whatsapp_configs", column: "sendTimes", type: "VARCHAR(255)" },
+                { table: "whatsapp_configs", column: "reportFirmId", type: "VARCHAR(64)" },
+                { table: "whatsapp_configs", column: "reportDay", type: "VARCHAR(20)" },
+                { table: "whatsapp_report_sends", column: "valuesJson", type: "TEXT" },
+                { table: "whatsapp_report_sends", column: "preparedAt", type: "VARCHAR(40)" },
                 { table: "material_in", column: "transactionNo", type: "VARCHAR(100) NOT NULL" },
                 { table: "material_in", column: "mrrType", type: "VARCHAR(50)" },
                 { table: "material_in", column: "mrrSubType", type: "VARCHAR(50)" },
@@ -9282,6 +10689,7 @@ async function initDb(retries = 5) {
                 { table: "material_in", column: "status", type: "VARCHAR(50) NOT NULL DEFAULT 'Pending PH'" },
                 { table: "productions", column: "transactionNo", type: "VARCHAR(100) NOT NULL" },
                 { table: "productions", column: "date", type: "VARCHAR(50) NOT NULL" },
+                { table: "productions", column: "originalPlanDate", type: "VARCHAR(10)" },
                 { table: "productions", column: "itemId", type: "VARCHAR(36) NOT NULL" },
                 { table: "productions", column: "npdId", type: "VARCHAR(36)" },
                 { table: "productions", column: "qty", type: "DECIMAL(15, 2) NOT NULL" },
@@ -9301,6 +10709,7 @@ async function initDb(retries = 5) {
                 { table: "productions", column: "tallyPostingAttemptCount", type: "INT NOT NULL DEFAULT 0" },
                 { table: "productions", column: "closeBy", type: "VARCHAR(255)" },
                 { table: "productions", column: "closeDate", type: "VARCHAR(50)" },
+                { table: "productions", column: "temporaryClosed", type: "VARCHAR(5)" },
                 { table: "productions", column: "cancelTimestamp", type: "VARCHAR(255)" },
                 { table: "productions", column: "cancelEmailId", type: "VARCHAR(255)" },
                 { table: "productions", column: "cancelRemarks", type: "TEXT" },
@@ -9336,6 +10745,7 @@ async function initDb(retries = 5) {
                 { table: "companies", column: "gstSupplyType", type: "VARCHAR(20) DEFAULT 'INTRA_STATE'" },
                 { table: "companies", column: "tcsApplicable", type: "VARCHAR(10) DEFAULT 'No'" },
                 { table: "companies", column: "tcsRate", type: "DECIMAL(5,2) NULL DEFAULT NULL" },
+                { table: "companies", column: "orderFirmId", type: "VARCHAR(100) NULL DEFAULT NULL" },
                 { table: "material_in", column: "accTimestamp", type: "VARCHAR(255)" },
                 { table: "material_in", column: "accEmailId", type: "VARCHAR(255)" },
                 { table: "orders", column: "approvedTimestamp", type: "VARCHAR(255)" },
@@ -9591,6 +11001,20 @@ async function initDb(retries = 5) {
                 { table: "trucks", column: "statusUpdatedBy", type: "VARCHAR(255)" },
                 { table: "trucks", column: "updatedBy", type: "VARCHAR(255)" },
                 { table: "trucks", column: "updateTimestamp", type: "VARCHAR(255)" },
+                { table: "trucks", column: "categoryId", type: "VARCHAR(64)" },
+                { table: "truck_categories", column: "name", type: "VARCHAR(255) NOT NULL" },
+                { table: "truck_categories", column: "description", type: "VARCHAR(500)" },
+                { table: "truck_categories", column: "active", type: "VARCHAR(10) NOT NULL DEFAULT 'Yes'" },
+                { table: "truck_categories", column: "updatedBy", type: "VARCHAR(255)" },
+                { table: "truck_categories", column: "updateTimestamp", type: "VARCHAR(255)" },
+                { table: "coa_parameters", column: "standardText", type: "VARCHAR(500)" },
+                { table: "coa_parameters", column: "observationSource", type: "VARCHAR(500)" },
+                { table: "coa_parameters", column: "plainRule", type: "VARCHAR(40)" },
+                { table: "coa_parameters", column: "passRule", type: "VARCHAR(255)" },
+                { table: "coa_parameters", column: "labels", type: "TEXT" },
+                { table: "coa_parameters", column: "active", type: "VARCHAR(10) NOT NULL DEFAULT 'Yes'" },
+                { table: "coa_parameters", column: "targetText", type: "VARCHAR(500)" },
+                { table: "coa_parameters", column: "companyStandards", type: "LONGTEXT" },
                 { table: "php_job_master", column: "itemSource", type: "VARCHAR(20) NOT NULL DEFAULT 'FG'" },
                 { table: "php_job_master", column: "masterErp", type: "VARCHAR(255)" },
                 { table: "php_job_master", column: "shift", type: "VARCHAR(50)" },
@@ -9661,6 +11085,9 @@ async function initDb(retries = 5) {
                 { table: "loading_slips", column: "updateTimestamp", type: "VARCHAR(255)" },
                 { table: "loading_slips", column: "invoiceId", type: "VARCHAR(36)" },
                 { table: "loading_slips", column: "packingDetails", type: "JSON" },
+                { table: "loading_slips", column: "jobWastage", type: "JSON" },
+                { table: "loading_slips", column: "pdfRedownloadRequired", type: "VARCHAR(10)" },
+                { table: "loading_slips", column: "jobConfirmations", type: "JSON" },
                 { table: "loading_slips", column: "phpDetails", type: "JSON" },
                 { table: "loading_slips", column: "plateDetails", type: "JSON" },
                 { table: "loading_slips", column: "extraItemsQty", type: "DECIMAL(15,2)" },
@@ -9702,6 +11129,8 @@ async function initDb(retries = 5) {
                 { table: "invoices", column: "tallyTimestamp", type: "VARCHAR(255)" },
                 { table: "invoices", column: "tallyBy", type: "VARCHAR(255)" },
                 { table: "invoices", column: "tallySyncRemark", type: "TEXT" },
+                { table: "invoices", column: "tallyHold", type: "VARCHAR(5)" },
+                { table: "invoices", column: "tallyUndoLog", type: "LONGTEXT" },
                 { table: "invoices", column: "updatedBy", type: "VARCHAR(255)" },
                 { table: "invoices", column: "updateTimestamp", type: "VARCHAR(255)" },
                 { table: "gate_passes", column: "gatePassNo", type: "VARCHAR(100) NOT NULL" },
@@ -9729,6 +11158,13 @@ async function initDb(retries = 5) {
                 { table: "gate_passes", column: "lines", type: "JSON NOT NULL" },
                 { table: "gate_passes", column: "updatedBy", type: "VARCHAR(255)" },
                 { table: "gate_passes", column: "updateTimestamp", type: "VARCHAR(255)" },
+                { table: "gate_passes", column: "firmId", type: "VARCHAR(36)" },
+                { table: "gate_passes", column: "purpose", type: "VARCHAR(30)" },
+                { table: "gate_passes", column: "process", type: "VARCHAR(255)" },
+                { table: "gate_passes", column: "expectedReturnDate", type: "VARCHAR(50)" },
+                { table: "gate_passes", column: "productionId", type: "VARCHAR(36)" },
+                { table: "gate_passes", column: "jobNo", type: "VARCHAR(100)" },
+                { table: "gate_passes", column: "valuePercent", type: "DECIMAL(7,2)" },
                 { table: "invoice_line_items", column: "invoiceId", type: "VARCHAR(36) NOT NULL" },
                 { table: "invoice_line_items", column: "loadingSlipId", type: "VARCHAR(36)" },
                 { table: "invoice_line_items", column: "itemId", type: "VARCHAR(36) NOT NULL" },
@@ -9799,6 +11235,8 @@ async function initDb(retries = 5) {
                 { table: "settings", column: "gsmAsPerCalculation", type: "TEXT" },
                 { table: "settings", column: "allowInvoiceTallyEdit", type: "VARCHAR(10)" },
                 { table: "settings", column: "allowInvoiceTallyEditUsers", type: "LONGTEXT" },
+                // Edit Settings (System Admin): users who may change the supplier on a PO.
+                { table: "settings", column: "allowPoSupplierEditUsers", type: "LONGTEXT" },
                 { table: "settings", column: "tableColumnWidths", type: "LONGTEXT" },
                 { table: "settings", column: "tableColumnResizeUsers", type: "LONGTEXT" },
                 { table: "settings", column: "productionFormVisibleColumns", type: "LONGTEXT" },
@@ -9806,6 +11244,10 @@ async function initDb(retries = 5) {
                 { table: "settings", column: "qcViewVisibleColumns", type: "LONGTEXT" },
                 { table: "settings", column: "productionMasterVisibleColumns", type: "LONGTEXT" },
                 { table: "settings", column: "summarySheetDateRange", type: "LONGTEXT" },
+                { table: "settings", column: "summarySheetUserColumns", type: "LONGTEXT" },
+                { table: "settings", column: "summarySheetUserViews", type: "LONGTEXT" },
+                { table: "settings", column: "summarySheetSeparators", type: "LONGTEXT" },
+                { table: "settings", column: "summarySheetColumnOrder", type: "LONGTEXT" },
                 { table: "settings", column: "salesTargetSnapshot", type: "LONGTEXT" },
                 { table: "settings", column: "realizationPerKgTargets", type: "LONGTEXT" },
                 { table: "settings", column: "invoiceNumberSeries", type: "LONGTEXT" },
@@ -9813,6 +11255,14 @@ async function initDb(retries = 5) {
                 { table: "settings", column: "designations", type: "LONGTEXT" },
                 { table: "settings", column: "roles", type: "LONGTEXT" },
                 { table: "settings", column: "poMandatoryMrrTypes", type: "LONGTEXT" },
+                { table: "settings", column: "pdiCsMarginPercent", type: "DECIMAL(6,2) DEFAULT 10" },
+                { table: "settings", column: "minPrintedPercentOfCorrugated", type: "DECIMAL(6,2) DEFAULT 90" },
+                { table: "settings", column: "pdiPlyTolerance", type: "TEXT" },
+                { table: "settings", column: "orderPoUpdateUsers", type: "TEXT" },
+                { table: "production_processing", column: "printingMachine", type: "VARCHAR(100)" },
+                { table: "production_processing", column: "lowYieldReason", type: "TEXT" },
+                { table: "production_processing", column: "lowYieldApprovedBy", type: "VARCHAR(255)" },
+                { table: "production_processing", column: "lowYieldApprovedAt", type: "VARCHAR(50)" },
                 { table: "settings", column: "samplingPlanQtyDivisor", type: "DECIMAL(15,2) DEFAULT 2000" },
                 { table: "settings", column: "samplingPlanQtyMin", type: "INT DEFAULT 2" },
                 { table: "settings", column: "samplingPlanQtyMax", type: "INT DEFAULT 4" },
@@ -9954,6 +11404,21 @@ async function initDb(retries = 5) {
             }
             catch (error) {
                 console.warn("[DB] Could not update Printing QC WhatsApp message template:", error.message);
+            }
+            // Printing shift report: the old one-list template becomes the machine-wise one
+            // (a template the user changed is left as it is).
+            try {
+                const [shiftRows] = await db.query("SELECT id, message FROM `whatsapp_configs` WHERE menu = ?", [PRINTING_SHIFT_MENU]);
+                const normalize = (value) => String(value || "").replace(/\r\n/g, "\n").trim();
+                for (const row of shiftRows) {
+                    if ([PREVIOUS_PRINTING_SHIFT_MESSAGE, PREVIOUS_MACHINE_PRINTING_SHIFT_MESSAGE].some((old) => normalize(row.message) === normalize(old))) {
+                        await db.query("UPDATE `whatsapp_configs` SET message = ? WHERE id = ?", [DEFAULT_PRINTING_SHIFT_MESSAGE, row.id]);
+                        console.log(`[DB] Printing shift WhatsApp template ${row.id} updated to the machine-wise template.`);
+                    }
+                }
+            }
+            catch (error) {
+                console.warn("[DB] Could not update the printing shift WhatsApp template:", error.message);
             }
             try {
                 const [loadingWhatsappRows] = await db.query("SELECT id, message FROM `whatsapp_configs` WHERE menu = ? AND active = 'Yes' ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_LOADING_MENU]);
@@ -10132,6 +11597,72 @@ async function initDb(retries = 5) {
                 });
             }
             try {
+                await mergePhpAnalysisDuplicatesIntoSheetItems(db);
+            }
+            catch (err) {
+                console.warn("[DB] PHP duplicate merge failed:", err.message);
+            }
+            try {
+                await restoreSheetSyncRemovedFlags(db);
+            }
+            catch (err) {
+                console.warn("[DB] Restore removed flags failed:", err.message);
+            }
+            try {
+                await bulkCloseJobsBefore17Nov(db);
+            }
+            catch (err) {
+                console.warn("[DB] Bulk close before 17-Nov failed:", err.message);
+            }
+            try {
+                await setBulkClosedJobsCloseByYes(db);
+            }
+            catch (err) {
+                console.warn("[DB] Bulk-closed closeBy Yes failed:", err.message);
+            }
+            try {
+                await setMigrationClosedJobsCloseByYes(db);
+            }
+            catch (err) {
+                console.warn("[DB] Migration-closed closeBy Yes failed:", err.message);
+            }
+            try {
+                await bulkClosePhpPlateJobsBefore17Nov(db);
+            }
+            catch (err) {
+                console.warn("[DB] PHP/Plate bulk close failed:", err.message);
+            }
+            try {
+                await bulkCloseMrrTallyBefore17Nov(db);
+            }
+            catch (err) {
+                console.warn("[DB] MRR Pending Tally bulk close failed:", err.message);
+            }
+            try {
+                await fillNpdGstRateFivePercent(db);
+            }
+            catch (err) {
+                console.warn("[DB] NPD GST Rate fill failed:", err.message);
+            }
+            try {
+                await correctLnkiInterFirmInvoicesGstTo5(db);
+            }
+            catch (err) {
+                console.warn("[DB] LNKI inter-firm GST correction failed:", err.message);
+            }
+            try {
+                await seedExportGstRateMaster(db);
+            }
+            catch (err) {
+                console.warn("[DB] GST Rate Master Export seed failed:", err.message);
+            }
+            try {
+                await setPhpItemGstRateEighteenPercent(db);
+            }
+            catch (err) {
+                console.warn("[DB] PHP Item Master GST Rate 18% fill failed:", err.message);
+            }
+            try {
                 await realignJobCounterAfterRenumberedMigration(db);
             }
             catch (err) {
@@ -10262,6 +11793,8 @@ async function initDb(retries = 5) {
                 await ensureColumnExists(db, database, "dispatch_plans", "orderFirmId", "VARCHAR(36) NULL");
                 await ensureColumnExists(db, database, "loading_slips", "firmId", "VARCHAR(36) NULL");
                 await ensureColumnExists(db, database, "loading_slips", "orderFirmId", "VARCHAR(36) NULL");
+                // Each invoice line keeps the order of its loading slip (slip -> dispatch plan -> order).
+                await ensureColumnExists(db, database, "invoice_line_items", "orderId", "VARCHAR(36) NULL");
                 try {
                     await db.query("UPDATE `dispatch_plans` p LEFT JOIN `orders` o ON o.id = p.orderId LEFT JOIN `orders_schedule` os ON os.id = p.scheduleId SET p.firmId = COALESCE(NULLIF(o.firmId, ''), NULLIF(os.firmId, '')), p.orderFirmId = COALESCE(NULLIF(o.firmId, ''), NULLIF(os.firmId, '')) WHERE COALESCE(p.firmId, '') = '' OR COALESCE(p.orderFirmId, '') = ''");
                 }
@@ -10281,6 +11814,26 @@ async function initDb(retries = 5) {
             }
             catch (err) {
                 console.warn("[DB] Could not ensure companies schema columns:", err.message);
+            }
+            try {
+                await db.query(`CREATE TABLE IF NOT EXISTS \`job_corrections\` (
+          \`id\` VARCHAR(36) PRIMARY KEY,
+          \`jobId\` VARCHAR(64),
+          \`jobNo\` VARCHAR(100),
+          \`field\` VARCHAR(40),
+          \`entryRef\` VARCHAR(255),
+          \`entryId\` VARCHAR(64),
+          \`oldValue\` DECIMAL(14,2),
+          \`newValue\` DECIMAL(14,2),
+          \`reason\` TEXT,
+          \`correctedBy\` VARCHAR(255),
+          \`correctedAt\` VARCHAR(50),
+          INDEX \`idx_job_corrections_jobId\` (\`jobId\`),
+          INDEX \`idx_job_corrections_correctedAt\` (\`correctedAt\`)
+        )`);
+            }
+            catch (err) {
+                console.warn("[DB] Could not ensure job_corrections table:", err.message);
             }
             try {
                 // Own step: a failure above must not leave the truck log table missing.
@@ -10708,6 +12261,103 @@ async function processPrintingWhatsappDelivery(db, checkId) {
         return delivery;
     }
 }
+// Loading slip PDF for WhatsApp: the same template as the Loading Master download
+// (src/lib/loadingSlipPdf.ts, bundled as server-dist/loading-slip-pdf.mjs). Falls back
+// to the plain server PDF only if the shared module cannot be loaded.
+let loadingSlipPdfModulePromise = null;
+function loadLoadingSlipPdfModule() {
+    if (!loadingSlipPdfModulePromise) {
+        loadingSlipPdfModulePromise = (async () => {
+            let lastError;
+            for (const candidate of [new URL("./loading-slip-pdf.mjs", import.meta.url), new URL("../server-dist/loading-slip-pdf.mjs", import.meta.url)]) {
+                try {
+                    return await import(candidate.href);
+                }
+                catch (error) {
+                    lastError = error;
+                }
+            }
+            loadingSlipPdfModulePromise = null;
+            throw lastError;
+        })();
+    }
+    return loadingSlipPdfModulePromise;
+}
+async function loadPdfLogoDataUrl(db) {
+    try {
+        const [settingRows] = await db.query("SELECT organizationLogo FROM `settings` WHERE organizationLogo IS NOT NULL AND organizationLogo <> '' ORDER BY updateTimestamp DESC LIMIT 1");
+        const filename = String(settingRows?.[0]?.organizationLogo || "").trim();
+        if (!filename)
+            return "";
+        const [rows] = await db.query("SELECT mimeType, data FROM `uploaded_files` WHERE filename = ? LIMIT 1", [filename]);
+        const row = rows?.[0];
+        let data = row?.data ? uploadedFileBuffer(row.data) : undefined;
+        let mime = String(row?.mimeType || "").toLowerCase();
+        if (!data) {
+            const uploadsDir = path.join(process.cwd(), "uploads");
+            const filePath = path.resolve(uploadsDir, filename);
+            if (!filePath.startsWith(uploadsDir + path.sep) || !fs.existsSync(filePath))
+                return "";
+            data = fs.readFileSync(filePath);
+        }
+        if (!mime)
+            mime = /\.jpe?g$/i.test(filename) ? "image/jpeg" : /\.webp$/i.test(filename) ? "image/webp" : "image/png";
+        if (!/png|jpe?g/.test(mime))
+            return ""; // jsPDF on the server reads PNG / JPEG only
+        return `data:${mime.includes("png") ? "image/png" : "image/jpeg"};base64,${data.toString("base64")}`;
+    }
+    catch (error) {
+        console.warn("[LOADING_PDF] Logo could not be loaded:", error.message);
+        return "";
+    }
+}
+async function writeSharedLoadingSlipPdf(db, rawSlip, pdfPath) {
+    try {
+        const mod = await loadLoadingSlipPdfModule();
+        const parse = (value) => {
+            if (Array.isArray(value))
+                return value;
+            try {
+                const parsed = JSON.parse(String(value || "[]"));
+                return Array.isArray(parsed) ? parsed : [];
+            }
+            catch {
+                return [];
+            }
+        };
+        const parseDetails = (value) => parse(value).map((detail) => ({ ...detail, packingDetails: parse(detail?.packingDetails) }));
+        const slip = {
+            ...rawSlip,
+            lines: parse(rawSlip.lines || rawSlip.items),
+            packingDetails: parse(rawSlip.packingDetails),
+            phpDetails: parseDetails(rawSlip.phpDetails),
+            plateDetails: parseDetails(rawSlip.plateDetails),
+        };
+        const planIds = [...new Set(slip.lines.map((line) => String(line?.dispatchPlanId || "").trim()).filter(Boolean))];
+        const [planRows] = planIds.length ? await db.query("SELECT * FROM `dispatch_plans` WHERE id IN (?)", [planIds]) : [[]];
+        const plans = planRows;
+        const orderIds = [...new Set(plans.map((plan) => String(plan.orderId || "").trim()).filter(Boolean))];
+        const [orderRows] = orderIds.length ? await db.query("SELECT * FROM `orders` WHERE id IN (?)", [orderIds]) : [[]];
+        const orders = orderRows;
+        const itemIds = [...new Set([...orders.map((order) => order.itemId), ...slip.lines.map((line) => line?.itemId)].map((id) => String(id || "").trim()).filter(Boolean))];
+        const [npdRows] = itemIds.length ? await db.query("SELECT * FROM `npd` WHERE id IN (?)", [itemIds]) : [[]];
+        const companyIds = [...new Set([...orders.map((order) => order.companyId), ...slip.lines.map((line) => line?.companyId), slip.companyId].map((id) => String(id || "").trim()).filter(Boolean))];
+        const [companyRows] = companyIds.length ? await db.query("SELECT * FROM `companies` WHERE id IN (?)", [companyIds]) : [[]];
+        const truckId = String(slip.truckId || "").trim();
+        const [truckRows] = truckId ? await db.query("SELECT * FROM `trucks` WHERE id = ? LIMIT 1", [truckId]) : [[]];
+        const firmId = String(slip.firmId || slip.orderFirmId || plans[0]?.firmId || orders[0]?.firmId || "").trim();
+        const [firmRows] = firmId ? await db.query("SELECT firmName, address, gstDetails FROM `firms` WHERE id = ? LIMIT 1", [firmId]) : [[]];
+        const firm = firmRows[0] || {};
+        const header = { logoDataUrl: await loadPdfLogoDataUrl(db), name: firm.firmName || "", address: firm.address || "", gstDetails: firm.gstDetails || "" };
+        const buffer = mod.buildLoadingSlipPdfBuffer({ slip, trucks: truckRows, plans, orders, npdItems: npdRows, companies: companyRows, header });
+        fs.writeFileSync(pdfPath, Buffer.from(buffer));
+        return true;
+    }
+    catch (error) {
+        console.error("[LOADING_PDF] Shared loading slip PDF failed, using the plain PDF:", error.message);
+        return false;
+    }
+}
 async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
     const nowIso = new Date().toISOString();
     const staleBeforeIso = new Date(Date.now() - 60_000).toISOString();
@@ -10742,9 +12392,10 @@ async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
         const totalQty = lines.reduce((sum, line) => sum + Number(line?.loadedQty || 0), 0);
         let resolvedLine = firstLine;
         if ((!resolvedLine.itemName || !resolvedLine.erpCode || !slip.companyName) && resolvedLine.dispatchPlanId) {
-            const [contextRows] = await db.query(`SELECT p.companyName, o.erpCode, n.name AS itemName, n.erp AS itemErp
+            const [contextRows] = await db.query(`SELECT c.name AS companyName, o.erpCode, n.itemName AS itemName, n.erp AS itemErp
          FROM dispatch_plans p
          LEFT JOIN orders o ON o.id = p.orderId
+         LEFT JOIN companies c ON c.id = o.companyId
          LEFT JOIN npd n ON n.id = o.itemId
          WHERE p.id = ? LIMIT 1`, [String(resolvedLine.dispatchPlanId)]);
             const context = contextRows[0] || {};
@@ -10757,7 +12408,9 @@ async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
         if (!fs.existsSync(uploadsDir))
             fs.mkdirSync(uploadsDir, { recursive: true });
         const pdfPath = path.join(uploadsDir, filename);
-        if (!fs.existsSync(pdfPath)) {
+        // Rebuilt on every send, so an edited slip never goes out with an old PDF.
+        const sharedPdf = tableName === "loading_slips" && await writeSharedLoadingSlipPdf(db, slip, pdfPath);
+        if (!sharedPdf && (tableName === "loading_slips" || !fs.existsSync(pdfPath))) {
             await writeLoadingSlipPdf({ ...slip, lines, totalQty, itemName: resolvedLine.itemName, erpCode: resolvedLine.erpCode || resolvedLine.itemErp }, pdfPath);
         }
         const publicUrl = `${(process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "")}/uploads/${encodeURIComponent(filename)}`;
@@ -10783,7 +12436,9 @@ async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
     }
     catch (error) {
         console.warn(`[WHATSAPP] ${tableName} delivery failed:`, error.message);
-        const delivery = { status: "Failed", error: "Loading Slip WhatsApp message could not be sent." };
+        // Keep the real reason on the slip (no credentials are in it) so failures can be traced.
+        const reason = String(error?.message || "").replace(/\s+/g, " ").slice(0, 300);
+        const delivery = { status: "Failed", error: `Loading Slip WhatsApp message could not be sent.${reason ? ` (${reason})` : ""}` };
         try {
             await db.query(`UPDATE \`${tableName}\` SET whatsappSendStatus = 'Failed', whatsappSendError = ?, whatsappSentAt = NULL, whatsappSendStartedAt = NULL WHERE id = ?`, [delivery.error, slipId]);
         }
@@ -10791,6 +12446,130 @@ async function processLoadingSlipWhatsappDelivery(db, tableName, slipId) {
             console.warn(`[WHATSAPP] Could not store ${tableName} delivery status:`, statusError.message);
         }
         return delivery;
+    }
+}
+// Gate Entry WhatsApp: message + Gate Entry PDF (details and photos) + each photo.
+async function getGateEntryWhatsappConfig(db) {
+    const [rows] = await db.query("SELECT loginId, pass, groupId, message FROM `whatsapp_configs` WHERE active = 'Yes' AND menu IN (?, ?) ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_GATE_ENTRY_MENU, "/gate-entry/form"]);
+    const config = rows[0];
+    return config && config.loginId && config.pass && config.pass !== "********" && config.groupId ? config : null;
+}
+/** Build the PDF and send the Gate Entry; returns the result and the PDF file name. */
+async function sendGateEntryWhatsapp(db, config, gateEntryId) {
+    // The party can be a supplier, a customer (company) or a group firm, as on the Gate Entry screens.
+    const [rows] = await db.query("SELECT ge.*, COALESCE(s.name, pc.name, pf.firmName) AS supplierName, f.firmName AS masterFirmName FROM `gate_entries` ge LEFT JOIN `suppliers` s ON s.id = ge.supplierId LEFT JOIN `companies` pc ON pc.id = ge.supplierId LEFT JOIN `firms` pf ON pf.id = ge.supplierId LEFT JOIN `firms` f ON f.id = COALESCE(NULLIF(ge.firmId, ''), ge.destinationFirmId) WHERE ge.id = ? LIMIT 1", [gateEntryId]);
+    const entry = rows[0];
+    if (!entry)
+        return { result: { status: "Failed", error: "Gate Entry not found." }, fileName: "", notReady: true };
+    // Send only a fully saved entry: it has its Gate Entry number.
+    if (!String(entry.gateEntryNo || "").trim())
+        return { result: { status: "Failed", error: "Waiting for the Gate Entry number to be saved." }, fileName: "", notReady: true };
+    const [photoRows] = await db.query("SELECT photo, slotNo FROM `gate_entry_photos` WHERE gateEntryId = ? ORDER BY slotNo", [gateEntryId]);
+    const uploadsDir = path.join(process.cwd(), "uploads");
+    if (!fs.existsSync(uploadsDir))
+        fs.mkdirSync(uploadsDir, { recursive: true });
+    const photos = [];
+    for (const row of photoRows) {
+        const filename = String(row.photo || "").replace(/^\/?uploads\//i, "").trim();
+        if (!filename)
+            continue;
+        let data = null;
+        const diskPath = path.join(uploadsDir, path.basename(filename));
+        if (fs.existsSync(diskPath))
+            data = fs.readFileSync(diskPath);
+        else {
+            const [fileRows] = await db.query("SELECT data FROM `uploaded_files` WHERE filename = ? LIMIT 1", [filename]);
+            const stored = fileRows[0]?.data;
+            if (stored)
+                data = Buffer.isBuffer(stored) ? stored : Buffer.from(stored);
+        }
+        if (data)
+            photos.push({ slotNo: Number(row.slotNo || photos.length + 1), data, filename });
+    }
+    const dateText = (() => {
+        const raw = String(entry.date || "").slice(0, 10);
+        const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        return match ? `${match[3]}-${match[2]}-${match[1]}` : String(entry.date || "");
+    })();
+    // Time the entry was saved, in IST (older entries: last saved).
+    const timestampText = (() => {
+        const time = Date.parse(String(entry.createdAt || entry.updateTimestamp || ""));
+        return Number.isFinite(time) ? new Date(time).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true }).replace(/,/, "") : "";
+    })();
+    const values = {
+        gateEntryNo: entry.gateEntryNo,
+        date: dateText,
+        timestamp: timestampText,
+        firmName: entry.firmName || entry.masterFirmName,
+        purpose: entry.purpose || "Material Receipt",
+        supplier: entry.supplierName,
+        invoiceNo: entry.invoiceNo,
+        invoiceValue: Number(entry.invoiceValue || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+        truckNo: entry.truckNo,
+        sourceGatePassNo: entry.sourceGatePassNo,
+        photoCount: String(photoRows.length),
+    };
+    const publicBase = (process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "");
+    // Gate Entry sends its text message with each photo attached (no PDF).
+    const urls = photos.map((photo) => `${publicBase}/uploads/${photo.filename.split("/").map(encodeURIComponent).join("/")}`);
+    const fileName = "";
+    // A message set in WhatsApp Master without {{timestamp}} gets it under the Date line.
+    let template = String(config.message || DEFAULT_GATE_ENTRY_MESSAGE);
+    if (!/\{\{\s*timestamp\s*\}\}/.test(template)) {
+        const lines = template.split("\n");
+        const dateLine = lines.findIndex((line) => /\{\{\s*date\s*\}\}/.test(line));
+        lines.splice(dateLine >= 0 ? dateLine + 1 : Math.min(1, lines.length), 0, "*Timestamp:* {{timestamp}}");
+        template = lines.join("\n");
+    }
+    const message = resolveWhatsappGateEntryTemplate(template, values)
+        .split("\n")
+        .filter((line) => !/pdf attached/i.test(line))
+        .join("\n")
+        .trim();
+    const senderConfig = { loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message };
+    const result = await sendWhatsappGateEntryMessage(senderConfig, message, urls);
+    return { result, fileName, notReady: false };
+}
+/** Send once per Gate Entry (saved entries only; claimed so two runs never both send). */
+async function processGateEntryWhatsappDelivery(db, gateEntryId) {
+    const nowIso = new Date().toISOString();
+    const staleBeforeIso = new Date(Date.now() - 120_000).toISOString();
+    try {
+        const [claim] = await db.query("UPDATE `gate_entries` SET whatsappSendStatus = 'Sending', whatsappSendError = NULL, whatsappSendStartedAt = ? WHERE id = ? AND COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(status, 'Active') <> 'Cancelled' AND (COALESCE(whatsappSendStatus, '') <> 'Sending' OR COALESCE(whatsappSendStartedAt, '') < ?)", [nowIso, gateEntryId, staleBeforeIso]);
+        if (!claim.affectedRows) {
+            const [rows] = await db.query("SELECT whatsappSentAt FROM `gate_entries` WHERE id = ? LIMIT 1", [gateEntryId]);
+            const sentAt = String(rows[0]?.whatsappSentAt || "").trim();
+            return sentAt ? { status: "Sent", sentAt } : { status: "Failed", error: "Gate Entry WhatsApp is already being sent." };
+        }
+        const config = await getGateEntryWhatsappConfig(db);
+        if (!config) {
+            const error = "No active Gate Entry WhatsApp configuration with valid credentials was found.";
+            await db.query("UPDATE `gate_entries` SET whatsappSendStatus = 'Not Configured', whatsappSendError = ?, whatsappSendStartedAt = NULL WHERE id = ? AND whatsappSendStartedAt = ?", [error, gateEntryId, nowIso]);
+            return { status: "Not Configured", error };
+        }
+        const { result, fileName, notReady } = await sendGateEntryWhatsapp(db, config, gateEntryId);
+        if (notReady) {
+            // Not saved completely yet: stays Pending, the retry sends it once it is.
+            const error = String(result.error || "Waiting for the Gate Entry to be saved.").slice(0, 255);
+            await db.query("UPDATE `gate_entries` SET whatsappSendStatus = 'Pending', whatsappSendError = ?, whatsappSendStartedAt = NULL WHERE id = ? AND whatsappSendStartedAt = ?", [error, gateEntryId, nowIso]);
+            return { status: "Failed", error };
+        }
+        if (result.status !== "Sent") {
+            const error = String(result.error || "Gate Entry WhatsApp message could not be sent.").slice(0, 255);
+            await db.query("UPDATE `gate_entries` SET whatsappSendStatus = 'Failed', whatsappSendError = ?, whatsappSendStartedAt = NULL, whatsappPdfFilename = ? WHERE id = ? AND whatsappSendStartedAt = ?", [error, fileName || null, gateEntryId, nowIso]);
+            return { status: "Failed", error };
+        }
+        const sentAt = result.sentAt || new Date().toISOString();
+        await db.query("UPDATE `gate_entries` SET whatsappSendStatus = 'Sent', whatsappSendError = NULL, whatsappSentAt = ?, whatsappSendStartedAt = NULL, whatsappPdfFilename = ? WHERE id = ? AND whatsappSendStartedAt = ?", [sentAt, fileName, gateEntryId, nowIso]);
+        return { status: "Sent", sentAt };
+    }
+    catch (error) {
+        console.warn("[WHATSAPP] gate entry delivery failed:", error.message);
+        try {
+            await db.query("UPDATE `gate_entries` SET whatsappSendStatus = 'Failed', whatsappSendError = 'Gate Entry WhatsApp message could not be sent.', whatsappSendStartedAt = NULL WHERE id = ?", [gateEntryId]);
+        }
+        catch { /* status not stored */ }
+        return { status: "Failed", error: "Gate Entry WhatsApp message could not be sent." };
     }
 }
 async function processMrrWhatsappDelivery(db, mrrId) {
@@ -10961,11 +12740,23 @@ async function retryPendingWhatsappComplaints() {
             }
         }
         for (const tableName of ["loading_slips", "php_loading_slips", "plate_loading_slips"]) {
-            const [loadingRows] = await db.query(`SELECT id FROM \`${tableName}\` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' ORDER BY updateTimestamp ASC LIMIT 50`);
+            // Only slips saved in the last 30 minutes are retried, so older unsent slips are
+            // never pushed to the WhatsApp group in a burst.
+            const loadingSince = new Date(Date.now() - 30 * 60_000).toISOString();
+            const [loadingRows] = await db.query(`SELECT id FROM \`${tableName}\` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(updateTimestamp, '') >= ? ORDER BY updateTimestamp ASC LIMIT 50`, [loadingSince]);
             for (const row of loadingRows) {
                 const result = await processLoadingSlipWhatsappDelivery(db, tableName, String(row.id || "").trim());
                 if (result.status === "Failed" || result.status === "Not Configured")
                     console.warn(`[WHATSAPP] Automatic ${tableName} retry pending for loading slip ${String(row.id || "")}: ${result.status}`);
+            }
+        }
+        {
+            const since = new Date(Date.now() - 2 * 86_400_000).toISOString();
+            const [gateRows] = await db.query("SELECT id FROM `gate_entries` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND whatsappSendStatus IN ('Pending', 'Failed', 'Sending') AND COALESCE(updateTimestamp, '') >= ? ORDER BY updateTimestamp ASC LIMIT 20", [since]);
+            for (const row of gateRows) {
+                const result = await processGateEntryWhatsappDelivery(db, String(row.id || "").trim());
+                if (result.status === "Failed")
+                    console.warn(`[WHATSAPP] Automatic Gate Entry retry pending for ${String(row.id || "")}`);
             }
         }
         if (String(process.env.DISABLE_MRR_WHATSAPP || "").trim().toLowerCase() !== "true") {
@@ -10992,7 +12783,7 @@ async function retryPendingWhatsappComplaints() {
 }
 async function getPrintingShiftOutput(db, shiftDate, shift) {
     const [rows] = await db.query(`
-    SELECT pp.jobNo, COALESCE(NULLIF(TRIM(n.itemName), ''), NULLIF(TRIM(pm.itemName), ''), NULLIF(TRIM(plm.itemName), ''), '') AS itemName, pp.qty
+    SELECT pp.jobNo, COALESCE(NULLIF(TRIM(n.itemName), ''), NULLIF(TRIM(pm.itemName), ''), NULLIF(TRIM(plm.itemName), ''), '') AS itemName, pp.qty, pp.printingMachine
     FROM \`production_processing\` pp
     LEFT JOIN \`productions\` p ON p.id = pp.productionId
     LEFT JOIN \`npd\` n ON n.id = p.itemId AND COALESCE(p.itemSource, 'FG') = 'FG'
@@ -11048,7 +12839,12 @@ async function retryPrintingShiftReports() {
         const activatedAt = new Date(String(settings[0]?.activatedAt || ""));
         if (Number.isNaN(activatedAt.getTime()))
             return;
-        const due = duePrintingShifts(activatedAt, new Date());
+        const now = new Date();
+        const due = todaysDuePrintingShifts(activatedAt, now);
+        // Older shifts never go out: unsent ones are marked "Skipped – old" (also the backlog
+        // left while the WhatsApp login was failing).
+        const keepIds = due.map(({ shiftDate, shift }) => `${shiftDate}-${shift}`);
+        await db.query(`UPDATE \`printing_shift_reports\` SET whatsappSendStatus = 'Skipped – old', whatsappSendStartedAt = NULL WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(whatsappSendStatus, '') <> 'Skipped – old'${keepIds.length ? " AND id NOT IN (?)" : ""} AND shiftDate <= ?`, keepIds.length ? [keepIds, indiaNowParts(now).date] : [indiaNowParts(now).date]);
         for (const { shiftDate, shift } of due)
             await processPrintingShiftReport(db, shiftDate, shift);
     }
@@ -11059,6 +12855,370 @@ async function retryPrintingShiftReports() {
         printingShiftWorkerRunning = false;
     }
 }
+/** Reports for a plan date (the others are "as on now"). */
+const DATED_WHATSAPP_REPORTS = new Set(["production-plan", "dispatch-plan", "php-production-plan", "plate-production-plan"]);
+/** Reports for one firm (config Firm for timed sends, the user's firm for the page button). */
+const FIRM_WHATSAPP_REPORTS = new Set(["production-plan", "php-planning", "plate-planning"]);
+/** Timed sends paused by the user for now (Send Times stay saved; page button still works). Empty to resume. */
+const PAUSED_TIMED_WHATSAPP_REPORTS = new Set(["production-plan", "dispatch-plan", "php-production-plan", "plate-production-plan"]);
+const WHATSAPP_REPORT_MENU_BY_KEY = {
+    "production-plan": "/production/plan",
+    "dispatch-plan": "/dispatch/plan",
+    "pending-loading": "/loading/pending",
+    "php-planning": "/production/php/pending-planning",
+    "plate-planning": "/production/plate/pending-planning",
+    "php-production-plan": "/production/php/plan",
+    "plate-production-plan": "/production/plate/plan",
+};
+const WHATSAPP_REPORT_TITLES = {
+    "production-plan": "Production Plan",
+    "dispatch-plan": "Dispatch Plan",
+    "pending-loading": "Pending Loading",
+    "php-planning": "Pending PHP Planning",
+    "plate-planning": "Pending Plate Planning",
+    "php-production-plan": "PHP Production Plan",
+    "plate-production-plan": "Plate Production Plan",
+};
+const whatsappReportKeyOfMenu = (menu) => Object.keys(WHATSAPP_REPORT_MENU_BY_KEY).find((key) => WHATSAPP_REPORT_MENU_BY_KEY[key] === menu);
+const WHATSAPP_REPORT_MAX_ATTEMPTS = 3;
+// A send time is sent only within this window after it (a server that was down longer skips it).
+const WHATSAPP_REPORT_SLOT_WINDOW_MIN = 30;
+/** "09:00, 14:30" -> ["09:00", "14:30"] (valid HH:MM only, sorted, no repeats). */
+function parseWhatsappReportSendTimes(value) {
+    const times = String(value || "").split(/[,;\s]+/).map((part) => {
+        const match = part.trim().match(/^(\d{1,2}):(\d{2})$/);
+        if (!match)
+            return "";
+        const hour = Number(match[1]);
+        const minute = Number(match[2]);
+        return hour < 24 && minute < 60 ? `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}` : "";
+    }).filter(Boolean);
+    return Array.from(new Set(times)).sort();
+}
+const addIndiaDays = (date, days) => {
+    const value = new Date(`${date}T00:00:00.000Z`);
+    value.setUTCDate(value.getUTCDate() + days);
+    return value.toISOString().slice(0, 10);
+};
+async function getWhatsappReportConfig(db, report) {
+    const [rows] = await db.query("SELECT id, loginId, pass, groupId, message, sendTimes, reportFirmId, reportDay FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_REPORT_MENU_BY_KEY[report]]);
+    return rows[0];
+}
+const whatsappReportConfigUsable = (config) => Boolean(config && config.loginId && config.pass && config.pass !== "********" && config.groupId);
+/** Qty of each job still at a job worker (open Job Work gate passes). */
+async function loadQtyAtJobWorkerByJob(db) {
+    const [passes] = await db.query("SELECT id, productionId, `lines`, clearOffReason, clearedOffAt FROM `gate_passes` WHERE gatePassType = 'Returnable' AND purpose = 'Job Work'");
+    const passRows = passes.filter((row) => !(String(row.clearOffReason || "").trim() && String(row.clearedOffAt || "").trim()));
+    const byJob = {};
+    if (!passRows.length)
+        return byJob;
+    const [receipts] = await db.query("SELECT sourceGatePassId, `lines`, status FROM `material_in` WHERE mrrType = 'Job Work Return' AND sourceGatePassId IN (?)", [passRows.map((row) => row.id)]);
+    const parse = (value) => { try {
+        const parsed = typeof value === "string" ? JSON.parse(value) : value;
+        return Array.isArray(parsed) ? parsed : [];
+    }
+    catch {
+        return [];
+    } };
+    const returnLines = receipts
+        .filter((row) => !["cancelled", "canceled"].includes(String(row.status || "").trim().toLowerCase()))
+        .flatMap((row) => parse(row.lines).map((line) => ({ ...line, passId: String(row.sourceGatePassId || "") })));
+    for (const pass of passRows) {
+        for (const line of parse(pass.lines)) {
+            const jobId = String(line.productionId || pass.productionId || "").trim();
+            if (!jobId)
+                continue;
+            const mine = returnLines.filter((entry) => entry.passId === String(pass.id) && String(entry.sourceGatePassLineId || "") === String(line.id || ""));
+            if (mine.some((entry) => entry.jobWorkStatus === "Complete"))
+                continue;
+            const returned = mine.reduce((sum, entry) => sum + Number(entry.actualQty ?? entry.qty ?? 0), 0);
+            const pending = Math.round((Number(line.qty || 0) - returned) * 100) / 100;
+            if (pending > 0)
+                byJob[jobId] = Math.round(((byJob[jobId] || 0) + pending) * 100) / 100;
+        }
+    }
+    return byJob;
+}
+/** Build the report on the server (same code as the page) and write its PDF to /uploads. */
+/** Plan date of a timed / Send-now PDF: Yesterday, Today or Tomorrow (default) of baseDate (India time). */
+function whatsappReportPlanDate(config, baseDate = indiaNowParts(new Date()).date) {
+    const day = String(config.reportDay || "Tomorrow").trim().toLowerCase();
+    return addIndiaDays(baseDate, day === "yesterday" ? -1 : day === "today" ? 0 : 1);
+}
+const whatsappReportOptionsFromConfig = (report, config, baseDate) => ({
+    firmId: FIRM_WHATSAPP_REPORTS.has(report) ? String(config.reportFirmId || "").trim() : "",
+    planDate: DATED_WHATSAPP_REPORTS.has(report) ? whatsappReportPlanDate(config, baseDate) : undefined,
+});
+/** Read the report from the database (same code as the page), make the PDF and store it. */
+async function buildWhatsappReportPdfFile(db, report, options) {
+    const module = await loadReportModule();
+    const name = `wa-${report}`;
+    const definition = module.REPORT_DEFINITIONS?.[name];
+    if (!definition)
+        throw new Error(`Report ${name} is not available.`);
+    let authUserId = String(options.authUserId || "");
+    if (!authUserId) {
+        const [adminRows] = await db.query("SELECT id FROM `users` WHERE role = 'Admin' ORDER BY id LIMIT 1");
+        authUserId = String(adminRows[0]?.id || "");
+    }
+    const firmId = FIRM_WHATSAPP_REPORTS.has(report) ? String(options.firmId || "").trim() : "";
+    let firmLabel = "";
+    if (firmId) {
+        const [firmRows] = await db.query("SELECT firmName FROM `firms` WHERE id = ? LIMIT 1", [firmId]);
+        firmLabel = String(firmRows[0]?.firmName || "");
+    }
+    const filters = options.filters || {};
+    const params = report === "pending-loading"
+        ? { asOf: new Date().toISOString(), atJobWorkerByJobId: await loadQtyAtJobWorkerByJob(db), filters }
+        : DATED_WHATSAPP_REPORTS.has(report)
+            ? { date: options.planDate || whatsappReportPlanDate({}), firmLabel, filters }
+            : { asOf: new Date().toISOString(), firmLabel, filters };
+    const spec = await buildServerReport(module, name, definition, firmId, authUserId, params, JSON.stringify([name, firmId, params, Date.now()]), db);
+    const fileName = await writeWhatsappReportPdf(module, spec);
+    return { spec, fileName, rows: Array.isArray(spec?.body) ? spec.body.length : 0, reportDate: DATED_WHATSAPP_REPORTS.has(report) ? String(params.date) : indiaNowParts(new Date()).date };
+}
+/** Saved on disk and in the database (uploaded_files), so the PDF and its link survive a redeploy. */
+async function storeUploadedFile(db, fileName, mimeType, buffer) {
+    const uploadsDir = path.join(process.cwd(), "uploads");
+    try {
+        if (!fs.existsSync(uploadsDir))
+            fs.mkdirSync(uploadsDir, { recursive: true });
+        fs.writeFileSync(path.join(uploadsDir, fileName), buffer);
+    }
+    catch (error) {
+        console.warn("[UPLOAD] disk copy failed (kept in database):", error.message);
+    }
+    await db.query("REPLACE INTO `uploaded_files` (`filename`, `mimeType`, `data`) VALUES (?, ?, ?)", [fileName, mimeType, buffer]);
+}
+async function writeWhatsappReportPdf(module, spec) {
+    const db = await getPool();
+    const base = String(spec?.fileName || "report.pdf").replace(/\.pdf$/i, "").replace(/[^a-zA-Z0-9._-]/g, "_");
+    const fileName = `${base}_${crypto.randomUUID().slice(0, 8)}.pdf`;
+    const buffer = Buffer.from(module.buildReportPdf(spec).output("arraybuffer"));
+    if (db)
+        await storeUploadedFile(db, fileName, "application/pdf", buffer);
+    else {
+        const uploadsDir = path.join(process.cwd(), "uploads");
+        if (!fs.existsSync(uploadsDir))
+            fs.mkdirSync(uploadsDir, { recursive: true });
+        fs.writeFileSync(path.join(uploadsDir, fileName), buffer);
+    }
+    return fileName;
+}
+const whatsappReportPdfUrl = (fileName) => `${(process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "")}/uploads/${encodeURIComponent(fileName)}`;
+async function renderWhatsappReportTemplate(report, template, values) {
+    const module = await loadReportModule();
+    const text = String(template || "").trim() || module.DEFAULT_WHATSAPP_REPORT_MESSAGES?.[report] || "";
+    return module.renderWhatsappReportMessage(text, values || {});
+}
+/** Send a report PDF already written to /uploads; logs the result on the send row. */
+async function deliverWhatsappReport(db, sendId, report, config, fileName, values) {
+    const message = await renderWhatsappReportTemplate(report, config.message, values);
+    const senderConfig = { loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message };
+    const result = await sendWhatsappReportMessage(senderConfig, message, whatsappReportPdfUrl(fileName));
+    const status = result.status === "Sent" ? "Sent" : "Failed";
+    await db.query("UPDATE `whatsapp_report_sends` SET status = ?, error = ?, sentAt = ?, startedAt = NULL, message = ?, fileName = ? WHERE id = ?", [status, status === "Sent" ? null : String(result.error || "WhatsApp message could not be sent.").slice(0, 500), status === "Sent" ? (result.sentAt || new Date().toISOString()) : null, message, fileName, sendId]);
+    return { status, error: status === "Sent" ? undefined : String(result.error || "WhatsApp message could not be sent.") };
+}
+/** Build from the database + send now (WhatsApp Master "Send current", a timed slot whose PDF was not prepared). */
+async function runWhatsappReportSend(db, sendId, report, config, options) {
+    try {
+        const { spec, fileName, reportDate } = await buildWhatsappReportPdfFile(db, report, options);
+        await db.query("UPDATE `whatsapp_report_sends` SET label = ?, reportDate = ?, fileName = ?, valuesJson = ?, preparedAt = ? WHERE id = ?", [String(spec?.subtitle || "").slice(0, 255), reportDate, fileName, JSON.stringify(spec?.values || {}), new Date().toISOString(), sendId]);
+        return await deliverWhatsappReport(db, sendId, report, config, fileName, spec?.values || {});
+    }
+    catch (error) {
+        const message = `Report could not be built: ${error?.message || error}`.slice(0, 500);
+        await db.query("UPDATE `whatsapp_report_sends` SET status = 'Failed', error = ?, startedAt = NULL WHERE id = ?", [message, sendId]);
+        return { status: "Failed", error: message };
+    }
+}
+const whatsappReportSlotId = (report, date, slot) => `${report}|${date}|${slot}`;
+/** A few minutes before a send time: read the data, make the PDF and store it (sent at the time). */
+async function prepareWhatsappReportSlot(db, report, config, date, slot) {
+    const id = whatsappReportSlotId(report, date, slot);
+    const now = new Date().toISOString();
+    await db.query("INSERT IGNORE INTO `whatsapp_report_sends` (`id`, `report`, `source`, `reportDate`, `slot`, `status`, `attempts`, `createdAt`) VALUES (?, ?, 'Scheduled', ?, ?, 'Pending', 0, ?)", [id, report, date, slot, now]);
+    const stale = new Date(Date.now() - 120_000).toISOString();
+    const [claim] = await db.query("UPDATE `whatsapp_report_sends` SET status = 'Preparing', startedAt = ? WHERE id = ? AND status = 'Pending' AND COALESCE(preparedAt, '') = '' AND (startedAt IS NULL OR startedAt < ?)", [now, id, stale]);
+    if (!claim.affectedRows)
+        return;
+    try {
+        const { spec, fileName, reportDate } = await buildWhatsappReportPdfFile(db, report, whatsappReportOptionsFromConfig(report, config, date));
+        await db.query("UPDATE `whatsapp_report_sends` SET status = 'Prepared', error = NULL, startedAt = NULL, label = ?, reportDate = ?, fileName = ?, valuesJson = ?, preparedAt = ? WHERE id = ? AND startedAt = ?", [String(spec?.subtitle || "").slice(0, 255), reportDate, fileName, JSON.stringify(spec?.values || {}), new Date().toISOString(), id, now]);
+    }
+    catch (error) {
+        // Not fatal: the send time builds it again.
+        await db.query("UPDATE `whatsapp_report_sends` SET status = 'Pending', error = ?, startedAt = NULL WHERE id = ? AND startedAt = ?", [`PDF could not be prepared early: ${error?.message || error}`.slice(0, 500), id, now]);
+    }
+}
+async function processWhatsappReportSlot(db, report, config, date, slot) {
+    const id = whatsappReportSlotId(report, date, slot);
+    const now = new Date().toISOString();
+    await db.query("INSERT IGNORE INTO `whatsapp_report_sends` (`id`, `report`, `source`, `reportDate`, `slot`, `status`, `attempts`, `createdAt`) VALUES (?, ?, 'Scheduled', ?, ?, 'Pending', 0, ?)", [id, report, date, slot, now]);
+    // Claim: not sent, under the attempt limit, not being prepared / sent by another run (2 min lease).
+    const stale = new Date(Date.now() - 120_000).toISOString();
+    const [claim] = await db.query("UPDATE `whatsapp_report_sends` SET status = 'Sending', startedAt = ?, attempts = attempts + 1 WHERE id = ? AND status <> 'Sent' AND attempts < ? AND (startedAt IS NULL OR startedAt < ?)", [now, id, WHATSAPP_REPORT_MAX_ATTEMPTS, stale]);
+    if (!claim.affectedRows)
+        return;
+    const [rows] = await db.query("SELECT fileName, valuesJson, preparedAt FROM `whatsapp_report_sends` WHERE id = ? LIMIT 1", [id]);
+    const prepared = rows[0];
+    if (prepared?.preparedAt && prepared.fileName && prepared.valuesJson) {
+        // PDF prepared before the send time: send it as stored.
+        let values = {};
+        try {
+            values = JSON.parse(String(prepared.valuesJson));
+        }
+        catch {
+            values = {};
+        }
+        await deliverWhatsappReport(db, id, report, config, String(prepared.fileName), values);
+        return;
+    }
+    await runWhatsappReportSend(db, id, report, config, whatsappReportOptionsFromConfig(report, config, date));
+}
+const WHATSAPP_REPORT_PREPARE_BEFORE_MIN = 5;
+let whatsappReportWorkerRunning = false;
+async function runWhatsappReportSchedules() {
+    if (whatsappReportWorkerRunning)
+        return;
+    whatsappReportWorkerRunning = true;
+    try {
+        const db = await getPool();
+        if (!db)
+            return;
+        const today = indiaNowParts(new Date()).date;
+        const nowMs = Date.now();
+        for (const report of Object.keys(WHATSAPP_REPORT_MENU_BY_KEY)) {
+            if (PAUSED_TIMED_WHATSAPP_REPORTS.has(report))
+                continue;
+            const config = await getWhatsappReportConfig(db, report);
+            if (!whatsappReportConfigUsable(config))
+                continue;
+            for (const slot of parseWhatsappReportSendTimes(config.sendTimes)) {
+                // Today's and tomorrow's slot (a 00:02 send is prepared at 23:57 the day before).
+                for (const date of [today, addIndiaDays(today, 1)]) {
+                    const minutesUntil = (Date.parse(`${date}T${slot}:00+05:30`) - nowMs) / 60_000;
+                    if (minutesUntil > 0 && minutesUntil <= WHATSAPP_REPORT_PREPARE_BEFORE_MIN)
+                        await prepareWhatsappReportSlot(db, report, config, date, slot);
+                    else if (minutesUntil <= 0 && minutesUntil >= -WHATSAPP_REPORT_SLOT_WINDOW_MIN)
+                        await processWhatsappReportSlot(db, report, config, date, slot);
+                }
+            }
+        }
+    }
+    catch (error) {
+        console.warn("[WHATSAPP] Report schedule worker failed:", error.message);
+    }
+    finally {
+        whatsappReportWorkerRunning = false;
+    }
+}
+// Page button: the server reads the data from the database with the page's date and
+// dropdown filters, makes the PDF (same layout as Download), stores it and sends it.
+app.post("/api/whatsapp-reports/:report/send", requireAuth, async (req, res) => {
+    const report = String(req.params.report || "");
+    const menu = WHATSAPP_REPORT_MENU_BY_KEY[report];
+    if (!menu)
+        return res.status(404).json({ status: "Failed", error: "Unknown report." });
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ status: "Failed", error: "Unauthorized" });
+    if (user.role === "TruckDriver" || !hasPermission(user, menu))
+        return res.status(403).json({ status: "Failed", error: "Forbidden" });
+    const date = String(req.body?.date || "").trim();
+    if (DATED_WHATSAPP_REPORTS.has(report) && !/^\d{4}-\d{2}-\d{2}$/.test(date))
+        return res.status(400).json({ status: "Failed", error: "Plan date is missing." });
+    const rawFilters = req.body?.filters && typeof req.body.filters === "object" ? req.body.filters : {};
+    const filters = {};
+    for (const [key, value] of Object.entries(rawFilters)) {
+        if (Array.isArray(value))
+            filters[key] = value.map((item) => String(item ?? "")).filter(Boolean).slice(0, 200);
+        else if (value !== undefined && value !== null && String(value).trim())
+            filters[key] = String(value).slice(0, 300);
+    }
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ status: "Failed", error: "Database unavailable." });
+        const config = await getWhatsappReportConfig(db, report);
+        if (!whatsappReportConfigUsable(config))
+            return res.json({ status: "Not Configured", error: `No active WhatsApp setup for ${WHATSAPP_REPORT_TITLES[report]}. Add it in WhatsApp Master.` });
+        const sendId = crypto.randomUUID();
+        const now = new Date().toISOString();
+        await db.query("INSERT INTO `whatsapp_report_sends` (`id`, `report`, `source`, `reportDate`, `status`, `attempts`, `startedAt`, `sentBy`, `createdAt`) VALUES (?, ?, 'Page', ?, 'Sending', 1, ?, ?, ?)", [sendId, report, date || indiaNowParts(new Date()).date, now, String(user.name || user.email || ""), now]);
+        const result = await runWhatsappReportSend(db, sendId, report, config, {
+            // Production Plan: the firm the user is working in (as on the page).
+            firmId: FIRM_WHATSAPP_REPORTS.has(report) ? getRequestFirmId(req) : "",
+            planDate: date || undefined,
+            filters,
+            authUserId: String(req.authUserId || ""),
+        });
+        return res.json(result);
+    }
+    catch (error) {
+        console.error("[whatsapp-reports send]", report, error);
+        return res.status(500).json({ status: "Failed", error: "WhatsApp message could not be sent." });
+    }
+});
+// WhatsApp Master: send history of the three reports (latest first).
+app.get("/api/whatsapp-reports/log", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user || !canManageMasterRecords(user) || !hasPermission(user, "/masters/whatsapp"))
+        return res.status(403).json({ error: "Forbidden" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "Database unavailable." });
+        const report = String(req.query.report || "");
+        const [rows] = await db.query(`SELECT id, report, source, reportDate, slot, label, fileName, status, error, attempts, sentAt, sentBy, createdAt, preparedAt FROM \`whatsapp_report_sends\` ${report ? "WHERE report = ?" : ""} ORDER BY createdAt DESC LIMIT 100`, report ? [report] : []);
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ rows });
+    }
+    catch (error) {
+        return res.status(500).json({ error: "Send history could not be read." });
+    }
+});
+// WhatsApp Master: send the same PDF again (a failed or a past send).
+app.post("/api/whatsapp-reports/log/:id/resend", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user || !canManageMasterRecords(user) || !hasPermission(user, "/masters/whatsapp"))
+        return res.status(403).json({ status: "Failed", error: "Forbidden" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ status: "Failed", error: "Database unavailable." });
+        const [rows] = await db.query("SELECT * FROM `whatsapp_report_sends` WHERE id = ? LIMIT 1", [String(req.params.id || "")]);
+        const previous = rows[0];
+        if (!previous)
+            return res.status(404).json({ status: "Failed", error: "Send not found." });
+        const report = previous.report;
+        const config = await getWhatsappReportConfig(db, report);
+        if (!whatsappReportConfigUsable(config))
+            return res.json({ status: "Not Configured", error: `No active WhatsApp setup for ${WHATSAPP_REPORT_TITLES[report] || report}.` });
+        const sendId = crypto.randomUUID();
+        const now = new Date().toISOString();
+        await db.query("INSERT INTO `whatsapp_report_sends` (`id`, `report`, `source`, `reportDate`, `slot`, `label`, `fileName`, `status`, `attempts`, `startedAt`, `sentBy`, `createdAt`, `valuesJson`, `preparedAt`) VALUES (?, ?, 'Resend', ?, ?, ?, ?, 'Sending', 1, ?, ?, ?, ?, ?)", [sendId, report, previous.reportDate, previous.slot, previous.label, previous.fileName, now, String(user.name || user.email || ""), now, previous.valuesJson || null, previous.preparedAt || null]);
+        const fileName = String(previous.fileName || "");
+        const [storedRows] = fileName ? await db.query("SELECT 1 FROM `uploaded_files` WHERE filename = ? LIMIT 1", [fileName]) : [[]];
+        if (!fileName || (!fs.existsSync(path.join(process.cwd(), "uploads", fileName)) && !storedRows.length)) {
+            // No PDF kept (the first try failed before it was made): build it again now.
+            return res.json(await runWhatsappReportSend(db, sendId, report, config, whatsappReportOptionsFromConfig(report, config)));
+        }
+        const message = String(previous.message || "");
+        const senderConfig = { loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message };
+        const result = message
+            ? await sendWhatsappReportMessage(senderConfig, message, whatsappReportPdfUrl(fileName))
+            : { status: "Failed", error: "No message was saved for this send." };
+        const status = result.status === "Sent" ? "Sent" : "Failed";
+        await db.query("UPDATE `whatsapp_report_sends` SET status = ?, error = ?, sentAt = ?, startedAt = NULL, message = ? WHERE id = ?", [status, status === "Sent" ? null : String(result.error || "").slice(0, 500), status === "Sent" ? (result.sentAt || now) : null, message, sendId]);
+        return res.json(status === "Sent" ? { status } : { status, error: result.error || "WhatsApp message could not be sent." });
+    }
+    catch (error) {
+        console.error("[whatsapp-reports resend]", error);
+        return res.status(500).json({ status: "Failed", error: "WhatsApp message could not be sent." });
+    }
+});
 async function getQcScoreWhatsappConfig(db) {
     const [rows] = await db.query("SELECT loginId, pass, groupId, message FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [QC_SCORE_MENU]);
     const config = rows[0];
@@ -11127,6 +13287,27 @@ app.post("/api/material-in/:id/whatsapp", requireAuth, async (req, res) => {
         return res.status(500).json({ status: "Failed", error: "MRR WhatsApp PDF delivery failed." });
     }
 });
+// Gate Entry Form calls this after saving a new entry; Gate Entry Master "Resend" too.
+app.post("/api/gate-entries/:id/whatsapp", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || !(hasPermission(user, "/gate-entry/master") || hasPermission(user, "/gate-entry/form")))
+        return res.status(403).json({ error: "Forbidden" });
+    const id = String(req.params.id || "").trim();
+    if (!id)
+        return res.status(400).json({ status: "Failed", error: "Gate Entry ID is required." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ status: "Failed", error: "Database unavailable." });
+        // Resend: an entry already sent may be sent again on request.
+        if (req.body?.resend === true)
+            await db.query("UPDATE `gate_entries` SET whatsappSentAt = NULL, whatsappSendStatus = 'Pending' WHERE id = ? AND COALESCE(whatsappSendStatus, '') <> 'Sending'", [id]);
+        return res.json(await processGateEntryWhatsappDelivery(db, id));
+    }
+    catch {
+        return res.status(500).json({ status: "Failed", error: "Gate Entry WhatsApp delivery failed." });
+    }
+});
 app.post("/api/material-returns/:id/reel-whatsapp", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
     if (!user || !hasPermission(user, "/material-movement/reel-return"))
@@ -11162,6 +13343,26 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
         if (!config.loginId || !config.pass || config.pass === "********" || !config.groupId)
             return res.json({ status: "Not Configured", error: "This WhatsApp configuration does not have valid credentials." });
         const menu = String(config.menu || "").trim();
+        if (menu === WHATSAPP_GATE_ENTRY_MENU || menu === "/gate-entry/form") {
+            // Latest Gate Entry with its PDF and photos (its own send status is not changed).
+            const [latest] = await db.query("SELECT id FROM `gate_entries` WHERE COALESCE(status, 'Active') <> 'Cancelled' ORDER BY COALESCE(updateTimestamp, '') DESC LIMIT 1");
+            const latestId = String(latest[0]?.id || "");
+            if (!latestId)
+                return res.json({ status: "No Current Data" });
+            const { result } = await sendGateEntryWhatsapp(db, config, latestId);
+            return res.json(result.status === "Sent" ? { status: "Sent", attachmentsSent: true } : { status: "Failed", error: result.error || "WhatsApp message could not be sent." });
+        }
+        const reportKey = whatsappReportKeyOfMenu(menu);
+        if (reportKey) {
+            // Production Plan / Dispatch Plan / Pending Loading: build the PDF now and send it.
+            const [fullRows] = await db.query("SELECT id, loginId, pass, groupId, message, sendTimes, reportFirmId, reportDay FROM `whatsapp_configs` WHERE id = ? LIMIT 1", [configId]);
+            const sendId = crypto.randomUUID();
+            const now = new Date().toISOString();
+            await db.query("INSERT INTO `whatsapp_report_sends` (`id`, `report`, `source`, `status`, `attempts`, `startedAt`, `sentBy`, `createdAt`) VALUES (?, ?, 'Send Now', 'Sending', 1, ?, ?, ?)", [sendId, reportKey, now, String(user.name || user.email || ""), now]);
+            const fullConfig = fullRows[0] || config;
+            const result = await runWhatsappReportSend(db, sendId, reportKey, fullConfig, whatsappReportOptionsFromConfig(reportKey, fullConfig));
+            return res.json(result.status === "Sent" ? { status: "Sent", attachmentsSent: true } : { status: "Failed", error: result.error });
+        }
         const messageTemplate = String(config.message || "");
         let message = "";
         let hasCurrentData = true;
@@ -11215,17 +13416,20 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
         else if (menu === WHATSAPP_LOADING_MENU) {
             const loadingCandidates = [];
             for (const tableName of ["loading_slips", "php_loading_slips", "plate_loading_slips"]) {
-                const [rows] = await db.query(`SELECT * FROM \`${tableName}\` ORDER BY COALESCE(updateTimestamp, timestamp, date) DESC LIMIT 1`);
+                // Loading slip tables have no `timestamp` column (that made this query fail with a 500).
+                const [rows] = await db.query(`SELECT * FROM \`${tableName}\` ORDER BY COALESCE(NULLIF(updateTimestamp, ''), date) DESC LIMIT 1`);
                 const row = rows[0];
                 if (row)
                     loadingCandidates.push({ tableName, row });
             }
-            loadingCandidates.sort((a, b) => String(b.row.updateTimestamp || b.row.timestamp || b.row.date || "").localeCompare(String(a.row.updateTimestamp || a.row.timestamp || a.row.date || "")));
+            const slipTime = (row) => { const t = Date.parse(String(row.updateTimestamp || row.date || "")); return Number.isFinite(t) ? t : 0; };
+            loadingCandidates.sort((a, b) => slipTime(b.row) - slipTime(a.row));
             const latest = loadingCandidates[0];
             hasCurrentData = Boolean(latest);
             if (latest) {
                 const slip = latest.row;
-                const parseRows = (value) => { try {
+                const parseRows = (value) => { if (Array.isArray(value))
+                    return value; try {
                     const parsed = JSON.parse(String(value || "[]"));
                     return Array.isArray(parsed) ? parsed : [];
                 }
@@ -11240,7 +13444,8 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
                 if (!fs.existsSync(uploadsDir))
                     fs.mkdirSync(uploadsDir, { recursive: true });
                 const pdfPath = path.join(uploadsDir, filename);
-                if (!fs.existsSync(pdfPath))
+                const sharedPdf = latest.tableName === "loading_slips" && await writeSharedLoadingSlipPdf(db, slip, pdfPath);
+                if (!sharedPdf && !fs.existsSync(pdfPath))
                     await writeLoadingSlipPdf({ ...slip, lines, totalQty, itemName: firstLine.itemName, erpCode: firstLine.erpCode }, pdfPath);
                 const publicBase = (process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "");
                 currentAttachmentUrls = [`${publicBase}/uploads/${encodeURIComponent(filename)}`];
@@ -11263,13 +13468,10 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
             }
         }
         else if (menu === PRINTING_SHIFT_MENU) {
-            const [sentRows] = await db.query("SELECT shiftDate, shift FROM `printing_shift_reports` WHERE shiftDate = ? AND COALESCE(TRIM(whatsappSentAt), '') <> '' ORDER BY whatsappSentAt DESC LIMIT 1", [currentDate]);
-            const sent = sentRows[0];
-            hasCurrentData = Boolean(sent);
-            if (sent) {
-                const output = await getPrintingShiftOutput(db, currentDate, String(sent.shift) === "Night" ? "Night" : "Day");
-                message = renderPrintingShiftMessage(messageTemplate, currentDate, String(sent.shift) === "Night" ? "Night" : "Day", output);
-            }
+            // The last finished shift (last night's before 7 PM, today's Day shift after).
+            const { shiftDate, shift } = latestFinishedPrintingShift(new Date());
+            const output = await getPrintingShiftOutput(db, shiftDate, shift);
+            message = renderPrintingShiftMessage(messageTemplate, shiftDate, shift, output);
         }
         else if (menu === QC_SCORE_MENU) {
             const previousDate = new Date(Date.parse(`${currentDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
@@ -11335,8 +13537,9 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
         const attachmentsExpected = Boolean(currentAttachmentUrls.length || (currentComplaint && (String(currentComplaint.photo1 || "").trim() || String(currentComplaint.photo2 || "").trim())));
         return res.json(result.status === "Sent" ? { status: "Sent", templateFallback: sentTemplateFallback, attachmentsSent: attachmentsExpected && !warning, ...(warning ? { warning } : {}) } : { status: "Failed", error: result.error || "WhatsApp message could not be sent." });
     }
-    catch {
-        return res.status(500).json({ status: "Failed", error: "Current WhatsApp message could not be sent." });
+    catch (error) {
+        console.error("[whatsapp send-current]", configId, error);
+        return res.status(500).json({ status: "Failed", error: `Current WhatsApp message could not be sent: ${error instanceof Error ? error.message : String(error)}` });
     }
 });
 app.get("/api/reports/printing-shift", requireAuth, async (req, res) => {
@@ -11436,7 +13639,10 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         let rows = Array.from(groups.values()).map((row) => ({ ...row, openingStock: Number(row.openingStock.toFixed(2)), receipts: Number(row.receipts.toFixed(2)), issued: Number(row.issued.toFixed(2)), returned: Number(row.returned.toFixed(2)), netIssued: Number((row.issued - row.returned).toFixed(2)), availableWeight: Number(row.availableWeight.toFixed(2)), valuation: Number(row.valuation.toFixed(2)), rate: row.availableWeight > 0 ? Number((row.valuation / row.availableWeight).toFixed(2)) : 0, stockDifference: row.tallyStock ? Number((row.tallyStock - row.availableWeight).toFixed(2)) : null }));
         const q = req.query;
         const search = String(q.search || '').trim().toLowerCase();
-        rows = rows.filter((row) => (!search || [row.erp, row.itemName, row.size, row.gsm, row.bf].join(' ').toLowerCase().includes(search)) && (!q.erp || row.erp === String(q.erp)) && (!q.size || String(row.size) === String(q.size)) && (!q.gsm || String(row.gsm) === String(q.gsm)) && (!q.bf || String(row.bf) === String(q.bf)));
+        // ERP / Size / GSM / BF: several values allowed (gsm=120,140); a row matches any of them.
+        const anyOf = (name, value) => { const wanted = String(q[name] || '').split(',').map((entry) => entry.trim()).filter(Boolean); if (!wanted.length)
+            return true; const actual = String(value ?? '').trim(); return wanted.some((entry) => entry === actual || (actual !== '' && Number.isFinite(Number(entry)) && Number(entry) === Number(actual))); };
+        rows = rows.filter((row) => (!search || [row.erp, row.itemName, row.size, row.gsm, row.bf].join(' ').toLowerCase().includes(search)) && anyOf('erp', row.erp) && anyOf('size', row.size) && anyOf('gsm', row.gsm) && anyOf('bf', row.bf));
         rows.sort((a, b) => Number(b.availableWeight > 0) - Number(a.availableWeight > 0) || a.erp.localeCompare(b.erp, undefined, { numeric: true }) || a.size - b.size || a.gsm - b.gsm || a.bf - b.bf);
         // Column sort (?sortKey=&sortDir=) on the whole filtered list before paging.
         // Size/GSM/BF show blank for 0; Tally Stock / Difference show "-" for null.
@@ -11754,6 +13960,14 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         const text = String(query.search || "").trim().toLowerCase();
         const textWords = text.split(/\s+/).filter(Boolean);
         const equals = (name, value) => !String(query[name] || "").trim() || String(value ?? "") === String(query[name]).trim();
+        // GSM / Size / BF: several values allowed (gsm=120,140); a row matches any of them, compared as numbers.
+        const anyOf = (name, value) => {
+            const wanted = String(query[name] || "").split(",").map((entry) => entry.trim()).filter(Boolean);
+            if (!wanted.length)
+                return true;
+            const actual = String(value ?? "").trim();
+            return wanted.some((entry) => entry === actual || (actual !== "" && Number.isFinite(Number(entry)) && Number(entry) === Number(actual)));
+        };
         const from = String(query.dateFrom || "").trim();
         const to = String(query.dateTo || "").trim();
         const minAge = query.minAge === undefined || query.minAge === "" ? null : Number(query.minAge);
@@ -11766,7 +13980,7 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
                 if (!textWords.every((word) => haystack.includes(word)))
                     return false;
             }
-            if (!equals("mrr", row.mrrNo) || !equals("erp", row.erp) || !equals("gsm", row.gsm) || !equals("size", row.size) || !equals("bf", row.bf))
+            if (!equals("mrr", row.mrrNo) || !equals("erp", row.erp) || !anyOf("gsm", row.gsm) || !anyOf("size", row.size) || !anyOf("bf", row.bf))
                 return false;
             if (from && String(row.mrrDate || "") < from)
                 return false;
@@ -11942,7 +14156,7 @@ const createHandlers = (tableName) => {
                     return res.json(sanitized);
                 }
                 if (tableName === "whatsapp_configs") {
-                    const [whatsappRows] = await db.query("SELECT id, loginId, groupId, menu, message, active, updatedBy, updateTimestamp, CASE WHEN pass IS NULL OR pass = '' THEN '' ELSE '********' END AS pass, CASE WHEN pass IS NULL OR TRIM(pass) = '' OR TRIM(pass) = '********' THEN 'No' ELSE 'Yes' END AS passSaved FROM `whatsapp_configs` ORDER BY updateTimestamp DESC, loginId ASC");
+                    const [whatsappRows] = await db.query("SELECT id, loginId, groupId, menu, message, active, sendTimes, reportFirmId, reportDay, updatedBy, updateTimestamp, CASE WHEN pass IS NULL OR pass = '' THEN '' ELSE '********' END AS pass, CASE WHEN pass IS NULL OR TRIM(pass) = '' OR TRIM(pass) = '********' THEN 'No' ELSE 'Yes' END AS passSaved FROM `whatsapp_configs` ORDER BY updateTimestamp DESC, loginId ASC");
                     return res.json(whatsappRows.map((row) => normalizeFetchedRow(tableName, row)));
                 }
                 if (tableName === "materials" && requestFirmId) {
@@ -12100,11 +14314,149 @@ const createHandlers = (tableName) => {
             let materialOpening = null;
             let whatsappDelivery;
             try {
+                // Changing a PO's supplier: only users picked in Settings > Edit Settings (and the
+                // System Admin), and never once material has been received against the PO.
+                if (tableName === "purchase_orders") {
+                    const incoming = (Array.isArray(data) ? data : [data]).filter((row) => row && typeof row === "object" && String(row.id || "").trim() && "supplierId" in row);
+                    if (incoming.length) {
+                        const ids = incoming.map((row) => String(row.id).trim());
+                        const [storedRows] = await db.query("SELECT id, poNo, supplierId FROM `purchase_orders` WHERE id IN (?)", [ids]);
+                        const storedById = new Map(storedRows.map((row) => [String(row.id), row]));
+                        const changed = incoming.filter((row) => {
+                            const stored = storedById.get(String(row.id).trim());
+                            return stored && String(stored.supplierId || "") !== String(row.supplierId || "");
+                        });
+                        if (changed.length) {
+                            const email = String(requestUser?.email || requestUser?.userId || "").trim().toLowerCase();
+                            const isSystemAdmin = requestUser?.role === "Admin" && [requestUser?.userId, requestUser?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+                            let allowed = [];
+                            try {
+                                const [settingRows] = await db.query("SELECT allowPoSupplierEditUsers FROM `settings` LIMIT 1");
+                                const parsed = JSON.parse(String(settingRows[0]?.allowPoSupplierEditUsers || "[]"));
+                                allowed = Array.isArray(parsed) ? parsed.map((value) => String(value || "").trim().toLowerCase()) : [];
+                            }
+                            catch {
+                                allowed = [];
+                            }
+                            if (!isSystemAdmin && !allowed.includes(email)) {
+                                return res.status(403).json({ error: "You are not allowed to change the supplier on a PO. Ask the System Admin (Settings > Edit Settings)." });
+                            }
+                            for (const row of changed) {
+                                const [mrrRows] = await db.query("SELECT transactionNo FROM `material_in` WHERE `lines` LIKE ? AND COALESCE(status, '') NOT IN ('Cancelled', 'Canceled') LIMIT 1", [`%${String(row.id).trim()}%`]);
+                                if (mrrRows.length) {
+                                    const stored = storedById.get(String(row.id).trim());
+                                    return res.status(400).json({ error: `Supplier of PO ${stored?.poNo || ""} cannot be changed: material is already received on MRR ${mrrRows[0].transactionNo}.` });
+                                }
+                            }
+                        }
+                    }
+                }
+                // A job can have several PDIs (each save of the PDI form is a new record); the latest one counts.
+                // Closing / unclosing a job (Closer + Close Date) is for Admin only.
+                if (tableName === "productions" && requestUser?.role !== "Admin") {
+                    const incoming = (Array.isArray(data) ? data : [data]).filter((row) => row && typeof row === "object");
+                    const touching = incoming.filter((row) => "closeBy" in row || "closeDate" in row || "temporaryClosed" in row);
+                    const ids = touching.map((row) => String(row.id || "").trim()).filter(Boolean);
+                    const storedById = new Map();
+                    if (ids.length) {
+                        const [storedRows] = await db.query("SELECT * FROM `productions` WHERE id IN (?)", [ids]);
+                        storedRows.forEach((row) => storedById.set(String(row.id), row));
+                    }
+                    const norm = (value) => String(value ?? "").trim().toLowerCase();
+                    const day = (value) => String(value ?? "").trim().slice(0, 10);
+                    const changesClosure = touching.some((row) => {
+                        const stored = storedById.get(String(row.id || "").trim()) || {};
+                        if ("closeBy" in row && norm(row.closeBy) !== norm(stored.closeBy))
+                            return true;
+                        if ("closeDate" in row && day(row.closeDate) !== day(stored.closeDate))
+                            return true;
+                        if ("temporaryClosed" in row && norm(row.temporaryClosed) !== norm(stored.temporaryClosed))
+                            return true;
+                        return false;
+                    });
+                    if (changesClosure)
+                        return res.status(403).json({ error: "Only Admin can close or unclose a job." });
+                }
                 // Material receipts: the invoice date cannot be in the future (India
                 // date). Only checked when the date is new or changed, so saving an
                 // existing record for approvals is never blocked.
                 // Orders: the order date cannot be in the future (same rule, only when
                 // the date is new or changed).
+                // Pending Scheduling "Cancel Qty" adds a new schedule row that is fully cancelled.
+                // Owner's rule (30-Nov-2026): only users given the Cancel Qty permission in Users
+                // Master can do it (any role). Changes to existing schedule rows are not affected.
+                if (tableName === "orders_schedule" && data) {
+                    const candidates = (Array.isArray(data) ? data : [data]).filter((row) => Number(row?.canceledQty || 0) > 0);
+                    const allowed = requestUser?.status === "Active" && (requestUser?.menuAccess || []).includes("permission:orders-cancel-qty");
+                    if (candidates.length && !allowed) {
+                        const ids = candidates.map((row) => String(row?.id || "").trim()).filter(Boolean);
+                        const [existingRows] = ids.length ? await db.query("SELECT id FROM `orders_schedule` WHERE id IN (?)", [ids]) : [[]];
+                        const existingIds = new Set(existingRows.map((row) => String(row.id)));
+                        if (candidates.some((row) => !existingIds.has(String(row?.id || "").trim()))) {
+                            return res.status(403).json({ error: "You do not have permission to cancel order quantity. Ask Admin to give you the Cancel Qty permission in Users Master." });
+                        }
+                    }
+                }
+                // Vendors and materials: approval fields (vendor Approved By, material Approval
+                // Required and approved vendors / rates) may be changed only by users given
+                // "Approve Vendors" in Users Master. Every change is kept in approval_logs.
+                if ((tableName === "suppliers" || tableName === "materials") && data) {
+                    const approvalChanges = await computeApprovalChanges(db, tableName, Array.isArray(data) ? data : [data]);
+                    if (approvalChanges.length) {
+                        const allowed = requestUser?.status === "Active" && (requestUser?.menuAccess || []).includes(VENDOR_APPROVE_PERMISSION);
+                        if (!allowed) {
+                            return res.status(403).json({ error: "You do not have permission to change approvals (Approved By, Approval Required, approved vendors or rates). Ask Admin to give you Approve Vendors in Users Master." });
+                        }
+                        res.on("finish", () => {
+                            if (res.statusCode < 400)
+                                insertApprovalLogs(db, approvalChanges, requestUser).catch((error) => console.error("[APPROVAL LOG] insert failed", error));
+                        });
+                    }
+                }
+                // Owner's rule (2-Dec-2026): the ERP code and HSN/SAC of a Reel material are changed only by the System Admin.
+                if (tableName === "materials" && data) {
+                    const rows = (Array.isArray(data) ? data : [data]).filter((row) => String(row?.id || "").trim());
+                    if (rows.length && !isSystemAdminUser(requestUser)) {
+                        const [existing] = await db.query("SELECT id, type, erpCode, hsnCode FROM `materials` WHERE id IN (?)", [rows.map((row) => String(row.id))]);
+                        const byId = new Map(existing.map((row) => [String(row.id), row]));
+                        const blocked = rows.find((row) => {
+                            const old = byId.get(String(row.id));
+                            if (!old || String(old.type || "") !== "Reel")
+                                return false;
+                            const changed = (key) => Object.prototype.hasOwnProperty.call(row, key) && String(row[key] ?? "").trim() !== String(old[key] ?? "").trim();
+                            return changed("erpCode") || changed("hsnCode");
+                        });
+                        if (blocked)
+                            return res.status(403).json({ error: "Only the System Admin can change the ERP code or HSN/SAC of a Reel material." });
+                    }
+                }
+                // Owner's rule (2-Dec-2026): changing or removing an item on a saved MRR must not
+                // leave the old item's stock below zero (already issued material is returned first).
+                if (tableName === "material_in" && data && !Array.isArray(data)) {
+                    const stockError = await mrrItemChangeStockError(db, data);
+                    if (stockError)
+                        return res.status(409).json({ error: stockError });
+                }
+                if ((tableName === "material_in" || tableName === "gate_entries") && data && !Array.isArray(data)) {
+                    const partyError = await partyMismatchError(db, tableName, data);
+                    if (partyError)
+                        return res.status(409).json({ error: partyError });
+                }
+                // Orders: a customer locked to one firm (Company master) takes new orders only
+                // from that firm. An existing order that keeps its firm and customer is allowed.
+                if (tableName === "orders" && data && !Array.isArray(data)) {
+                    const lockError = await companyOrderFirmError(db, data.companyId, data.firmId);
+                    if (lockError) {
+                        const recordId = String(data.id || "").trim();
+                        const [storedRows] = recordId
+                            ? await db.query("SELECT firmId, companyId FROM `orders` WHERE id = ? LIMIT 1", [recordId])
+                            : [[]];
+                        const stored = storedRows[0];
+                        const unchanged = stored && String(stored.firmId || "") === String(data.firmId || "") && String(stored.companyId || "") === String(data.companyId || "");
+                        if (!unchanged)
+                            return res.status(400).json({ error: lockError });
+                    }
+                }
                 if (tableName === "orders" && data && !Array.isArray(data)) {
                     const orderDate = String(data.orderDate || "").slice(0, 10);
                     const todayIndia = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
@@ -12116,6 +14468,32 @@ const createHandlers = (tableName) => {
                         const storedOrderDate = String(existingRows[0]?.orderDate || "").slice(0, 10);
                         if (storedOrderDate !== orderDate) {
                             return res.status(400).json({ error: "Order Date cannot be a future date." });
+                        }
+                    }
+                }
+                if (tableName === "material_in" && data && !Array.isArray(data) && String(data.mrrType || "").trim() === "Direct Service") {
+                    // An Expense (Direct Service) MRR cannot carry paper reels (they must be a Reel MRR).
+                    const lineRows = Array.isArray(data.lines) ? data.lines : (() => { try {
+                        return JSON.parse(String(data.lines || "[]"));
+                    }
+                    catch {
+                        return [];
+                    } })();
+                    const itemIds = Array.from(new Set(lineRows.map((line) => String(line?.itemId || "").trim()).filter(Boolean)));
+                    if (itemIds.length) {
+                        const [reelRows] = await db.query(`SELECT erpCode FROM \`materials\` WHERE type = 'Reel' AND id IN (${itemIds.map(() => "?").join(",")}) LIMIT 5`, itemIds);
+                        if (reelRows.length) {
+                            return res.status(400).json({ error: `Paper reels (ERP ${reelRows.map((row) => row.erpCode).join(", ")}) cannot be saved as an Expense MRR. Use Create MRR (type Reel).` });
+                        }
+                    }
+                }
+                if (tableName === "material_in_packing_slips" && data) {
+                    const slipRows = (Array.isArray(data) ? data : [data]);
+                    const mrrIds = Array.from(new Set(slipRows.map((row) => String(row?.materialInId || "").trim()).filter((id) => id && id.toUpperCase() !== "OPENING")));
+                    if (mrrIds.length) {
+                        const [expenseRows] = await db.query(`SELECT transactionNo FROM \`material_in\` WHERE mrrType = 'Direct Service' AND id IN (${mrrIds.map(() => "?").join(",")}) LIMIT 5`, mrrIds);
+                        if (expenseRows.length) {
+                            return res.status(400).json({ error: `Reels cannot be added to an Expense MRR (${expenseRows.map((row) => row.transactionNo).join(", ")}). Use Create MRR (type Reel).` });
                         }
                     }
                 }
@@ -12132,6 +14510,12 @@ const createHandlers = (tableName) => {
                             return res.status(400).json({ error: "Invoice Date cannot be a future date." });
                         }
                     }
+                }
+                // Loading slips: stock (physical count + movements since then) cannot go below zero.
+                if (LIVE_STOCK_SLIP_ENTITIES.includes(tableName) && data) {
+                    const stockErrors = await checkSlipsAgainstLiveStock(db, tableName, Array.isArray(data) ? data : [data]);
+                    if (stockErrors.length)
+                        return res.status(400).json({ error: liveStockErrorMessage(stockErrors), stockErrors });
                 }
                 if (tableName === "whatsapp_configs") {
                     const id = String(data.id || "").trim();
@@ -12544,7 +14928,7 @@ const createHandlers = (tableName) => {
                 }
                 let previousProcessing;
                 if (tableName === "production_processing") {
-                    const [previousRows] = await db.query("SELECT productionId, machineName FROM production_processing WHERE id = ? LIMIT 1", [data.id]);
+                    const [previousRows] = await db.query("SELECT productionId, machineName, qty FROM production_processing WHERE id = ? LIMIT 1", [data.id]);
                     previousProcessing = previousRows[0];
                     // Processing reports are flat records. Never let a stale client/cache or
                     // shared form payload turn collection-only fields into SQL columns.
@@ -12591,6 +14975,114 @@ const createHandlers = (tableName) => {
                     const [machineRows] = await db.query("SELECT `name` FROM `machines` WHERE `id` = ? LIMIT 1", [data.machineId]);
                     const storedMachineName = String(machineRows[0]?.name || "").trim();
                     data.machineName = normalizeMachineName(storedMachineName || String(data.machineName || ""));
+                    // Printing can never exceed the boxes corrugated on the same job
+                    // (all Corrugation Liner entries, In Progress and Complete). A
+                    // Corrugation Liner edit may not drop below what is already printed.
+                    // Migration of old jobs (Admin, migrationNoAutomation): the sheet's
+                    // figures are kept as they were, so these balance checks do not apply.
+                    const migrationProcessing = data.migrationNoAutomation === true && requestUser?.role === "Admin";
+                    if (!migrationProcessing && jobRows[0].source === "FG" && (data.machineName === "Printing" || data.machineName === "Corrugation Liner")) {
+                        const [totalRows] = await db.query(`SELECT
+                 COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) IN ('corrugation liner', 'corrugation linear') THEN qty ELSE 0 END), 0) AS corrugatedQty,
+                 COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) = 'printing' THEN qty ELSE 0 END), 0) AS printedQty,
+                 COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) = 'printing' THEN COALESCE(slotting,0) + COALESCE(delaminationPrinting,0) + COALESCE(misalignmentPrinting,0) + COALESCE(drySheets,0) + COALESCE(warp,0) + COALESCE(misprinting,0) + COALESCE(jobSetting,0) ELSE 0 END), 0) AS printingWastage,
+                 COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) IN ('corrugation liner', 'corrugation linear') AND LOWER(TRIM(COALESCE(completionStatus, ''))) IN ('full', '') THEN 1 ELSE 0 END), 0) AS corrugationFullCount,
+                 COALESCE(SUM(CASE WHEN LOWER(TRIM(machineName)) = 'printing' AND LOWER(TRIM(COALESCE(completionStatus, ''))) IN ('full', '') THEN 1 ELSE 0 END), 0) AS printingFullCount
+               FROM production_processing WHERE productionId = ? AND id <> ?`, [data.productionId, String(data.id || "")]);
+                        const corrugatedQty = Number(totalRows[0]?.corrugatedQty || 0);
+                        const printedQty = Number(totalRows[0]?.printedQty || 0);
+                        const printingWastage = Number(totalRows[0]?.printingWastage || 0);
+                        const fmt = (value) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+                        const wastageNow = completionStatus !== "Full" ? 0 : ["slotting", "delaminationPrinting", "misalignmentPrinting", "drySheets", "warp", "misprinting", "jobSetting"]
+                            .reduce((sum, key) => sum + (Number(data[key] || 0) || 0), 0);
+                        // Printed + printing wastage come out of the corrugated boxes.
+                        if (data.machineName === "Printing" && printedQty + printingWastage + qtyNumber + wastageNow > corrugatedQty + 0.0001) {
+                            const balance = Math.max(0, corrugatedQty - printedQty - printingWastage);
+                            return res.status(400).json({
+                                error: corrugatedQty <= 0
+                                    ? `Printing cannot be reported: no Corrugation Liner quantity is reported for job ${String(data.jobNo || "")} yet.`
+                                    : `Printed + printing wastage is more than corrugated. Job ${String(data.jobNo || "")}: corrugated ${fmt(corrugatedQty)}, already printed ${fmt(printedQty)}, printing wastage so far ${fmt(printingWastage)}, balance ${fmt(balance)}. You entered ${fmt(qtyNumber)} printed + ${fmt(wastageNow)} wastage.`,
+                            });
+                        }
+                        if (data.machineName === "Corrugation Liner" && corrugatedQty + qtyNumber + 0.0001 < printedQty + printingWastage) {
+                            return res.status(400).json({
+                                error: `Corrugation Liner total cannot be less than printed + printing wastage. Job ${String(data.jobNo || "")}: printed ${fmt(printedQty)} + wastage ${fmt(printingWastage)}, corrugation would become ${fmt(corrugatedQty + qtyNumber)}.`,
+                            });
+                        }
+                        // Once Printing is Complete, Corrugation must be Complete and every
+                        // corrugated box must be printed or recorded as printing wastage.
+                        const isPrintingEntry = data.machineName === "Printing";
+                        const corrugationComplete = Number(totalRows[0]?.corrugationFullCount || 0) > 0 || (!isPrintingEntry && completionStatus === "Full");
+                        const printingComplete = Number(totalRows[0]?.printingFullCount || 0) > 0 || (isPrintingEntry && completionStatus === "Full");
+                        if (printingComplete) {
+                            if (!corrugationComplete) {
+                                return res.status(400).json({
+                                    error: isPrintingEntry
+                                        ? `Printing cannot be marked Complete for job ${String(data.jobNo || "")}: Corrugation Liner is not Complete yet. Save this entry as In Progress, or complete Corrugation first.`
+                                        : `Corrugation Liner must stay Complete for job ${String(data.jobNo || "")} because Printing is already Complete.`,
+                                });
+                            }
+                            const finalCorrugated = corrugatedQty + (isPrintingEntry ? 0 : qtyNumber);
+                            const finalUsed = printedQty + printingWastage + (isPrintingEntry ? qtyNumber + wastageNow : 0);
+                            if (Math.abs(finalCorrugated - finalUsed) > 0.0001) {
+                                return res.status(400).json({
+                                    error: `Printed + printing wastage must equal corrugated when Printing is Complete. Job ${String(data.jobNo || "")}: corrugated ${fmt(finalCorrugated)}, printed + wastage ${fmt(finalUsed)}, ${finalCorrugated > finalUsed ? `${fmt(finalCorrugated - finalUsed)} boxes not accounted for` : `${fmt(finalUsed - finalCorrugated)} boxes over`}.`,
+                                });
+                            }
+                            // Good printed boxes must be at least the minimum % of corrugated
+                            // (Settings). Below it only an Admin can complete Printing, with a reason.
+                            if (isPrintingEntry && completionStatus === "Full" && finalCorrugated > 0) {
+                                const [minRows] = await db.query("SELECT minPrintedPercentOfCorrugated FROM `settings` ORDER BY updateTimestamp DESC LIMIT 1").catch(() => [[]]);
+                                const rawMin = minRows[0]?.minPrintedPercentOfCorrugated;
+                                const minPercent = rawMin === null || rawMin === undefined || rawMin === "" || !Number.isFinite(Number(rawMin)) ? 90 : Number(rawMin);
+                                const finalPrinted = printedQty + qtyNumber;
+                                const minPrinted = finalCorrugated * minPercent / 100;
+                                if (finalPrinted + 0.0001 < minPrinted) {
+                                    const reason = String(data.lowYieldReason || "").trim();
+                                    const printedPercent = Math.round(finalPrinted / finalCorrugated * 10000) / 100;
+                                    if (requestUser?.role !== "Admin") {
+                                        return res.status(400).json({
+                                            error: `Printed ${fmt(finalPrinted)} is ${printedPercent}% of corrugated ${fmt(finalCorrugated)}, below the minimum ${minPercent}% (${fmt(minPrinted)}). Only an Admin can mark this Printing Complete, with a reason.`,
+                                        });
+                                    }
+                                    if (reason.length < 5) {
+                                        return res.status(400).json({
+                                            error: `Printed is ${printedPercent}% of corrugated, below the minimum ${minPercent}%. Admin must enter the reason to complete Printing.`,
+                                        });
+                                    }
+                                    data.lowYieldReason = reason;
+                                    data.lowYieldApprovedBy = String(requestUser?.name || requestUser?.email || "Admin");
+                                    data.lowYieldApprovedAt = new Date().toISOString();
+                                }
+                                else {
+                                    data.lowYieldReason = null;
+                                    data.lowYieldApprovedBy = null;
+                                    data.lowYieldApprovedAt = null;
+                                }
+                            }
+                        }
+                        // Printed vs loading slips on this job.
+                        if (isPrintingEntry) {
+                            const finalPrintedTotal = printedQty + qtyNumber;
+                            const { loaded, invoiced, wastage: loadingWastage } = await getJobLoadedAndInvoicedQty(db, String(data.productionId || ""));
+                            const jobLabel = String(data.jobNo || "");
+                            // Invoiced boxes are final: printing can never be reduced below them.
+                            const previousPrintedTotal = printedQty + (previousProcessing && String(previousProcessing.productionId || "") === String(data.productionId || "") &&
+                                normalizeMachineName(String(previousProcessing.machineName || "")) === "Printing" ? Number(previousProcessing.qty || 0) : 0);
+                            if (invoiced > 0 && finalPrintedTotal + 0.0001 < invoiced && finalPrintedTotal + 0.0001 < previousPrintedTotal) {
+                                return res.status(400).json({
+                                    error: `Printed quantity cannot be less than the quantity already invoiced. Job ${jobLabel}: already invoiced ${fmt(invoiced)}, printed would become ${fmt(finalPrintedTotal)}. Printed must be at least ${fmt(invoiced)}.`,
+                                });
+                            }
+                            // At Complete, every loaded (and loading-wasted) box must have been printed.
+                            const loadedAndWasted = loaded + loadingWastage;
+                            if (printingComplete && loadedAndWasted > 0 && finalPrintedTotal + 0.0001 < loadedAndWasted) {
+                                return res.status(400).json({
+                                    error: `Printed quantity cannot be less than the quantity already loaded when Printing is Complete. Job ${jobLabel}: already loaded ${fmt(loaded)}${loadingWastage ? ` + loading wastage ${fmt(loadingWastage)} = ${fmt(loadedAndWasted)}` : ""}, printed would be ${fmt(finalPrintedTotal)} (short by ${fmt(loadedAndWasted - finalPrintedTotal)}). Correct the printing entry, or correct the loading slip first.`,
+                                });
+                            }
+                        }
+                    }
                     if (data.machineName === "Corrugation Liner" && completionStatus === "Full") {
                         const wastageInputFields = ["warpageBoxes", "delaminationBoxes", "misalignmentBoxes", "twoPlyPaperKg", "deckelWastageKg", "sheerCutterBoxes", "noHisabBoxes"];
                         for (const field of wastageInputFields) {
@@ -12944,6 +15436,61 @@ const createHandlers = (tableName) => {
                             throw error;
                     }
                 }
+                // Invoiced FG job quantity can never go above the job's printed quantity.
+                // Checked when a slip gets its invoice, or when an invoiced slip's job
+                // quantities change — whichever screen sends the save.
+                if (tableName === "loading_slips" && String(data.invoiceId || "").trim() && String(data.status || "").trim().toLowerCase() !== "cancelled") {
+                    const parseLines = (value) => {
+                        try {
+                            const parsed = typeof value === "string" ? JSON.parse(value) : value;
+                            return Array.isArray(parsed) ? parsed : [];
+                        }
+                        catch {
+                            return [];
+                        }
+                    };
+                    const jobQtyOf = (lines) => {
+                        const totals = new Map();
+                        for (const line of lines) {
+                            if (String(line?.itemSource || "FG").trim().toUpperCase() !== "FG")
+                                continue;
+                            for (const allocation of Array.isArray(line?.allocations) ? line.allocations : []) {
+                                if (String(allocation?.sourceType || "").trim().toLowerCase() !== "job")
+                                    continue;
+                                const jobId = String(allocation?.jobId || "").trim();
+                                const qty = Number(allocation?.qty) || 0;
+                                if (!jobId || !qty)
+                                    continue;
+                                const current = totals.get(jobId) || { qty: 0, jobNo: String(allocation?.jobNo || jobId) };
+                                totals.set(jobId, { qty: current.qty + qty, jobNo: current.jobNo });
+                            }
+                        }
+                        return totals;
+                    };
+                    const [previousRows] = await db.query("SELECT invoiceId, `lines` FROM `loading_slips` WHERE id = ? LIMIT 1", [String(data.id || "")]);
+                    const previous = previousRows[0];
+                    const newJobs = jobQtyOf(parseLines(data.lines !== undefined ? data.lines : previous?.lines));
+                    const previousJobs = jobQtyOf(parseLines(previous?.lines));
+                    const becameInvoiced = !String(previous?.invoiceId || "").trim();
+                    const jobsToCheck = Array.from(newJobs.entries()).filter(([jobId, row]) => becameInvoiced || Math.abs(row.qty - (previousJobs.get(jobId)?.qty || 0)) > 0.0001);
+                    const overJobs = [];
+                    for (const [jobId, row] of jobsToCheck) {
+                        const [printedRows] = await db.query("SELECT COALESCE(SUM(qty), 0) AS printed FROM production_processing WHERE productionId = ? AND LOWER(TRIM(machineName)) = 'printing'", [jobId]);
+                        const printed = Number(printedRows[0]?.printed || 0);
+                        const { invoiced } = await getJobLoadedAndInvoicedQty(db, jobId);
+                        const alreadyOnThisSlip = becameInvoiced ? 0 : (previousJobs.get(jobId)?.qty || 0);
+                        const invoicedAfter = invoiced - alreadyOnThisSlip + row.qty;
+                        if (invoicedAfter > printed + 0.0001) {
+                            const fmtQty = (value) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+                            overJobs.push(`${row.jobNo}: printed ${fmtQty(printed)}, already invoiced ${fmtQty(invoiced - alreadyOnThisSlip)}, this invoice ${fmtQty(row.qty)} (excess ${fmtQty(invoicedAfter - printed)})`);
+                        }
+                    }
+                    if (overJobs.length) {
+                        return res.status(400).json({
+                            error: `Invoice cannot be saved. Invoiced quantity is greater than printed quantity for: ${overJobs.join("; ")}. Update Printing in Production Processing, or reduce the loaded quantity for these jobs.`,
+                        });
+                    }
+                }
                 // Auto-generate slipNo for loading tables when not provided
                 if (['loading_slips', 'php_loading_slips', 'plate_loading_slips'].includes(tableName)) {
                     try {
@@ -13142,6 +15689,16 @@ const createHandlers = (tableName) => {
                             return res.status(400).json({ error: dateError });
                     }
                 }
+                // Plan Date changed from Pending Job Closure (planDateRule flag): not before today
+                // (India time), same financial year as the job number, open jobs only, no
+                // Material Issue yet. The first date is kept in originalPlanDate. The flag is
+                // not a column, so it is dropped before the row is written.
+                if (tableName === "productions" && data.planDateRule === "not-before-today") {
+                    const planError = await pendingClosurePlanDateError(db, data);
+                    if (planError)
+                        return res.status(400).json({ error: planError });
+                }
+                delete data.planDateRule;
                 if (tableName === "orders_schedule" && !String(data.scheduleNo || "").trim()) {
                     try {
                         const scheduleId = String(data.id || "").trim();
@@ -13255,6 +15812,20 @@ const createHandlers = (tableName) => {
                 // next normal slip follows on. See migrationSlipNo.ts.
                 const migrationKeepSlipNo = tableName === "loading_slips" && data.migrationKeepSlipNo === true;
                 delete data.migrationKeepSlipNo;
+                // Migration only: an Admin may save Corrugation / Printing reports of old
+                // (pre-app) jobs without the inter-firm automation (no automatic gate
+                // entry, MRR or pending inter-firm invoice). Job totals still update and
+                // the Tally status stays blank, so the manufacturing journals can be
+                // migrated to Tally later. Sent with migrationNoAutomation: true.
+                const migrationNoAutomation = tableName === "production_processing" && data.migrationNoAutomation === true;
+                delete data.migrationNoAutomation;
+                if (migrationNoAutomation && requestUser?.role !== "Admin") {
+                    return res.status(403).json({ error: "Only an Admin can save a production report without inter-firm automation." });
+                }
+                if (migrationNoAutomation) {
+                    data.interFirmFlow = "No";
+                    data.sourceTransactionType = MIGRATION_NO_INTER_FIRM;
+                }
                 if (migrationKeepSlipNo) {
                     if (requestUser?.role !== "Admin") {
                         return res.status(403).json({ error: "Only an Admin can save a loading slip with a migration number." });
@@ -13557,13 +16128,16 @@ const createHandlers = (tableName) => {
                     try {
                         await conn.beginTransaction();
                         let wasApproved = false;
+                        let previousOrderRate = null;
+                        let slipRatesChanged = false;
                         const id = String(data.id || "").trim();
                         if (id) {
-                            const [existingRows] = await conn.query("SELECT status, approvedTimestamp, approvedEmail FROM `orders` WHERE id = ? LIMIT 1", [id]);
+                            const [existingRows] = await conn.query("SELECT status, approvedTimestamp, approvedEmail, rate FROM `orders` WHERE id = ? LIMIT 1", [id]);
                             const existing = existingRows?.[0];
                             const existingStatus = String(existing?.status || "").trim();
                             const existingApproved = hasWorkflowValue(existing?.approvedTimestamp) || hasWorkflowValue(existing?.approvedEmail);
                             wasApproved = existingApproved || approvalStatuses.has(existingStatus);
+                            previousOrderRate = existing ? Number(existing.rate) : null;
                         }
                         const nextStatus = String(data.status || "").trim();
                         const isNowApproved = hasWorkflowValue(data.approvedTimestamp) ||
@@ -13590,7 +16164,58 @@ const createHandlers = (tableName) => {
                         if (itemSource === "FG" && itemId && Number.isFinite(rateNumber) && rateNumber > 0) {
                             await conn.query("UPDATE `npd` SET `orderRate` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [rateNumber, updatedBy, now, itemId]);
                         }
+                        // An order's rate edit flows to its loading slips that are not invoiced
+                        // yet, so the slip and the order never differ. Invoiced slips keep the
+                        // rate they were billed at.
+                        if (id &&
+                            previousOrderRate !== null &&
+                            "rate" in data &&
+                            Number.isFinite(rateNumber) &&
+                            rateNumber > 0 &&
+                            Math.abs(rateNumber - Number(previousOrderRate || 0)) > 0.0001) {
+                            const [planRows] = await conn.query("SELECT id FROM `dispatch_plans` WHERE orderId = ?", [id]);
+                            const planIds = new Set(planRows.map((row) => String(row.id)));
+                            if (planIds.size) {
+                                const [slipRows] = await conn.query("SELECT id, `lines` FROM `loading_slips` WHERE (invoiceId IS NULL OR TRIM(invoiceId) = '') AND COALESCE(loadingSource, '') <> 'DIRECT'");
+                                const candidates = slipRows
+                                    .map((row) => {
+                                    let lines = [];
+                                    try {
+                                        lines = typeof row.lines === "string" ? JSON.parse(row.lines || "[]") : (row.lines || []);
+                                    }
+                                    catch {
+                                        lines = [];
+                                    }
+                                    return { id: String(row.id), lines: Array.isArray(lines) ? lines : [] };
+                                })
+                                    .filter((slip) => slip.lines.some((line) => planIds.has(String(line?.dispatchPlanId || ""))));
+                                if (candidates.length) {
+                                    const [invoicedRows] = await conn.query("SELECT DISTINCT loadingSlipId FROM `invoice_line_items` WHERE loadingSlipId IN (?)", [candidates.map((slip) => slip.id)]);
+                                    const invoiced = new Set(invoicedRows.map((row) => String(row.loadingSlipId)));
+                                    for (const slip of candidates) {
+                                        if (invoiced.has(slip.id))
+                                            continue;
+                                        let changed = false;
+                                        const nextLines = slip.lines.map((line) => {
+                                            if (!planIds.has(String(line?.dispatchPlanId || "")))
+                                                return line;
+                                            if (Math.abs(Number(line?.rate) - rateNumber) <= 0.0001)
+                                                return line;
+                                            changed = true;
+                                            return { ...line, rate: rateNumber };
+                                        });
+                                        if (changed) {
+                                            await conn.query("UPDATE `loading_slips` SET `lines` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [JSON.stringify(nextLines), updatedBy, now, slip.id]);
+                                            slipRatesChanged = true;
+                                            console.log("[DB] Order rate copied to loading slip", { orderId: id, slipId: slip.id, rate: rateNumber });
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         await conn.commit();
+                        if (slipRatesChanged)
+                            publishRealtimeDataChange(["loading_slips"]);
                         return res.json({ success: true });
                     }
                     catch (err) {
@@ -13607,7 +16232,8 @@ const createHandlers = (tableName) => {
                 const processingMachineName = tableName === "production_processing"
                     ? normalizeMachineName(String(data.machineName || ""))
                     : "";
-                const isAtomicInterFirmProcessing = tableName === "production_processing" &&
+                const isAtomicInterFirmProcessing = !migrationNoAutomation &&
+                    tableName === "production_processing" &&
                     String(data.completionStatus || "").trim().toLowerCase() === "full" &&
                     (processingMachineName === "Corrugation Liner" || processingMachineName === "Printing");
                 if (isAtomicInterFirmProcessing) {
@@ -13714,7 +16340,7 @@ const createHandlers = (tableName) => {
                         }
                     }
                 }
-                if (tableName === "production_processing" && String(data.completionStatus || "").trim().toLowerCase() === "full") {
+                if (!migrationNoAutomation && tableName === "production_processing" && String(data.completionStatus || "").trim().toLowerCase() === "full") {
                     const productionId = String(data.productionId || "").trim();
                     const machineName = normalizeMachineName(String(data.machineName || ""));
                     // Corrugation is the Unit-I -> Unit-II handoff for non-Unit-I orders.
@@ -13734,7 +16360,9 @@ const createHandlers = (tableName) => {
                     const [savedIssueRows] = await db.query("SELECT * FROM `material_issues` WHERE id = ? LIMIT 1", [data.id]);
                     return res.json({ success: true, issue: normalizeFetchedRow("material_issues", savedIssueRows[0]), ...(whatsappDelivery ? { whatsapp: whatsappDelivery } : {}) });
                 }
-                res.json({ success: true, ...(whatsappDelivery ? { whatsapp: whatsappDelivery } : {}) });
+                // documentNo: the number the server gave this record (e.g. an MRR's firm number), so forms show and print the real one.
+                const savedDocumentNo = firmDocument ? String(data[firmDocument.field] || "").trim() : "";
+                res.json({ success: true, ...(savedDocumentNo ? { documentNo: savedDocumentNo } : {}), ...(whatsappDelivery ? { whatsapp: whatsappDelivery } : {}) });
             }
             catch (error) {
                 if (tableName === "whatsapp_configs") {
@@ -13794,9 +16422,23 @@ const createHandlers = (tableName) => {
                     await db.query("DELETE FROM `material_firm_openings` WHERE materialId = ?", [id]);
                 }
                 const [deletedProcessingRows] = tableName === "production_processing"
-                    ? await db.query("SELECT productionId, machineName FROM production_processing WHERE id = ? LIMIT 1", [id])
+                    ? await db.query("SELECT productionId, machineName, qty, jobNo FROM production_processing WHERE id = ? LIMIT 1", [id])
                     : [[]];
                 const deletedProcessing = deletedProcessingRows[0];
+                // Deleting a Printing entry may not take printed below what is already invoiced.
+                if (tableName === "production_processing" && deletedProcessing &&
+                    normalizeMachineName(String(deletedProcessing.machineName || "")) === "Printing") {
+                    const jobId = String(deletedProcessing.productionId || "");
+                    const [printedRows] = await db.query("SELECT COALESCE(SUM(qty), 0) AS printed FROM production_processing WHERE productionId = ? AND LOWER(TRIM(machineName)) = 'printing' AND id <> ?", [jobId, id]);
+                    const remaining = Number(printedRows[0]?.printed || 0);
+                    const { invoiced } = await getJobLoadedAndInvoicedQty(db, jobId);
+                    if (invoiced > 0 && remaining + 0.0001 < invoiced) {
+                        const fmtQty = (value) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+                        return res.status(409).json({
+                            error: `Cannot delete this Printing entry. Job ${String(deletedProcessing.jobNo || "")}: already invoiced ${fmtQty(invoiced)}, printed would become ${fmtQty(remaining)}. Printed cannot be less than invoiced.`,
+                        });
+                    }
+                }
                 if (tableName === "production_processing") {
                     const ids = normalizeMachineName(String(deletedProcessing?.machineName || "")) === "Printing"
                         ? [String(deletedProcessing.productionId || "")] : [];
@@ -13848,8 +16490,9 @@ async function fetchTallyPendingInvoices(db) {
     const [rows] = await db.query(`
     SELECT inv.*
     FROM \`invoices\` inv
-    WHERE inv.\`tallyTimestamp\` IS NULL
-       OR TRIM(inv.\`tallyTimestamp\`) = ''
+    WHERE (inv.\`tallyTimestamp\` IS NULL
+       OR TRIM(inv.\`tallyTimestamp\`) = '')
+      AND COALESCE(inv.\`tallyHold\`, '') <> 'Yes'
   `);
     return rows.map((row) => normalizeFetchedRow("invoices", row));
 }
@@ -14569,7 +17212,7 @@ app.post("/api/materials/other-materials/bulk", async (req, res) => {
         const masterSignatureByErp = new Map();
         const masterSignatureByName = new Map();
         const openingRowByKey = new Map();
-        const allowedFields = new Set(["rowNumber", "Firm Name", "Firm Name / Short Name", "ERP Code", "Item Name", "Item Group", "Unit", "Opening Stock", "Opening Rate"]);
+        const allowedFields = new Set(["rowNumber", "Firm Name", "Firm Name / Short Name", "ERP Code", "Item Name", "Item Group", "Unit", "Opening Stock", "Opening Rate", "HSN/SAC"]);
         inputRows.forEach((raw, index) => {
             const rowNumber = Number(raw?.rowNumber) || index + 2;
             const unsupportedField = Object.entries(raw || {}).find(([field, value]) => !allowedFields.has(field) && String(value ?? "").trim() !== "");
@@ -14582,12 +17225,12 @@ app.post("/api/materials/other-materials/bulk", async (req, res) => {
             const unit = String(raw?.["Unit"] ?? "").trim();
             const rawOpeningStock = String(raw?.["Opening Stock"] ?? "").trim();
             const rawOpeningRate = String(raw?.["Opening Rate"] ?? "").trim();
+            const hsnCode = String(raw?.["HSN/SAC"] ?? "").trim().slice(0, 20);
             const openingStock = Number(rawOpeningStock);
             const openingRate = Number(rawOpeningRate);
-            if (!firmName)
-                fail(`Row ${rowNumber}: Firm Name or Short Name is required.`);
-            const firm = firmByName.get(normalizeKey(firmName));
-            if (!firm)
+            // Firm is optional: blank = material only (no opening stock row).
+            const firm = firmName ? firmByName.get(normalizeKey(firmName)) : null;
+            if (firmName && !firm)
                 fail(`Row ${rowNumber}: Firm Name or Short Name ${firmName} was not found.`);
             if (!/^\d{8}$/.test(rawErp))
                 fail(`Row ${rowNumber}: ERP Code must be exactly 8 digits for Other materials.`);
@@ -14597,9 +17240,11 @@ app.post("/api/materials/other-materials/bulk", async (req, res) => {
                 fail(`Row ${rowNumber}: Item Group is required.`);
             if (!unit)
                 fail(`Row ${rowNumber}: Unit is required.`);
-            if (!rawOpeningStock || !Number.isFinite(openingStock) || openingStock < 0)
+            if (!firm && (rawOpeningStock || rawOpeningRate) && (Number(rawOpeningStock || 0) !== 0 || Number(rawOpeningRate || 0) !== 0))
+                fail(`Row ${rowNumber}: Enter a Firm Name or Short Name to give Opening Stock.`);
+            if (firm && (!rawOpeningStock || !Number.isFinite(openingStock) || openingStock < 0))
                 fail(`Row ${rowNumber}: Opening Stock must be zero or greater.`);
-            if (!rawOpeningRate || !Number.isFinite(openingRate) || openingRate < 0)
+            if (firm && (!rawOpeningRate || !Number.isFinite(openingRate) || openingRate < 0))
                 fail(`Row ${rowNumber}: Opening Rate must be zero or greater.`);
             const erpCode = rawErp;
             const nameKey = normalizeKey(itemName);
@@ -14611,13 +17256,15 @@ app.post("/api/materials/other-materials/bulk", async (req, res) => {
             }
             masterSignatureByErp.set(erpCode, masterSignature);
             masterSignatureByName.set(nameKey, masterSignature);
-            const normalizedRow = { rowNumber, firmId: String(firm.id), firmName, erpCode, itemName, itemGroup, unit, openingStock: Number(openingStock.toFixed(2)), openingRate: Number(openingRate.toFixed(2)) };
-            const openingKey = `${erpCode}::${normalizedRow.firmId}`;
-            const priorOpeningRow = openingRowByKey.get(openingKey);
-            if (priorOpeningRow && (priorOpeningRow.openingStock !== normalizedRow.openingStock || priorOpeningRow.openingRate !== normalizedRow.openingRate)) {
-                fail(`Row ${rowNumber}: Repeated material and firm must use the same Opening Stock and Opening Rate.`);
+            const normalizedRow = { rowNumber, firmId: firm ? String(firm.id) : "", firmName, erpCode, itemName, itemGroup, unit, openingStock: firm ? Number(openingStock.toFixed(2)) : 0, openingRate: firm ? Number(openingRate.toFixed(2)) : 0, hsnCode };
+            if (normalizedRow.firmId) {
+                const openingKey = `${erpCode}::${normalizedRow.firmId}`;
+                const priorOpeningRow = openingRowByKey.get(openingKey);
+                if (priorOpeningRow && (priorOpeningRow.openingStock !== normalizedRow.openingStock || priorOpeningRow.openingRate !== normalizedRow.openingRate)) {
+                    fail(`Row ${rowNumber}: Repeated material and firm must use the same Opening Stock and Opening Rate.`);
+                }
+                openingRowByKey.set(openingKey, normalizedRow);
             }
-            openingRowByKey.set(openingKey, normalizedRow);
             normalizedRows.push(normalizedRow);
         });
         let createdGroups = 0;
@@ -14645,11 +17292,11 @@ app.post("/api/materials/other-materials/bulk", async (req, res) => {
             }
             const materialId = String(existingMaterial?.id || crypto.randomUUID());
             if (existingMaterial) {
-                await conn.query(`UPDATE \`materials\` SET type = 'Other', erpCode = ?, name = ?, uom = ?, materialGroupId = ?, color = NULL, size = NULL, gsm = NULL, bf = NULL, updatedBy = ?, updateTimestamp = ? WHERE id = ?`, [row.erpCode, row.itemName, row.unit, group.id, actor, timestamp, materialId]);
+                await conn.query(`UPDATE \`materials\` SET type = 'Other', erpCode = ?, name = ?, uom = ?, materialGroupId = ?, color = NULL, size = NULL, gsm = NULL, bf = NULL, hsnCode = COALESCE(NULLIF(?, ''), hsnCode), updatedBy = ?, updateTimestamp = ? WHERE id = ?`, [row.erpCode, row.itemName, row.unit, group.id, row.hsnCode, actor, timestamp, materialId]);
                 updatedMaterials += 1;
             }
             else {
-                await conn.query(`INSERT INTO \`materials\` (id, type, erpCode, name, uom, materialGroupId, active, updatedBy, updateTimestamp) VALUES (?, 'Other', ?, ?, ?, ?, 'Yes', ?, ?)`, [materialId, row.erpCode, row.itemName, row.unit, group.id, actor, timestamp]);
+                await conn.query(`INSERT INTO \`materials\` (id, type, erpCode, name, uom, materialGroupId, hsnCode, active, updatedBy, updateTimestamp) VALUES (?, 'Other', ?, ?, ?, ?, ?, 'Yes', ?, ?)`, [materialId, row.erpCode, row.itemName, row.unit, group.id, row.hsnCode || null, actor, timestamp]);
                 createdMaterials += 1;
             }
             materialIdByErp.set(row.erpCode, materialId);
@@ -14770,6 +17417,55 @@ app.post("/api/admin/inter-firm/remove-steps", requireAuth, async (req, res) => 
             await conn.rollback();
         console.log("[INTER-FIRM] remove-steps", { by: user.userId || user.name, applied: result.applied, deleted: result.deleted });
         return res.json(result);
+    }
+    catch (error) {
+        await conn.rollback();
+        return res.status(400).json({ error: error.message });
+    }
+    finally {
+        conn.release();
+    }
+});
+// Move a purchase order that was raised under the wrong firm to another firm. The PO gets the
+// next number of the target firm's PO series (same counter as a new PO). Refused once any MRR
+// is linked to it. Dry run unless apply === true.
+app.post("/api/admin/purchase-orders/:id/move-firm", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || String(user.role || "").trim().toLowerCase() !== "admin")
+        return res.status(403).json({ error: "Admin only." });
+    const poId = String(req.params.id || "").trim();
+    const targetFirmId = String(req.body?.firmId || "").trim();
+    const apply = req.body?.apply === true;
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [poRows] = await conn.query("SELECT id, poNo, firmId, poDate FROM `purchase_orders` WHERE id = ? FOR UPDATE", [poId]);
+        const po = poRows[0];
+        if (!po)
+            throw new Error("Purchase order not found.");
+        const [firmRows] = await conn.query("SELECT id FROM `firms` WHERE id = ? LIMIT 1", [targetFirmId]);
+        if (!firmRows.length)
+            throw new Error("Target firm not found.");
+        if (String(po.firmId || "") === targetFirmId)
+            throw new Error("The purchase order is already in that firm.");
+        const [lineRows] = await conn.query("SELECT id FROM `purchase_order_lines` WHERE purchaseOrderId = ?", [poId]);
+        const linkIds = [poId, String(po.poNo || ""), ...lineRows.map((row) => String(row.id))].filter(Boolean);
+        const [mrrRows] = await conn.query(`SELECT transactionNo FROM \`material_in\` WHERE ${linkIds.map(() => "CAST(`lines` AS CHAR) LIKE ?").join(" OR ")} LIMIT 5`, linkIds.map((value) => `%${value}%`));
+        if (mrrRows.length)
+            throw new Error(`MRRs are linked to this PO: ${mrrRows.map((r) => r.transactionNo).join(", ")}.`);
+        const newPoNo = apply ? await generateFirmDocumentNo(conn, targetFirmId, "PO", String(po.poDate || "")) : `(next ${await getFirmDocumentPrefix(conn, targetFirmId)}/PO number)`;
+        if (apply) {
+            await conn.query("UPDATE `purchase_orders` SET firmId = ?, poNo = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [targetFirmId, newPoNo, String(user.userId || user.name || "admin"), new Date().toISOString(), poId]);
+            await conn.commit();
+        }
+        else {
+            await conn.rollback();
+        }
+        console.log("[PO] move-firm", { by: user.userId || user.name, poId, from: po.firmId, to: targetFirmId, oldPoNo: po.poNo, newPoNo, applied: apply });
+        return res.json({ applied: apply, oldPoNo: po.poNo, newPoNo, fromFirmId: po.firmId, toFirmId: targetFirmId });
     }
     catch (error) {
         await conn.rollback();
@@ -14936,6 +17632,210 @@ app.post("/api/npd-firm-openings/bulk", requireAuth, async (req, res) => {
         conn.release();
     }
 });
+// Admin: add boxes to an FG item's opening stock (found later, not in the physical count).
+// Adds to both the live-stock opening (physical count) and the firm's book opening, so
+// the FG Stock row on Pending Loading can take them. Every addition is logged.
+async function ensureFgOpeningAdditions(db) {
+    await db.query(`CREATE TABLE IF NOT EXISTS \`fg_opening_additions\` (
+    \`id\` VARCHAR(36) PRIMARY KEY, \`npdId\` VARCHAR(36), \`erp\` VARCHAR(64), \`itemName\` VARCHAR(500),
+    \`firmId\` VARCHAR(36), \`firmName\` VARCHAR(255), \`qty\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+    \`liveBefore\` DECIMAL(15,2), \`liveAfter\` DECIMAL(15,2), \`firmBefore\` DECIMAL(15,2), \`firmAfter\` DECIMAL(15,2),
+    \`reason\` VARCHAR(1000), \`source\` VARCHAR(100), \`updatedBy\` VARCHAR(255), \`updateTimestamp\` VARCHAR(40),
+    KEY \`idx_fg_opening_additions_erp\` (\`erp\`)
+  )`);
+}
+app.get("/api/fg-opening/items", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Admin only" });
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const [rows] = await db.query("SELECT id, erp, itemName FROM `npd` WHERE COALESCE(TRIM(erp), '') <> '' ORDER BY erp");
+        const [firms] = await db.query("SELECT * FROM `firms` ORDER BY firmName");
+        return res.json({ items: rows, firms });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/fg-opening/add", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can add to opening stock." });
+    const npdId = String(req.body?.npdId || "").trim();
+    const firmId = String(req.body?.firmId || "").trim();
+    const qty = Number(req.body?.qty);
+    const reason = String(req.body?.reason || "").trim();
+    const source = String(req.body?.source || "").trim().slice(0, 100);
+    if (!npdId || !firmId)
+        return res.status(400).json({ error: "Item and firm are required." });
+    if (!Number.isFinite(qty) || qty <= 0)
+        return res.status(400).json({ error: "Quantity must be more than 0." });
+    if (reason.length < 3)
+        return res.status(400).json({ error: "Please give a reason." });
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const conn = await db.getConnection();
+    try {
+        await ensureFgOpeningAdditions(conn);
+        const [npdRows] = await conn.query("SELECT * FROM `npd` WHERE id = ? LIMIT 1", [npdId]);
+        const npd = npdRows[0];
+        if (!npd || !String(npd.erp || "").trim())
+            return res.status(400).json({ error: "Item not found (or it has no ERP)." });
+        const [firmRows] = await conn.query("SELECT id, firmName FROM `firms` WHERE id = ? LIMIT 1", [firmId]);
+        const firm = firmRows[0];
+        if (!firm)
+            return res.status(400).json({ error: "Firm not found." });
+        const [cutRows] = await conn.query("SELECT asOn FROM `live_stock_cutoffs` ORDER BY updateTimestamp DESC LIMIT 1").catch(() => [[]]);
+        const asOn = String(cutRows[0]?.asOn || "").trim();
+        if (!asOn)
+            return res.status(400).json({ error: "No physical count is set up yet." });
+        const erp = String(npd.erp).trim();
+        const actor = String(user.name || user.userId || "Admin").trim();
+        const now = new Date().toISOString();
+        const round2 = (value) => Math.round(value * 100) / 100;
+        await conn.beginTransaction();
+        const [liveRows] = await conn.query("SELECT id, qty, remarks FROM `physical_stock_openings` WHERE asOn = ? AND itemType = 'FG' AND erp = ? FOR UPDATE", [asOn, erp]);
+        const liveBefore = liveRows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
+        if (liveRows.length) {
+            const row = liveRows[0];
+            await conn.query("UPDATE `physical_stock_openings` SET qty = qty + ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [round2(qty), String(`${row.remarks || ""} | +${round2(qty)} added ${now.slice(0, 10)} by ${actor}`).slice(-1000), actor, now, row.id]);
+        }
+        else {
+            await conn.query("INSERT INTO `physical_stock_openings` (id, itemType, erp, itemName, qty, asOn, sourceSheet, sourceRow, remarks, updatedBy, updateTimestamp) VALUES (UUID(), 'FG', ?, ?, ?, ?, 'Added by Admin', '', ?, ?, ?)", [erp, String(npd.itemName || "").slice(0, 500), round2(qty), asOn, `Added ${now.slice(0, 10)} by ${actor}: ${reason}`.slice(0, 1000), actor, now]);
+        }
+        const [firmOpenRows] = await conn.query("SELECT openingQty, openingRate FROM `npd_firm_openings` WHERE npdId = ? AND firmId = ? FOR UPDATE", [npdId, firmId]);
+        const firmBefore = Number(firmOpenRows[0]?.openingQty || 0);
+        const rate = Number(firmOpenRows[0]?.openingRate || 0) || Number(npd.rate || 0);
+        const firmAfter = round2(firmBefore + qty);
+        await conn.query(`INSERT INTO \`npd_firm_openings\` (id, npdId, firmId, openingQty, openingRate, openingValue, remarks, updatedBy, updateTimestamp)
+       VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE openingQty = VALUES(openingQty), openingValue = VALUES(openingValue), updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp)`, [npdId, firmId, firmAfter, Number(firmOpenRows[0]?.openingRate || 0), round2(firmAfter * rate), `Added by ${actor}`.slice(0, 500), actor, now]);
+        await conn.query("INSERT INTO `fg_opening_additions` (id, npdId, erp, itemName, firmId, firmName, qty, liveBefore, liveAfter, firmBefore, firmAfter, reason, source, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [npdId, erp, String(npd.itemName || "").slice(0, 500), firmId, String(firm.firmName || ""), round2(qty), round2(liveBefore), round2(liveBefore + qty), round2(firmBefore), firmAfter, reason.slice(0, 1000), source, actor, now]);
+        await conn.commit();
+        invalidateNpdCache();
+        publishRealtimeDataChange(["npd_firm_openings", "npd"]);
+        return res.json({ ok: true, erp, itemName: npd.itemName, added: round2(qty), openingNow: round2(liveBefore + qty), firmOpeningNow: firmAfter });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        console.error("[FG_OPENING_ADD] failed:", error);
+        return res.status(500).json({ error: "Could not add to opening stock." });
+    }
+    finally {
+        conn.release();
+    }
+});
+// Admin: reduce an FG item's opening stock (boxes counted that are not really there).
+// Never below zero: the reduction must fit in the item's remaining old stock (opening less
+// what was loaded from it since the count) and in its total live stock.
+app.post("/api/fg-opening/reduce", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can reduce opening stock." });
+    const npdId = String(req.body?.npdId || "").trim();
+    const firmId = String(req.body?.firmId || "").trim();
+    const qty = Number(req.body?.qty);
+    const reason = String(req.body?.reason || "").trim();
+    const source = String(req.body?.source || "").trim().slice(0, 100);
+    if (!npdId || !firmId)
+        return res.status(400).json({ error: "Item and firm are required." });
+    if (!Number.isFinite(qty) || qty <= 0)
+        return res.status(400).json({ error: "Quantity must be more than 0." });
+    if (reason.length < 3)
+        return res.status(400).json({ error: "Please give a reason." });
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const conn = await db.getConnection();
+    try {
+        await ensureFgOpeningAdditions(conn);
+        const [npdRows] = await conn.query("SELECT * FROM `npd` WHERE id = ? LIMIT 1", [npdId]);
+        const npd = npdRows[0];
+        if (!npd || !String(npd.erp || "").trim())
+            return res.status(400).json({ error: "Item not found (or it has no ERP)." });
+        const [firmRows] = await conn.query("SELECT id, firmName FROM `firms` WHERE id = ? LIMIT 1", [firmId]);
+        const firm = firmRows[0];
+        if (!firm)
+            return res.status(400).json({ error: "Firm not found." });
+        const erp = String(npd.erp).trim();
+        const round2 = (value) => Math.round(value * 100) / 100;
+        const live = await buildLiveStock(db);
+        const asOn = String(live.cutoff?.asOn || "").trim();
+        if (!asOn)
+            return res.status(400).json({ error: "No physical count is set up yet." });
+        const row = live.rows.find((item) => item.itemType === "FG" && item.erp === erp);
+        const oldStockLeft = round2(row ? Number(row.opening || 0) + (row.movements || []).reduce((sum, m) => ((m.bucket || "Opening") === "Opening" ? sum + (m.kind === "dispatched" || m.kind === "loadingWastage" ? -1 : 1) * Number(m.qty || 0) : sum), 0) : 0);
+        const liveNow = round2(Number(row?.live || 0));
+        const allowed = Math.max(0, Math.min(oldStockLeft, liveNow));
+        if (qty > allowed + 0.0001) {
+            return res.status(400).json({ error: `Cannot reduce ${round2(qty).toLocaleString("en-IN")}: ${erp} ${npd.itemName || ""} has ${oldStockLeft.toLocaleString("en-IN")} opening (old) stock left and ${liveNow.toLocaleString("en-IN")} live stock in all. At most ${allowed.toLocaleString("en-IN")} can be reduced. Job stock is reduced through the job (printing correction or loading wastage).` });
+        }
+        const actor = String(user.name || user.userId || "Admin").trim();
+        const now = new Date().toISOString();
+        await conn.beginTransaction();
+        const [liveRows] = await conn.query("SELECT id, qty, remarks FROM `physical_stock_openings` WHERE asOn = ? AND itemType = 'FG' AND erp = ? ORDER BY qty DESC FOR UPDATE", [asOn, erp]);
+        const liveBefore = liveRows.reduce((sum, item) => sum + Number(item.qty || 0), 0);
+        if (!liveRows.length || liveBefore < qty - 0.0001) {
+            await conn.rollback();
+            return res.status(400).json({ error: "The opening of this item is smaller than the reduction." });
+        }
+        let left = qty;
+        for (const item of liveRows) {
+            if (left <= 0.0001)
+                break;
+            const take = Math.min(left, Number(item.qty || 0));
+            await conn.query("UPDATE `physical_stock_openings` SET qty = qty - ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [round2(take), String(`${item.remarks || ""} | -${round2(take)} reduced ${now.slice(0, 10)} by ${actor}`).slice(-1000), actor, now, item.id]);
+            left -= take;
+        }
+        const [firmOpenRows] = await conn.query("SELECT openingQty, openingRate FROM `npd_firm_openings` WHERE npdId = ? AND firmId = ? FOR UPDATE", [npdId, firmId]);
+        const firmBefore = Number(firmOpenRows[0]?.openingQty || 0);
+        const firmAfter = round2(Math.max(0, firmBefore - qty));
+        if (firmOpenRows.length) {
+            const rate = Number(firmOpenRows[0]?.openingRate || 0) || Number(npd.rate || 0);
+            await conn.query("UPDATE `npd_firm_openings` SET openingQty = ?, openingValue = ?, updatedBy = ?, updateTimestamp = ? WHERE npdId = ? AND firmId = ?", [firmAfter, round2(firmAfter * rate), actor, now, npdId, firmId]);
+        }
+        await conn.query("INSERT INTO `fg_opening_additions` (id, npdId, erp, itemName, firmId, firmName, qty, liveBefore, liveAfter, firmBefore, firmAfter, reason, source, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [npdId, erp, String(npd.itemName || "").slice(0, 500), firmId, String(firm.firmName || ""), -round2(qty), round2(liveBefore), round2(liveBefore - qty), round2(firmBefore), firmAfter, reason.slice(0, 1000), source, actor, now]);
+        await conn.commit();
+        invalidateNpdCache();
+        publishRealtimeDataChange(["npd_firm_openings", "npd"]);
+        return res.json({ ok: true, erp, itemName: npd.itemName, reduced: round2(qty), openingNow: round2(liveBefore - qty), firmOpeningNow: firmAfter });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        console.error("[FG_OPENING_REDUCE] failed:", error);
+        return res.status(500).json({ error: "Could not reduce opening stock." });
+    }
+    finally {
+        conn.release();
+    }
+});
+// Super admin: history of additions to opening stock.
+app.get("/api/fg-opening/history", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!isSystemAdminUser(user))
+        return res.status(403).json({ error: "Only the System Admin can see this history." });
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        await ensureFgOpeningAdditions(db);
+        const [rows] = await db.query("SELECT * FROM `fg_opening_additions` ORDER BY updateTimestamp DESC LIMIT 1000");
+        return res.json(rows);
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.delete("/api/npd-firm-openings/:id", requireAuth, async (req, res) => {
     try {
         const user = await getRequestUser(req);
@@ -15035,6 +17935,11 @@ const TRANSACTIONAL_RESET_TABLES = [
     "fixed_daily_expenses",
 ];
 app.post("/api/settings/clear-core-job-data", async (req, res) => {
+    // Data-wipe tools are switched off on the live system. They only run where
+    // the server is started with ENABLE_DATA_RESET_TOOLS=true (for example a test copy).
+    if (String(process.env.ENABLE_DATA_RESET_TOOLS || "").toLowerCase() !== "true") {
+        return res.status(404).json({ error: "Not found" });
+    }
     const user = await getRequestUser(req);
     if (!user)
         return res.status(401).json({ error: "Unauthorized" });
@@ -15090,6 +17995,11 @@ app.post("/api/settings/clear-core-job-data", async (req, res) => {
     }
 });
 app.post("/api/settings/clear-transactional-data", async (req, res) => {
+    // Data-wipe tools are switched off on the live system. They only run where
+    // the server is started with ENABLE_DATA_RESET_TOOLS=true (for example a test copy).
+    if (String(process.env.ENABLE_DATA_RESET_TOOLS || "").toLowerCase() !== "true") {
+        return res.status(404).json({ error: "Not found" });
+    }
     const user = await getRequestUser(req);
     if (!user)
         return res.status(401).json({ error: "Unauthorized" });
@@ -15130,7 +18040,7 @@ app.post("/api/settings/clear-transactional-data", async (req, res) => {
         conn.release();
     }
 });
-const entities = ["item_groups", "material_groups", "items", "materials", "tally_change_log", "indents", "indent_lines", "purchase_orders", "purchase_order_lines", "gate_entries", "gate_entry_photos", "material_in_packing_slips", "material_issues", "material_issue_lines", "material_issue_reel_lines", "daily_consumptions", "daily_consumption_items", "material_returns", "material_return_lines", "material_return_reel_lines", "reel_transfers", "reel_transfer_lines", "suppliers", "states", "units", "color_masters", "flute_masters", "gst_rate_masters", "rapc_ranges", "expense_masters", "companies", "firms", "machines", "orders", "orders_schedule", "realization_rate_chart", "material_in", "users", "productions", "production_processing", "consumptions", "sample_requests", "boardline_qc_checks", "printing_qc_checks", "qc_printing_wastage_records", "quality_complaints", "qc_update_records", "qc_update_audit_logs", "qc_file_no_masters", "special_remark_records", "printing_stereo_records", "control_records", "qc_spec_card_movements", "qc_person_masters", "qc_block_records", "qc_block_location_masters", "pre_dispatch_inspections", "qc_sample_requirements", "php_plate_in_out_records", "trucks", "dispatch_plans", "loading_slips", "material_visit", "invoices", "invoice_line_items", "inter_firm_pending_invoices", "gate_passes", "services", "whatsapp_configs", "npd", "npd-firm-wise", "php_item_master", "plate_item_master", "php_job_master", "plate_job_master", "php_loading_slips", "plate_loading_slips", "settings", "fixed_monthly_expenses", "fixed_daily_expenses", "audit_dashboard_snapshots", "physical_stock_sessions", "reel_stock_taker_logs", "pre_app_dispatches"];
+const entities = ["item_groups", "material_groups", "truck_categories", "coa_parameters", "po_terms", "items", "materials", "tally_change_log", "indents", "indent_lines", "purchase_orders", "purchase_order_lines", "gate_entries", "gate_entry_photos", "material_in_packing_slips", "material_issues", "material_issue_lines", "material_issue_reel_lines", "daily_consumptions", "daily_consumption_items", "material_returns", "material_return_lines", "material_return_reel_lines", "reel_transfers", "reel_transfer_lines", "suppliers", "states", "units", "color_masters", "flute_masters", "gst_rate_masters", "rapc_ranges", "expense_masters", "companies", "firms", "machines", "orders", "orders_schedule", "realization_rate_chart", "material_in", "users", "productions", "production_processing", "consumptions", "sample_requests", "boardline_qc_checks", "printing_qc_checks", "qc_printing_wastage_records", "quality_complaints", "qc_update_records", "qc_update_audit_logs", "qc_file_no_masters", "special_remark_records", "printing_stereo_records", "control_records", "qc_spec_card_movements", "qc_person_masters", "qc_block_records", "qc_block_location_masters", "pre_dispatch_inspections", "qc_sample_requirements", "php_plate_in_out_records", "trucks", "dispatch_plans", "loading_slips", "material_visit", "invoices", "invoice_line_items", "inter_firm_pending_invoices", "gate_passes", "services", "whatsapp_configs", "npd", "npd-firm-wise", "php_item_master", "plate_item_master", "php_job_master", "plate_job_master", "php_loading_slips", "plate_loading_slips", "settings", "fixed_monthly_expenses", "fixed_daily_expenses", "audit_dashboard_snapshots", "physical_stock_sessions", "reel_stock_taker_logs", "pre_app_dispatches"];
 app.get("/api/tally-sync-debug", (req, res) => {
     const providedSecret = String(req.header("x-tally-sync-secret") || "").trim();
     return res.json({
@@ -15175,6 +18085,274 @@ app.get("/api/tally-sync/invoices/:id/context", tallySyncSecretGuard, async (req
     catch (error) {
         console.error("[TALLY_SYNC_API] invoice context failed:", error);
         return res.status(500).json({ error: error.message });
+    }
+});
+// Pending Tally Posting: when the Tally sync missed an invoice (network error), the
+// Tally invoice no. is entered by hand and the invoice is marked posted.
+// Admin: undo an invoice. Its lines are removed, so its loading slips are back in
+// Pending Invoicing with their full quantity; its gate pass is removed; an
+// inter-firm pending invoice goes back to Pending. The official number is Tally's:
+// an invoice already in Tally needs "deleted in Tally" confirmed first. A full
+// copy is kept in invoice_undo_log. All in one transaction.
+app.post("/api/invoices/:id/undo", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can undo an invoice." });
+    const invoiceId = String(req.params.id || "").trim();
+    const reason = String(req.body?.reason || "").trim();
+    const tallyDeleted = req.body?.tallyDeleted === true;
+    if (!invoiceId)
+        return res.status(400).json({ error: "Invoice is required." });
+    if (reason.length < 3)
+        return res.status(400).json({ error: "Please write the reason for undoing the invoice." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable." });
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [invoiceRows] = await conn.query("SELECT * FROM `invoices` WHERE id = ? LIMIT 1 FOR UPDATE", [invoiceId]);
+        const invoice = invoiceRows[0];
+        if (!invoice) {
+            await conn.rollback();
+            return res.status(404).json({ error: "Invoice not found (it may already be undone)." });
+        }
+        const inTally = Boolean(String(invoice.tallyInvNo || "").trim() || String(invoice.tallyTimestamp || "").trim());
+        if (inTally && !tallyDeleted) {
+            await conn.rollback();
+            return res.status(409).json({ error: `Invoice is in Tally${invoice.tallyInvNo ? ` as ${invoice.tallyInvNo}` : ""}. Delete it in Tally first, then tick "I have deleted this invoice in Tally".` });
+        }
+        const [lineRows] = await conn.query("SELECT * FROM `invoice_line_items` WHERE invoiceId = ?", [invoiceId]);
+        const [slipRows] = await conn.query("SELECT * FROM `loading_slips` WHERE invoiceId = ?", [invoiceId]);
+        const [gatePassRows] = await conn.query("SELECT * FROM `gate_passes` WHERE invoiceId = ?", [invoiceId]);
+        const [companyRows] = await conn.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [invoice.companyId || ""]);
+        const now = new Date().toISOString();
+        const who = String(user.name || user.email || "Admin");
+        await conn.query("DELETE FROM `invoice_line_items` WHERE invoiceId = ?", [invoiceId]);
+        await conn.query("UPDATE `loading_slips` SET invoiceId = NULL, updatedBy = ?, updateTimestamp = ? WHERE invoiceId = ?", [who, now, invoiceId]);
+        await conn.query("DELETE FROM `gate_passes` WHERE invoiceId = ?", [invoiceId]);
+        // Inter-firm: the pending invoice can be invoiced again; the MRR / gate entry lose the link.
+        const [pendingRows] = await conn.query("SELECT id FROM `inter_firm_pending_invoices` WHERE linkedInvoiceId = ?", [invoiceId]);
+        if (pendingRows.length) {
+            await conn.query("UPDATE `inter_firm_pending_invoices` SET status = 'Pending', linkedInvoiceId = NULL, updateTimestamp = ? WHERE linkedInvoiceId = ?", [now, invoiceId]);
+        }
+        await conn.query("UPDATE `material_in` SET invoiceNo = '', invDate = NULL, linkedInvoiceId = NULL WHERE linkedInvoiceId = ?", [invoiceId]);
+        try {
+            await conn.query("UPDATE `gate_entries` SET linkedInvoiceId = NULL WHERE linkedInvoiceId = ?", [invoiceId]);
+        }
+        catch { /* column may not exist */ }
+        await conn.query("DELETE FROM `invoices` WHERE id = ?", [invoiceId]);
+        await conn.query("INSERT INTO `invoice_undo_log` (`id`, `invoiceId`, `invoiceNo`, `tallyInvNo`, `invoiceDate`, `firmId`, `companyId`, `companyName`, `totalAfterGst`, `reason`, `tallyDeleted`, `loadingSlipNos`, `undoneBy`, `undoneAt`, `snapshot`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            crypto.randomUUID(), invoiceId, invoice.invoiceNo || "", invoice.tallyInvNo || "", invoice.date || "", invoice.firmId || "", invoice.companyId || "",
+            String(companyRows[0]?.name || ""), Number(invoice.totalAfterGst || 0), reason.slice(0, 2000), inTally ? "Yes" : "No",
+            slipRows.map((slip) => slip.slipNo || slip.id).join(", "), who, now,
+            JSON.stringify({ invoice, lines: lineRows, loadingSlips: slipRows.map((slip) => ({ id: slip.id, slipNo: slip.slipNo })), gatePasses: gatePassRows, interFirmPendingIds: pendingRows.map((row) => row.id) }),
+        ]);
+        await conn.commit();
+        publishRealtimeDataChange(["invoices", "invoice_line_items", "loading_slips", "gate_passes", "inter_firm_pending_invoices", "material_in", "gate_entries"]);
+        return res.json({ success: true, invoiceNo: invoice.invoiceNo, loadingSlips: slipRows.length });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { /* ignore */ }
+        console.error("[invoice undo]", invoiceId, error);
+        return res.status(500).json({ error: `Invoice could not be undone: ${error.message}` });
+    }
+    finally {
+        conn.release();
+    }
+});
+// Admin: undone invoices (latest first).
+app.get("/api/invoice-undo-log", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Forbidden" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable." });
+    const [rows] = await db.query("SELECT id, invoiceId, invoiceNo, tallyInvNo, invoiceDate, firmId, companyName, totalAfterGst, reason, tallyDeleted, loadingSlipNos, undoneBy, undoneAt FROM `invoice_undo_log` ORDER BY undoneAt DESC LIMIT 300");
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ rows });
+});
+app.post("/api/invoices/:id/manual-tally", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    // Anyone with access to Billing → Pending Tally Posting may post by hand.
+    const allowed = user.role === "Admin" || String(user.email || "").trim().toLowerCase() === "pankaj@bizskilledu.com" || (user.role !== "TruckDriver" && hasPermission(user, "/billing/pending-tally"));
+    if (!allowed)
+        return res.status(403).json({ error: "You do not have access to Pending Tally Posting." });
+    const invoiceId = String(req.params.id || "").trim();
+    const tallyInvNo = String(req.body?.tallyInvNo || "").trim();
+    const tallyInvDate = String(req.body?.tallyInvDate || "").trim().slice(0, 10);
+    if (!invoiceId)
+        return res.status(400).json({ error: "Invoice ID is required." });
+    if (!tallyInvNo)
+        return res.status(400).json({ error: "Tally Invoice No. is required." });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(tallyInvDate))
+        return res.status(400).json({ error: "Tally Invoice Date is required." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const [rows] = await db.query("SELECT id, firmId, tallyTimestamp FROM `invoices` WHERE id = ? LIMIT 1", [invoiceId]);
+        const invoice = rows[0];
+        if (!invoice)
+            return res.status(404).json({ error: "Invoice not found." });
+        if (String(invoice.tallyTimestamp || "").trim())
+            return res.status(409).json({ error: "This invoice is already posted to Tally." });
+        const [duplicates] = await db.query("SELECT id, invoiceNo FROM `invoices` WHERE LOWER(TRIM(tallyInvNo)) = LOWER(?) AND id <> ? AND COALESCE(firmId, '') = COALESCE(?, '') LIMIT 1", [tallyInvNo, invoiceId, invoice.firmId || ""]);
+        if (duplicates[0])
+            return res.status(409).json({ error: `Tally Invoice No. ${tallyInvNo} is already used on invoice ${duplicates[0].invoiceNo || ""}.` });
+        const who = String(user.name || user.email || "User");
+        const now = new Date().toISOString();
+        await db.query("UPDATE `invoices` SET `tallyTimestamp` = ?, `tallyBy` = ?, `tallySyncRemark` = ?, `tallyInvNo` = ?, `tallyInvDate` = ?, `tallyHold` = '', `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [now.slice(0, 19).replace("T", " "), who, `Posted manually by ${who}`, tallyInvNo, tallyInvDate, who, now, invoiceId]);
+        return res.json({ ok: true });
+    }
+    catch (error) {
+        console.error("[manual-tally] failed", error.message);
+        return res.status(500).json({ error: "Unable to post the invoice." });
+    }
+});
+// System Admin: undo an invoice's Tally posting (the voucher must already be deleted in Tally).
+// The invoice goes back to Pending Tally Posting ON HOLD, so it can be edited; the Tally
+// connector does not pick it up until it is released. The old Tally details are logged.
+const isSystemAdminUser = (user) => Boolean(user) && user.role === "Admin" && [user.userId, user.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+app.post("/api/invoices/:id/undo-tally", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!isSystemAdminUser(user))
+        return res.status(403).json({ error: "Only System Admin can undo a Tally posting." });
+    const invoiceId = String(req.params.id || "").trim();
+    const reason = String(req.body?.reason || "").trim();
+    if (!reason)
+        return res.status(400).json({ error: "Enter the reason for undoing the Tally posting." });
+    if (req.body?.deletedInTally !== true)
+        return res.status(400).json({ error: "First delete the voucher in Tally, then tick the confirmation." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const [rows] = await db.query("SELECT * FROM `invoices` WHERE id = ? LIMIT 1", [invoiceId]);
+        const invoice = rows[0];
+        if (!invoice)
+            return res.status(404).json({ error: "Invoice not found." });
+        if (!String(invoice.tallyTimestamp || "").trim())
+            return res.status(409).json({ error: "This invoice is not posted to Tally." });
+        const who = String(user.name || user.userId || "System Admin");
+        const now = new Date().toISOString();
+        let log = [];
+        try {
+            const parsed = JSON.parse(String(invoice.tallyUndoLog || "[]"));
+            if (Array.isArray(parsed))
+                log = parsed;
+        }
+        catch {
+            log = [];
+        }
+        log.push({ at: now, by: who, reason, tallyTimestamp: invoice.tallyTimestamp || "", tallyBy: invoice.tallyBy || "", tallyInvNo: invoice.tallyInvNo || "", tallyInvDate: invoice.tallyInvDate || "", tallyInvId: invoice.tallyInvId || "", tallySyncRemark: invoice.tallySyncRemark || "" });
+        const remark = `Tally posting undone by ${who} on ${now.slice(0, 10)} (was Tally No. ${invoice.tallyInvNo || "-"}): ${reason}. On hold – edit if needed, then Release to Tally.`;
+        await db.query("UPDATE `invoices` SET `tallyTimestamp` = NULL, `tallyBy` = NULL, `tallyInvNo` = NULL, `tallyInvDate` = NULL, `tallyInvId` = NULL, `tallySyncRemark` = ?, `tallyHold` = 'Yes', `tallyUndoLog` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [remark, JSON.stringify(log), who, now, invoiceId]);
+        publishRealtimeDataChange(["invoices"]);
+        return res.json({ ok: true, invoiceNo: invoice.invoiceNo || "" });
+    }
+    catch (error) {
+        console.error("[undo-tally] failed", error.message);
+        return res.status(500).json({ error: "Unable to undo the Tally posting." });
+    }
+});
+// Pending Tally Posting: release an on-hold invoice so the Tally connector posts it again.
+app.post("/api/invoices/:id/release-tally", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const allowed = user.role === "Admin" || (user.role !== "TruckDriver" && hasPermission(user, "/billing/pending-tally"));
+    if (!allowed)
+        return res.status(403).json({ error: "You do not have access to Pending Tally Posting." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const invoiceId = String(req.params.id || "").trim();
+        const who = String(user.name || user.userId || "User");
+        const now = new Date().toISOString();
+        const [result] = await db.query("UPDATE `invoices` SET `tallyHold` = '', `tallySyncRemark` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ? AND COALESCE(`tallyHold`, '') = 'Yes'", [`Released to Tally by ${who} on ${now.slice(0, 10)}`, who, now, invoiceId]);
+        if (!result.affectedRows)
+            return res.status(409).json({ error: "This invoice is not on hold." });
+        publishRealtimeDataChange(["invoices"]);
+        return res.json({ ok: true });
+    }
+    catch (error) {
+        console.error("[release-tally] failed", error.message);
+        return res.status(500).json({ error: "Unable to release the invoice." });
+    }
+});
+// Orders Master: change an order's PO Type at any stage. Admin, and the
+// users ticked in Settings (orderPoUpdateUsers), only.
+app.post("/api/orders/:id/po", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        if (user.role !== "Admin") {
+            const [settingRows] = await db.query("SELECT orderPoUpdateUsers FROM `settings` LIMIT 1");
+            let allowed = [];
+            try {
+                const parsed = JSON.parse(String(settingRows[0]?.orderPoUpdateUsers || "[]"));
+                if (Array.isArray(parsed))
+                    allowed = parsed.map((value) => String(value));
+            }
+            catch {
+                allowed = [];
+            }
+            if (!allowed.includes(String(user.id)))
+                return res.status(403).json({ error: "You are not allowed to update PO details." });
+        }
+        const orderId = String(req.params.id || "").trim();
+        const poType = String(req.body?.poType || "").trim();
+        let poNumber = String(req.body?.poNumber || "").trim();
+        if (poType !== "Verbal" && poType !== "Ref No.")
+            return res.status(400).json({ error: "PO Type must be Verbal or Ref No." });
+        const [orderRows] = await db.query("SELECT id, orderDate, poType, poNumber FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+        const order = orderRows[0];
+        if (!order)
+            return res.status(404).json({ error: "Order not found." });
+        // Ref No.: the PO Number typed in the form (the customer's PO / reference number).
+        if (poType === "Ref No.") {
+            if (!poNumber)
+                return res.status(400).json({ error: "Enter the PO Number for a Ref No. order." });
+            if (poNumber.length > 100)
+                return res.status(400).json({ error: "PO Number is too long (max 100 characters)." });
+        }
+        if (poType === "Verbal") {
+            // Keep the order's own Verbal number; otherwise the next Verbal number of its financial year.
+            if (order.poType === "Verbal" && String(order.poNumber || "").trim())
+                poNumber = String(order.poNumber).trim();
+            else {
+                const dateKey = String(order.orderDate || "").slice(0, 10);
+                const fy = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? financialYearLabel(dateKey) : financialYearLabel(new Date().toISOString().slice(0, 10));
+                const [verbalRows] = await db.query("SELECT poNumber FROM `orders` WHERE poType = 'Verbal' AND poNumber LIKE ? AND id <> ?", [`${fy}/%`, orderId]);
+                const max = verbalRows.reduce((top, row) => { const value = parseInt(String(row.poNumber || "").split("/")[1] || "0", 10); return Number.isFinite(value) && value > top ? value : top; }, 0);
+                poNumber = `${fy}/${max + 1}`;
+            }
+        }
+        const who = String(user.name || user.email || "User");
+        await db.query("UPDATE `orders` SET poType = ?, poNumber = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [poType, poNumber, who, new Date().toISOString(), orderId]);
+        return res.json({ ok: true, poType, poNumber });
+    }
+    catch (error) {
+        console.error("[order-po] failed", error.message);
+        return res.status(500).json({ error: "Unable to update the PO details." });
     }
 });
 app.post("/api/tally-sync/invoices/:id/status", tallySyncSecretGuard, async (req, res) => {
@@ -15520,9 +18698,12 @@ app.post("/api/purchase-orders/create-from-indent-lines", async (req, res) => {
           il.cancelledQty,
           il.targetDeliveryDate,
           i.firmId,
+          i.indentType,
+          m.type AS materialType,
           COALESCE(pol_sum.poQtyCreated, 0) as poQtyCreated
         FROM indent_lines il
         JOIN indents i ON i.id = il.indentId
+        LEFT JOIN materials m ON m.id = il.materialId
         LEFT JOIN (
           SELECT pol.indentLineId, SUM(pol.qty) as poQtyCreated
           FROM purchase_order_lines pol
@@ -15533,6 +18714,17 @@ app.post("/api/purchase-orders/create-from-indent-lines", async (req, res) => {
         WHERE il.id IN (${lineIds.map(() => "?").join(",")})
       `, lineIds);
         const byId = new Map(dbRows.map((r) => [String(r.indentLineId), r]));
+        // Reel POs always belong to Unit-I (owner of reel stock), whatever firm is active on screen.
+        const isReelRow = (row) => String(row?.indentType || "").trim() === "Reel" || String(row?.materialType || "").trim() === "Reel";
+        const reelRowCount = dbRows.filter(isReelRow).length;
+        if (reelRowCount > 0) {
+            if (reelRowCount < dbRows.length)
+                return res.status(400).json({ error: "Create reel and non-reel POs separately: reel POs are always raised in Unit-I." });
+            const unitOne = await getUnitOneFirm(conn);
+            if (!unitOne?.id)
+                return res.status(400).json({ error: "Unit-I is not configured in Firm Master. Reel POs are raised in Unit-I." });
+            purchaseFirmId = String(unitOne.id);
+        }
         if (!purchaseFirmId)
             purchaseFirmId = String(dbRows[0]?.firmId || "").trim();
         if (!purchaseFirmId)
@@ -17476,7 +20668,7 @@ app.get("/api/material-issues/pending-daily", requireAuth, async (req, res) => {
     const firmFilter = String(req.query.firmId || "").trim();
     try {
         const today = String(req.query.today || new Date().toISOString().slice(0, 10)).slice(0, 10);
-        const [firmRows] = await db.query("SELECT id, firmName, shortName FROM `firms` ORDER BY firmName ASC");
+        const [firmRows] = await db.query("SELECT * FROM `firms` ORDER BY firmName ASC");
         const [productionRows] = await db.query("SELECT COALESCE(NULLIF(TRIM(p.orderFirmId), ''), NULLIF(TRIM(os.firmId), ''), NULLIF(TRIM(o.firmId), ''), NULLIF(TRIM(o.orderFirmId), '')) AS firmId, MIN(LEFT(p.date, 10)) AS firstJobDate FROM `productions` p LEFT JOIN `orders_schedule` os ON os.id = p.scheduleId LEFT JOIN `orders` o ON o.id = os.orderId WHERE COALESCE(NULLIF(TRIM(p.orderFirmId), ''), NULLIF(TRIM(os.firmId), ''), NULLIF(TRIM(o.firmId), ''), NULLIF(TRIM(o.orderFirmId), '')) <> '' AND LEFT(p.date, 10) <> '' GROUP BY COALESCE(NULLIF(TRIM(p.orderFirmId), ''), NULLIF(TRIM(os.firmId), ''), NULLIF(TRIM(o.firmId), ''), NULLIF(TRIM(o.orderFirmId), ''))");
         const [issueRows] = await db.query("SELECT firmId, LEFT(date, 10) AS issueDate FROM `daily_consumptions` WHERE LOWER(TRIM(COALESCE(issueType, ''))) IN ('general', 'without job', 'withoutjob', 'without_job') AND COALESCE(TRIM(firmId), '') <> '' AND LEFT(date, 10) <> ''");
         const firstJobByFirm = new Map(productionRows.map((row) => [String(row.firmId), String(row.firstJobDate).slice(0, 10)]));
@@ -17680,6 +20872,30 @@ app.get("/api/daily-consumptions/:id/lines", requireAuth, async (req, res) => {
     }
     catch (error) {
         return res.status(500).json({ error: error.message || "Failed to load Daily Consumption details." });
+    }
+});
+// Summary Sheet: Admin edits a job's Remarks; everyone sees it (live job list).
+app.patch("/api/productions/:id/remarks", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can edit Remarks." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    const id = String(req.params.id || "").trim();
+    const remarks = String(req.body?.remarks ?? "").replace(/\r\n/g, "\n").trim().slice(0, 1000);
+    try {
+        const now = new Date().toISOString();
+        const actor = String(user.name || user.email || "System User").trim() || "System User";
+        const [result] = await db.query("UPDATE `productions` SET remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [remarks, actor, now, id]);
+        if (!result?.affectedRows)
+            return res.status(404).json({ error: "Job not found." });
+        publishRealtimeDataChange(["productions"]);
+        return res.json({ id, remarks, updatedBy: actor, updateTimestamp: now });
+    }
+    catch (error) {
+        console.error("[productions] Failed to save remarks:", error);
+        return res.status(500).json({ error: "Unable to save Remarks." });
     }
 });
 app.patch("/api/daily-consumptions/:id/cancel", requireAuth, async (req, res) => {
@@ -17919,21 +21135,28 @@ app.post("/api/coa-templates", async (req, res) => {
         const requestedId = String(body.id || "").trim();
         const now = new Date().toISOString();
         const actor = coaActor(user);
+        const wantsActive = String(body.status || "").trim() === "Active";
         if (requestedId) {
             const [existingRows] = await db.query("SELECT id, status FROM `coa_templates` WHERE id = ? LIMIT 1", [requestedId]);
             const existing = existingRows[0];
             if (!existing)
                 return res.status(404).json({ error: "COA template not found." });
-            if (String(existing.status) === "Active")
-                return res.status(409).json({ error: "Active templates are immutable. Create a new version instead." });
-            await db.query("UPDATE `coa_templates` SET companyId = ?, companyName = ?, templateName = ?, layout = ?, effectiveFrom = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [companyId, companyName, templateName, JSON.stringify(body.layout), body.effectiveFrom || null, actor, now, requestedId]);
+            // Templates are edited in place (Template Master has no separate Activate step).
+            // COAs already made keep their own copy of the layout, so they do not change.
+            const makeActive = wantsActive || String(existing.status) === "Active";
+            if (makeActive)
+                await db.query("UPDATE `coa_templates` SET status = 'Archived', updatedBy = ?, updateTimestamp = ? WHERE companyId = ? AND status = 'Active' AND id <> ?", [actor, now, companyId, requestedId]);
+            await db.query("UPDATE `coa_templates` SET companyId = ?, companyName = ?, templateName = ?, layout = ?, effectiveFrom = ?, status = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [companyId, companyName, templateName, JSON.stringify(body.layout), body.effectiveFrom || null, makeActive ? "Active" : String(existing.status || "Draft"), actor, now, requestedId]);
             const [savedRows] = await db.query("SELECT * FROM `coa_templates` WHERE id = ? LIMIT 1", [requestedId]);
             return res.json(normalizeFetchedRow("coa_templates", savedRows[0]));
         }
         const [versionRows] = await db.query("SELECT COALESCE(MAX(version), 0) AS version FROM `coa_templates` WHERE templateKey = ?", [templateKey]);
         const version = Number(versionRows[0]?.version || 0) + 1;
         const id = crypto.randomUUID();
-        await db.query("INSERT INTO `coa_templates` (id, templateKey, companyId, companyName, templateName, version, status, effectiveFrom, layout, createdBy, createdTimestamp, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?)", [id, templateKey, companyId, companyName, templateName, version, body.effectiveFrom || null, JSON.stringify(body.layout), actor, now, actor, now]);
+        // A template saved as Active replaces the company's current Active template.
+        if (wantsActive)
+            await db.query("UPDATE `coa_templates` SET status = 'Archived', updatedBy = ?, updateTimestamp = ? WHERE companyId = ? AND status = 'Active'", [actor, now, companyId]);
+        await db.query("INSERT INTO `coa_templates` (id, templateKey, companyId, companyName, templateName, version, status, effectiveFrom, layout, createdBy, createdTimestamp, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [id, templateKey, companyId, companyName, templateName, version, wantsActive ? "Active" : "Draft", body.effectiveFrom || (wantsActive ? now.slice(0, 10) : null), JSON.stringify(body.layout), actor, now, actor, now]);
         const [savedRows] = await db.query("SELECT * FROM `coa_templates` WHERE id = ? LIMIT 1", [id]);
         return res.status(201).json(normalizeFetchedRow("coa_templates", savedRows[0]));
     }
@@ -18007,7 +21230,7 @@ app.post("/api/coa-records", async (req, res) => {
     try {
         const body = normalizeCoaPayload(req.body || {});
         const id = String(body.id || crypto.randomUUID()).trim();
-        const [existingRows] = await db.query("SELECT id, status, createdBy FROM `coa_records` WHERE id = ? LIMIT 1", [id]);
+        const [existingRows] = await db.query("SELECT id, status, createdBy, invoiceNo FROM `coa_records` WHERE id = ? LIMIT 1", [id]);
         const existing = existingRows[0];
         const manager = coaManager(user);
         const actor = coaActor(user);
@@ -18018,6 +21241,43 @@ app.post("/api/coa-records", async (req, res) => {
         const required = [body.templateId, body.templateVersion, body.templateSnapshot, body.companyId, body.companyName, body.productionId, body.jobNo, body.coaDate, body.headerData, body.cellValues];
         if (required.some((value) => value === undefined || value === null || value === ""))
             return res.status(400).json({ error: "Template, company, Job No., date, and COA values are required." });
+        // COA only after the job's latest PDI is PASS (PDIs saved on the job first, else by job no.).
+        const [pdiRows] = await db.query("SELECT result, csRequired, erpCode, printingArtworkCheck, printingColorCheck, boxSquaringCheck, flapGapCheck, jointPastingDelaminationCheck FROM `pre_dispatch_inspections` WHERE productionId = ? OR LOWER(TRIM(jobNo)) = LOWER(TRIM(?)) ORDER BY (productionId = ?) DESC, COALESCE(NULLIF(inspectionDate, ''), updateTimestamp) DESC, updateTimestamp DESC LIMIT 1", [String(body.productionId), String(body.jobNo), String(body.productionId)]);
+        const latestPdi = pdiRows[0];
+        const latestPdiResult = String(latestPdi?.result || "").trim().toLowerCase();
+        if (!latestPdi)
+            return res.status(400).json({ error: `Job ${body.jobNo}: PDI not recorded – complete the PDI first.` });
+        if (["qc fail", "pdi fail", "fail", "qc hold", "hold"].includes(latestPdiResult))
+            return res.status(400).json({ error: `Job ${body.jobNo}: PDI FAIL – COA cannot be made for this job.` });
+        if (!["qc pass", "pdi pass", "pass"].includes(latestPdiResult)) {
+            // Also allowed: all 5 checks OK and no CS Std (item CS Std and PDI CS Required both empty).
+            const checksOk = ["printingArtworkCheck", "printingColorCheck", "boxSquaringCheck", "flapGapCheck", "jointPastingDelaminationCheck"]
+                .every((key) => String(latestPdi[key] ?? "").trim().toUpperCase() === "OK");
+            const positive = (value) => { const num = Number(String(value ?? "").trim()); return Number.isFinite(num) && num > 0; };
+            let noCsStd = checksOk && !positive(latestPdi.csRequired);
+            if (noCsStd) {
+                const [jobRows] = await db.query("SELECT itemId, npdId, erpCode, masterErp FROM `productions` WHERE id = ? LIMIT 1", [String(body.productionId)]);
+                const job = jobRows[0] || {};
+                const ids = [job.itemId, job.npdId].map((value) => String(value ?? "").trim()).filter(Boolean);
+                const erps = [job.erpCode, job.masterErp, latestPdi.erpCode].map((value) => String(value ?? "").trim()).filter(Boolean);
+                if (ids.length || erps.length) {
+                    const where = [ids.length ? `id IN (${ids.map(() => "?").join(",")})` : "", erps.length ? `erp IN (${erps.map(() => "?").join(",")})` : ""].filter(Boolean).join(" OR ");
+                    const [itemRows] = await db.query(`SELECT csKgStd FROM \`npd\` WHERE ${where}`, [...ids, ...erps]);
+                    if (itemRows.some((item) => positive(item.csKgStd)))
+                        noCsStd = false;
+                }
+            }
+            if (!noCsStd)
+                return res.status(400).json({ error: "COA can be generated only after PDI PASS." });
+        }
+        // One COA per job + invoice (a COA without an invoice counts as the job alone).
+        const invoiceKey = (value) => String(value ?? "").trim().toUpperCase().replace(/\s+/g, "");
+        const [sameJobRows] = await db.query("SELECT id, coaNo, invoiceNo FROM `coa_records` WHERE productionId = ? AND id <> ?", [String(body.productionId), id]);
+        // A COA saved earlier keeps saving while its invoice is unchanged (older data may hold repeats).
+        const invoiceUnchanged = Boolean(existing) && invoiceKey(existing.invoiceNo) === invoiceKey(body.invoiceNo);
+        const duplicate = invoiceUnchanged ? undefined : sameJobRows.find((row) => invoiceKey(row.invoiceNo) === invoiceKey(body.invoiceNo));
+        if (duplicate)
+            return res.status(409).json({ error: invoiceKey(body.invoiceNo) ? `COA ${duplicate.coaNo} is already made for job ${body.jobNo} and invoice ${body.invoiceNo}. Only one COA per job + invoice.` : `COA ${duplicate.coaNo} is already made for job ${body.jobNo} without an invoice. Open that COA, or pick an invoice.` });
         const now = new Date().toISOString();
         const values = [id, String(body.coaNo || `COA-${new Date().getFullYear()}-${Date.now()}`), body.templateId, Number(body.templateVersion || 1), JSON.stringify(body.templateSnapshot), body.companyId, body.companyName, body.firmId || null, body.firmName || null, body.productionId, body.jobNo, body.erpCode || null, body.itemName || null, body.invoiceNo || null, body.invoiceQty ?? null, body.batchNo || null, body.coaDate, JSON.stringify(body.headerData), JSON.stringify(body.cellValues), manager && body.status === "Final" ? "Final" : "Draft", existing?.createdBy || actor, body.createdTimestamp || existing?.createdTimestamp || now, actor, now];
         await db.query("INSERT INTO `coa_records` (id, coaNo, templateId, templateVersion, templateSnapshot, companyId, companyName, firmId, firmName, productionId, jobNo, erpCode, itemName, invoiceNo, invoiceQty, batchNo, coaDate, headerData, cellValues, status, createdBy, createdTimestamp, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE coaNo=VALUES(coaNo), templateId=VALUES(templateId), templateVersion=VALUES(templateVersion), templateSnapshot=VALUES(templateSnapshot), companyId=VALUES(companyId), companyName=VALUES(companyName), firmId=VALUES(firmId), firmName=VALUES(firmName), jobNo=VALUES(jobNo), erpCode=VALUES(erpCode), itemName=VALUES(itemName), invoiceNo=VALUES(invoiceNo), invoiceQty=VALUES(invoiceQty), batchNo=VALUES(batchNo), coaDate=VALUES(coaDate), headerData=VALUES(headerData), cellValues=VALUES(cellValues), status=VALUES(status), updatedBy=VALUES(updatedBy), updateTimestamp=VALUES(updateTimestamp)", values);
@@ -18085,6 +21345,13 @@ app.post("/api/orders/bulk-upload", requireAuth, async (req, res) => {
                 throw new Error(`Row ${rowNo}: Company and item are required.`);
             return { ...row, rowNo, orderNo, qty, rate, amount: Number((qty * rate).toFixed(2)) };
         });
+        for (const companyId of [...new Set(normalized.map((row) => String(row.companyId).trim()))]) {
+            const lockError = await companyOrderFirmError(conn, companyId, firmId);
+            if (lockError) {
+                await conn.rollback();
+                return res.status(400).json({ error: `Upload blocked: ${lockError}` });
+            }
+        }
         const placeholders = normalized.map(() => "?").join(",");
         const [existingRows] = await conn.query(`SELECT id, orderNo, firmId FROM \`orders\` WHERE LOWER(TRIM(orderNo)) IN (${placeholders}) FOR UPDATE`, normalized.map((row) => row.orderNo.toLowerCase()));
         if (existingRows.length) {
@@ -18298,18 +21565,35 @@ async function loadCatalogFgRowsCached(db) {
         catalogFgRowsCache = { rows, version, globalVersion, builtAt: Date.now() };
     return rows;
 }
+// Reports calculated on the server are cached briefly per request (cleared when the report code changes).
+const REPORT_RESULT_CACHE_TTL_MS = 30_000;
+const reportResultCache = new Map();
 let reportModulePromise = null;
+let reportModuleStamp = "";
+// The report code (report-compute.mjs) is reloaded when the file on disk changes, so a
+// deploy takes effect without restarting the server (a running server kept the old copy).
 function loadReportModule() {
-    if (!reportModulePromise) {
-        const candidates = [
-            new URL("./report-compute.mjs", import.meta.url).href,
-            new URL("../server-dist/report-compute.mjs", import.meta.url).href,
-        ];
+    const candidates = [
+        new URL("./report-compute.mjs", import.meta.url),
+        new URL("../server-dist/report-compute.mjs", import.meta.url),
+    ];
+    let stamp = "";
+    for (const candidate of candidates) {
+        try {
+            const stat = fs.statSync(candidate);
+            stamp = `${candidate.href}|${stat.mtimeMs}|${stat.size}`;
+            break;
+        }
+        catch { /* try next */ }
+    }
+    if (!reportModulePromise || (stamp && stamp !== reportModuleStamp)) {
+        reportModuleStamp = stamp;
+        reportResultCache.clear();
         reportModulePromise = (async () => {
             let lastError;
             for (const candidate of candidates) {
                 try {
-                    return await import(candidate);
+                    return await import(`${candidate.href}?v=${encodeURIComponent(stamp || String(Date.now()))}`);
                 }
                 catch (error) {
                     lastError = error;
@@ -18324,8 +21608,6 @@ function loadReportModule() {
 // Reports calculated on the server with the same code the page used to run in
 // the browser (src/lib/reports). Lists come from the shared snapshot cache, so
 // only changed tables are re-read.
-const REPORT_RESULT_CACHE_TTL_MS = 30_000;
-const reportResultCache = new Map();
 app.post("/api/reports/:name", requireAuth, async (req, res) => {
     const startedAt = Date.now();
     const db = await getPool();
@@ -18346,15 +21628,30 @@ app.post("/api/reports/:name", requireAuth, async (req, res) => {
         const definition = module.REPORT_DEFINITIONS?.[name];
         if (!definition)
             return res.status(404).json({ error: "Unknown report" });
-        if (user.role === "TruckDriver" || !hasPermission(user, definition.permission))
+        if (user.role === "TruckDriver")
             return res.status(403).json({ error: "Forbidden" });
+        // Users other than Admin see the Summary Sheet as "Dashboard": only the columns Admin chose,
+        // no tiles. Admin's setup is the access (no separate menu permission needed).
+        let shapeResult = (value) => value;
+        if (user.role !== "Admin" && (name === "summary-sheet" || name === "summary-sheet-tiles")) {
+            if (name === "summary-sheet-tiles")
+                return res.status(403).json({ error: "Forbidden" });
+            const userColumns = (await loadSummarySheetUserColumns(db))[user.id];
+            if (!userColumns?.length)
+                return res.status(403).json({ error: "Dashboard is not set up for this user." });
+            shapeResult = (value) => limitSummarySheetRows(value, userColumns);
+        }
+        else if (!String(definition.permission || "").split("|").some((menu) => hasPermission(user, menu))) {
+            // A report may be reachable from several menus ("a|b").
+            return res.status(403).json({ error: "Forbidden" });
+        }
         const authUserId = String(req.authUserId || "");
         const firmId = getRequestFirmId(req);
         const params = (req.body && typeof req.body === "object") ? req.body : {};
         const cacheKey = JSON.stringify([name, firmId, params]);
         const cached = reportResultCache.get(cacheKey);
         if (cached && cached.expiresAt > Date.now() && cached.version === realtimeDataVersion) {
-            return res.json({ result: cached.value, cached: true });
+            return res.json({ result: shapeResult(cached.value), cached: true });
         }
         // Build in the background and wait at most ~25s, so the request never
         // hits the hosting proxy's 60s limit. The client polls on 202.
@@ -18373,7 +21670,7 @@ app.post("/api/reports/:name", requireAuth, async (req, res) => {
         if (!outcome.done)
             return res.status(202).json({ pending: true });
         console.info(`[REPORT] ${name} served in ${Date.now() - startedAt}ms`);
-        return res.json({ result: outcome.result, generatedAt: new Date().toISOString() });
+        return res.json({ result: shapeResult(outcome.result), generatedAt: new Date().toISOString() });
     }
     catch (error) {
         console.error("[REPORT] failed:", error);
@@ -18381,6 +21678,91 @@ app.post("/api/reports/:name", requireAuth, async (req, res) => {
     }
 });
 const REPORT_WAIT_MS = 25_000;
+// Pending Loading Wastage: save one job's loading wastage on a slip, and when
+// `confirm` is set, record the two ticks (wastage + Pending FG) with the user.
+// Confirming needs the job's Printing to be Complete.
+app.post("/api/loading-slips/:id/wastage-confirmation", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    let user = null;
+    try {
+        user = await getRequestUser(req);
+    }
+    catch {
+        return res.status(503).json({ error: "Unable to verify user authorization. Please try again." });
+    }
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!["/billing/pending-loading-wastage", "/loading/pending-loading-wastage"].some((menu) => hasPermission(user, menu))) {
+        return res.status(403).json({ error: "Forbidden" });
+    }
+    try {
+        const slipId = String(req.params.id || "").trim();
+        const jobId = String(req.body?.jobId || "").trim();
+        const wastage = Number(req.body?.wastage ?? 0);
+        const confirm = req.body?.confirm === true;
+        const pendingFg = Number(req.body?.pendingFg ?? 0);
+        if (!slipId || !jobId)
+            return res.status(400).json({ error: "Slip and job are required." });
+        if (!Number.isFinite(wastage) || wastage < 0)
+            return res.status(400).json({ error: "Loading wastage must be 0 or more." });
+        if (confirm && (!Number.isFinite(pendingFg) || pendingFg < 0))
+            return res.status(400).json({ error: "Pending FG cannot be below 0." });
+        const [slipRows] = await db.query("SELECT id, slipNo, invoiceId, status, `lines`, jobWastage, jobConfirmations FROM `loading_slips` WHERE id = ? LIMIT 1", [slipId]);
+        const slip = slipRows[0];
+        if (!slip)
+            return res.status(404).json({ error: "Loading slip not found." });
+        if (["cancelled", "canceled"].includes(String(slip.status || "").toLowerCase()))
+            return res.status(409).json({ error: `${slip.slipNo} is cancelled.` });
+        const parse = (value) => {
+            if (Array.isArray(value))
+                return value;
+            try {
+                const parsed = JSON.parse(String(value || "[]"));
+                return Array.isArray(parsed) ? parsed : [];
+            }
+            catch {
+                return [];
+            }
+        };
+        const lines = parse(slip.lines);
+        const allocation = lines.flatMap((line) => line?.allocations || []).find((row) => String(row?.sourceType || "").toLowerCase() === "job" && String(row?.jobId || "").trim() === jobId);
+        if (!allocation)
+            return res.status(400).json({ error: "This job is not on the slip." });
+        const jobNo = String(req.body?.jobNo || allocation.jobNo || "");
+        if (confirm) {
+            const [printRows] = await db.query("SELECT machineName, completionStatus FROM `production_processing` WHERE productionId = ?", [jobId]);
+            const printingComplete = printRows.some((row) => /print/i.test(String(row.machineName || "")) && ["", "full"].includes(String(row.completionStatus || "").trim().toLowerCase()));
+            if (!printingComplete)
+                return res.status(409).json({ error: `${jobNo || "Job"}: confirm after Printing is Complete.` });
+        }
+        const now = new Date().toISOString();
+        const who = String(user.name || user.id || "");
+        const jobWastage = parse(slip.jobWastage).filter((row) => String(row?.jobId || "").trim() !== jobId);
+        if (wastage > 0)
+            jobWastage.push({ jobId, jobNo, qty: wastage });
+        const confirmations = parse(slip.jobConfirmations);
+        const existing = confirmations.find((row) => String(row?.jobId || "").trim() === jobId) || {};
+        const next = {
+            jobId,
+            jobNo,
+            printingCompleteAtLoading: Boolean(existing.printingCompleteAtLoading),
+            ...(confirm ? { wastage, pendingFg, confirmedBy: who, confirmedById: String(user.id || ""), confirmedAt: now } : {}),
+        };
+        const jobConfirmations = [...confirmations.filter((row) => String(row?.jobId || "").trim() !== jobId), next];
+        const stockErrors = await checkSlipsAgainstLiveStock(db, "loading_slips", [{ id: slipId, jobWastage }]);
+        if (stockErrors.length)
+            return res.status(400).json({ error: liveStockErrorMessage(stockErrors), stockErrors });
+        await db.query("UPDATE `loading_slips` SET jobWastage = ?, jobConfirmations = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [JSON.stringify(jobWastage), JSON.stringify(jobConfirmations), who, now, slipId]);
+        publishRealtimeDataChange(["loading_slips"]);
+        return res.json({ ok: true, slipNo: slip.slipNo, jobNo, confirmed: confirm });
+    }
+    catch (error) {
+        console.error("[LOADING WASTAGE] save failed:", error);
+        return res.status(500).json({ error: error.message || "Failed to save." });
+    }
+});
 // Last build time per report and per step (ms, rows), for tuning.
 const reportBuildTimings = new Map();
 app.get("/api/reports-timings", requireAuth, async (req, res) => {
@@ -18800,6 +22182,25 @@ entities.forEach(entity => {
                     return res.status(403).json({ error: "Forbidden" });
                 return next();
             }
+            // Material groups are also created from Material Master ("Create Material Group").
+            if (entity === "material_groups" && (hasPermission(user, "/masters/material-groups") || hasPermission(user, "/masters/materials"))) {
+                return next();
+            }
+            if (entity === "php_job_master" || entity === "plate_job_master") {
+                // PHP / Plate jobs are created and updated from the PHP & Plate production screens.
+                const phpPlateMenus = entity === "php_job_master"
+                    ? ["/production/php/pending-planning", "/production/php/master"]
+                    : ["/production/plate/pending-planning", "/production/plate/master"];
+                phpPlateMenus.push("/production/php-plate/scheduling", "/production/php-plate/sequencing", "/production/php-plate/pending-production");
+                // PHP / Plate Production Plan only reads the jobs.
+                if (req.method === "GET")
+                    phpPlateMenus.push(entity === "php_job_master" ? "/production/php/plan" : "/production/plate/plan");
+                if (!phpPlateMenus.some((menu) => hasPermission(user, menu))) {
+                    console.warn("[AUTHZ] Permission denied", { entity, method: req.method, userId: user.id, role: user.role, required: phpPlateMenus.join(" | ") });
+                    return res.status(403).json({ error: "Forbidden" });
+                }
+                return next();
+            }
             if (!required) {
                 if (user.role !== "Admin")
                     return res.status(403).json({ error: "Forbidden" });
@@ -18824,7 +22225,7 @@ entities.forEach(entity => {
 // The generic upsert should handle it if the client sends stringified JSON or if mysql2 handles it.
 // mysql2 handles objects/arrays as JSON if specified in the query.
 const QC_REPORT_COLUMN_RULES = {
-    "qc-view": { count: 57, permission: "/quality/qc-view", setting: "qcViewVisibleColumns" },
+    "qc-view": { count: 58, permission: "/quality/qc-view", setting: "qcViewVisibleColumns" },
     "pdi-report": { count: 34, permission: "/quality/pdi-report", setting: "pdiReportVisibleColumns" },
     "production-master": { count: 80, permission: "/production/master", setting: "productionMasterVisibleColumns" },
 };
@@ -18874,6 +22275,270 @@ app.put("/api/qc-report-columns/:report", async (req, res) => {
 });
 // Summary Sheet From/To dates, shared by every user (kept after refresh).
 const SUMMARY_SHEET_DATE = /^\d{4}-\d{2}-\d{2}$/;
+// PHP / Plate items bought through an FG Purchase MRR (line itemSource PHP or PLATE).
+// Added to PHP / Plate stock as Receipt (src/lib/phpPlateInventory.ts).
+app.get("/api/php-plate-receipts", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role === "TruckDriver")
+        return res.status(403).json({ error: "Forbidden" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const [rows] = await db.query(`
+      SELECT UPPER(jt.itemSource) AS source, jt.itemId, COALESCE(NULLIF(mi.destinationFirmId, ''), mi.firmId) AS firmId,
+             SUM(COALESCE(jt.invoiceQty, jt.qty, 0)) AS qty
+      FROM material_in mi
+      JOIN JSON_TABLE(mi.\`lines\`, '$[*]' COLUMNS(
+        itemId VARCHAR(64) PATH '$.itemId',
+        itemSource VARCHAR(20) PATH '$.itemSource',
+        qty DECIMAL(15,2) PATH '$.qty',
+        invoiceQty DECIMAL(15,2) PATH '$.invoiceQty'
+      )) jt
+      WHERE COALESCE(mi.status, '') NOT IN ('Cancelled', 'Canceled')
+        AND mi.mrrType = 'FG Purchase'
+        AND UPPER(jt.itemSource) IN ('PHP', 'PLATE')
+      GROUP BY UPPER(jt.itemSource), jt.itemId, COALESCE(NULLIF(mi.destinationFirmId, ''), mi.firmId)
+    `);
+        return res.json(rows.map((row) => ({ source: String(row.source), itemId: String(row.itemId || ""), firmId: String(row.firmId || ""), qty: Number(row.qty || 0) })));
+    }
+    catch (error) {
+        console.error("[php-plate-receipts] failed", error.message);
+        return res.status(500).json({ error: "Failed to load PHP / Plate receipts" });
+    }
+});
+// Summary Sheet for users other than Admin ("Dashboard"): Admin picks the columns
+// each user sees. Stored in settings.summarySheetUserColumns as { userId: [column names] }.
+// A user without a setup gets no Dashboard and no Summary Sheet data.
+async function loadSummarySheetUserColumns(db) {
+    try {
+        const [rows] = await db.query("SELECT `summarySheetUserColumns` FROM `settings` LIMIT 1");
+        const raw = rows[0]?.summarySheetUserColumns;
+        const parsed = raw ? JSON.parse(String(raw)) : {};
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+            return {};
+        const result = {};
+        for (const [userId, columns] of Object.entries(parsed)) {
+            if (Array.isArray(columns) && columns.length)
+                result[userId] = columns.map((column) => String(column)).filter(Boolean);
+        }
+        return result;
+    }
+    catch {
+        return {};
+    }
+}
+// Fields every Dashboard row keeps (filters, Open/Closed, Close / Unclose) besides the chosen columns.
+const SUMMARY_SHEET_USER_BASE_FIELDS = new Set(["Job No.", "Date", "Status", "Party Name", "Item Name", "ERP", "Job Closed", "Close Date", "__productionId", "__firmName", "__overDispatched"]);
+function limitSummarySheetRows(rows, columns) {
+    if (!Array.isArray(rows))
+        return rows;
+    const allowed = new Set([...SUMMARY_SHEET_USER_BASE_FIELDS, ...columns]);
+    return rows.map((row) => {
+        const next = {};
+        for (const key of Object.keys(row || {}))
+            if (allowed.has(key))
+                next[key] = row[key];
+        return next;
+    });
+}
+// Each person's own Summary Sheet view (hidden columns, frozen columns), the same on phone
+// and computer. Stored in settings.summarySheetUserViews as { userId: { hidden: [names], freeze: name } }.
+async function loadSummarySheetUserViews(db) {
+    try {
+        const [rows] = await db.query("SELECT `summarySheetUserViews` FROM `settings` LIMIT 1");
+        const raw = rows[0]?.summarySheetUserViews;
+        const parsed = raw ? JSON.parse(String(raw)) : {};
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    }
+    catch {
+        return {};
+    }
+}
+app.get("/api/summary-sheet-view", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    res.setHeader("Cache-Control", "no-store");
+    const all = await loadSummarySheetUserViews(db);
+    return res.json({ view: all[String(user.id)] || null });
+});
+app.put("/api/summary-sheet-view", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const hidden = Array.isArray(req.body?.hidden) ? Array.from(new Set(req.body.hidden.map((name) => String(name || "").trim()).filter(Boolean))).slice(0, 500) : [];
+    const freeze = String(req.body?.freeze || "").trim().slice(0, 100);
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const all = await loadSummarySheetUserViews(db);
+        all[String(user.id)] = { hidden, freeze };
+        const value = JSON.stringify(all);
+        const [rows] = await db.query("SELECT id FROM `settings` LIMIT 1");
+        const id = rows[0]?.id;
+        if (id)
+            await db.query("UPDATE `settings` SET `summarySheetUserViews` = ? WHERE id = ?", [value, id]);
+        else
+            await db.query("INSERT INTO `settings` (`id`, `summarySheetUserViews`) VALUES (?, ?)", [crypto.randomUUID(), value]);
+        return res.json({ ok: true, view: all[String(user.id)] });
+    }
+    catch (error) {
+        console.error("[summary-sheet-view] save failed", error.message);
+        return res.status(500).json({ error: "Unable to save the Summary Sheet view." });
+    }
+});
+// Summary Sheet column separators (black lines), set by Admin for everyone:
+// settings.summarySheetSeparators = { "<column name>": "thin" | "thick" } (null = not set yet: defaults).
+app.get("/api/summary-sheet-separators", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    res.setHeader("Cache-Control", "no-store");
+    try {
+        const [rows] = await db.query("SELECT `summarySheetSeparators` FROM `settings` LIMIT 1");
+        const raw = rows[0]?.summarySheetSeparators;
+        const parsed = raw ? JSON.parse(String(raw)) : null;
+        return res.json({ separators: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null });
+    }
+    catch {
+        return res.json({ separators: null });
+    }
+});
+app.put("/api/summary-sheet-separators", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can set the Summary Sheet separators." });
+    const input = req.body?.separators && typeof req.body.separators === "object" ? req.body.separators : {};
+    const separators = {};
+    for (const [column, width] of Object.entries(input)) {
+        const name = String(column || "").trim().slice(0, 100);
+        if (name && (width === "thin" || width === "thick"))
+            separators[name] = width;
+    }
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const value = JSON.stringify(separators);
+        const [rows] = await db.query("SELECT id FROM `settings` LIMIT 1");
+        const id = rows[0]?.id;
+        if (id)
+            await db.query("UPDATE `settings` SET `summarySheetSeparators` = ? WHERE id = ?", [value, id]);
+        else
+            await db.query("INSERT INTO `settings` (`id`, `summarySheetSeparators`) VALUES (?, ?)", [crypto.randomUUID(), value]);
+        return res.json({ ok: true, separators });
+    }
+    catch (error) {
+        console.error("[summary-sheet-separators] save failed", error.message);
+        return res.status(500).json({ error: "Unable to save the separators." });
+    }
+});
+// Summary Sheet column order, set by Admin for everyone (column names in order; null = default).
+app.get("/api/summary-sheet-column-order", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    res.setHeader("Cache-Control", "no-store");
+    try {
+        const [rows] = await db.query("SELECT `summarySheetColumnOrder` FROM `settings` LIMIT 1");
+        const raw = rows[0]?.summarySheetColumnOrder;
+        const parsed = raw ? JSON.parse(String(raw)) : null;
+        return res.json({ order: Array.isArray(parsed) ? parsed.map((name) => String(name)) : null });
+    }
+    catch {
+        return res.json({ order: null });
+    }
+});
+app.put("/api/summary-sheet-column-order", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can set the Summary Sheet column order." });
+    const input = Array.isArray(req.body?.order) ? req.body.order : null;
+    const order = input ? [...new Set(input.map((name) => String(name || "").trim().slice(0, 100)).filter(Boolean))].slice(0, 300) : null;
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const value = order ? JSON.stringify(order) : null;
+        const [rows] = await db.query("SELECT id FROM `settings` LIMIT 1");
+        const id = rows[0]?.id;
+        if (id)
+            await db.query("UPDATE `settings` SET `summarySheetColumnOrder` = ? WHERE id = ?", [value, id]);
+        else
+            await db.query("INSERT INTO `settings` (`id`, `summarySheetColumnOrder`) VALUES (?, ?)", [crypto.randomUUID(), value]);
+        return res.json({ ok: true, order });
+    }
+    catch (error) {
+        console.error("[summary-sheet-column-order] save failed", error.message);
+        return res.status(500).json({ error: "Unable to save the column order." });
+    }
+});
+app.get("/api/summary-sheet-user-columns", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    res.setHeader("Cache-Control", "no-store");
+    const all = await loadSummarySheetUserColumns(db);
+    if (user.role === "Admin")
+        return res.json({ admin: true, users: all });
+    return res.json({ admin: false, columns: all[user.id] || null });
+});
+app.put("/api/summary-sheet-user-columns", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can set Dashboard columns." });
+    const userIds = Array.isArray(req.body?.userIds) ? req.body.userIds.map((id) => String(id || "").trim()).filter(Boolean) : [];
+    const columns = Array.isArray(req.body?.columns) ? Array.from(new Set(req.body.columns.map((column) => String(column || "").trim()).filter(Boolean))) : [];
+    if (!userIds.length)
+        return res.status(400).json({ error: "Select at least one user." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const all = await loadSummarySheetUserColumns(db);
+        for (const id of userIds) {
+            if (columns.length)
+                all[id] = columns;
+            else
+                delete all[id];
+        }
+        const value = JSON.stringify(all);
+        const [rows] = await db.query("SELECT id FROM `settings` LIMIT 1");
+        const id = rows[0]?.id;
+        if (id)
+            await db.query("UPDATE `settings` SET `summarySheetUserColumns` = ? WHERE id = ?", [value, id]);
+        else
+            await db.query("INSERT INTO `settings` (`id`, `summarySheetUserColumns`) VALUES (?, ?)", [crypto.randomUUID(), value]);
+        reportResultCache.clear();
+        return res.json({ ok: true, users: all });
+    }
+    catch (error) {
+        console.error("[summary-sheet-user-columns] save failed", error.message);
+        return res.status(500).json({ error: "Unable to save Dashboard columns." });
+    }
+});
 app.get("/api/summary-sheet-dates", async (req, res) => {
     const user = await getRequestUser(req);
     if (!user)
@@ -18885,13 +22550,16 @@ app.get("/api/summary-sheet-dates", async (req, res) => {
         if (!db)
             return res.status(500).json({ error: "DB connection not available" });
         const [rows] = await db.query("SELECT summarySheetDateRange FROM `settings` LIMIT 1");
-        let saved = {};
+        let stored = {};
         try {
-            saved = JSON.parse(String(rows[0]?.summarySheetDateRange || "{}")) || {};
+            stored = JSON.parse(String(rows[0]?.summarySheetDateRange || "{}")) || {};
         }
         catch {
-            saved = {};
+            stored = {};
         }
+        // Each user keeps their own range; a user who has not set one yet starts
+        // from the last shared range.
+        const saved = stored?.byUser?.[String(user.id)] || stored || {};
         const from = SUMMARY_SHEET_DATE.test(String(saved.from || "")) ? String(saved.from) : "";
         const to = SUMMARY_SHEET_DATE.test(String(saved.to || "")) ? String(saved.to) : "";
         return res.json({ from, to, updatedBy: String(saved.updatedBy || ""), updatedAt: String(saved.updatedAt || "") });
@@ -18916,9 +22584,19 @@ app.put("/api/summary-sheet-dates", async (req, res) => {
         const db = await getPool();
         if (!db)
             return res.status(500).json({ error: "DB connection not available" });
-        const [rows] = await db.query("SELECT id FROM `settings` LIMIT 1");
+        const [rows] = await db.query("SELECT id, summarySheetDateRange FROM `settings` LIMIT 1");
         const id = String(rows[0]?.id || "");
-        const value = JSON.stringify({ from, to, updatedBy: String(user.name || user.username || user.id || ""), updatedAt: new Date().toISOString() });
+        let stored = {};
+        try {
+            stored = JSON.parse(String(rows[0]?.summarySheetDateRange || "{}")) || {};
+        }
+        catch {
+            stored = {};
+        }
+        // Saved for this user only; other users' ranges are kept as they are.
+        const byUser = stored && typeof stored.byUser === "object" && stored.byUser ? stored.byUser : {};
+        byUser[String(user.id)] = { from, to, updatedBy: String(user.name || user.username || user.id || ""), updatedAt: new Date().toISOString() };
+        const value = JSON.stringify({ ...stored, byUser });
         if (id) {
             await db.query("UPDATE `settings` SET `summarySheetDateRange` = ? WHERE id = ?", [value, id]);
         }
@@ -18988,6 +22666,97 @@ app.get("/api/sales-targets", async (req, res) => {
         return res.status(500).json({ error: "Unable to read sales targets." });
     }
 });
+// Each user's own table column widths (resized by that user only). Kept in a small
+// table of their own, so nobody else downloads them and a resize reloads nothing for others.
+let userTableWidthsReady = false;
+async function ensureUserTableWidths(db) {
+    if (userTableWidthsReady)
+        return;
+    await db.query("CREATE TABLE IF NOT EXISTS `user_table_column_widths` (`userId` VARCHAR(64) NOT NULL PRIMARY KEY, `widths` LONGTEXT, `updateTimestamp` VARCHAR(50)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+    userTableWidthsReady = true;
+}
+async function readUserTableWidths(db, userId) {
+    await ensureUserTableWidths(db);
+    const [rows] = await db.query("SELECT widths FROM `user_table_column_widths` WHERE userId = ? LIMIT 1", [userId]);
+    try {
+        const parsed = JSON.parse(String(rows[0]?.widths || "{}"));
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    }
+    catch {
+        return {};
+    }
+}
+// Qty of each job still at a job worker: open Job Work gate passes minus the
+// qty received back on "Job Work Return" MRRs (a line marked Complete is closed).
+// Loading slips may not load that qty (src/lib/pendingLoadingEligibility.ts).
+app.get("/api/job-work-at-worker", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const byJob = await loadQtyAtJobWorkerByJob(db);
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ byJob });
+    }
+    catch (error) {
+        console.error("[job-work-at-worker] failed", error.message);
+        return res.status(500).json({ error: "Unable to read job work status." });
+    }
+});
+app.get("/api/my-table-column-widths", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ widths: await readUserTableWidths(db, String(user.id)) });
+    }
+    catch (error) {
+        console.error("[my-table-column-widths] read failed", error.message);
+        return res.status(500).json({ error: "Unable to read column widths." });
+    }
+});
+// Body { key, widths } saves one table; widths null removes it (back to the shared widths).
+app.post("/api/my-table-column-widths", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role === "TruckDriver")
+        return res.status(403).json({ error: "Forbidden" });
+    const key = String(req.body?.key || "").trim();
+    const widths = req.body?.widths;
+    const removing = widths === null;
+    if (!key || key.length > 500 || (!removing && (!Array.isArray(widths) || widths.length === 0 || widths.length > 300 ||
+        !widths.every((value) => Number.isFinite(Number(value)) && Number(value) >= 40 && Number(value) <= 10000)))) {
+        return res.status(400).json({ error: "Invalid table column widths." });
+    }
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const all = await readUserTableWidths(db, String(user.id));
+        if (removing)
+            delete all[key];
+        else
+            all[key] = widths.map((value) => Math.round(Number(value)));
+        // Keep at most 400 tables per user.
+        const keys = Object.keys(all);
+        if (keys.length > 400)
+            keys.slice(0, keys.length - 400).forEach((old) => delete all[old]);
+        await db.query("INSERT INTO `user_table_column_widths` (userId, widths, updateTimestamp) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE widths = VALUES(widths), updateTimestamp = VALUES(updateTimestamp)", [String(user.id), JSON.stringify(all), new Date().toISOString()]);
+        return res.json({ ok: true });
+    }
+    catch (error) {
+        console.error("[my-table-column-widths] save failed", error.message);
+        return res.status(500).json({ error: "Unable to save column widths." });
+    }
+});
 app.post("/api/table-column-widths", async (req, res) => {
     const user = await getRequestUser(req);
     if (!user)
@@ -19040,6 +22809,7 @@ app.post("/api/table-column-widths", async (req, res) => {
     }
 });
 registerSalesOrderSync(app, getPool);
+registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 async function startServer() {
     // Resolves once database setup has succeeded. A failed attempt (database
     // busy during a restart) is retried with growing gaps instead of leaving the
@@ -19118,6 +22888,7 @@ async function startServer() {
         setInterval(() => {
             void retryPendingWhatsappComplaints();
             void retryPrintingShiftReports();
+            void runWhatsappReportSchedules();
         }, 60_000);
         void retryPrintingShiftReports();
         // Add missing filter/join indexes only at night (1-5 AM India time) so the

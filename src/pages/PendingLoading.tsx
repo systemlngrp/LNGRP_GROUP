@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { normalizeMachineName } from "../lib/productionMachineNames";
+import React, { useEffect, useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
 import {
   DispatchPlan,
@@ -26,31 +27,48 @@ import {
   X,
   Check,
   ChevronRight,
-  ChevronDown,
   Plus,
   Trash2,
+  FileText,
 } from "lucide-react";
+import { buildReportPdf, pendingLoadingPdfSpec } from "../lib/reports/whatsappReports";
+import { SendReportWhatsappButton } from "../components/SendReportWhatsappButton";
+import { exportsAllowed } from "../lib/exportPolicy";
 import { Spinner } from "../components/Spinner";
+import { ClientPagination } from "../components/ClientPagination";
+import { useClientPagination } from "../hooks/useClientPagination";
 import { formatDate } from "../lib/serial";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
-import { SortHeader, sortRows, useTableSort } from "../lib/tableSort";
+import { SortHeader, useTableSort } from "../lib/tableSort";
 import { cn } from "../lib/utils";
 import { useNpdItemsWithStatus } from "../hooks/useNpdItems";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { buildLinkedLoadingDetailsFromSlip, findLinkedItemByMasterErp, getLinkedSetsPerBox } from "../lib/linkedLoading";
 import { upsertFgLinkedChildSlip } from "../lib/linkedLoadingSlipSync";
-import { buildPhpPlateStockAlertMessage, getPhpPlateStockShortages } from "../lib/phpPlateStockValidation";
+import { checkLiveStock, fetchLiveStockLevels, fetchPurchaseLots, type PurchaseLot } from "../lib/liveStockCheck";
 import { normalizeTruckStatus } from "../lib/truckStatus";
 import { useAuth } from "../auth/AuthContext";
 import { usePageDataStatus } from "../components/DataLoadingBoundary";
 import { getJobLoadingSlipLimitError } from "../lib/loadingValidation";
 import { corrugationLinerQtyByJobId } from "../lib/productionProcessingProgress";
+import { usePhpPlateReceipts } from "../hooks/usePhpPlateReceipts";
+import { pendingFgTickText, wastageTickText } from "../lib/loadingWastageConfirmation";
+import { useQtyAtJobWorker } from "../hooks/useQtyAtJobWorker";
+import { AddToOpeningDialog } from "../components/AddToOpeningDialog";
 import {
   EligibleLoadingJob,
   getLoadingJobNumber,
   getPendingLoadingPlanProjections,
   loadedQtyByJobId,
+  loadingWastageByJobId,
 } from "../lib/pendingLoadingEligibility";
+
+// "DP/26-27/04512" -> "26-27/04512": the prefix is the same on every row.
+function shortDocNo(value?: string) {
+  const text = String(value || "").trim();
+  const match = text.match(/(\d{2}-\d{2}\/[^/]+)$/);
+  return match ? match[1] : text || "-";
+}
 
 interface PendingPlan extends DispatchPlan {
   firmId: string;
@@ -71,6 +89,7 @@ interface GroupedPlan {
   itemSource: OrderItemSource;
   itemId: string;
   itemName: string;
+  erp: string;
   plans: PendingPlan[];
   eligibleJobs: EligibleLoadingJob[];
 }
@@ -98,7 +117,11 @@ function createEmptyPackingRows(): PackingDetail[] {
 }
 
 export function PendingLoading() {
-  const { setActiveFirm } = useAuth();
+  const phpPlateReceipts = usePhpPlateReceipts();
+  // Qty of each job still at a job worker (Job Work gate pass) cannot be loaded.
+  const atJobWorkerByJobId = useQtyAtJobWorker();
+  const { setActiveFirm, user } = useAuth();
+  const confirmUserName = String(user?.name || "User").trim();
   const { loading: pageLoading } = usePageDataStatus();
   const [plans, updatePlans] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all", storageKey: "dispatch-plans-all-firms" });
   const [trucks] = useData<Truck>("trucks", []);
@@ -116,8 +139,30 @@ export function PendingLoading() {
   const [phpItemMaster] = useData<any>("php_item_master", []);
   const [plateItemMaster] = useData<any>("plate_item_master", []);
   const [loadingSlips, updateLoadingSlips] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", storageKey: "loading-slips-all-firms" });
-  const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-all-firms", fields: ["id", "productionId", "machineName", "qty"] });
+  const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-all-firms", fields: ["id", "productionId", "machineName", "qty", "completionStatus"] });
   const corrugationQtyByJobId = useMemo(() => corrugationLinerQtyByJobId(processing), [processing]);
+  // Shown only (no validation): total Printing qty per job.
+  const printedQtyByJobId = useMemo(() => {
+    const totals = new Map<string, number>();
+    processing.forEach((entry) => {
+      if (normalizeMachineName(entry.machineName) !== "Printing") return;
+      const jobId = String(entry.productionId || "").trim();
+      if (jobId) totals.set(jobId, (totals.get(jobId) || 0) + (Number(entry.qty) || 0));
+    });
+    return totals;
+  }, [processing]);
+  // Jobs whose Printing is Complete: loading is then limited to the printed qty.
+  const printingCompleteJobIds = useMemo(() => {
+    const ids = new Set<string>();
+    processing.forEach((entry) => {
+      if (normalizeMachineName(entry.machineName) !== "Printing") return;
+      const status = String(entry.completionStatus || "").trim().toLowerCase();
+      if (status && status !== "full") return;
+      const jobId = String(entry.productionId || "").trim();
+      if (jobId) ids.add(jobId);
+    });
+    return ids;
+  }, [processing]);
   const [phpLoadingSlips, updatePhpLoadingSlips] = useData<LoadingSlip>("php_loading_slips", []);
   const [plateLoadingSlips, updatePlateLoadingSlips] = useData<LoadingSlip>("plate_loading_slips", []);
 
@@ -126,11 +171,33 @@ export function PendingLoading() {
   const [sourceFilter, setSourceFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
   const [itemFilter, setItemFilter] = useState("");
-  const [expandedCompanies, setExpandedCompanies] = useState<Set<string>>(new Set());
-  const didInitExpand = useRef(false);
   const [loadingModal, setLoadingModal] = useState<LoadingModalState | null>(null);
+  // Live stock per item (physical count + movements since), refreshed each time the loading popup opens.
+  const [liveStockLevels, setLiveStockLevels] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!loadingModal) return;
+    let active = true;
+    void fetchLiveStockLevels().then((levels) => { if (active) setLiveStockLevels(levels); });
+    void fetchPurchaseLots().then((lots) => { if (active) setPurchaseLots(lots); });
+    return () => { active = false; };
+  }, [loadingModal?.itemId, loadingModal?.itemSource]);
+  // FG Purchase lots (one per FG Purchase MRR), loaded against like a job.
+  const [purchaseLots, setPurchaseLots] = useState<PurchaseLot[]>([]);
+  const [purchaseQtys, setPurchaseQtys] = useState<Record<string, Record<string, number | "">>>({});
+  const getPlanPurchaseTotal = (key: string) => Object.values(purchaseQtys[key] || {}).reduce<number>((sum, qty) => sum + Number(qty || 0), 0);
+  const lotsForItem = (itemId: string, firmId: string) => {
+    const erp = String((itemsBySource.FG || []).find((row) => row.id === itemId)?.erp || "").trim();
+    if (!erp) return [] as PurchaseLot[];
+    return purchaseLots.filter((lot) => lot.erp === erp && (!lot.firmId || lot.firmId === firmId));
+  };
+  // Admin: add boxes found later to the item's opening stock (from the FG Stock row).
+  const [addOpeningFor, setAddOpeningFor] = useState<{ npdId: string; firmId: string } | null>(null);
   const [loadedQuantities, setLoadedQuantities] = useState<Record<string, number>>({});
   const [jobSplitQtys, setJobSplitQtys] = useState<Record<string, Record<string, number | "">>>({});
+  const [jobWastageQtys, setJobWastageQtys] = useState<Record<string, Record<string, number | "">>>({});
+  // The two ticks per job (Printing Complete jobs): each holds the "load|wastage"
+  // it was given for, so changing either figure clears it.
+  const [jobTicks, setJobTicks] = useState<Record<string, { wastage?: string; pendingFg?: string }>>({});
   const [openingStockQtys, setOpeningStockQtys] = useState<Record<string, number | "">>({});
   const [cancelingPlanId, setCancelingPlanId] = useState<string | null>(null);
   const [cancelQty, setCancelQty] = useState<number | "">("");
@@ -172,6 +239,7 @@ export function PendingLoading() {
   }, [phpLoadingSlips, plateLoadingSlips]);
 
   const existingLoadedByJobId = useMemo(() => loadedQtyByJobId(loadingSlips), [loadingSlips]);
+  const existingWastageByJobId = useMemo(() => loadingWastageByJobId(loadingSlips), [loadingSlips]);
 
   const planProjections = useMemo(
     () => getPendingLoadingPlanProjections({
@@ -185,10 +253,11 @@ export function PendingLoading() {
       plateJobs,
       loadingSlips,
       corrugationQtyByJobId,
+      atJobWorkerByJobId,
       resolveOrderItem,
       findItemAcrossSources,
     }),
-    [companies, corrugationQtyByJobId, findItemAcrossSources, firms, loadingSlips, orders, phpJobs, plateJobs, plans, productions, resolveOrderItem, schedules],
+    [atJobWorkerByJobId, companies, corrugationQtyByJobId, findItemAcrossSources, firms, loadingSlips, orders, phpJobs, plateJobs, plans, productions, resolveOrderItem, schedules],
   );
 
   const groupedData = useMemo(() => {
@@ -207,6 +276,8 @@ export function PendingLoading() {
         projection.order?.orderNo || "N/A",
         getFirmDisplayNameById(projection.firmId, firms),
         projection.plan.planNo,
+        formatDate(projection.plan.date),
+        String(projection.item?.erp || projection.order?.erpCode || ""),
         Number(projection.plan.plannedQty || 0),
         Number(projection.plan.loadedQty || 0),
         projection.pendingQty,
@@ -234,6 +305,7 @@ export function PendingLoading() {
           itemSource,
           itemId,
           itemName: item?.name || "Item unavailable",
+          erp: String(item?.erp || order?.erpCode || "").trim(),
           plans: [],
           eligibleJobs,
         });
@@ -288,33 +360,40 @@ export function PendingLoading() {
     };
   }, [planProjections, firms]);
 
-  // One sort for every plan table: each item's plans are sorted inside their own table.
-  const { sort: planSort, toggle: togglePlanSort } = useTableSort<never>([], () => null);
-  const sortedGroupedData = useMemo(() => {
-    if (!planSort) return groupedData;
-    const getPlanValue = (plan: GroupedPlan["plans"][number]) => {
-      switch (planSort.key) {
-        case "orderNo": return plan.orderNo;
-        case "firmName": return plan.firmName;
-        case "planNo": return plan.planNo || "";
-        case "plannedQty": return Number(plan.plannedQty || 0);
-        case "loadedQty": return Number(plan.loadedQty || 0);
-        case "pendingQty": return plan.pendingQty;
-        default: return "";
-      }
-    };
-    return groupedData.map((company) => ({
-      ...company,
-      items: company.items.map((itemGroup) => ({ ...itemGroup, plans: sortRows(itemGroup.plans, getPlanValue, planSort.direction) })),
-    }));
-  }, [groupedData, planSort]);
-
-  useEffect(() => {
-    if (didInitExpand.current) return;
-    if (groupedData.length === 0) return;
-    didInitExpand.current = true;
-    setExpandedCompanies(new Set(groupedData.map((group) => group.groupKey)));
-  }, [groupedData]);
+  // One flat table: a row per dispatch plan, latest plan date on top.
+  const planRows = useMemo(
+    () => groupedData.flatMap((company) => company.items.flatMap((group) => group.plans.map((plan) => ({ plan, group })))),
+    [groupedData],
+  );
+  const { sorted: sortedPlanRows, sort: planSort, toggle: togglePlanSort } = useTableSort(planRows, ({ plan, group }, key) => {
+    switch (key) {
+      case "date": return String(plan.date || "").slice(0, 10);
+      case "planNo": return plan.planNo || "";
+      case "orderNo": return plan.orderNo;
+      case "firmName": return plan.firmName;
+      case "companyName": return group.companyName;
+      case "itemName": return group.itemName;
+      case "itemSource": return group.itemSource;
+      case "plannedQty": return Number(plan.plannedQty || 0);
+      case "loadedQty": return Number(plan.loadedQty || 0);
+      case "pendingQty": return plan.pendingQty;
+      default: return "";
+    }
+  }, [], { key: "date", direction: "desc" });
+  // PDF (Download / WhatsApp) of the rows on screen: filters and sort applied, every page.
+  const pendingLoadingSpec = () => sortedPlanRows.length ? pendingLoadingPdfSpec(sortedPlanRows.map(({ plan, group }) => ({
+    date: String(plan.date || ""),
+    planNo: String(plan.planNo || ""),
+    orderNo: plan.orderNo,
+    firmName: plan.firmName,
+    companyName: group.companyName,
+    itemName: group.itemName,
+    itemSource: String(group.itemSource || ""),
+    planned: Number(plan.plannedQty || 0),
+    loaded: Number(plan.loadedQty || 0),
+    pending: plan.pendingQty,
+  })), new Date()) : null;
+  const { page: planPage, setPage: setPlanPage, pageSize: planPageSize, setPageSize: setPlanPageSize, totalItems: planTotal, paginatedItems: pagedPlanRows } = useClientPagination(sortedPlanRows, 100);
 
   const currentAdjustmentByJobId = useMemo(() => {
     const map = new Map<string, number>();
@@ -330,7 +409,7 @@ export function PendingLoading() {
   const getPlanOpeningStockQty = (key: string) => Number(openingStockQtys[key] || 0);
   const getAlreadyLoadedForJob = (jobId: string) => existingLoadedByJobId.get(String(jobId || "").trim().toLowerCase()) || 0;
 
-  const getFirmStockBalance = (itemId: string, firmId: string) => {
+  const getFirmStockBalance = (itemId: string, firmId: string, jobs: EligibleLoadingJob[] = []) => {
     const catalogItem = itemsBySource.FG.find((row) => row.id === itemId);
     const lookupKeys = [
       itemId,
@@ -345,8 +424,52 @@ export function PendingLoading() {
         .some((key) => key && lookupKeys.includes(key))
     );
     const firmStock = (item as any)?.firmStocks?.[firmId];
-    if (firmStock && Number.isFinite(Number(firmStock.balance))) return Math.max(0, Number(firmStock.balance));
-    return 0;
+    if (!firmStock) return 0;
+    // FG Stock row = stock with no job behind it: Opening + FG receipts (not
+    // the auto inter-firm MRRs) − what was already loaded from FG Stock.
+    // Job boxes are shown on their own job rows, so they are not counted here.
+    const itemKeys = new Set([...lookupKeys, ...[item?.id, (item as any)?.npdId, (item as any)?.itemId, item?.erp].map((value) => String(value || "").trim().toLowerCase()).filter(Boolean)]);
+    const usedFromStock = loadingSlips.reduce((sum, slip) => {
+      if (["cancelled", "canceled"].includes(String(slip.status || "").trim().toLowerCase())) return sum;
+      return sum + (slip.lines || []).reduce((lineSum, line) => {
+        if (String(line.itemSource || "FG").trim().toUpperCase() !== "FG") return lineSum;
+        if (!itemKeys.has(String(line.itemId || "").trim().toLowerCase())) return lineSum;
+        return lineSum + (line.allocations || []).reduce((allocSum, allocation: any) => {
+          if (String(allocation?.sourceType || "").trim().toLowerCase() !== "opening_stock") return allocSum;
+          const allocationFirm = String(allocation?.sourceFirmId || slip.firmId || "").trim();
+          return allocationFirm === firmId ? allocSum + (Number(allocation?.qty) || 0) : allocSum;
+        }, 0);
+      }, 0);
+    }, 0);
+    const nonJobIn = Number(firmStock.opening || 0) + Number(firmStock.receiptNonJob ?? firmStock.receipt ?? 0);
+    const nonJobFormula = nonJobIn - usedFromStock;
+    // Cap by the firm's book stock: Balance (Opening + Receipts + Production −
+    // Invoiced) − slips loaded but not invoiced − loading wastage − what the job
+    // rows already offer. Old invoices used the opening stock without an FG
+    // Stock entry, so the formula above alone can overstate it.
+    let loadedNotInvoiced = 0;
+    let slipWastage = 0;
+    loadingSlips.forEach((slip) => {
+      if (["cancelled", "canceled"].includes(String(slip.status || "").trim().toLowerCase())) return;
+      if (String(slip.firmId || slip.orderFirmId || "").trim() !== firmId) return;
+      const itemLines = (slip.lines || []).filter((line) => String(line.itemSource || "FG").trim().toUpperCase() === "FG" && itemKeys.has(String(line.itemId || "").trim().toLowerCase()));
+      if (!itemLines.length) return;
+      if (!String(slip.invoiceId || "").trim()) loadedNotInvoiced += itemLines.reduce((sum, line) => sum + (Number(line.loadedQty) || 0), 0);
+      slipWastage += (slip.jobWastage || []).reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
+    });
+    const jobRowsAvailable = jobs.reduce((sum, job) => {
+      const key = String(job.jobId || "").trim();
+      const available = printingCompleteJobIds.has(key)
+        ? Math.max(0, (printedQtyByJobId.get(key) || 0) - job.alreadyLoaded - (job.loadingWastage || 0) - (job.atJobWorker || 0))
+        : job.yetToLoad;
+      return sum + available;
+    }, 0);
+    // FG Purchase lots are shown on their own rows, so they are left out of the FG Stock row.
+    const lots = lotsForItem(String(item?.id || itemId), firmId);
+    const lotsReceived = lots.reduce((sum, lot) => sum + Number(lot.received || 0), 0);
+    const lotsLeft = lots.reduce((sum, lot) => sum + Math.max(0, Number(lot.balance || 0)), 0);
+    const bookRemainder = Number(firmStock.balance || 0) - loadedNotInvoiced - slipWastage - jobRowsAvailable - lotsLeft;
+    return Math.max(0, Math.min(nonJobFormula - lotsReceived, bookRemainder));
   };
 
   const isTruckAvailableForLoading = (truckId: string) => {
@@ -369,7 +492,8 @@ export function PendingLoading() {
     const ffg = jobSource === "FG" ? corrugationQtyByJobId.get(jobId) || 0 : Number(production?.productionOutputQty || 0);
     const alreadyLoaded = getAlreadyLoadedForJob(jobId);
     const currentAdjustments = currentAdjustmentByJobId.get(jobId) || 0;
-    return Math.max(0, ffg - alreadyLoaded - currentAdjustments + currentRowQty);
+    const atJobWorker = atJobWorkerByJobId.get(jobId) || 0;
+    return Math.max(0, ffg - alreadyLoaded - atJobWorker - currentAdjustments + currentRowQty);
   };
 
   const getModalKey = (companyId: string, itemSource: OrderItemSource, itemId: string) => `${companyId}::${itemSource}::${itemId}`;
@@ -380,8 +504,18 @@ export function PendingLoading() {
     const byJobId = jobSplitQtys[modalKey] || {};
     const openingStockQty = getPlanOpeningStockQty(modalKey);
     const jobAllocatedTotal = Object.values(byJobId).reduce<number>((sum, qty) => sum + Number(qty || 0), 0);
-    const allocatedTotal = jobAllocatedTotal + openingStockQty;
+    const purchaseTotal = modal.itemSource === "FG" ? getPlanPurchaseTotal(modalKey) : 0;
+    const allocatedTotal = jobAllocatedTotal + openingStockQty + purchaseTotal;
     const errors: string[] = [];
+    if (modal.itemSource === "FG") {
+      const lots = lotsForItem(modal.itemId, modal.firmId);
+      Object.entries(purchaseQtys[modalKey] || {}).forEach(([mrrNo, qty]) => {
+        const value = Number(qty || 0);
+        if (value < 0) errors.push(`Purchase ${mrrNo}: quantity cannot be negative.`);
+        const lot = lots.find((row) => row.mrrNo === mrrNo);
+        if (value > 0 && (!lot || value > Number(lot.balance || 0) + 0.0001)) errors.push(`Purchase ${mrrNo}: only ${Number(lot?.balance || 0).toLocaleString()} left.`);
+      });
+    }
 
     const totalPending = modal.plans.reduce((sum, plan) => sum + Number(plan.pendingQty || 0), 0);
 
@@ -393,22 +527,47 @@ export function PendingLoading() {
     // FG stock limits only the FG Stock row; job rows are limited by their
     // Corrugation (Liner) balance, so loading no longer waits for Prod (FG).
 
-    Object.entries(byJobId).forEach(([jobId, qty]) => {
-      const value = Number(qty || 0);
-      if (value <= 0) return;
-      const remainingCapacity = getRemainingCapacityForJob(jobId, value, modal.itemSource);
-      if (value > remainingCapacity + 0.0001) {
-        errors.push("Adjust Now cannot exceed Yet to Load for a job.");
-      }
-    });
+    // A job may be loaded beyond its Available (Corrugation Liner) balance; the row shows how much over.
+    // Loading wastage: never negative. Once Printing is Complete, Load Now +
+    // Loading Wastage cannot go beyond what is left of the printed quantity.
+    if (modal.itemSource === "FG") {
+      const wastageByJob = jobWastageQtys[modalKey] || {};
+      const jobIds = new Set([...Object.keys(byJobId), ...Object.keys(wastageByJob)]);
+      jobIds.forEach((jobId) => {
+        const key = String(jobId || "").trim();
+        const job = modal.eligibleJobs?.find((row: any) => String(row.jobId) === key);
+        const jobNo = job?.jobNo || key;
+        const loadNow = Number(byJobId[jobId] || 0);
+        const wastageNow = Number(wastageByJob[jobId] || 0);
+        if (wastageNow < 0) errors.push(`${jobNo}: Loading wastage cannot be negative.`);
+        if (!(loadNow > 0) && !(wastageNow > 0)) return;
+        if (!printingCompleteJobIds.has(key)) return;
+        // Printing Complete: wastage must be entered (0 allowed) and both ticks given.
+        if (loadNow > 0) {
+          const rawWastage = wastageByJob[jobId];
+          if (rawWastage === undefined || rawWastage === "") errors.push(`${jobNo}: Enter Loading Wastage (0 if none).`);
+          else {
+            const sig = `${loadNow}|${wastageNow}`;
+            const ticks = jobTicks[`${modalKey}::${key}`] || {};
+            if (ticks.wastage !== sig || ticks.pendingFg !== sig) errors.push(`${jobNo}: Tick both confirmations (loading wastage and Pending FG).`);
+          }
+        }
+        const printed = printedQtyByJobId.get(key) || 0;
+        const loaded = getAlreadyLoadedForJob(key);
+        const earlierWastage = existingWastageByJobId.get(key.toLowerCase()) || 0;
+        const atJobWorker = atJobWorkerByJobId.get(key) || 0;
+        const enteredNow = currentAdjustmentByJobId.get(key) || loadNow;
+        const left = printed - loaded - earlierWastage - atJobWorker;
+        if (enteredNow + wastageNow > left + 0.0001) {
+          errors.push(`${jobNo}: Printing is Complete. Printed ${printed.toLocaleString()}, already loaded ${loaded.toLocaleString()}${earlierWastage ? `, loading wastage so far ${earlierWastage.toLocaleString()}` : ""}${atJobWorker ? `, at job worker ${atJobWorker.toLocaleString()}` : ""}, so at most ${Math.max(0, left).toLocaleString()} can be loaded or wasted. You entered ${enteredNow.toLocaleString()} load + ${wastageNow.toLocaleString()} wastage.`);
+        }
+      });
+    }
 
     if (modal.itemSource === "FG" && npdStockLoading) errors.unshift("FG stock is still loading. Please wait a moment.");
     const stockLabel = modal.itemSource === "FG" ? "FG Stock" : `${modal.itemSource} Stock`;
     if (openingStockQty < 0) errors.push(`${stockLabel} quantity cannot be negative.`);
-    if (modal.itemSource === "FG") {
-      const firmBalance = getFirmStockBalance(modal.itemId, modal.firmId);
-      if (openingStockQty > firmBalance + 0.0001) errors.push(`${stockLabel} cannot exceed ${firmBalance.toLocaleString()} available for ${getFirmDisplayNameById(modal.firmId, firms)}.`);
-    }
+    // Stock is checked against live stock (physical count + movements) on save, server-side too.
     if (allocatedTotal <= 0) errors.push("At least one positive adjustment is required.");
     if (Math.abs(allocatedTotal - rowLoadedQty) > 0.0001) errors.push(`Job/${stockLabel} total must exactly match Loaded qty.`);
 
@@ -423,7 +582,7 @@ export function PendingLoading() {
   const modalHasErrors = useMemo(() => {
     if (!loadingModal) return false;
     return !getModalValidation(loadingModal).isValid;
-  }, [jobSplitQtys, loadedQuantities, loadingModal, openingStockQtys, currentAdjustmentByJobId, existingLoadedByJobId, productionMap, corrugationQtyByJobId, modalTruckId, modalManualTruckNo, packingDetails, extraItemsQty, npdItems, npdStockLoading, itemsBySource.FG, firms]);
+  }, [purchaseQtys, purchaseLots, atJobWorkerByJobId, jobSplitQtys, jobWastageQtys, existingWastageByJobId, printedQtyByJobId, printingCompleteJobIds, loadedQuantities, loadingModal, openingStockQtys, currentAdjustmentByJobId, existingLoadedByJobId, productionMap, corrugationQtyByJobId, modalTruckId, modalManualTruckNo, packingDetails, extraItemsQty, npdItems, npdStockLoading, itemsBySource.FG, firms, jobTicks]);
 
   const handleOpenLoad = (firmId: string, companyId: string, itemSource: OrderItemSource, itemId: string, itemName: string, itemPlans: PendingPlan[]) => {
     const firm = firms.find((row) => row.id === firmId);
@@ -439,9 +598,12 @@ export function PendingLoading() {
 
     setLoadedQuantities({ [modalKey]: totalPending });
     setOpeningStockQtys({ [modalKey]: "" });
+    setPurchaseQtys({});
     setJobSplitQtys({
       [modalKey]: Object.fromEntries(eligibleJobs.map((j) => [j.jobId, ""])),
     });
+    setJobWastageQtys({ [modalKey]: {} });
+    setJobTicks({});
     setModalTruckId("");
     setModalManualTruckNo("");
     setPackingDetails(createEmptyPackingRows());
@@ -454,7 +616,9 @@ export function PendingLoading() {
     setLoadingModal(null);
     setLoadedQuantities({});
     setJobSplitQtys({});
+    setJobWastageQtys({});
     setOpeningStockQtys({});
+    setPurchaseQtys({});
     setModalTruckId("");
     setModalManualTruckNo("");
     setPackingDetails(createEmptyPackingRows());
@@ -590,6 +754,16 @@ export function PendingLoading() {
       });
     }
 
+    if (loadingModal.itemSource === "FG") {
+      const lots = lotsForItem(loadingModal.itemId, loadingModal.firmId);
+      Object.entries(purchaseQtys[modalKey] || {}).forEach(([mrrNo, qty]) => {
+        const value = Number(qty || 0);
+        const lot = lots.find((row) => row.mrrNo === mrrNo);
+        if (!lot || value <= 0) return;
+        allocationPool.push({ sourceType: "purchase", mrrId: lot.mrrId, mrrNo: lot.mrrNo, sourceRef: `Purchase ${lot.mrrNo}`, qty: value, sourceFirmId: lot.firmId || loadingModal.firmId });
+      });
+    }
+
     const loadingSlipLimitError = getJobLoadingSlipLimitError(allocationPool, loadingSlips);
     if (loadingSlipLimitError) {
       alert(loadingSlipLimitError);
@@ -670,6 +844,38 @@ export function PendingLoading() {
         orderFirmId: loadingModal.firmId,
         packingDetails: packingDetails.filter(d => d.bundles > 0 && d.packSize > 0),
         extraItemsQty: Number(extraItemsQty || 0) || undefined,
+        jobWastage: loadingModal.itemSource === "FG"
+          ? Object.entries(jobWastageQtys[modalKey] || {})
+              .map(([jobId, qty]) => {
+                const production = productionMap.get(jobId);
+                return { jobId, jobNo: production ? getLoadingJobNumber(production) : "", qty: Number(qty || 0) };
+              })
+              .filter((row) => row.qty > 0 && row.jobNo)
+          : undefined,
+        // Per FG job: confirmed here when Printing was Complete (both ticks given),
+        // else left for Pending Loading Wastage after Printing is Complete.
+        jobConfirmations: loadingModal.itemSource === "FG"
+          ? Object.entries(byJobId)
+              .filter(([jobId, qty]) => jobId && Number(qty || 0) > 0)
+              .map(([jobId, qty]) => {
+                const key = String(jobId).trim();
+                const production = productionMap.get(jobId);
+                const jobNo = production ? getLoadingJobNumber(production) : "";
+                const printingCompleteAtLoading = printingCompleteJobIds.has(key);
+                if (!printingCompleteAtLoading) return { jobId, jobNo, printingCompleteAtLoading };
+                const wastage = Number(jobWastageQtys[modalKey]?.[jobId] || 0);
+                const job = loadingModal.eligibleJobs?.find((row) => String(row.jobId) === key);
+                const available = Math.max(0, (printedQtyByJobId.get(key) || 0) - (job?.alreadyLoaded || 0) - (job?.loadingWastage || 0) - (job?.atJobWorker || 0));
+                return {
+                  jobId, jobNo, printingCompleteAtLoading,
+                  wastage,
+                  pendingFg: available - Number(qty || 0) - wastage,
+                  confirmedBy: confirmUserName,
+                  confirmedById: String(user?.id || ""),
+                  confirmedAt: new Date().toISOString(),
+                };
+              })
+          : undefined,
       };
       const phpDetails = buildLinkedLoadingDetailsFromSlip({
         slip: baseSlip,
@@ -702,26 +908,23 @@ export function PendingLoading() {
         phpDetails,
         plateDetails,
       };
-      const shortages = getPhpPlateStockShortages({
-        phpDetails,
-        plateDetails,
-        phpMasterRows: phpItemMaster,
-        plateMasterRows: plateItemMaster,
-        phpJobs,
-        plateJobs,
-        fgLoadingSlips: loadingSlips,
-        phpLoadingSlips,
-        plateLoadingSlips,
-        parentFgLoadingId: newSlip.id,
-      });
-      if (shortages.length > 0) {
-        alert(buildPhpPlateStockAlertMessage(shortages));
+      // Stock (physical count + movements since) cannot go below zero, FG and linked PHP / Plate.
+      const stockMessage = await checkLiveStock("loading_slips", [newSlip]);
+      if (stockMessage) {
+        alert(stockMessage);
         return;
       }
 
       const loadingSaveResult = await updateLoadingSlips((prev) => [...prev, newSlip]);
-      await updatePhpLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: newSlip, details: phpDetails, source: "PHP" }));
-      await updatePlateLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: newSlip, details: plateDetails, source: "PLATE" }));
+      // The FG slip is already saved here. If its linked PHP / Plate slip fails, say so
+      // plainly and carry on: the FG slip must not be reported as not saved.
+      try {
+        await updatePhpLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: newSlip, details: phpDetails, source: "PHP" }));
+        await updatePlateLoadingSlips((prev) => upsertFgLinkedChildSlip({ prevSlips: prev, parentSlip: newSlip, details: plateDetails, source: "PLATE" }));
+      } catch (linkedErr) {
+        console.error("Linked PHP / Plate slip save failed:", linkedErr);
+        alert(`Loading slip was saved, but its linked PHP / Plate slip could not be saved.${linkedErr instanceof Error && linkedErr.message ? `\n\n${linkedErr.message}` : ""}\n\nPlease tell Admin.`);
+      }
 
       await updatePlans((prev) =>
         prev.map((plan) => {
@@ -745,6 +948,7 @@ export function PendingLoading() {
       handleCloseLoad();
     } catch (err) {
       console.error("Failed to submit loading:", err);
+      alert(`Loading slip was not saved.${err instanceof Error && err.message ? `\n\n${err.message}` : ""}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -783,13 +987,26 @@ export function PendingLoading() {
   const listFiltered = Boolean(searchTerm.trim() || firmFilter || sourceFilter || companyFilter || itemFilter);
   const clearListFilters = () => { setSearchTerm(""); setFirmFilter(""); setSourceFilter(""); setCompanyFilter(""); setItemFilter(""); };
   const listTotals = useMemo(() => {
-    let items = 0; let plans = 0; let pending = 0;
+    let items = 0; let plans = 0; let pending = 0; let planned = 0; let loaded = 0;
+    const companyNames = new Set<string>();
     groupedData.forEach((company) => company.items.forEach((itemGroup) => {
       items += 1;
-      itemGroup.plans.forEach((plan) => { plans += 1; pending += plan.pendingQty; });
+      companyNames.add(itemGroup.companyName);
+      itemGroup.plans.forEach((plan) => { plans += 1; pending += plan.pendingQty; planned += Number(plan.plannedQty || 0); loaded += Number(plan.loadedQty || 0); });
     }));
-    return { companies: groupedData.length, items, plans, pending };
+    return { companies: companyNames.size, items, plans, pending, planned, loaded };
   }, [groupedData]);
+  const renderLoadButton = (group: GroupedPlan) => (
+    <button
+      type="button"
+      onClick={() => handleOpenLoad(group.firmId, group.companyId, group.itemSource, group.itemId, group.itemName, group.plans)}
+      disabled={!group.loadable}
+      title={group.unavailableReason ? `${group.unavailableReason}. Loading is unavailable until this link is repaired.` : "Make loading slip for this item"}
+      className="inline-flex items-center gap-1 rounded border-2 border-black bg-indigo-700 px-3 py-1 text-[10px] font-black uppercase tracking-wider text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      <TruckIcon size={13} /> Load
+    </button>
+  );
   const renderCancelControl = (plan: PendingPlan) => cancelingPlanId === plan.id ? (
     <div className="flex items-center justify-center gap-1">
       <input
@@ -826,8 +1043,16 @@ export function PendingLoading() {
 
   return (
     <div className="space-y-4">
-      <div className="border-b border-black pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Loading</h2>
+        <div data-header-action="true" className="flex flex-wrap items-center justify-end gap-3">
+          {exportsAllowed() ? (
+            <button type="button" data-export="pdf" onClick={() => { const spec = pendingLoadingSpec(); if (spec) buildReportPdf(spec).save(spec.fileName); }} disabled={!sortedPlanRows.length} title="Download PDF" className="inline-flex items-center gap-2 rounded border border-red-700 px-3 py-1.5 text-sm font-bold uppercase tracking-tight text-red-700 hover:bg-red-50 disabled:opacity-40">
+              <FileText size={16} /><span>PDF</span>
+            </button>
+          ) : null}
+          <SendReportWhatsappButton report="pending-loading" title="Pending Loading" loading={pageLoading} disabled={!sortedPlanRows.length} buildRequest={() => ({ filters: { firm: firmFilter, source: sourceFilter, company: companyFilter, item: itemFilter }, label: "as on now" })} />
+        </div>
       </div>
 
       <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
@@ -844,146 +1069,99 @@ export function PendingLoading() {
         </div>
       </div>
 
-      {groupedData.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-          <span>{listTotals.companies} {listTotals.companies === 1 ? "company" : "companies"} · {listTotals.items} {listTotals.items === 1 ? "item" : "items"} · {listTotals.plans} {listTotals.plans === 1 ? "plan" : "plans"} · Pending <span className="text-indigo-700">{listTotals.pending.toLocaleString()}</span></span>
-          <span className="flex gap-2">
-            <button type="button" onClick={() => setExpandedCompanies(new Set(groupedData.map((group) => group.groupKey)))} className="rounded border border-black bg-white px-2 py-1 text-[11px] font-bold hover:bg-slate-100">Expand all</button>
-            <button type="button" onClick={() => setExpandedCompanies(new Set())} className="rounded border border-black bg-white px-2 py-1 text-[11px] font-bold hover:bg-slate-100">Collapse all</button>
-          </span>
+      {planRows.length > 0 ? (
+        <div className="text-xs font-bold text-slate-700">
+          {listTotals.plans} {listTotals.plans === 1 ? "plan" : "plans"} · {listTotals.companies} {listTotals.companies === 1 ? "company" : "companies"} · Pending <span className="text-indigo-700">{listTotals.pending.toLocaleString()}</span>
         </div>
       ) : null}
 
-      {pageLoading && groupedData.length === 0 ? (
+      {pageLoading && planRows.length === 0 ? (
         <div className="flex justify-center p-12">
           <Spinner />
         </div>
-      ) : groupedData.length === 0 ? (
+      ) : planRows.length === 0 ? (
         <div className="rounded-lg border-2 border-dashed border-slate-300 bg-white p-12 text-center">
           <Package className="mx-auto mb-4 h-12 w-12 text-slate-300" />
           <p className="font-medium text-slate-500">No eligible pending loading plans found.</p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {sortedGroupedData.map((company) => {
-            const open = expandedCompanies.has(company.groupKey);
-            const companyPending = company.items.reduce((sum, itemGroup) => sum + itemGroup.plans.reduce((total, plan) => total + plan.pendingQty, 0), 0);
-            return (
-            <div key={company.groupKey} className="overflow-hidden rounded-lg border-2 border-black bg-white">
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => {
-                  setExpandedCompanies((current) => {
-                    const next = new Set(current);
-                    if (next.has(company.groupKey)) next.delete(company.groupKey);
-                    else next.add(company.groupKey);
-                    return next;
-                  });
-                }}
-                className={cn("flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors sm:px-4", open ? "bg-indigo-700 text-white" : "bg-white text-black hover:bg-indigo-50")}
-              >
-                <span className={cn("shrink-0 rounded p-1.5", open ? "bg-white/15" : "bg-indigo-100 text-indigo-700")}><TruckIcon size={18} /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="block break-words text-sm font-black uppercase leading-tight sm:text-base">{company.companyName}</span>
-                  <span className={cn("mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold", open ? "text-indigo-100" : "text-slate-600")}>
-                    <span>{company.firmName}</span>
-                    <span>·</span>
-                    <span>{company.items.length} {company.items.length === 1 ? "item" : "items"}</span>
-                    <span>·</span>
-                    <span>Pending {companyPending.toLocaleString()}</span>
-                  </span>
-                </span>
-                <ChevronDown size={20} className={cn("shrink-0 transition-transform duration-200", open ? "rotate-180" : "")} />
-              </button>
-
-              {open ? (
-                <div className="space-y-3 border-t-2 border-black bg-slate-50 p-2 sm:p-3">
-                  {company.items.map((itemGroup) => {
-                    const itemPending = itemGroup.plans.reduce((total, plan) => total + plan.pendingQty, 0);
-                    return (
-                    <div key={`${itemGroup.itemSource}::${itemGroup.itemId}`} className="overflow-hidden rounded border border-slate-400 bg-white">
-                      <div className="flex flex-col gap-2 border-l-4 border-indigo-600 bg-indigo-50 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="flex min-w-0 items-start gap-2">
-                          <Package size={18} className="mt-0.5 shrink-0 text-indigo-600" />
-                          <div className="min-w-0">
-                            <div className="break-words text-sm font-black uppercase leading-tight text-black">{itemGroup.itemName}</div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
-                              <span className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-[10px] font-black uppercase text-indigo-700">{itemGroup.itemSource}</span>
-                              <span>{itemGroup.plans.length} {itemGroup.plans.length === 1 ? "plan" : "plans"}</span>
-                              <span>· Pending <span className="text-indigo-700">{itemPending.toLocaleString()}</span></span>
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenLoad(itemGroup.firmId, company.companyId, itemGroup.itemSource, itemGroup.itemId, itemGroup.itemName, itemGroup.plans)}
-                          disabled={!itemGroup.loadable}
-                          title={itemGroup.unavailableReason}
-                          className="inline-flex w-full shrink-0 items-center justify-center gap-2 rounded border-2 border-black bg-indigo-700 px-5 py-2 text-xs font-black uppercase tracking-widest text-white transition hover:bg-indigo-800 active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto"
-                        >
-                          <TruckIcon size={16} /> Load Item
-                        </button>
-                      </div>
-                      {itemGroup.unavailableReason ? <p className="mx-3 mt-2 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700">{itemGroup.unavailableReason}. Loading is unavailable until this link is repaired.</p> : null}
-
-                      {/* Phones: one compact card per plan. */}
-                      <div className="divide-y divide-slate-300 md:hidden">
-                        {itemGroup.plans.map((plan) => (
-                          <div key={plan.id} className="space-y-2 p-3">
-                            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
-                              <span className="font-black text-black">{plan.planNo || "-"}</span>
-                              <span className="font-semibold text-slate-600">{plan.orderNo} · {plan.firmName}</span>
-                            </div>
-                            <div className="grid grid-cols-3 gap-1 text-center">
-                              {([["Planned", Number(plan.plannedQty || 0), "text-black"], ["Loaded", Number(plan.loadedQty || 0), "text-emerald-700"], ["Pending", plan.pendingQty, "text-indigo-700"]] as const).map(([label, value, tone]) => (
-                                <div key={label} className="rounded border border-slate-300 bg-slate-50 px-1 py-1">
-                                  <div className="text-[9px] font-black uppercase text-slate-500">{label}</div>
-                                  <div className={cn("text-sm font-black", tone)}>{value.toLocaleString()}</div>
-                                </div>
-                              ))}
-                            </div>
-                            <div className="flex justify-end">{renderCancelControl(plan)}</div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="hidden overflow-x-auto md:block">
-                        <table data-disable-table-pagination className="w-full border-collapse">
-                          <thead className="bg-slate-100">
-                            <tr>
-                              <th className="border-y border-r border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-700"><SortHeader label={"Order No"} sortKey="orderNo" sort={planSort} onToggle={togglePlanSort} /></th>
-                              <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-700"><SortHeader label={"Firm"} sortKey="firmName" sort={planSort} onToggle={togglePlanSort} /></th>
-                              <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-700"><SortHeader label={"Plan No"} sortKey="planNo" sort={planSort} onToggle={togglePlanSort} /></th>
-                              <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-700"><SortHeader label={"Planned"} sortKey="plannedQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
-                              <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-700"><SortHeader label={"Loaded"} sortKey="loadedQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
-                              <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-indigo-700"><SortHeader label={"Pending"} sortKey="pendingQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
-                              <th className="border-y border-l border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-slate-700">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody className="bg-white">
-                            {itemGroup.plans.map((plan) => (
-                              <tr key={plan.id} className="hover:bg-slate-50">
-                                <td className="whitespace-nowrap border-y border-r border-slate-300 px-3 py-2 text-xs font-medium text-black">{plan.orderNo}</td>
-                                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-medium text-black">{plan.firmName}</td>
-                                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-bold text-black">{plan.planNo || "-"}</td>
-                                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs text-black">{Number(plan.plannedQty || 0).toLocaleString()}</td>
-                                <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-bold text-emerald-700">{Number(plan.loadedQty || 0).toLocaleString()}</td>
-                                <td className="whitespace-nowrap border border-slate-300 bg-indigo-50/40 px-3 py-2 text-right text-xs font-black text-indigo-700">{plan.pendingQty.toLocaleString()}</td>
-                                <td className="whitespace-nowrap border-y border-l border-slate-300 px-3 py-2 text-center">{renderCancelControl(plan)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                    );
-                  })}
+        <div className="space-y-2">
+          {/* Phones: one compact card per plan. */}
+          <div className="space-y-2 md:hidden">
+            {pagedPlanRows.map(({ plan, group }) => (
+              <div key={plan.id} className="space-y-2 rounded border-2 border-black bg-white p-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+                  <span className="font-black text-black">{plan.planNo || "-"} · {formatDate(plan.date)}</span>
+                  <span className="font-semibold text-slate-600">{plan.orderNo} · {plan.firmName}</span>
                 </div>
-              ) : null}
-            </div>
-            );
-          })}
+                <div className="text-xs font-black uppercase leading-tight text-black">{group.companyName}</div>
+                <div className="text-[11px] font-bold text-slate-600">{group.itemName}{group.erp ? <span className="text-slate-400"> · {group.erp}</span> : null} <span className="ml-1 rounded border border-indigo-300 px-1 text-[9px] font-black text-indigo-700">{group.itemSource}</span></div>
+                <div className="grid grid-cols-3 gap-1 text-center">
+                  {([["Planned", Number(plan.plannedQty || 0), "text-black"], ["Loaded", Number(plan.loadedQty || 0), "text-emerald-700"], ["Pending", plan.pendingQty, "text-indigo-700"]] as const).map(([label, value, tone]) => (
+                    <div key={label} className="rounded border border-slate-300 bg-slate-50 px-1 py-1">
+                      <div className="text-[9px] font-black uppercase text-slate-500">{label}</div>
+                      <div className={cn("text-sm font-black", tone)}>{value.toLocaleString()}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  {renderCancelControl(plan)}
+                  {renderLoadButton(group)}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden overflow-x-auto rounded border-2 border-black bg-white md:block">
+            <table className="w-full border-collapse text-xs [&_th]:whitespace-normal [&_th]:px-2 [&_th]:text-[10px] [&_th]:leading-tight [&_td]:px-2">
+              <thead className="bg-indigo-700">
+                <tr>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Plan Date" sortKey="date" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Plan No" sortKey="planNo" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Order No" sortKey="orderNo" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Firm" sortKey="firmName" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Company" sortKey="companyName" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Item" sortKey="itemName" sort={planSort} onToggle={togglePlanSort} /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Planned" sortKey="plannedQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Loaded" sortKey="loadedQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
+                  <th className="border border-slate-300 px-3 py-2 text-[10px] font-black uppercase tracking-wider text-white"><SortHeader label="Pending" sortKey="pendingQty" sort={planSort} onToggle={togglePlanSort} align="right" /></th>
+                  <th className="border border-slate-300 px-2 py-2 text-[10px] font-black uppercase tracking-wider text-white">Action</th>
+                  
+                </tr>
+              </thead>
+              <tbody className="bg-white">
+                {pagedPlanRows.map(({ plan, group }) => (
+                  <tr key={plan.id} className={cn("hover:bg-slate-50", group.loadable ? "" : "bg-red-50/40 text-slate-500")}>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-bold text-black">{formatDate(plan.date)}</td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs font-bold text-black" title={plan.planNo}>{shortDocNo(plan.planNo)}</td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs text-black" title={plan.orderNo}>{shortDocNo(plan.orderNo)}</td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-xs text-black">{plan.firmName}</td>
+                    <td className="min-w-[120px] max-w-[160px] border border-slate-300 px-2 py-2 text-xs font-bold text-black" title={group.companyName}><span className="line-clamp-2">{group.companyName}</span></td>
+                    <td className="min-w-[180px] max-w-[260px] border border-slate-300 px-2 py-2 text-xs text-black" title={group.itemName}><span className="line-clamp-2">{group.itemSource !== "FG" ? <span className="mr-1 rounded border border-indigo-300 bg-indigo-50 px-1 text-[9px] font-black uppercase text-indigo-700">{group.itemSource}</span> : null}{group.itemName}{group.erp ? <span className="font-semibold text-slate-400"> · {group.erp}</span> : null}</span></td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs text-black">{Number(plan.plannedQty || 0).toLocaleString()}</td>
+                    <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-bold text-emerald-700">{Number(plan.loadedQty || 0).toLocaleString()}</td>
+                    <td className="whitespace-nowrap border border-slate-300 bg-indigo-50/40 px-3 py-2 text-right text-xs font-black text-indigo-700">{plan.pendingQty.toLocaleString()}</td>
+                    <td className="whitespace-nowrap border border-slate-300 px-2 py-2">
+                      <div className="flex flex-col items-center gap-1">
+                        {renderLoadButton(group)}
+                        {renderCancelControl(plan)}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-slate-100">
+                <tr>
+                  <td colSpan={6} className="border border-slate-300 px-3 py-2 text-right text-[10px] font-black uppercase tracking-wider text-slate-700">Total</td>
+                  <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-black text-black">{listTotals.planned.toLocaleString()}</td>
+                  <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-black text-emerald-700">{listTotals.loaded.toLocaleString()}</td>
+                  <td className="whitespace-nowrap border border-slate-300 px-3 py-2 text-right text-xs font-black text-indigo-700">{listTotals.pending.toLocaleString()}</td>
+                  <td className="border border-slate-300" />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          {planTotal > 25 ? <ClientPagination page={planPage} pageSize={planPageSize} totalItems={planTotal} onPageChange={setPlanPage} onPageSizeChange={setPlanPageSize} pageSizeOptions={[50, 100, 250, 500]} /> : null}
         </div>
       )}
 
@@ -1089,32 +1267,42 @@ export function PendingLoading() {
                         </div>
 
                         <div className="table-frozen-scroll overflow-x-auto">
-                          <table className="w-full min-w-[680px] divide-y divide-slate-300 border-collapse">
+                          <table className="w-full min-w-[880px] divide-y divide-slate-300 border-collapse">
                             <thead className="sticky top-0 z-30 bg-slate-50">
                               <tr className="divide-x divide-slate-300 bg-slate-100">
                                 <th className="px-4 py-3 text-left text-xs font-black uppercase tracking-wider">Job No</th>
                                 <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider">{loadingModal.itemSource === "FG" ? "Corrugation (Liner)" : "Prod"}</th>
+                                {loadingModal.itemSource === "FG" ? <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider">Already Printed</th> : null}
                                 <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider">Already Loaded</th>
                                 <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider text-emerald-700">Available</th>
                                 <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider bg-indigo-50">Load Now</th>
+                                {loadingModal.itemSource === "FG" ? <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider bg-rose-50" title="Boxes damaged or lost while loading this job">Loading Wastage</th> : null}
+                                {loadingModal.itemSource === "FG" ? <th className="px-4 py-3 text-right text-xs font-black uppercase tracking-wider" title="Printing Complete: job balance left for the next slip (Available − Load Now − Loading Wastage)">FG Left</th> : null}
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 bg-white">
                               {jobs.map((job) => {
                                 const currentValue = jobSplitQtys[modalKey]?.[job.jobId] ?? "";
-                                const jobMax = job.yetToLoad;
+                                const wastageValue = jobWastageQtys[modalKey]?.[job.jobId] ?? "";
+                                const printingDone = loadingModal.itemSource === "FG" && printingCompleteJobIds.has(String(job.jobId || "").trim());
+                                const rowAvailable = printingDone
+                                  ? Math.max(0, (printedQtyByJobId.get(String(job.jobId || "").trim()) || 0) - job.alreadyLoaded - (job.loadingWastage || 0) - (job.atJobWorker || 0))
+                                  : job.yetToLoad;
+                                const overAvailable = Math.max(0, Number(currentValue || 0) + Number(wastageValue || 0) - rowAvailable);
+                                const fgLeft = rowAvailable - Number(currentValue || 0) - Number(wastageValue || 0);
                                 return (
-                                  <tr key={job.jobId} className="divide-x divide-slate-200 transition-colors hover:bg-indigo-50/40">
+                                  <React.Fragment key={job.jobId}>
+                                  <tr className="divide-x divide-slate-200 transition-colors hover:bg-indigo-50/40">
                                     <td className="px-4 py-3 text-xs font-black text-black">{job.jobNo}</td>
                                     <td className="px-4 py-3 text-right text-xs text-slate-600 font-medium">{job.productionQty.toLocaleString()}</td>
-                                    <td className="px-4 py-3 text-right text-xs text-slate-600 font-medium">{job.alreadyLoaded.toLocaleString()}</td>
-                                    <td className="px-4 py-3 text-right text-xs font-black text-emerald-700">{job.yetToLoad.toLocaleString()}</td>
+                                    {loadingModal.itemSource === "FG" ? <td className="px-4 py-3 text-right text-xs text-slate-600 font-medium">{(printedQtyByJobId.get(String(job.jobId || "").trim()) || 0).toLocaleString()}</td> : null}
+                                    <td className="px-4 py-3 text-right text-xs text-slate-600 font-medium">{job.alreadyLoaded.toLocaleString()}{job.loadingWastage ? <div className="mt-0.5 text-[10px] font-black text-rose-700" title="Loading wastage on earlier slips">+ {job.loadingWastage.toLocaleString()} wastage</div> : null}</td>
+                                    <td className="px-4 py-3 text-right text-xs font-black text-emerald-700">{rowAvailable.toLocaleString()}{printingDone ? <div className="mt-0.5 text-[10px] font-black text-indigo-700" title="Printing is Complete: Available = Printed − Already Loaded − Loading Wastage">Printing Complete</div> : null}{job.atJobWorker ? <div className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-900" title="Sent on a Job Work gate pass and not yet returned">At Job Worker: {job.atJobWorker.toLocaleString()}</div> : null}</td>
                                     <td className="px-4 py-2 text-right bg-indigo-50/30">
                                       <input
                                         type="number"
                                         value={currentValue}
                                         min={0}
-                                        max={jobMax}
                                         onChange={(e) => {
                                           const rawValue = e.target.value;
                                           setJobSplitQtys((prev) => {
@@ -1122,29 +1310,148 @@ export function PendingLoading() {
                                             if (rawValue === "") return { ...prev, [modalKey]: { ...currentRows, [job.jobId]: "" } };
                                             const parsedValue = Number(rawValue);
                                             if (!Number.isFinite(parsedValue)) return prev;
-                                            const latestMax = job.yetToLoad;
-                                            const next = Math.max(0, Math.min(parsedValue, latestMax));
+                                            const next = Math.max(0, parsedValue); // no Available limit
                                             return { ...prev, [modalKey]: { ...currentRows, [job.jobId]: next } };
                                           });
                                         }}
                                         className="h-9 w-28 rounded border-2 border-amber-400 bg-amber-50 px-2 py-1.5 text-right text-xs font-black text-black focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-100"
                                       />
+                                      {overAvailable > 0 ? <div className="mt-1 text-[10px] font-black text-red-700">{overAvailable.toLocaleString()} more than Available{printingDone ? " (blocked: Printing Complete)" : ""}</div> : null}
                                     </td>
+                                    {loadingModal.itemSource === "FG" ? (
+                                      <td className="px-4 py-2 text-right bg-rose-50/40">
+                                        <input
+                                          type="number"
+                                          value={wastageValue}
+                                          min={0}
+                                          onChange={(e) => {
+                                            const rawValue = e.target.value;
+                                            setJobWastageQtys((prev) => {
+                                              const currentRows = prev[modalKey] || {};
+                                              if (rawValue === "") return { ...prev, [modalKey]: { ...currentRows, [job.jobId]: "" } };
+                                              const parsedValue = Number(rawValue);
+                                              if (!Number.isFinite(parsedValue)) return prev;
+                                              return { ...prev, [modalKey]: { ...currentRows, [job.jobId]: Math.max(0, parsedValue) } };
+                                            });
+                                          }}
+                                          className="h-9 w-24 rounded border-2 border-rose-300 bg-white px-2 py-1.5 text-right text-xs font-black text-black focus:border-rose-500 focus:outline-none"
+                                        />
+                                      </td>
+                                    ) : null}
+                                    {loadingModal.itemSource === "FG" ? (
+                                      <td className={`px-4 py-3 text-right text-xs font-black ${printingDone ? (fgLeft < 0 ? "text-red-700" : "text-slate-800") : "text-slate-400"}`}>
+                                        {printingDone ? fgLeft.toLocaleString() : "-"}
+                                      </td>
+                                    ) : null}
                                   </tr>
+                                  {printingDone && Number(currentValue || 0) > 0 ? (() => {
+                                    const tickKey = `${modalKey}::${String(job.jobId || "").trim()}`;
+                                    const wastageFilled = wastageValue !== "";
+                                    const sig = `${Number(currentValue || 0)}|${Number(wastageValue || 0)}`;
+                                    const ticks = jobTicks[tickKey] || {};
+                                    const setTick = (field: "wastage" | "pendingFg", on: boolean) =>
+                                      setJobTicks((prev) => ({ ...prev, [tickKey]: { ...(prev[tickKey] || {}), [field]: on ? sig : undefined } }));
+                                    return (
+                                      <tr className="bg-amber-50/60">
+                                        <td colSpan={8} className="px-4 py-2 text-xs font-bold text-black">
+                                          {!wastageFilled ? (
+                                            <div className="text-red-700">Printing is Complete: enter Loading Wastage for {job.jobNo} (0 if none), then confirm.</div>
+                                          ) : (
+                                            <div className="space-y-1">
+                                              <label className="flex items-start gap-2"><input type="checkbox" className="mt-0.5" checked={ticks.wastage === sig} onChange={(e) => setTick("wastage", e.target.checked)} />{wastageTickText(confirmUserName, job.jobNo, Number(wastageValue || 0))}</label>
+                                              <label className="flex items-start gap-2"><input type="checkbox" className="mt-0.5" checked={ticks.pendingFg === sig} onChange={(e) => setTick("pendingFg", e.target.checked)} disabled={fgLeft < 0} />{pendingFgTickText(confirmUserName, job.jobNo, fgLeft)}</label>
+                                            </div>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })() : null}
+                                  </React.Fragment>
                                 );
                               })}
                               <tr className="divide-x divide-black bg-emerald-50/40 border-t-2 border-black">
-                                <td className="px-4 py-4 text-xs font-black uppercase text-emerald-800">{loadingModal.itemSource === "FG" ? `FG Stock - ${getFirmDisplayNameById(loadingModal.firmId, firms)}` : `${loadingModal.itemSource} Stock`}</td>
+                                <td className="px-4 py-4 text-xs font-black uppercase text-emerald-800">{loadingModal.itemSource === "FG" ? `FG Stock - ${getFirmDisplayNameById(loadingModal.firmId, firms)}` : `${loadingModal.itemSource} Stock`}{loadingModal.itemSource === "FG" && user?.role === "Admin" ? (
+                                  <div className="mt-1.5"><button type="button" onClick={() => {
+                                    const erp = String(itemsBySource.FG.find((row) => row.id === loadingModal.itemId)?.erp || "").trim();
+                                    const npd = npdItems.find((row) => String(row.id) === String(loadingModal.itemId)) || npdItems.find((row) => erp && String(row.erp || "").trim() === erp);
+                                    setAddOpeningFor({ npdId: String(npd?.id || ""), firmId: loadingModal.firmId });
+                                  }} className="rounded bg-emerald-700 px-2 py-1 text-[10px] font-black normal-case text-white hover:bg-emerald-800">+ Add to Opening</button></div>
+                                ) : null}</td>
                                 <td className="px-4 py-4 text-right text-xs text-slate-500">-</td>
                                 <td className="px-4 py-4 text-right text-xs text-slate-500">-</td>
-                                <td className="px-4 py-4 text-right text-xs font-black text-emerald-700">{loadingModal.itemSource === "FG" ? getFirmStockBalance(loadingModal.itemId, loadingModal.firmId).toLocaleString() : "-"}</td>
-                                <td className="px-4 py-4 text-right text-xs font-black text-slate-400">-</td>
+                                {loadingModal.itemSource === "FG" ? <td className="px-4 py-4 text-right text-xs text-slate-500">-</td> : null}
+                                <td className="px-4 py-4 text-right text-xs font-black text-emerald-700" title={loadingModal.itemSource === "FG" ? "Stock with no job behind it: Opening + FG receipts − loaded from FG Stock, never more than the firm's book stock left after the job rows" : undefined}>{loadingModal.itemSource === "FG" ? getFirmStockBalance(loadingModal.itemId, loadingModal.firmId, loadingModal.eligibleJobs || []).toLocaleString() : "-"}{(() => {
+                                  const erp = String((itemsBySource[loadingModal.itemSource] || []).find((row) => row.id === loadingModal.itemId)?.erp || "").trim();
+                                  const level = erp ? liveStockLevels[`${loadingModal.itemSource}|${erp}`] : undefined;
+                                  return erp ? <div className={`mt-0.5 text-[10px] font-black ${Number(level || 0) <= 0 ? "text-red-700" : "text-indigo-700"}`} title="Physical count as on 26-Nov-2026 5 PM + production + receipts − loaded − loading wastage, all boxes of this item. The slip cannot take it below zero.">Live stock: {Number(level || 0).toLocaleString()}</div> : null;
+                                })()}</td>
+                                <td className="px-4 py-2 text-right bg-indigo-50/30">
+                                  <input
+                                    type="number"
+                                    value={openingStockQtys[modalKey] ?? ""}
+                                    min={0}
+                                    placeholder="0"
+                                    onChange={(e) => {
+                                      const rawValue = e.target.value;
+                                      setOpeningStockQtys((prev) => {
+                                        if (rawValue === "") return { ...prev, [modalKey]: "" };
+                                        const parsedValue = Number(rawValue);
+                                        if (!Number.isFinite(parsedValue)) return prev;
+                                        return { ...prev, [modalKey]: Math.max(0, parsedValue) }; // no Available limit for now
+                                      });
+                                    }}
+                                    className="h-9 w-28 rounded border-2 border-emerald-500 bg-emerald-50 px-2 py-1.5 text-right text-xs font-black text-black focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-300"
+                                  />
+                                </td>
+                                {loadingModal.itemSource === "FG" ? <td className="px-4 py-4 text-right text-xs text-slate-400">-</td> : null}
+                                {loadingModal.itemSource === "FG" ? <td className="px-4 py-4 text-right text-xs text-slate-400">-</td> : null}
                               </tr>
+                              {loadingModal.itemSource === "FG" ? lotsForItem(loadingModal.itemId, loadingModal.firmId)
+                                .filter((lot) => Number(lot.balance || 0) > 0.0001 || Number((purchaseQtys[modalKey] || {})[lot.mrrNo] || 0) > 0)
+                                .map((lot) => (
+                                  <tr key={lot.mrrNo} className="divide-x divide-black bg-violet-50/50">
+                                    <td className="px-4 py-3 text-xs font-black text-violet-800">
+                                      <span className="mr-1.5 inline-block rounded-full border border-violet-400 bg-violet-100 px-2 py-0.5 text-[10px] uppercase">Purchase</span>
+                                      {lot.mrrNo}
+                                      <div className="mt-0.5 text-[10px] font-semibold text-slate-500">{lot.date} · received {Number(lot.received || 0).toLocaleString()} · loaded {Number(lot.loaded || 0).toLocaleString()}</div>
+                                    </td>
+                                    <td className="px-4 py-3 text-right text-xs text-slate-500">-</td>
+                                    <td className="px-4 py-3 text-right text-xs text-slate-500">-</td>
+                                    <td className="px-4 py-3 text-right text-xs text-slate-500">-</td>
+                                    <td className="px-4 py-3 text-right text-xs font-black text-violet-700" title="Received on this FG Purchase MRR − loaded against it">{Number(lot.balance || 0).toLocaleString()}</td>
+                                    <td className="px-4 py-2 text-right bg-indigo-50/30">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        placeholder="0"
+                                        value={(purchaseQtys[modalKey] || {})[lot.mrrNo] ?? ""}
+                                        onChange={(e) => {
+                                          const rawValue = e.target.value;
+                                          setPurchaseQtys((prev) => {
+                                            const current = { ...(prev[modalKey] || {}) };
+                                            if (rawValue === "") current[lot.mrrNo] = "";
+                                            else {
+                                              const parsedValue = Number(rawValue);
+                                              if (!Number.isFinite(parsedValue)) return prev;
+                                              current[lot.mrrNo] = Math.max(0, parsedValue);
+                                            }
+                                            return { ...prev, [modalKey]: current };
+                                          });
+                                        }}
+                                        className="h-9 w-28 rounded border-2 border-violet-500 bg-violet-50 px-2 py-1.5 text-right text-xs font-black text-black focus:border-violet-700 focus:outline-none focus:ring-2 focus:ring-violet-300"
+                                      />
+                                    </td>
+                                    <td className="px-4 py-3 text-right text-xs text-slate-400">-</td>
+                                    <td className="px-4 py-3 text-right text-xs text-slate-400">-</td>
+                                  </tr>
+                                )) : null}
                             </tbody>
                             <tfoot className="bg-slate-900 text-white font-black border-t-2 border-black">
                                 <tr className="divide-x divide-white/20">
-                                    <td colSpan={4} className="px-4 py-3 text-right text-xs uppercase tracking-widest">Total Allocated</td>
+                                    <td colSpan={loadingModal.itemSource === "FG" ? 5 : 4} className="px-4 py-3 text-right text-xs uppercase tracking-widest">Total Allocated</td>
                                     <td className="px-4 py-3 text-right text-sm">{validation.allocatedTotal.toLocaleString()}</td>
+                                    {loadingModal.itemSource === "FG" ? <td className="px-4 py-3 text-right text-sm text-rose-200" title="Total loading wastage on this slip">{Object.values(jobWastageQtys[modalKey] || {}).reduce<number>((sum, value) => sum + Number(value || 0), 0).toLocaleString()}</td> : null}
+                                    {loadingModal.itemSource === "FG" ? <td className="px-4 py-3" /> : null}
                                 </tr>
                             </tfoot>
                           </table>
@@ -1167,24 +1474,36 @@ export function PendingLoading() {
                                   <th className="px-4 py-2 text-left text-[10px] font-black uppercase">{section.title === "PHP Details" ? "PHP Item Name" : "Plate Item Name"}</th>
                                   <th className="px-4 py-2 text-right text-[10px] font-black uppercase">Sets/Box</th>
                                   <th className="px-4 py-2 text-right text-[10px] font-black uppercase">Required Qty</th>
+                                  <th className="px-4 py-2 text-right text-[10px] font-black uppercase" title="Physical count as on 26-Nov-2026 5 PM + produced + receipts − loaded. The slip cannot take more than this.">Live Stock</th>
                                 </tr>
                               </thead>
                               <tbody className="bg-white divide-y divide-black">
                                 {section.rows.length === 0 ? (
                                   <tr>
-                                    <td colSpan={6} className="px-4 py-5 text-center text-xs font-semibold text-slate-500">{section.emptyLabel}</td>
+                                    <td colSpan={7} className="px-4 py-5 text-center text-xs font-semibold text-slate-500">{section.emptyLabel}</td>
                                   </tr>
                                 ) : (
-                                  section.rows.map((detail, index) => (
+                                  section.rows.map((detail, index) => {
+                                    // The PHP / Plate item's own ERP (detail.erpCode carries the FG item's ERP).
+                                    const ownErp = String((itemsBySource[section.source] || []).find((row) => row.id === detail.itemId)?.erp || "").trim();
+                                    const live = ownErp ? liveStockLevels[`${section.source}|${ownErp}`] : undefined;
+                                    const liveQty = Number(live || 0);
+                                    const short = Math.max(0, Number(detail.requiredQty || 0) - liveQty);
+                                    return (
                                     <tr key={`${section.title}-${detail.itemId}`} className="divide-x divide-black">
                                       <td className="px-4 py-2 text-xs font-black">{index + 1}</td>
-                                      <td className="px-4 py-2 text-xs font-semibold text-slate-700">{detail.erpCode || "-"}</td>
+                                      <td className="px-4 py-2 text-xs font-semibold text-slate-700">{ownErp || detail.erpCode || "-"}</td>
                                       <td className="px-4 py-2 text-xs font-semibold text-slate-700">{detail.masterErp || "-"}</td>
                                       <td className="px-4 py-2 text-xs font-semibold text-black">{detail.itemName}</td>
                                       <td className="px-4 py-2 text-right text-xs font-black text-slate-700">{detail.setsPerBox.toLocaleString()}</td>
                                       <td className="px-4 py-2 text-right text-xs font-black text-indigo-700">{detail.requiredQty.toLocaleString()}</td>
+                                      <td className={`px-4 py-2 text-right text-xs font-black ${short > 0 ? "bg-red-50 text-red-700" : "text-emerald-700"}`}>
+                                        {ownErp ? liveQty.toLocaleString() : "-"}
+                                        {ownErp && short > 0 ? <div className="text-[10px] font-bold">Short {short.toLocaleString()}</div> : null}
+                                      </td>
                                     </tr>
-                                  ))
+                                    );
+                                  })
                                 )}
                               </tbody>
                             </table>
@@ -1382,6 +1701,7 @@ export function PendingLoading() {
           </div>
         </div>
       ) : null}
+      {addOpeningFor ? <AddToOpeningDialog source="Pending Loading" defaultItemId={addOpeningFor.npdId} defaultFirmId={addOpeningFor.firmId} onClose={() => setAddOpeningFor(null)} onSaved={(message) => { alert(message + " The FG Stock row will update in a moment."); void fetchLiveStockLevels().then(setLiveStockLevels); }} /> : null}
     </div>
   );
 }

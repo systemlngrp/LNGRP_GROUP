@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { getPhpPlateItemErp, getPhpPlateMainErp } from "../lib/phpPlateErps";
 import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
 import { useData } from "../hooks/useData";
@@ -11,7 +12,7 @@ import { Firm, Order, OrderItemSource, OrderSchedule, Production } from "../type
 import { Select } from "../components/Select";
 import { getFirmDisplayName, getFirmDisplayNameById } from "../lib/firmDisplay";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
-import { resolvePhpPlateFirmId, workflowDate } from "../lib/phpPlateFirm";
+import { compareJobDateDesc, resolvePhpPlateFirmId, workflowDate } from "../lib/phpPlateFirm";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
 const getJobMasterEntityName = (source: Extract<OrderItemSource, "PHP" | "PLATE">) =>
@@ -125,7 +126,7 @@ export function StandaloneProductionExecution({ source }: Props) {
     String(job.scheduledDate || "").trim() && String(job.shift || "").trim() &&
     !String(job.sequence || "").trim() &&
     (!String(job.jobCompletionTimeOutput || "").trim() || !(Number(job.productionOutputQty || 0) > 0)) &&
-    (!searchTerm.trim() || [job.transactionNo, job.erpCode, job.methodology, job.jobSource].join(" ").toLowerCase().includes(searchTerm.trim().toLowerCase()))
+    (!searchTerm.trim() || [job.transactionNo, job.erpCode, job.masterErp, job.methodology, job.jobSource].join(" ").toLowerCase().includes(searchTerm.trim().toLowerCase()))
   ), [activeSourceFilter, firmFilter, fromDate, jobs, orders, schedules, searchTerm, toDate]);
 
   const pendingJobs = useMemo(() => {
@@ -151,13 +152,17 @@ export function StandaloneProductionExecution({ source }: Props) {
           resolvePhpPlateFgLink(job, fgProductions, job.jobSource).fgValue,
         ], words);
       })
-      .sort((a, b) => String(a.scheduledDate || "").localeCompare(String(b.scheduledDate || "")) || Number(a.sequence || 0) - Number(b.sequence || 0));
+      .sort((a, b) => compareJobDateDesc(a, b) || Number(a.sequence || 0) - Number(b.sequence || 0));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSourceFilter, fgProductions, firmFilter, firms, fromDate, itemFilter, itemsBySource, methodologyFilter, orders, queueJobs, schedules, searchTerm, shiftFilter, toDate]);
 
   const { sorted: sortedJobs, sort, toggle: toggleSort } = useTableSort(pendingJobs, (job: JobRow, key) => {
     if (key === "firm") return getFirmDisplayNameById(resolvePhpPlateFirmId(job, schedules, orders), firms);
     if (key === "item") return (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim())?.name || job.itemId;
+    if (key === "mainErp" || key === "itemErp") {
+      const item = (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim());
+      return key === "mainErp" ? getPhpPlateMainErp(job, item) : getPhpPlateItemErp(job, item);
+    }
     if (key === "fgValue") { const parsed = Number(resolvePhpPlateFgLink(job, fgProductions, job.jobSource).fgValue); return Number.isFinite(parsed) ? parsed : 0; }
     return (job as any)[key];
   }, [firms, schedules, orders, itemsBySource, fgProductions]);
@@ -266,12 +271,14 @@ export function StandaloneProductionExecution({ source }: Props) {
       </div>
       {unsequencedJobs.length > 0 && <div className="rounded border border-amber-600 bg-amber-50 px-4 py-3 text-sm text-black" role="status">{unsequencedJobs.length} scheduled {unsequencedJobs.length === 1 ? "job is" : "jobs are"} waiting for a sequence and excluded from Pending Production. <Link to="/production/php-plate/sequencing" className="font-bold text-amber-800 underline">Set sequence</Link></div>}
       <div className="overflow-x-auto rounded border border-black bg-white">
-        <table className="min-w-[1560px] w-full divide-y divide-black border-collapse">
+        <table className="min-w-[1560px] w-full divide-y divide-black border-collapse [&_th]:border [&_th]:border-black [&_td]:border [&_td]:border-black">
           <thead className="bg-slate-100">
             <tr>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Source" sortKey="jobSource" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Job No" sortKey="transactionNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Main ERP" sortKey="mainErp" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="PHP/Plate ERP" sortKey="itemErp" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Sequence" sortKey="sequence" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase"><SortHeader label="Shift" sortKey="shift" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-3 py-2 text-left text-xs font-black uppercase whitespace-normal break-words min-w-[200px] max-w-[300px]"><SortHeader label="Item" sortKey="item" sort={sort} onToggle={toggleSort} align="left" /></th>
@@ -283,7 +290,7 @@ export function StandaloneProductionExecution({ source }: Props) {
           </thead>
           <tbody>
             {paginatedItems.length === 0 ? (
-              <tr><td colSpan={10} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={12} className="h-16" aria-label="No records" /></tr>
             ) : paginatedItems.map((job) => {
               const item = (itemsBySource[job.jobSource] || []).find((entry) => entry.id === String(job.itemId || "").trim());
               const fgState = resolvePhpPlateFgLink(job, fgProductions, job.jobSource);
@@ -292,6 +299,8 @@ export function StandaloneProductionExecution({ source }: Props) {
                   <td className="px-3 py-2 text-sm font-bold">{job.jobSource}</td>
                   <td className="px-3 py-2 text-sm">{getFirmDisplayNameById(resolvePhpPlateFirmId(job, schedules, orders), firms)}</td>
                   <td className="px-3 py-2 text-sm font-semibold">{formatCell(job.transactionNo)}</td>
+                  <td className="px-3 py-2 text-sm">{formatCell(getPhpPlateMainErp(job, item))}</td>
+                  <td className="px-3 py-2 text-sm font-bold">{formatCell(getPhpPlateItemErp(job, item))}</td>
                   <td className="px-3 py-2 text-sm">{formatCell(job.sequence)}</td>
                   <td className="px-3 py-2 text-sm">{formatCell(job.shift)}</td>
                   <td className="px-3 py-2 text-sm whitespace-normal break-words min-w-[200px] max-w-[300px]">{formatCell(item?.name || job.itemId)}</td>

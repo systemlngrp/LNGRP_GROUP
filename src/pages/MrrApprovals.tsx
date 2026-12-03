@@ -4,7 +4,9 @@ import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Su
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
-import { Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X } from "lucide-react";
+import { Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X, Building2, UserPen } from "lucide-react";
+import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
+import { requestPartyChange, partyChangeMessage } from "../lib/partyChange";
 import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader } from "../lib/tableSort";
@@ -16,6 +18,7 @@ import { buildMrrReelLabelData } from "../lib/mrrReelLabelData";
 import { useConfirm } from "../components/ConfirmDialog";
 import { Select as FirmSelect } from "../components/Select";
 import { getFirmDisplayName, getFirmDisplayNameById } from "../lib/firmDisplay";
+import { mrrTypeLabel } from "../lib/materialInSubTypes";
 
 type Stage = "All Approval" | "Pending PH" | "Pending Accounts" | "Pending MD";
 type SortField = "timestamp" | "gateEntryNo" | "transactionNo" | "date" | "value" | "firm" | "party" | "type" | "status" | "mrrQty" | "invQty";
@@ -115,7 +118,7 @@ export function MrrApprovals() {
         // Search box: the table columns (MRR No, GE No, Date, Firm, Party, Type, Status, MRR Qty, Inv Qty, Item Value).
         const mrrQty = m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0);
         const invQty = m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0);
-        return matchesTableSearch([m.transactionNo, m.gateEntryNo || "-", m.date, getFirmName(m), getSupplierName(m.supplierId), m.mrrType || "-", statusLabel(m.status), mrrQty.toFixed(2), invQty.toFixed(2), getItemValue(m).toFixed(2)], words);
+        return matchesTableSearch([m.transactionNo, m.gateEntryNo || "-", m.date, getFirmName(m), getSupplierName(m.supplierId), mrrTypeLabel(m.mrrType) || "-", statusLabel(m.status), mrrQty.toFixed(2), invQty.toFixed(2), getItemValue(m).toFixed(2)], words);
       })
       .sort((a, b) => {
         let comparison = 0;
@@ -165,6 +168,44 @@ export function MrrApprovals() {
 
   const toggleExpanded = (id: string) => {
     setExpandedIds(prev => prev.includes(id) ? prev.filter(expandedId => expandedId !== id) : [...prev, id]);
+  };
+
+  // Owner's rule (2-Dec-2026): Admin, Accounts and MD may move an MRR saved in the wrong firm
+  // (with its gate entry) at any stage until Tally posting; the server checks the rules.
+  const changeMrrFirm = async (mrr: MaterialIn) => {
+    const choices = firms.filter((firm) => firm.id !== mrr.firmId);
+    const pick = window.prompt(`Move ${mrr.transactionNo || "this MRR"}${mrr.gateEntryNo ? ` and gate entry ${mrr.gateEntryNo}` : ""} to which firm?\n${choices.map((firm, index) => `${index + 1}. ${getFirmDisplayName(firm)}`).join("\n")}\n\nType the number:`);
+    const chosen = choices[Number(String(pick || "").trim()) - 1];
+    if (!chosen) return;
+    try {
+      const result = await requestFirmChange({ materialInId: mrr.id }, chosen.id);
+      alert(firmChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Firm change failed.");
+    }
+  };
+
+  // Wrong party: change it on the MRR and its gate entry together (rules on the server).
+  const [partyMrr, setPartyMrr] = useState<MaterialIn | null>(null);
+  const [partyChoice, setPartyChoice] = useState("");
+  const [partySaving, setPartySaving] = useState(false);
+  const partyChoiceOptions = useMemo(() => [
+    ...suppliers.filter((entry) => entry.active !== "No").map((entry) => ({ value: entry.id, label: entry.name })),
+    ...companies.map((entry) => ({ value: entry.id, label: entry.name })),
+  ].sort((a, b) => a.label.localeCompare(b.label)), [suppliers, companies]);
+  const saveParty = async () => {
+    if (!partyMrr || !partyChoice) return;
+    setPartySaving(true);
+    try {
+      const result = await requestPartyChange({ materialInId: partyMrr.id }, partyChoice);
+      alert(partyChangeMessage(result));
+      window.location.reload();
+    } catch (error: any) {
+      alert(error?.message || "Party change failed.");
+    } finally {
+      setPartySaving(false);
+    }
   };
 
   const handleAction = async (mrrId: string, action: "Approve" | "Reject") => {
@@ -316,7 +357,7 @@ export function MrrApprovals() {
   };
 
   const getItemSpecs = (line: MaterialIn["lines"][0], mrrType?: MaterialIn["mrrType"]) => {
-    const isServiceReturn = mrrType === "Service Return" || line.lineType === "Service";
+    const isServiceReturn = mrrType === "Service Return" || mrrType === "Job Work Return" || line.lineType === "Service";
     if (isServiceReturn) {
       const baseLabel = line.sourceGatePassItemDescription?.trim() || line.itemName?.trim() || line.itemId;
       const resolvedServiceName = services.find((service) => service.id === (line.serviceId || line.itemId))?.name?.trim() || line.serviceName?.trim();
@@ -418,6 +459,30 @@ export function MrrApprovals() {
               <MessageSquareText size={icon} />
               {remarks[m.id]?.trim() ? <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border border-white bg-indigo-600" /> : null}
             </button>
+            {m.mrrType !== "Reel" ? (
+              <button
+                type="button"
+                disabled={!!isSubmitting}
+                onClick={() => void changeMrrFirm(m)}
+                className={cn(button, "inline-flex items-center justify-center rounded-md border-2 border-amber-600 bg-white text-amber-700 hover:bg-amber-50 disabled:opacity-50")}
+                title="Change firm (wrong firm)"
+                aria-label="Change firm"
+              >
+                <Building2 size={icon} />
+              </button>
+            ) : null}
+            {!["Service Return", "Job Work Return"].includes(String(m.mrrType || "")) && m.autoGenerated !== "Yes" ? (
+              <button
+                type="button"
+                disabled={!!isSubmitting}
+                onClick={() => { setPartyMrr(m); setPartyChoice(m.supplierId || ""); }}
+                className={cn(button, "inline-flex items-center justify-center rounded-md border-2 border-sky-700 bg-white text-sky-800 hover:bg-sky-50 disabled:opacity-50")}
+                title="Change party (wrong supplier)"
+                aria-label="Change party"
+              >
+                <UserPen size={icon} />
+              </button>
+            ) : null}
             <button
               type="button"
               disabled={!!isSubmitting}
@@ -676,7 +741,7 @@ export function MrrApprovals() {
                       <td className="border border-black px-3 py-2">{formatDate(m.date)}</td>
                       <td className="border border-black px-3 py-2 font-semibold">{getFirmName(m)}</td>
                       <td className="border border-black px-3 py-2">{getSupplierName(m.supplierId)}</td>
-                      <td className="border border-black px-3 py-2">{m.mrrType || "-"}</td>
+                      <td className="border border-black px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>
                       <td className="border border-black px-3 py-2"><StatusBadge status={m.status} /></td>
                       <td className="border border-black px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>
                       <td className="border border-black px-3 py-2 text-right tabular-nums">{invQty.toFixed(2)}</td>
@@ -721,7 +786,7 @@ export function MrrApprovals() {
                     <StatusBadge status={m.status} />
                   </div>
                   <div className="mt-0.5 text-xs font-semibold text-slate-600">
-                    {formatDate(m.date)} · {getFirmName(m)} · {m.mrrType || "-"}{m.gateEntryNo ? ` · ${m.gateEntryNo}` : ""}
+                    {formatDate(m.date)} · {getFirmName(m)} · {mrrTypeLabel(m.mrrType) || "-"}{m.gateEntryNo ? ` · ${m.gateEntryNo}` : ""}
                   </div>
                   <div className="mt-1 text-sm font-semibold">{getSupplierName(m.supplierId)}</div>
                 </div>
@@ -755,6 +820,25 @@ export function MrrApprovals() {
         onPageChange={pagination.setPage}
         onPageSizeChange={pagination.setPageSize}
       />
+      {partyMrr ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded border-2 border-black bg-white p-4">
+            <h2 className="text-lg font-black">Change party</h2>
+            <p className="mt-1 text-sm text-slate-700">
+              MRR {partyMrr.transactionNo || "-"}{partyMrr.gateEntryNo ? ` and gate entry ${partyMrr.gateEntryNo}` : ""}. Now: <b>{getSupplierName(partyMrr.supplierId) || "-"}</b>
+            </p>
+            <p className="mt-1 text-xs text-slate-600">Numbers and firm stay the same. If a line is linked to a PO, remove that PO link in the MRR first.</p>
+            {partyMrr.partyChangeNote ? <p className="mt-1 whitespace-pre-line text-xs text-slate-600">{partyMrr.partyChangeNote}</p> : null}
+            <div className="mt-3">
+              <FirmSelect value={partyChoice} onChange={setPartyChoice} options={partyChoiceOptions} placeholder="Select Party..." />
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setPartyMrr(null)} className="rounded border-2 border-black px-3 py-1.5 font-bold">Cancel</button>
+              <button type="button" disabled={partySaving || !partyChoice || partyChoice === partyMrr.supplierId} onClick={() => void saveParty()} className="rounded border-2 border-black bg-sky-700 px-3 py-1.5 font-bold text-white disabled:opacity-50">{partySaving ? "Saving..." : "Change party"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

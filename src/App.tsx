@@ -62,6 +62,8 @@ const ReelIssueReturnScan = lazy(() => import("./pages/ReelIssueReturnScan").the
 const DailyConsumptionIssueForm = lazy(() => import("./pages/DailyConsumptionIssueForm").then((module) => ({ default: module.DailyConsumptionIssueForm })));
 const DailyConsumptionMaster = lazy(() => import("./pages/DailyConsumptionMaster").then((module) => ({ default: module.DailyConsumptionMaster })));
 const Suppliers = lazy(() => import("./pages/Suppliers").then((module) => ({ default: module.Suppliers })));
+const VendorRateList = lazy(() => import("./pages/VendorRateList").then((module) => ({ default: module.VendorRateList })));
+const ApprovalHistory = lazy(() => import("./pages/VendorRateList").then((module) => ({ default: module.ApprovalHistory })));
 const States = lazy(() => import("./pages/States").then((module) => ({ default: module.States })));
 const Units = lazy(() => import("./pages/Units").then((module) => ({ default: module.Units })));
 const ColorMasters = lazy(() => import("./pages/ColorMasters").then((module) => ({ default: module.ColorMasters })));
@@ -70,6 +72,7 @@ const GstRateMasters = lazy(() => import("./pages/GstRateMasters").then((module)
 const ExpenseMasters = lazy(() => import("./pages/ExpenseMasters").then((module) => ({ default: module.ExpenseMasters })));
 const Companies = lazy(() => import("./pages/Companies").then((module) => ({ default: module.Companies })));
 const Trucks = lazy(() => import("./pages/Trucks").then((module) => ({ default: module.Trucks })));
+const TruckCategories = lazy(() => import("./pages/TruckCategories").then((module) => ({ default: module.TruckCategories })));
 const Machines = lazy(() => import("./pages/Machines").then((module) => ({ default: module.Machines })));
 const RapcRangeMaster = lazy(() => import("./pages/RapcRangeMaster").then((module) => ({ default: module.RapcRangeMaster })));
 const NpdMaster = lazy(() => import("./pages/NpdMaster").then((module) => ({ default: module.NpdMaster })));
@@ -82,6 +85,7 @@ const QcPhpPlateInOutMaster = lazy(() => import("./pages/QcPhpPlateInOut").then(
 const CoaForm = lazy(() => import("./pages/CoaForm").then((module) => ({ default: module.CoaForm })));
 const CoaMaster = lazy(() => import("./pages/CoaMaster").then((module) => ({ default: module.CoaMaster })));
 const CoaTemplateMaster = lazy(() => import("./pages/CoaTemplateMaster").then((module) => ({ default: module.CoaTemplateMaster })));
+const CoaParameterMaster = lazy(() => import("./pages/CoaParameterMaster").then((module) => ({ default: module.CoaParameterMaster })));
 const MaterialInForm = lazy(() => import("./pages/MaterialInForm").then((module) => ({ default: module.MaterialInForm })));
 const MrrApprovals = lazy(() => import("./pages/MrrApprovals").then((module) => ({ default: module.MrrApprovals })));
 const MaterialInMaster = lazy(() => import("./pages/MaterialInMaster").then((module) => ({ default: module.MaterialInMaster })));
@@ -102,6 +106,8 @@ const PlateProductionExecution = lazy(() => import("./pages/PlateProductionExecu
 const ProductionPendingConsumption = lazy(() => import("./pages/ProductionStageQueue").then((module) => ({ default: module.ProductionPendingConsumption })));
 const ProductionPendingReelIssueScan = lazy(() => import("./pages/ProductionStageQueue").then((module) => ({ default: module.ProductionPendingReelIssueScan })));
 const ProductionPlan = lazy(() => import("./pages/ProductionPlan").then((module) => ({ default: module.ProductionPlan })));
+const PhpProductionPlan = lazy(() => import("./pages/PhpPlateProductionPlan").then((module) => ({ default: module.PhpProductionPlan })));
+const PlateProductionPlan = lazy(() => import("./pages/PhpPlateProductionPlan").then((module) => ({ default: module.PlateProductionPlan })));
 const PendingNpd = lazy(() => import("./pages/PendingNpd").then((module) => ({ default: module.PendingNpd })));
 const Home = lazy(() => import("./pages/Home").then((module) => ({ default: module.Home })));
 const OperationDashboard = lazy(() => import("./pages/OperationDashboard").then((module) => ({ default: module.OperationDashboard })));
@@ -141,12 +147,16 @@ const OrdersPendingPH = lazy(() => import("./pages/OrdersPendingPH").then((modul
 const OrdersPendingScheduling = lazy(() => import("./pages/OrdersPendingScheduling").then((module) => ({ default: module.OrdersPendingScheduling })));
 const OrdersMaster = lazy(() => import("./pages/OrdersMaster").then((module) => ({ default: module.OrdersMaster })));
 const PendingScheduledOrders = lazy(() => import("./pages/ScheduledOrdersMaster").then((module) => ({ default: module.PendingScheduledOrders })));
+const NeverDispatchedScheduledOrders = lazy(() => import("./pages/ScheduledOrdersMaster").then((module) => ({ default: module.NeverDispatchedScheduledOrders })));
+const ScheduledCustomerSummary = lazy(() => import("./pages/ScheduledCustomerSummary").then((module) => ({ default: module.ScheduledCustomerSummary })));
+const SchedulesToClose = lazy(() => import("./pages/SchedulesToClose").then((module) => ({ default: module.SchedulesToClose })));
 const ScheduledOrdersMaster = lazy(() => import("./pages/ScheduledOrdersMaster").then((module) => ({ default: module.ScheduledOrdersMaster })));
 const UpcomingScheduledOrders = lazy(() => import("./pages/UpcomingScheduledOrders").then((module) => ({ default: module.UpcomingScheduledOrders })));
 const PendingDispatchPlanning = lazy(() => import("./pages/PendingDispatchPlanning").then((module) => ({ default: module.PendingDispatchPlanning })));
 const PendingPhpPlanning = lazy(() => import("./pages/PendingLinkedProductionPlanning").then((module) => ({ default: module.PendingPhpPlanning })));
 const PendingPlatePlanning = lazy(() => import("./pages/PendingLinkedProductionPlanning").then((module) => ({ default: module.PendingPlatePlanning })));
 const DispatchPlansMaster = lazy(() => import("./pages/DispatchPlansMaster").then((module) => ({ default: module.DispatchPlansMaster })));
+const DispatchPlanByDate = lazy(() => import("./pages/DispatchPlanByDate").then((module) => ({ default: module.DispatchPlanByDate })));
 const PendingLoading = lazy(() => import("./pages/PendingLoading").then((module) => ({ default: module.PendingLoading })));
 const DirectLoadingSlip = lazy(() => import("./pages/DirectLoadingSlip").then((module) => ({ default: module.DirectLoadingSlip })));
 const LoadingMaster = lazy(() => import("./pages/LoadingMaster").then((module) => ({ default: module.LoadingMaster })));
@@ -154,6 +164,7 @@ const PhpLoadingMaster = lazy(() => import("./pages/PhpLoadingMaster").then((mod
 const PlateLoadingMaster = lazy(() => import("./pages/PlateLoadingMaster").then((module) => ({ default: module.PlateLoadingMaster })));
 const PendingPhpLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPhpLoadingTallyPosting })));
 const PendingPlateLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPlateLoadingTallyPosting })));
+const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage").then((module) => ({ default: module.PendingLoadingWastage })));
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
 const BillingPendingTally = lazy(() => import("./pages/BillingPendingTally").then((module) => ({ default: module.BillingPendingTally })));
 const InvoicesMaster = lazy(() => import("./pages/InvoicesMaster").then((module) => ({ default: module.InvoicesMaster })));
@@ -166,6 +177,11 @@ const FirmMaster = lazy(() => import("./pages/FirmMaster").then((module) => ({ d
 const OtherConsumablesInventoryReport = lazy(() => import("./pages/OtherConsumablesInventoryReport").then((module) => ({ default: module.OtherConsumablesInventoryReport })));
 const ErpWiseReelStockReport = lazy(() => import("./pages/ErpWiseReelStockReport").then((module) => ({ default: module.ErpWiseReelStockReport })));
 const FGStockReport = lazy(() => import("./pages/FGStockReport").then((module) => ({ default: module.FGStockReport })));
+const JobwiseFgStock = lazy(() => import("./pages/JobwiseFgStock").then((module) => ({ default: module.JobwiseFgStock })));
+const LiveStockReport = lazy(() => import("./pages/LiveStockReport").then((module) => ({ default: module.LiveStockReport })));
+const POTerms = lazy(() => import("./pages/POTerms").then((module) => ({ default: module.POTerms })));
+const JobWiseTracker = lazy(() => import("./pages/JobWiseTracker").then((module) => ({ default: module.JobWiseTracker })));
+const JobCorrectionLog = lazy(() => import("./pages/JobCorrectionLog").then((module) => ({ default: module.JobCorrectionLog })));
 const ReelwiseStockReport = lazy(() => import("./pages/ReelwiseStockReport").then((module) => ({ default: module.ReelwiseStockReport })));
 const JobwiseReelConsumptionReport = lazy(() => import("./pages/JobwiseReelConsumptionReport").then((module) => ({ default: module.JobwiseReelConsumptionReport })));
 const JobsInProgressReport = lazy(() => import("./pages/JobsInProgressReport").then((module) => ({ default: module.JobsInProgressReport })));
@@ -275,6 +291,10 @@ export default function App() {
           <Route path="masters/items" element={<LegacyItemsMaster />} />
           <Route path="masters/materials" element={<Materials />} />
           <Route path="masters/suppliers" element={<Suppliers />} />
+          <Route path="vendors/approved" element={<Suppliers view="approved" />} />
+          <Route path="vendors/unapproved" element={<Suppliers view="unapproved" />} />
+          <Route path="vendors/rate-list" element={<VendorRateList />} />
+          <Route path="vendors/approval-history" element={<ApprovalHistory />} />
           <Route path="masters/states" element={<States />} />
           <Route path="masters/units" element={<Units />} />
           <Route path="masters/colors" element={<ColorMasters />} />
@@ -283,6 +303,7 @@ export default function App() {
           <Route path="masters/expenses" element={<ExpenseMasters />} />
           <Route path="masters/companies" element={<Companies />} />
           <Route path="masters/trucks" element={<Trucks />} />
+          <Route path="masters/truck-categories" element={<TruckCategories />} />
           <Route path="masters/machines" element={<Machines />} />
           <Route path="masters/rapc-ranges" element={<RapcRangeMaster />} />
           <Route path="masters/spec" element={<NewSpec />} />
@@ -308,6 +329,7 @@ export default function App() {
           <Route path="purchase-orders/pending-indent-lines" element={<PurchaseOrderPendingIndentLines />} />
           <Route path="purchase-orders/create/:indentId" element={<PurchaseOrderCreate />} />
           <Route path="purchase-orders/all" element={<PurchaseOrderAll />} />
+          <Route path="purchase-orders/terms" element={<POTerms />} />
           <Route path="purchase-orders/pending-approval" element={<PurchaseOrderPendingApproval />} />
           <Route path="purchase-orders/approved" element={<PurchaseOrderApproved />} />
           <Route path="purchase-orders/rejected" element={<PurchaseOrderRejected />} />
@@ -354,6 +376,9 @@ export default function App() {
           <Route path="orders/master" element={<OrdersMaster />} />
           <Route path="orders/scheduled" element={<ScheduledOrdersMaster />} />
           <Route path="orders/scheduled-pending" element={<PendingScheduledOrders />} />
+          <Route path="orders/scheduled-never-dispatched" element={<NeverDispatchedScheduledOrders />} />
+          <Route path="orders/scheduled-customer-summary" element={<ScheduledCustomerSummary />} />
+          <Route path="orders/schedules-to-close" element={<SchedulesToClose />} />
           <Route path="orders/canceled" element={<CanceledOrders />} />
           
           {/* Material In */}
@@ -388,6 +413,8 @@ export default function App() {
           <Route path="production/plate/scheduling" element={<PlateProductionScheduling />} />
           <Route path="production/plate/pending-production" element={<PlateProductionExecution />} />
           <Route path="production/plan" element={<ProductionPlan />} />
+          <Route path="production/php/plan" element={<PhpProductionPlan />} />
+          <Route path="production/plate/plan" element={<PlateProductionPlan />} />
           <Route path="home" element={<Home />} />
           <Route path="operations-dashboard" element={<OperationDashboard />} />
           <Route path="audit-dashboard" element={<AuditDashboard />} />
@@ -441,6 +468,7 @@ export default function App() {
           <Route path="quality/coa/form/:id" element={<CoaForm />} />
           <Route path="quality/coa/master" element={<CoaMaster />} />
           <Route path="quality/coa/templates" element={<CoaTemplateMaster />} />
+          <Route path="quality/coa/parameters" element={<CoaParameterMaster />} />
           <Route path="quality/sample-requirement" element={<QcSampleRequirement />} />
           <Route path="quality/sample-requirement/master" element={<QcSampleRequirementMaster />} />
           <Route path="quality/sample-requirement/master/form" element={<QcSampleRequirementForm />} />
@@ -448,6 +476,7 @@ export default function App() {
           {/* Dispatch */}
           <Route path="dispatch/pending-planning" element={<PendingDispatchPlanning />} />
           <Route path="dispatch/master" element={<DispatchPlansMaster />} />
+          <Route path="dispatch/plan" element={<DispatchPlanByDate />} />
 
           {/* Loading */}
           <Route path="loading/pending" element={<PendingLoading />} />
@@ -460,6 +489,8 @@ export default function App() {
 
           {/* Billing */}
           <Route path="billing/pending" element={<PendingInvoicing />} />
+          <Route path="billing/pending-loading-wastage" element={<PendingLoadingWastage />} />
+          <Route path="loading/pending-loading-wastage" element={<PendingLoadingWastage />} />
           <Route path="billing/pending-tally" element={<BillingPendingTally />} />
           <Route path="billing/master" element={<InvoicesMaster />} />
 
@@ -472,6 +503,12 @@ export default function App() {
           <Route path="reports/other-consumables-inventory" element={<OtherConsumablesInventoryReport />} />
           <Route path="reports/erp-wise-reel-stock" element={<ErpWiseReelStockReport />} />
           <Route path="reports/fg-stock" element={<FGStockReport />} />
+          <Route path="reports/live-stock" element={<LiveStockReport />} />
+          <Route path="reports/live-stock/job-wise" element={<JobwiseFgStock />} />
+          <Route path="reports/job-wise-tracker" element={<JobWiseTracker />} />
+          <Route path="store/rapc-ranges" element={<RapcRangeMaster />} />
+          <Route path="reports/job-correction-log" element={<JobCorrectionLog />} />
+          <Route path="loading/job-wise-tracker" element={<JobWiseTracker />} />
           <Route path="reports/reelwise-stock" element={<ReelwiseStockReport />} />
           <Route path="reports/reel-stock-taker" element={<Navigate to="/physical-stock/entry" replace />} />
           <Route path="reports/physical-stock-master" element={<Navigate to="/physical-stock/master" replace />} />

@@ -80,9 +80,9 @@ function createOrderItemCatalog({ fgRows, phpRows, plateRows, materialRows }) {
     const map = /* @__PURE__ */ new Map();
     Object.keys(itemsBySource).forEach((source) => {
       itemsBySource[source].forEach((item) => {
-        getLookupKeys(source, item).forEach((key5) => {
-          if (!map.has(key5)) {
-            map.set(key5, item);
+        getLookupKeys(source, item).forEach((key6) => {
+          if (!map.has(key6)) {
+            map.set(key6, item);
           }
         });
       });
@@ -103,8 +103,8 @@ function createOrderItemCatalog({ fgRows, phpRows, plateRows, materialRows }) {
       for (const item of itemsBySource[source] || []) {
         const raw = item.raw || {};
         for (const value of [item.erp, raw.erpCode, raw.erpItemCode, raw.masterItemNameErpCode]) {
-          const key5 = String(value || "").trim().toLowerCase();
-          if (key5 && !index.has(key5)) index.set(key5, item);
+          const key6 = String(value || "").trim().toLowerCase();
+          if (key6 && !index.has(key6)) index.set(key6, item);
         }
       }
       erpIndexBySource.set(source, index);
@@ -390,27 +390,27 @@ function buildReelStockRows({
   const filteredReturnLines = returnReelLines.filter(includeReturnLine);
   const issueLinesByPackingSlipId = /* @__PURE__ */ new Map();
   filteredIssueLines.forEach((line) => {
-    const key5 = String(line.packingSlipId || "");
-    if (!key5) return;
-    const rows2 = issueLinesByPackingSlipId.get(key5) || [];
+    const key6 = String(line.packingSlipId || "");
+    if (!key6) return;
+    const rows2 = issueLinesByPackingSlipId.get(key6) || [];
     rows2.push(line);
-    issueLinesByPackingSlipId.set(key5, rows2);
+    issueLinesByPackingSlipId.set(key6, rows2);
   });
   const returnLinesByPackingSlipId = /* @__PURE__ */ new Map();
   filteredReturnLines.forEach((line) => {
-    const key5 = String(line.packingSlipId || "");
-    if (!key5) return;
-    const rows2 = returnLinesByPackingSlipId.get(key5) || [];
+    const key6 = String(line.packingSlipId || "");
+    if (!key6) return;
+    const rows2 = returnLinesByPackingSlipId.get(key6) || [];
     rows2.push(line);
-    returnLinesByPackingSlipId.set(key5, rows2);
+    returnLinesByPackingSlipId.set(key6, rows2);
   });
   const getRelatedLines = (map, keys) => {
     const rows2 = [];
     const seen = /* @__PURE__ */ new Set();
-    keys.forEach((key5) => {
-      if (seen.has(key5)) return;
-      seen.add(key5);
-      rows2.push(...map.get(key5) || []);
+    keys.forEach((key6) => {
+      if (seen.has(key6)) return;
+      seen.add(key6);
+      rows2.push(...map.get(key6) || []);
     });
     return rows2;
   };
@@ -519,6 +519,21 @@ function calculateTakeUpFactor(flute) {
   const normalized2 = flute.toUpperCase().trim().replace(/\s+/g, "");
   return takeUpFactorMap[normalized2] ?? "";
 }
+function formatDate(value) {
+  if (!value) return "-";
+  if (typeof value === "string") {
+    const dateOnly = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T)/);
+    if (dateOnly) {
+      const [, year, month, day] = dateOnly;
+      const localDate = new Date(Number(year), Number(month) - 1, Number(day));
+      if (localDate.getFullYear() === Number(year) && localDate.getMonth() === Number(month) - 1 && localDate.getDate() === Number(day)) return `${day}-${month}-${year}`;
+      return "-";
+    }
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return "-";
+  return `${String(date.getDate()).padStart(2, "0")}-${String(date.getMonth() + 1).padStart(2, "0")}-${date.getFullYear()}`;
+}
 
 // src/lib/productionCalculations.ts
 var numberValue = (value) => {
@@ -593,8 +608,8 @@ function round24(value) {
 function makeKey(rapcRange, gsm) {
   return `${rapcRange}__${gsm}`;
 }
-function parseKey(key5) {
-  const [rapcRangeRaw, gsmRaw] = key5.split("__");
+function parseKey(key6) {
+  const [rapcRangeRaw, gsmRaw] = key6.split("__");
   return { rapcRange: rapcRangeRaw === "Unmapped" ? "Unmapped" : Number(rapcRangeRaw || 0), gsm: Number(gsmRaw || 0) };
 }
 function resolveRapcValue(input, ranges) {
@@ -610,8 +625,8 @@ function getMaterialRapcInput(material) {
 }
 function addToMap(map, row, qty) {
   if (!row.gsm || !Number.isFinite(row.gsm) || !Number.isFinite(qty) || qty === 0) return;
-  const key5 = makeKey(row.rapcRange, row.gsm);
-  map.set(key5, (map.get(key5) || 0) + qty);
+  const key6 = makeKey(row.rapcRange, row.gsm);
+  map.set(key6, (map.get(key6) || 0) + qty);
 }
 function firstPositiveNumber(...values) {
   for (const value of values) {
@@ -620,15 +635,15 @@ function firstPositiveNumber(...values) {
   }
   return 0;
 }
-function getRawValue(item, key5) {
-  return item?.raw?.[key5] ?? item?.[key5];
+function getRawValue(item, key6) {
+  return item?.raw?.[key6] ?? item?.[key6];
 }
 function getItemNumber(item, ...keys) {
-  return firstPositiveNumber(...keys.map((key5) => getRawValue(item, key5)));
+  return firstPositiveNumber(...keys.map((key6) => getRawValue(item, key6)));
 }
 function getItemText(item, ...keys) {
-  for (const key5 of keys) {
-    const value = String(getRawValue(item, key5) ?? "").trim();
+  for (const key6 of keys) {
+    const value = String(getRawValue(item, key6) ?? "").trim();
     if (value) return value;
   }
   return "";
@@ -791,12 +806,12 @@ function computePaperRequirement(lists, options) {
     ...Array.from(pendingPoByKey.keys()),
     ...Array.from(consumptionByKey.keys())
   ]);
-  return Array.from(allKeys).map((key5) => {
-    const { rapcRange, gsm } = parseKey(key5);
-    const totalPaperRequirement = round24(requirementByKey.get(key5) || 0);
-    const totalClosingStock = round24(stockByKey.get(key5) || 0);
-    const totalPendingPo = round24(pendingPoByKey.get(key5) || 0);
-    const consumption = round24(Math.max(0, consumptionByKey.get(key5) || 0));
+  return Array.from(allKeys).map((key6) => {
+    const { rapcRange, gsm } = parseKey(key6);
+    const totalPaperRequirement = round24(requirementByKey.get(key6) || 0);
+    const totalClosingStock = round24(stockByKey.get(key6) || 0);
+    const totalPendingPo = round24(pendingPoByKey.get(key6) || 0);
+    const consumption = round24(Math.max(0, consumptionByKey.get(key6) || 0));
     const mil = round24(consumption * 7 / 90);
     const calculatedNetPaperToOrder = totalClosingStock > mil ? round24(totalPaperRequirement - totalClosingStock - totalPendingPo) : round24(mil - totalClosingStock + (totalPaperRequirement - totalClosingStock - totalPendingPo));
     const netPaperToOrder = Math.max(0, calculatedNetPaperToOrder);
@@ -968,11 +983,11 @@ function clearCollectionCache(changed = ["*"]) {
     completedNpdLoads.clear();
     return;
   }
-  for (const [key5, entry] of completedLoads) {
-    if (realtimeChangeAffects(changed, Array.from(entry.tables), entry.derived)) completedLoads.delete(key5);
+  for (const [key6, entry] of completedLoads) {
+    if (realtimeChangeAffects(changed, Array.from(entry.tables), entry.derived)) completedLoads.delete(key6);
   }
-  for (const [key5, entry] of completedNpdLoads) {
-    if (!entry.catalog || realtimeChangeAffects(changed, ["npd_catalog"])) completedNpdLoads.delete(key5);
+  for (const [key6, entry] of completedNpdLoads) {
+    if (!entry.catalog || realtimeChangeAffects(changed, ["npd_catalog"])) completedNpdLoads.delete(key6);
   }
 }
 if (typeof window !== "undefined" && !window.__lngrpCollectionCacheHooks) {
@@ -1340,6 +1355,161 @@ function buildJobLoadingRecords(productions, slips, plans, options = {}) {
   ]));
 }
 
+// src/lib/productionMaterialUsage.ts
+function hasWorkflowValue(value) {
+  if (value === null || value === void 0) return false;
+  const asString = String(value).trim();
+  if (!asString) return false;
+  const asNumber = Number(asString);
+  return Number.isFinite(asNumber) ? asNumber > 0 : true;
+}
+function hasPaperNotRequiredBypass(production) {
+  return Boolean(production.paperNotRequired) && String(production.paperNotRequiredReason || "").trim().length > 0;
+}
+function normalizeMaterialText(value) {
+  return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+function isCorrugatedSheetMaterial(material) {
+  const normalizedName = normalizeMaterialText(material?.name);
+  return normalizedName.includes("corrugated sheet");
+}
+function buildProductionMaterialUsageMap(materialIssues, materialIssueLines, materialReturns, materialReturnLines, materialIssueReelLines = [], materialReturnReelLines = [], productions = []) {
+  const productionIds = new Set(productions.map((production) => production.id));
+  const productionIdByJobNo = /* @__PURE__ */ new Map();
+  productions.forEach((production) => {
+    for (const value of [production.transactionNo, production.jobCardNo]) {
+      const jobNo = String(value || "").trim().toLowerCase();
+      if (jobNo && !productionIdByJobNo.has(jobNo)) productionIdByJobNo.set(jobNo, production.id);
+    }
+  });
+  const resolveProductionId = (productionId, jobNo) => {
+    const id = String(productionId || "").trim();
+    if (id && (productions.length === 0 || productionIds.has(id))) return id;
+    return productionIdByJobNo.get(String(jobNo || "").trim().toLowerCase());
+  };
+  const issueProductionMap = new Map(
+    materialIssues.filter((issue) => issue.issueType === "Job").map((issue) => [issue.id, resolveProductionId(issue.productionId, issue.jobNo)]).filter((entry) => Boolean(entry[1]))
+  );
+  const returnProductionMap = new Map(
+    materialReturns.filter((entry) => entry.returnType === "Job").map((entry) => [entry.id, resolveProductionId(entry.productionId, entry.jobNo)]).filter((entry) => Boolean(entry[1]))
+  );
+  const totals = /* @__PURE__ */ new Map();
+  const existingIssueLineIds = new Set(materialIssueLines.map((line) => line.id));
+  const existingReturnLineIds = new Set(materialReturnLines.map((line) => line.id));
+  materialIssueLines.forEach((line) => {
+    const productionId = issueProductionMap.get(line.materialIssueId);
+    if (!productionId) return;
+    totals.set(productionId, (totals.get(productionId) || 0) + Number(line.qty || 0));
+  });
+  materialReturnLines.forEach((line) => {
+    const productionId = returnProductionMap.get(line.materialReturnId);
+    if (!productionId) return;
+    totals.set(productionId, (totals.get(productionId) || 0) - Number(line.qty || 0));
+  });
+  materialIssueReelLines.forEach((line) => {
+    if (existingIssueLineIds.has(line.materialIssueLineId)) return;
+    const productionId = resolveProductionId(line.productionId, line.jobNo) || issueProductionMap.get(line.materialIssueId);
+    if (!productionId) return;
+    totals.set(productionId, (totals.get(productionId) || 0) + Number(line.weightKg || 0));
+  });
+  materialReturnReelLines.forEach((line) => {
+    if (existingReturnLineIds.has(line.materialReturnLineId)) return;
+    const productionId = resolveProductionId(line.productionId, line.jobNo) || returnProductionMap.get(line.materialReturnId);
+    if (!productionId) return;
+    totals.set(productionId, (totals.get(productionId) || 0) - Number(line.weightKg || 0));
+  });
+  totals.forEach((value, key6) => {
+    totals.set(key6, Math.max(0, Number(value.toFixed(5))));
+  });
+  return totals;
+}
+function buildProductionCorrugatedSheetUsageMap(materials, materialIssues, materialIssueLines, materialReturns, materialReturnLines) {
+  const materialMap = new Map(materials.map((material) => [material.id, material]));
+  const issueProductionMap = new Map(
+    materialIssues.filter((issue) => issue.issueType === "Job" && issue.productionId).map((issue) => [issue.id, issue.productionId])
+  );
+  const returnProductionMap = new Map(
+    materialReturns.filter((entry) => entry.returnType === "Job" && entry.productionId).map((entry) => [entry.id, entry.productionId])
+  );
+  const totals = /* @__PURE__ */ new Map();
+  materialIssueLines.forEach((line) => {
+    const material = materialMap.get(line.materialId);
+    if (!isCorrugatedSheetMaterial(material)) return;
+    const productionId = issueProductionMap.get(line.materialIssueId);
+    if (!productionId) return;
+    totals.set(productionId, (totals.get(productionId) || 0) + Number(line.qty || 0));
+  });
+  materialReturnLines.forEach((line) => {
+    const material = materialMap.get(line.materialId);
+    if (!isCorrugatedSheetMaterial(material)) return;
+    const productionId = returnProductionMap.get(line.materialReturnId);
+    if (!productionId) return;
+    totals.set(productionId, (totals.get(productionId) || 0) - Number(line.qty || 0));
+  });
+  totals.forEach((value, key6) => {
+    totals.set(key6, Math.max(0, Number(value.toFixed(5))));
+  });
+  return totals;
+}
+function hasProductionCorrugatedSheetUsage(production, usageMap) {
+  return Number(usageMap?.get(production.id) || 0) > 0;
+}
+function getProductionActualPaperUsed(production, usageMap) {
+  if (usageMap?.has(production.id)) {
+    return usageMap.get(production.id) || 0;
+  }
+  return Number(production.actualPaperUsed || 0);
+}
+
+// src/lib/productionStageFilters.ts
+function isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage = false) {
+  return hasWorkflowValue(actualPaperUsed) || hasCorrugatedSheetUsage || hasPaperNotRequiredBypass(production);
+}
+function isProductionPendingConsumption(production, actualPaperUsed = production.actualPaperUsed, hasCorrugatedSheetUsage = false) {
+  if (isMigratedCompletedJobWithoutOrder(production)) return false;
+  if (isProductionClosed(production)) return false;
+  return !production.cancelTimestamp && !production.tallyTimestamp && !isFgUnlocked(production, actualPaperUsed, hasCorrugatedSheetUsage);
+}
+function isProductionClosed(production) {
+  return production.status === "Completed" || String(production.closeBy || "").trim().toLowerCase() === "yes";
+}
+function isMigratedCompletedJobWithoutOrder(production) {
+  return !String(production.scheduleId || "").trim() && production.status === "Completed";
+}
+
+// src/lib/jobCellColors.ts
+var dateKey = (value) => {
+  const raw = String(value ?? "").trim().slice(0, 10);
+  const match = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw.match(/^(\d{4})-(\d{2})-(\d{2})$/) : raw.match(/^(\d{2})[-\/]?(\d{2})[-\/]?(\d{4})$/);
+  if (!match) return "";
+  const [year, month, day] = match[1].length === 4 ? [Number(match[1]), Number(match[2]), Number(match[3])] : [Number(match[3]), Number(match[2]), Number(match[1])];
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? `${year.toString().padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` : "";
+};
+var normalizeQcResult = (value) => {
+  const normalized2 = String(value ?? "").trim().toLowerCase();
+  if (["qc pass", "pdi pass", "pass"].includes(normalized2)) return "QC PASS";
+  if (["qc fail", "pdi fail", "fail", "qc hold", "hold"].includes(normalized2)) return "QC FAIL";
+  return String(value ?? "").trim();
+};
+
+// src/lib/pdiReportData.ts
+var text2 = (value) => String(value ?? "").trim();
+var normalized = (value) => text2(value).toLowerCase();
+function findLatestInspection(inspections, productionId, jobNo) {
+  const byProduction = productionId ? inspections.filter((inspection) => normalized(inspection.productionId) === normalized(productionId)) : [];
+  const matches = byProduction.length ? byProduction : jobNo ? inspections.filter((inspection) => normalized(inspection.jobNo) === normalized(jobNo)) : [];
+  const when = (inspection) => `${text2(inspection.inspectionDate || inspection.updateTimestamp)}|${text2(inspection.updateTimestamp)}`;
+  const latest2 = [...matches].sort((left, right) => when(left).localeCompare(when(right))).at(-1);
+  return latest2 ? { ...latest2, result: normalizeQcResult(latest2.result) } : void 0;
+}
+function photoPath(value) {
+  const raw = text2(value);
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return "/uploads/" + encodeURIComponent(raw.replace(/^\/?uploads\//i, ""));
+}
+
 // src/lib/reports/summarySheet.ts
 var n = (value) => {
   const result = Number(value);
@@ -1363,13 +1533,26 @@ function computeSummarySheetRows(lists, stockItems) {
   const { productions, processing, orders, schedules, plans, slips, invoices, invoiceLines, trucks, companies, firms } = lists;
   const preAppByJob = /* @__PURE__ */ new Map();
   (lists.preAppDispatches || []).forEach((row) => {
-    const key5 = s(row.productionId) || `job:${s(row.jobCardNo).toUpperCase()}`;
-    if (key5 === "job:") return;
-    const list = preAppByJob.get(key5) || [];
+    const key6 = s(row.productionId) || `job:${s(row.jobCardNo).toUpperCase()}`;
+    if (key6 === "job:") return;
+    const list = preAppByJob.get(key6) || [];
     list.push(row);
-    preAppByJob.set(key5, list);
+    preAppByJob.set(key6, list);
   });
   const orderMap = new Map(orders.map((row) => [row.id, row]));
+  const latestWeightByJob = (rows2, pick) => {
+    const map = /* @__PURE__ */ new Map();
+    [...rows2 || []].sort((a, b) => s(a.updateTimestamp).localeCompare(s(b.updateTimestamp))).forEach((row) => {
+      const grams = pick(row);
+      if (grams > 0) map.set(s(row.jobNo).toLowerCase(), grams);
+    });
+    return map;
+  };
+  const boardlineGramsByJob = latestWeightByJob(lists.boardlineQc, (row) => n(row.sheetWeightGrams));
+  const jobKey = (value) => s(value).toUpperCase();
+  const boardQcJobs = new Set((lists.boardlineQc || []).map((row) => jobKey(row.jobNo)).filter(Boolean));
+  const printQcJobs = new Set((lists.printingQc || []).map((row) => jobKey(row.jobNo)).filter(Boolean));
+  const printingGramsByJob = latestWeightByJob(lists.printingQc, (row) => n(row.boxWeightGrams));
   const firstScheduleById = firstById(schedules);
   const companyById = firstById(companies);
   const firmById = firstById(firms);
@@ -1401,13 +1584,23 @@ function computeSummarySheetRows(lists, stockItems) {
     dispatchByProduction.set(productionId, current);
   };
   const loadingByJob = buildJobLoadingRecords(productions, slips, plans, { includeOpeningStock: true });
+  const invoicedQtyByProduction = /* @__PURE__ */ new Map();
+  const dispatchQtyByJobInvoice = /* @__PURE__ */ new Map();
   loadingByJob.forEach((records, productionId) => records.forEach(({ slip, qty, itemIds }) => {
     addDispatch(productionId, qty, isoDateText(slip.date), slip);
     const dispatch = dispatchByProduction.get(productionId);
+    const invoicedOnSlip = /* @__PURE__ */ new Set();
     invoiceLinesBySlip.get(slip.id)?.forEach((line) => {
       if (line.invoiceId && (!line.itemId || !itemIds.length || itemIds.includes(s(line.itemId).toLowerCase()))) {
         dispatch?.invoiceIds.add(line.invoiceId);
+        invoicedQtyByProduction.set(productionId, (invoicedQtyByProduction.get(productionId) || 0) + n(line.qty));
+        invoicedOnSlip.add(line.invoiceId);
       }
+    });
+    invoicedOnSlip.forEach((invoiceId) => {
+      const byInvoice = dispatchQtyByJobInvoice.get(productionId) || /* @__PURE__ */ new Map();
+      byInvoice.set(invoiceId, (byInvoice.get(invoiceId) || 0) + n(qty));
+      dispatchQtyByJobInvoice.set(productionId, byInvoice);
     });
   }));
   return productions.filter((production) => production.status !== "Cancelled").map((production) => {
@@ -1422,10 +1615,13 @@ function computeSummarySheetRows(lists, stockItems) {
     const productionRows = processingByJob.get(production.id) || [];
     const boardline = productionRows.filter((entry) => /corrugation|pasting|stitching|slotting|punching|gluing/i.test(entry.machineName)).reduce((sum, entry) => sum + n(entry.qty), 0);
     const printing = productionRows.filter((entry) => /printing/i.test(entry.machineName)).reduce((sum, entry) => sum + n(entry.qty), 0);
+    const printedOn = (name) => productionRows.filter((entry) => /printing/i.test(entry.machineName) && s(entry.printingMachine) === name).reduce((sum, entry) => sum + n(entry.qty), 0);
+    const printBig = printedOn("Big Printer");
+    const printSmall = printedOn("Small Printer");
     const dispatch = dispatchByProduction.get(production.id) || { qty: 0, date: "", slips: [], invoiceIds: /* @__PURE__ */ new Set() };
     const relatedInvoices = Array.from(dispatch.invoiceIds).map((id) => invoiceMap.get(id)).filter(Boolean);
     relatedInvoices.sort((a, b) => isoDateText(a.tallyInvDate || a.date).localeCompare(isoDateText(b.tallyInvDate || b.date)));
-    const invoiceValues = relatedInvoices.map((invoice) => money(n(invoice.totalAfterGst || invoice.totalBeforeGst)));
+    const invoiceValues = relatedInvoices.map((invoice) => money(n(invoice.totalBeforeGst)));
     const invoiceDates = relatedInvoices.map((invoice) => isoDateText(invoice.tallyInvDate || invoice.date));
     const loadingRecords = (loadingByJob.get(production.id) || []).map(({ slip, qty }) => ({
       slipNo: s(slip.slipNo),
@@ -1448,6 +1644,24 @@ function computeSummarySheetRows(lists, stockItems) {
     const wastage = getProductionWastageTotals(production, productionRows);
     const realizationRaw = String(production.realizationPerKg ?? "").trim();
     const realizationValue = realizationRaw === "" || !Number.isFinite(Number(realizationRaw)) ? "" : Number(realizationRaw);
+    const isComplete = (pattern, producedQty) => productionRows.some((entry) => pattern.test(entry.machineName) && s(entry.completionStatus || "Full") === "Full") || planned > 0 && producedQty >= planned;
+    const jobClosed = s(production.closeBy).toLowerCase() === "yes" && Boolean(s(production.closeDate));
+    const loadingStarted = dispatchedQty > 0;
+    const stage = jobClosed ? "Job Closed" : !loadingStarted && !(boardline > 0) ? "Pending Corrugation" : !loadingStarted && isProductionPendingConsumption(production, pprUsed) ? "Pending Material Issue" : !loadingStarted && !isComplete(/corrugation/i, productionRows.filter((entry) => /corrugation/i.test(entry.machineName)).reduce((sum, entry) => sum + n(entry.qty), 0)) ? "Pending Corrugation" : !loadingStarted && !isComplete(/printing/i, printing) ? "Pending Printing" : planned > 0 && dispatchedQty >= planned ? "Pending Job Closure" : "Pending Loading";
+    const jobDispatchByInvoice = dispatchQtyByJobInvoice.get(production.id) || /* @__PURE__ */ new Map();
+    const dispatchQtys = relatedInvoices.map((invoice) => money(jobDispatchByInvoice.get(invoice.id) || 0));
+    const totalDispatchQty = money(dispatchQtys.reduce((sum, value) => sum + value, 0));
+    const totalDispatch = totalDispatchQty;
+    const totalLoading = money(loadingRecords.reduce((sum, record) => sum + n(record.qty), 0));
+    const totalInvoiceValue = money(invoiceValues.slice(0, 6).reduce((sum, value) => sum + value, 0));
+    const invoiceNos = relatedInvoices.map((invoice) => s(invoice.invoiceNo || invoice.tallyInvNo)).filter(Boolean).join(", ");
+    const boardGrams = boardlineGramsByJob.get(jobNo.toLowerCase()) || printingGramsByJob.get(jobNo.toLowerCase()) || 0;
+    const actualRealization = rate > 0 && boardGrams > 0 ? money(rate / (boardGrams / 1e3)) : "";
+    const pdiResult = normalizeQcResult(findLatestInspection(lists.inspections || [], s(production.id), jobNo)?.result);
+    const pdiReport = pdiResult === "QC PASS" || pdiResult === "QC FAIL" ? pdiResult : "";
+    const hasPrinting = printing > 0;
+    const fgLeft = hasPrinting ? money(Math.max(0, printing - totalDispatchQty)) : "";
+    const overDispatched = hasPrinting && totalDispatchQty > printing ? 1 : "";
     const row = {
       "Job No.": jobNo,
       Date: isoDateText(production.date),
@@ -1458,22 +1672,31 @@ function computeSummarySheetRows(lists, stockItems) {
       "FG Stock": fgStock,
       "Job Weight": money(jobWeight),
       "Customer Complaint": "",
-      "PDI REPORT": "",
+      "PDI REPORT": pdiReport,
       "Realization / kg": realizationValue,
       Meter: linearMeter,
-      "Cutting Size": [production.length, production.breadth].filter((value) => n(value) > 0).join(" x "),
+      "Cutting Size": [production.length, production.breadth].filter((value) => n(value) > 0).map((value) => String(Number(n(value).toFixed(2)))).join(" x "),
       UPS: n(production.ups),
       "Sheets prdcd": n(production.productionOutputQty),
       "Plate per box": n(production.setsPerBox),
       "Boardline Prod.": boardline,
       "Printing prod.": printing,
+      __printBobst: Math.max(0, printing - printBig - printSmall),
+      __printBig: printBig,
+      __printSmall: printSmall,
       "PPR Rqd.": n(production.totalPaperWeight),
       "PPR Used": pprUsed,
       "Paper Wastage": pprUsed && production.totalPaperWeight ? money(pprUsed - n(production.totalPaperWeight)) : "",
-      "Boardline Wastage": money(wastage.corrugationKg),
-      "Actual Realization / kg": n(production.realizationPerKg),
+      "Boardline Wastage": hasPrinting ? money(boardline - printing) : "",
+      __boardlineWastageKg: money(wastage.corrugationKg),
+      __overDispatched: overDispatched,
+      "Actual Realization / kg": actualRealization,
       "Dispatched Qty": money(dispatchedQty),
       "Dispatched Qty (3 slips)": money(dispatchedQty3),
+      "Total Dispatch": totalDispatch,
+      "Total Loading": totalLoading,
+      "Total Invoice Value": totalInvoiceValue,
+      "Invoice No": invoiceNos,
       "Dispatch Date": invoiceDates[0] || "",
       "Vehicle No": vehicle,
       "App Stock": fgStock,
@@ -1486,6 +1709,24 @@ function computeSummarySheetRows(lists, stockItems) {
       "Invoice Date 2": invoiceDates[1] || "",
       "Invoice No. 3": s(relatedInvoices[2]?.invoiceNo || relatedInvoices[2]?.tallyInvNo),
       "Invoice Date 3": invoiceDates[2] || "",
+      "Invoice No. 4": s(relatedInvoices[3]?.invoiceNo || relatedInvoices[3]?.tallyInvNo),
+      "Invoice No. 5": s(relatedInvoices[4]?.invoiceNo || relatedInvoices[4]?.tallyInvNo),
+      "Invoice No. 6": s(relatedInvoices[5]?.invoiceNo || relatedInvoices[5]?.tallyInvNo),
+      "Invoice Value 4": invoiceValues[3] ?? "",
+      "Invoice Value 5": invoiceValues[4] ?? "",
+      "Invoice Value 6": invoiceValues[5] ?? "",
+      "Dispatch Qty 1": dispatchQtys[0] ?? "",
+      "Dispatch Date 1": invoiceDates[0] || "",
+      "Dispatch Qty 2": dispatchQtys[1] ?? "",
+      "Dispatch Date 2": invoiceDates[1] || "",
+      "Dispatch Qty 3": dispatchQtys[2] ?? "",
+      "Dispatch Date 3": invoiceDates[2] || "",
+      "Dispatch Qty 4": dispatchQtys[3] ?? "",
+      "Dispatch Date 4": invoiceDates[3] || "",
+      "Dispatch Qty 5": dispatchQtys[4] ?? "",
+      "Dispatch Date 5": invoiceDates[4] || "",
+      "Dispatch Qty 6": dispatchQtys[5] ?? "",
+      "Dispatch Date 6": invoiceDates[5] || "",
       "Loading No 1": loadingRecords[0]?.slipNo || "",
       "Loading Date 1": loadingRecords[0]?.date || "",
       "Loading Qty 1": loadingRecords[0]?.qty ?? "",
@@ -1510,13 +1751,13 @@ function computeSummarySheetRows(lists, stockItems) {
       "Loading Date 6": loadingRecords[5]?.date || "",
       "Loading Qty 6": loadingRecords[5]?.qty ?? "",
       "Vehicle 6": loadingRecords[5]?.vehicle || "",
-      "FG LEFT": money(Math.max(0, planned - dispatchedQty)),
+      "FG LEFT": fgLeft,
       Rate: rate,
-      Status: s(production.status),
+      Status: !jobClosed && printing > 0 && !(totalLoading > 0) && !(totalDispatchQty > 0) ? "Printed but Not Loaded" : !jobClosed && printing > 0 && !(totalDispatchQty > 0) ? "Printed but Never Dispatched" : stage,
       "Printing Wastage": productionRows.filter((entry) => /printing/i.test(entry.machineName)).reduce((sum, entry) => sum + n(entry.misprinting), 0),
       "Sale Value": money(dispatchedQty * rate),
       "Sale Value (3 slips)": money(dispatchedQty3 * rate),
-      "FINAL FG LEFT": money(Math.max(0, planned - dispatchedQty)),
+      "FINAL FG LEFT": fgLeft,
       "wip value": money(Math.max(0, planned - dispatchedQty) * rate),
       Remarks: s(production.remarks),
       "Dispatched From FG": dispatchedQty ? "Yes" : "",
@@ -1536,6 +1777,7 @@ function computeSummarySheetRows(lists, stockItems) {
       const totalQty = combined.slice(0, 6).reduce((sum, record) => sum + record.qty, 0);
       const totalQty3 = combined.slice(0, 3).reduce((sum, record) => sum + record.qty, 0);
       const firstDate = [preAppDates[0], invoiceDates[0]].filter(Boolean).sort()[0] || "";
+      if (preAppQty > 0 && (row.Status === "Printed but Never Dispatched" || row.Status === "Printed but Not Loaded")) row.Status = stage;
       row["Pre-App Dispatched Qty"] = money(preAppQty);
       row["Pre-App Sale Value"] = money(preAppQty * rate);
       row["Pre-App Loading No"] = combined.filter((record) => record.preApp).map((record) => record.slipNo).filter(Boolean).join(", ");
@@ -1553,6 +1795,8 @@ function computeSummarySheetRows(lists, stockItems) {
       row["Sale Value incl. Pre-App (3 slips)"] = money(dispatchedQty3 * rate);
       row["Invoice Date 1 incl. Pre-App"] = invoiceDates[0] || "";
     }
+    row["Board QC"] = boardQcJobs.has(jobKey(jobNo)) || s(production.jobCardNo) && boardQcJobs.has(jobKey(production.jobCardNo)) ? "Done" : "";
+    row["Print QC"] = printQcJobs.has(jobKey(jobNo)) || s(production.jobCardNo) && printQcJobs.has(jobKey(production.jobCardNo)) ? "Done" : "";
     row["Job Closed"] = s(production.closeBy).toLowerCase() === "yes" ? "Yes" : "";
     row["Close Date"] = isoDateText(production.closeDate);
     row.__productionId = production.id;
@@ -1560,6 +1804,11 @@ function computeSummarySheetRows(lists, stockItems) {
     return row;
   });
 }
+
+// src/lib/scrapSales.ts
+var text3 = (value) => String(value ?? "").trim();
+var isMeghaTrading = (name) => /megha\s*trading/i.test(text3(name));
+var isCorrugatedScrap = (itemName) => /scrap/i.test(text3(itemName)) && !/core\s*pipe/i.test(text3(itemName));
 
 // src/lib/reports/summarySheetTiles.ts
 function computePhpPlateCounts(lists) {
@@ -1683,7 +1932,35 @@ function computeSummarySheetExtras(lists, npdItems) {
     round(Math.max(0, n(item.balance)) * (latestRate.get(String(item.id))?.rate || 0))
   ]).filter((record) => record[5] > 0);
   const fgStockQty = npdItems.filter((item) => n(item.balance) > 0).map((item) => ["", s(item.firmName), "", s(item.name || item.itemName), s(item.erp || item.erpCode), round(n(item.balance))]);
-  return { version: 2, fgStockQty, pendingOrders, pendingScheduling, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
+  const meghaIds = new Set((lists.companies || []).filter((company) => isMeghaTrading(company.name || company.companyName)).map((company) => String(company.id)));
+  const isMegha = (record) => meghaIds.has(String(record.companyId)) || isMeghaTrading(record.companyName);
+  const meghaSlips = slips.filter(isMegha);
+  const meghaSlipIds = new Set(meghaSlips.map((slip) => String(slip.id)));
+  const scrapSales = [];
+  meghaSlips.forEach((slip) => (slip.lines || []).forEach((line) => {
+    if (!isCorrugatedScrap(line?.itemName)) return;
+    scrapSales.push([isoDateText(slip.date), firmName.get(String(slip.firmId)) || "", "", "", "", round(n(line?.loadedQty))]);
+  }));
+  const scrapInvoices = new Map(invoiceRows.filter(isMegha).map((invoice) => [String(invoice.id), invoice]));
+  (lists.invoiceLines || []).forEach((line) => {
+    const invoice = scrapInvoices.get(String(line.invoiceId));
+    if (!invoice || !isCorrugatedScrap(line.itemName)) return;
+    if (meghaSlipIds.has(String(line.loadingSlipId || invoice.loadingSlipId || ""))) return;
+    scrapSales.push([isoDateText(invoice.date), firmName.get(String(invoice.firmId)) || "", "", "", "", round(n(line.qty))]);
+  });
+  const reelUsage = [];
+  const addUsage = (entries, lines, idKey, sign) => {
+    const entryById = new Map((entries || []).filter((entry) => !isCancelled(entry)).map((entry) => [String(entry.id), entry]));
+    (lines || []).forEach((line) => {
+      const entry = entryById.get(String(line[idKey]));
+      if (!entry) return;
+      reelUsage.push([isoDateText(entry.date), firmName.get(String(entry.firmId)) || "", "", "", "", round(sign * n(line.weightKg))]);
+    });
+  };
+  addUsage(lists.reelIssues, lists.reelIssueLines, "materialIssueId", 1);
+  addUsage(lists.reelReturns, lists.reelReturnLines, "materialReturnId", -1);
+  const netSales = invoiceRows.filter((invoice) => !isInterFirm(invoice)).map((invoice) => [isoDateText(invoice.date), firmName.get(String(invoice.firmId || invoice.orderFirmId)) || "", s(invoice.companyName) || companyName.get(String(invoice.companyId)) || "", "", "", round(n(invoice.totalBeforeGst))]);
+  return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
 }
 
 // src/lib/reports/conversionCostDetails.ts
@@ -1758,8 +2035,8 @@ function normalizeText(value) {
 function normalizeLoose(value) {
   return normalizeText(value).replace(/[^a-z0-9]+/g, "");
 }
-function getBucketForText(text4, source) {
-  const normalized2 = normalizeText(text4);
+function getBucketForText(text6, source) {
+  const normalized2 = normalizeText(text6);
   return factoryBuckets.find((bucket) => {
     if (bucket.source !== "both" && bucket.source !== source) return false;
     return bucket.keywords.some((keyword) => normalized2.includes(keyword));
@@ -2038,105 +2315,6 @@ function computeAuditDashboard(lists, npdItems) {
   return { appValues: computeAuditAppValues(lists, npdItems), negativeOpeningNpdRows: computeNegativeOpeningNpdRows(npdItems) };
 }
 
-// src/lib/productionMaterialUsage.ts
-function hasPaperNotRequiredBypass(production) {
-  return Boolean(production.paperNotRequired) && String(production.paperNotRequiredReason || "").trim().length > 0;
-}
-function normalizeMaterialText(value) {
-  return String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
-}
-function isCorrugatedSheetMaterial(material) {
-  const normalizedName = normalizeMaterialText(material?.name);
-  return normalizedName.includes("corrugated sheet");
-}
-function buildProductionMaterialUsageMap(materialIssues, materialIssueLines, materialReturns, materialReturnLines, materialIssueReelLines = [], materialReturnReelLines = [], productions = []) {
-  const productionIds = new Set(productions.map((production) => production.id));
-  const productionIdByJobNo = /* @__PURE__ */ new Map();
-  productions.forEach((production) => {
-    for (const value of [production.transactionNo, production.jobCardNo]) {
-      const jobNo = String(value || "").trim().toLowerCase();
-      if (jobNo && !productionIdByJobNo.has(jobNo)) productionIdByJobNo.set(jobNo, production.id);
-    }
-  });
-  const resolveProductionId = (productionId, jobNo) => {
-    const id = String(productionId || "").trim();
-    if (id && (productions.length === 0 || productionIds.has(id))) return id;
-    return productionIdByJobNo.get(String(jobNo || "").trim().toLowerCase());
-  };
-  const issueProductionMap = new Map(
-    materialIssues.filter((issue) => issue.issueType === "Job").map((issue) => [issue.id, resolveProductionId(issue.productionId, issue.jobNo)]).filter((entry) => Boolean(entry[1]))
-  );
-  const returnProductionMap = new Map(
-    materialReturns.filter((entry) => entry.returnType === "Job").map((entry) => [entry.id, resolveProductionId(entry.productionId, entry.jobNo)]).filter((entry) => Boolean(entry[1]))
-  );
-  const totals = /* @__PURE__ */ new Map();
-  const existingIssueLineIds = new Set(materialIssueLines.map((line) => line.id));
-  const existingReturnLineIds = new Set(materialReturnLines.map((line) => line.id));
-  materialIssueLines.forEach((line) => {
-    const productionId = issueProductionMap.get(line.materialIssueId);
-    if (!productionId) return;
-    totals.set(productionId, (totals.get(productionId) || 0) + Number(line.qty || 0));
-  });
-  materialReturnLines.forEach((line) => {
-    const productionId = returnProductionMap.get(line.materialReturnId);
-    if (!productionId) return;
-    totals.set(productionId, (totals.get(productionId) || 0) - Number(line.qty || 0));
-  });
-  materialIssueReelLines.forEach((line) => {
-    if (existingIssueLineIds.has(line.materialIssueLineId)) return;
-    const productionId = resolveProductionId(line.productionId, line.jobNo) || issueProductionMap.get(line.materialIssueId);
-    if (!productionId) return;
-    totals.set(productionId, (totals.get(productionId) || 0) + Number(line.weightKg || 0));
-  });
-  materialReturnReelLines.forEach((line) => {
-    if (existingReturnLineIds.has(line.materialReturnLineId)) return;
-    const productionId = resolveProductionId(line.productionId, line.jobNo) || returnProductionMap.get(line.materialReturnId);
-    if (!productionId) return;
-    totals.set(productionId, (totals.get(productionId) || 0) - Number(line.weightKg || 0));
-  });
-  totals.forEach((value, key5) => {
-    totals.set(key5, Math.max(0, Number(value.toFixed(5))));
-  });
-  return totals;
-}
-function buildProductionCorrugatedSheetUsageMap(materials, materialIssues, materialIssueLines, materialReturns, materialReturnLines) {
-  const materialMap = new Map(materials.map((material) => [material.id, material]));
-  const issueProductionMap = new Map(
-    materialIssues.filter((issue) => issue.issueType === "Job" && issue.productionId).map((issue) => [issue.id, issue.productionId])
-  );
-  const returnProductionMap = new Map(
-    materialReturns.filter((entry) => entry.returnType === "Job" && entry.productionId).map((entry) => [entry.id, entry.productionId])
-  );
-  const totals = /* @__PURE__ */ new Map();
-  materialIssueLines.forEach((line) => {
-    const material = materialMap.get(line.materialId);
-    if (!isCorrugatedSheetMaterial(material)) return;
-    const productionId = issueProductionMap.get(line.materialIssueId);
-    if (!productionId) return;
-    totals.set(productionId, (totals.get(productionId) || 0) + Number(line.qty || 0));
-  });
-  materialReturnLines.forEach((line) => {
-    const material = materialMap.get(line.materialId);
-    if (!isCorrugatedSheetMaterial(material)) return;
-    const productionId = returnProductionMap.get(line.materialReturnId);
-    if (!productionId) return;
-    totals.set(productionId, (totals.get(productionId) || 0) - Number(line.qty || 0));
-  });
-  totals.forEach((value, key5) => {
-    totals.set(key5, Math.max(0, Number(value.toFixed(5))));
-  });
-  return totals;
-}
-function hasProductionCorrugatedSheetUsage(production, usageMap) {
-  return Number(usageMap?.get(production.id) || 0) > 0;
-}
-function getProductionActualPaperUsed(production, usageMap) {
-  if (usageMap?.has(production.id)) {
-    return usageMap.get(production.id) || 0;
-  }
-  return Number(production.actualPaperUsed || 0);
-}
-
 // src/lib/productionProcessingProgress.ts
 function isProcessingStepFull(entry) {
   return !entry.completionStatus || entry.completionStatus === "Full";
@@ -2152,39 +2330,16 @@ function isCorrugationLinerComplete(processing, productionId) {
     (entry) => entry.productionId === productionId && normalizeMachineName(entry.machineName) === "Corrugation Liner" && isProcessingStepFull(entry)
   );
 }
-
-// src/lib/jobCellColors.ts
-var dateKey = (value) => {
-  const raw = String(value ?? "").trim().slice(0, 10);
-  const match = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw.match(/^(\d{4})-(\d{2})-(\d{2})$/) : raw.match(/^(\d{2})[-\/]?(\d{2})[-\/]?(\d{4})$/);
-  if (!match) return "";
-  const [year, month, day] = match[1].length === 4 ? [Number(match[1]), Number(match[2]), Number(match[3])] : [Number(match[3]), Number(match[2]), Number(match[1])];
-  const date = new Date(year, month - 1, day);
-  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? `${year.toString().padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` : "";
-};
-var normalizeQcResult = (value) => {
-  const normalized2 = String(value ?? "").trim().toLowerCase();
-  if (["qc pass", "pass"].includes(normalized2)) return "QC PASS";
-  if (["qc fail", "fail", "qc hold", "hold"].includes(normalized2)) return "QC FAIL";
-  return String(value ?? "").trim();
-};
-
-// src/lib/pdiReportData.ts
-var text2 = (value) => String(value ?? "").trim();
-var normalized = (value) => text2(value).toLowerCase();
-function findLatestInspection(inspections, productionId, jobNo) {
-  const byProduction = productionId ? inspections.filter((inspection) => normalized(inspection.productionId) === normalized(productionId)) : [];
-  const matches = byProduction.length ? byProduction : jobNo ? inspections.filter((inspection) => normalized(inspection.jobNo) === normalized(jobNo)) : [];
-  const latest2 = [...matches].sort(
-    (left, right) => text2(left.updateTimestamp || left.inspectionDate).localeCompare(text2(right.updateTimestamp || right.inspectionDate))
-  ).at(-1);
-  return latest2 ? { ...latest2, result: normalizeQcResult(latest2.result) } : void 0;
-}
-function photoPath(value) {
-  const raw = text2(value);
-  if (!raw) return "";
-  if (/^https?:\/\//i.test(raw)) return raw;
-  return "/uploads/" + encodeURIComponent(raw.replace(/^\/?uploads\//i, ""));
+function corrugationLinerQtyByJobId(processing) {
+  const totals = /* @__PURE__ */ new Map();
+  const target = normalizeMachineName("Corrugation Liner");
+  processing.forEach((entry) => {
+    if (normalizeMachineName(entry.machineName) !== target) return;
+    const jobId = String(entry.productionId || "").trim();
+    if (!jobId) return;
+    totals.set(jobId, (totals.get(jobId) || 0) + (Number(entry.qty) || 0));
+  });
+  return totals;
 }
 
 // src/lib/samplingPlanQty.ts
@@ -2229,7 +2384,7 @@ function calculateSamplingPlanQty(planQty, settings) {
 var s2 = (v) => String(v ?? "").trim();
 var key3 = (v) => s2(v).toLowerCase();
 var n2 = (v) => v === "" || v == null ? "" : Number.isFinite(Number(v)) ? Number(v) : s2(v);
-var formatDate = (value) => {
+var formatDate2 = (value) => {
   const normalized2 = dateKey(value);
   return normalized2 ? `${normalized2.slice(8, 10)}-${normalized2.slice(5, 7)}-${normalized2.slice(0, 4)}` : s2(value);
 };
@@ -2356,29 +2511,29 @@ function computeQcViewRows(lists, items) {
     const requiredBgsm = Number(b?.boardGsm || 0);
     const bgsmMin = whole(requiredBgsm * (1 - bgsmTolerance / 100));
     const bgsmMax = whole(requiredBgsm * (1 + bgsmTolerance / 100));
-    return { __rowKey: s2(p.id) || `${job}|${s2(p.date)}|${erp}`, "Job No.": job, Date: formatDate(p.date), "Party Name": s2(p.companyName || b?.partyName || pr?.partyName), "Item Name": itemName, "ERP Code": erp, "Plan Quantity": planQty, "Item Status": getQcProductionStatus(p, getProductionActualPaperUsed(p, materialUsageMap), hasProductionCorrugatedSheetUsage(p, corrugatedSheetUsageMap), processingByProductionId.get(s2(p.id)) || []), Artwork: s2(item?.artwork), Spec: s2(item?.spec), "File No.": s2(qcUpdate?.fileNo), "Index No": s2(qcUpdate?.indexNo), "Sample No.": s2(qcUpdate?.sampleNo), "Block Location": s2(block?.blockLocation), "Block No.": s2(block?.blockNo), "Sample Location": s2(qcUpdate?.location), "Sample No. (Control)": s2(control?.sampleNo), "Boardline AUTO-CORRECTION Message": [b?.systemAutoCorrection1, b?.systemAutoCorrection2, b?.systemAutoCorrection3, b?.systemAutoCorrection4, b?.systemAutoCorrection5].filter(Boolean).join(" | "), "Previous Customer Complaint": s2(b?.previousCustomerComplaintWarning || pr?.previousCustomerComplaintWarning), "PDI RESULT": pdiResult, "Boardline Production": n2(processingQuantity2(p, job, "Corrugation Liner")), "Printing Production": n2(processingQuantity2(p, job, "Printing")), "Loaded Quantity": n2((loadingByJob.get(p.id) || []).reduce((total, record) => total + record.qty, 0)), Length: n2(p.length || b?.length || pr?.lengthId), Width: n2(p.breadth || b?.width || pr?.widthId), Height: n2(p.height || b?.heightOd || pr?.heightId), "L-OD": n2(b?.length), "W-OD": n2(b?.width), "H-OD": n2(b?.heightOd), FLAP: n2(b?.flap), Ply: n2(b?.ply), "No. Of parts": s2(b?.part), "SAMPLING PLAN QTY": calculateSamplingPlanQty(planQty, settings[0]), "Required Size": s2(b?.standard) || formatFlapHeightFlap(b?.flap, b?.heightOd, b?.flap) || s2(pr?.standardBoxSize), "Check 1": mappedChecks.checks[0], "Check 2": mappedChecks.checks[1], "Check 3": mappedChecks.checks[2], "Check 4": mappedChecks.checks[3], "Required Cutting Size": whole(b?.cuttingSizeRequired), "Cutting Check 1": mappedChecks.cutting[0], "Cutting Check 2": mappedChecks.cutting[1], "Cutting Check 3": mappedChecks.cutting[2], "Cutting Check 4": mappedChecks.cutting[3], "Required B.GSM": whole(b?.boardGsm), "BGSM MIN": bgsmMin, "BGSM MAX": bgsmMax, "GSM Check 1": bgsmMin, "GSM Check 2": bgsmMax, "GSM Check 3": bgsmMin, "GSM Check 4": bgsmMax, "PLY": whole(b?.ply), "Flute Check": s2(b?.typeOfFlute), "Moisture Check": whole(b?.moisture), "Board Thickness Achieved": whole(b?.boardThickness || pr?.boardThickness), "BS Achieved": whole(b?.bsAchieved || pr?.bsAchieved), "Board Weight Achieved (Grams)": whole(b?.sheetWeightGrams || pr?.boxWeightGrams), "QC Remarks": s2(b?.boardlineRemarks || pr?.column40) };
+    return { __rowKey: s2(p.id) || `${job}|${s2(p.date)}|${erp}`, "Job No.": job, Date: formatDate2(p.date), "Party Name": s2(p.companyName || b?.partyName || pr?.partyName), "Item Name": itemName, "ERP Code": erp, "Plan Quantity": planQty, "Item Status": getQcProductionStatus(p, getProductionActualPaperUsed(p, materialUsageMap), hasProductionCorrugatedSheetUsage(p, corrugatedSheetUsageMap), processingByProductionId.get(s2(p.id)) || []), Artwork: s2(item?.artwork), Spec: s2(item?.spec), "File No.": s2(qcUpdate?.fileNo), "Index No": s2(qcUpdate?.indexNo), "Sample Zone No": s2(qcUpdate?.zoneNo), "Sample No.": s2(qcUpdate?.sampleNo), "Block Location": s2(block?.blockLocation), "Block No.": s2(block?.blockNo), "Sample Location": s2(qcUpdate?.location), "Sample No. (Control)": s2(control?.sampleNo), "Boardline AUTO-CORRECTION Message": [b?.systemAutoCorrection1, b?.systemAutoCorrection2, b?.systemAutoCorrection3, b?.systemAutoCorrection4, b?.systemAutoCorrection5].filter(Boolean).join(" | "), "Previous Customer Complaint": s2(b?.previousCustomerComplaintWarning || pr?.previousCustomerComplaintWarning), "PDI RESULT": pdiResult, "Boardline Production": n2(processingQuantity2(p, job, "Corrugation Liner")), "Printing Production": n2(processingQuantity2(p, job, "Printing")), "Loaded Quantity": n2((loadingByJob.get(p.id) || []).reduce((total, record) => total + record.qty, 0)), Length: n2(p.length || b?.length || pr?.lengthId), Width: n2(p.breadth || b?.width || pr?.widthId), Height: n2(p.height || b?.heightOd || pr?.heightId), "L-OD": n2(b?.length), "W-OD": n2(b?.width), "H-OD": n2(b?.heightOd), FLAP: n2(b?.flap), Ply: n2(b?.ply), "No. Of parts": s2(b?.part), "SAMPLING PLAN QTY": calculateSamplingPlanQty(planQty, settings[0]), "Required Size": s2(b?.standard) || formatFlapHeightFlap(b?.flap, b?.heightOd, b?.flap) || s2(pr?.standardBoxSize), "Check 1": mappedChecks.checks[0], "Check 2": mappedChecks.checks[1], "Check 3": mappedChecks.checks[2], "Check 4": mappedChecks.checks[3], "Required Cutting Size": whole(b?.cuttingSizeRequired), "Cutting Check 1": mappedChecks.cutting[0], "Cutting Check 2": mappedChecks.cutting[1], "Cutting Check 3": mappedChecks.cutting[2], "Cutting Check 4": mappedChecks.cutting[3], "Required B.GSM": whole(b?.boardGsm), "BGSM MIN": bgsmMin, "BGSM MAX": bgsmMax, "GSM Check 1": bgsmMin, "GSM Check 2": bgsmMax, "GSM Check 3": bgsmMin, "GSM Check 4": bgsmMax, "PLY": whole(b?.ply), "Flute Check": s2(b?.typeOfFlute), "Moisture Check": whole(b?.moisture), "Board Thickness Achieved": whole(b?.boardThickness || pr?.boardThickness), "BS Achieved": whole(b?.bsAchieved || pr?.bsAchieved), "Board Weight Achieved (Grams)": whole(b?.sheetWeightGrams || pr?.boxWeightGrams), "QC Remarks": s2(b?.boardlineRemarks || pr?.column40) };
   });
 }
 
 // src/lib/traceabilityData.ts
-var text3 = (value) => String(value ?? "").trim();
-var key4 = (value) => text3(value).toLowerCase().replace(/\s+/g, " ");
+var text4 = (value) => String(value ?? "").trim();
+var key4 = (value) => text4(value).toLowerCase().replace(/\s+/g, " ");
 var rows = (value) => Array.isArray(value) ? value : [];
 var numberValue2 = (value) => {
   if (value === "" || value === null || value === void 0) return "";
   const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : text3(value);
+  return Number.isFinite(numeric) ? numeric : text4(value);
 };
-var firstText = (...values) => values.map(text3).find(Boolean) || "";
+var firstText = (...values) => values.map(text4).find(Boolean) || "";
 var firstValue = (...values) => {
   for (const value of values) {
-    if (value !== null && value !== void 0 && text3(value)) return numberValue2(value);
+    if (value !== null && value !== void 0 && text4(value)) return numberValue2(value);
   }
   return "";
 };
-var latest = (rows2, timestamp) => [...rows2].sort((left, right) => text3(timestamp(left)).localeCompare(text3(timestamp(right)))).at(-1);
-var dateText = (value) => text3(value).slice(0, 19);
-var formatDate2 = (value) => text3(value).slice(0, 10);
+var latest = (rows2, timestamp) => [...rows2].sort((left, right) => text4(timestamp(left)).localeCompare(text4(timestamp(right)))).at(-1);
+var dateText = (value) => text4(value).slice(0, 19);
+var formatDate3 = (value) => text4(value).slice(0, 10);
 var normalizedJob = (value) => key4(value).replace(/^0+(?=\d)/, "");
 var sameJob = (left, right) => normalizedJob(left) === normalizedJob(right);
 var reelIdentity = (line) => {
@@ -2387,10 +2542,10 @@ var reelIdentity = (line) => {
   return packingSlipId || reelNo ? `${packingSlipId}|${reelNo}` : key4(line.id);
 };
 var joinSize = (...values) => {
-  const parts = values.map(text3);
+  const parts = values.map(text4);
   return parts.some(Boolean) ? parts.join(" x ") : "";
 };
-var joinNonEmpty = (separator, ...values) => values.map(text3).filter(Boolean).join(separator);
+var joinNonEmpty = (separator, ...values) => values.map(text4).filter(Boolean).join(separator);
 function latestByJob(rows2, jobNo) {
   return latest(rows2.filter((row) => sameJob(row.jobNo, jobNo)), (row) => row.updateTimestamp || row.timestamp);
 }
@@ -2412,12 +2567,12 @@ function productionLoadingSlips(production, jobNo, plans, slips) {
   }));
 }
 function statusOf(production) {
-  if (production.status === "Cancelled" || text3(production.cancelTimestamp)) return "JOB CANCELLED";
-  if (production.status === "Completed" || text3(production.closeDate) || key4(production.closeBy) === "yes") return "JOB CLOSED";
+  if (production.status === "Cancelled" || text4(production.cancelTimestamp)) return "JOB CANCELLED";
+  if (production.status === "Completed" || text4(production.closeDate) || key4(production.closeBy) === "yes") return "JOB CLOSED";
   return "JOB OPEN";
 }
 function layerValue(value) {
-  const normalized2 = text3(value);
+  const normalized2 = text4(value);
   if (!normalized2) return "";
   const numeric = Number(normalized2);
   if (!Number.isFinite(numeric)) return normalized2;
@@ -2442,16 +2597,16 @@ function explicitLineIncharge(board) {
   if (!board) return "";
   const lineInchargeKeys = /* @__PURE__ */ new Set(["lineincharge", "lineinchargename", "lineinchargeperson"]);
   const rawBoard = board;
-  return Object.entries(rawBoard).filter(([field]) => lineInchargeKeys.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""))).map(([, value]) => text3(value)).find(Boolean) || "";
+  return Object.entries(rawBoard).filter(([field]) => lineInchargeKeys.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""))).map(([, value]) => text4(value)).find(Boolean) || "";
 }
 function processingLineIncharge(rows2) {
   return firstText(latest(
-    rows2.filter((row) => key4(row.machineName) === "corrugation liner" && text3(row.operatorName)),
+    rows2.filter((row) => key4(row.machineName) === "corrugation liner" && text4(row.operatorName)),
     (row) => row.updateTimestamp || row.date
   )?.operatorName);
 }
 function buildTraceabilityPaperIssueDetails(production, jobNo, materials = [], issueReelLines = [], returnReelLines = []) {
-  const belongsToProduction = (line) => text3(line.productionId) && key4(line.productionId) === key4(production.id) || text3(line.jobNo) && sameJob(line.jobNo, jobNo);
+  const belongsToProduction = (line) => text4(line.productionId) && key4(line.productionId) === key4(production.id) || text4(line.jobNo) && sameJob(line.jobNo, jobNo);
   const eligibleIssues = rows(issueReelLines).filter((line) => belongsToProduction(line) && Number(line.weightKg || 0) > 0);
   const returnedWeights = /* @__PURE__ */ new Map();
   rows(returnReelLines).filter((line) => belongsToProduction(line) && Number(line.weightKg || 0) > 0).forEach((line) => {
@@ -2470,12 +2625,12 @@ function buildTraceabilityPaperIssueDetails(production, jobNo, materials = [], i
     const material = materialById.get(key4(entry.line.materialId));
     const netIssue = Math.max(0, Number((entry.issuedWeight - (returnedWeights.get(identity) || 0)).toFixed(2)));
     return {
-      reelNo: text3(entry.line.ourReelNo),
+      reelNo: text4(entry.line.ourReelNo),
       reelSize: numberValue2(material?.size),
       gsm: numberValue2(material?.gsm),
       bf: numberValue2(material?.bf),
       netIssue: numberValue2(netIssue),
-      issueTimestamp: text3(entry.line.updateTimestamp)
+      issueTimestamp: text4(entry.line.updateTimestamp)
     };
   }).sort((left, right) => left.issueTimestamp.localeCompare(right.issueTimestamp) || left.reelNo.localeCompare(right.reelNo));
 }
@@ -2500,8 +2655,8 @@ function buildTraceabilityRecord(production, input) {
   const invoice = rows(input.invoices).find((candidate) => key4(candidate.id) === key4(latestSlip?.invoiceId));
   const invoiceLine = rows(input.invoiceLineItems).find((line) => key4(line.invoiceId) === key4(invoice?.id) && (key4(line.npdId) === key4(production.npdId) || key4(line.itemId) === key4(production.itemId)));
   const truck = rows(input.trucks).find((candidate) => key4(candidate.id) === key4(latestSlip?.truckId));
-  const complaintLots = rows(input.complaints).filter((complaint) => key4(complaint.erpCode) === key4(erpCode) && sameJob(complaint.lotNo, jobNo)).map((complaint) => text3(complaint.lotNo));
-  const lotNumbers = [...new Set([text3(inspection?.lotNo), text3(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
+  const complaintLots = rows(input.complaints).filter((complaint) => key4(complaint.erpCode) === key4(erpCode) && sameJob(complaint.lotNo, jobNo)).map((complaint) => text4(complaint.lotNo));
+  const lotNumbers = [...new Set([text4(inspection?.lotNo), text4(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
   const planQuantity = resolvePlanQuantity(production.plannedQty, production.qty, board?.planQty, printing?.planQty, inspection?.plannedQty, plans.reduce((sum, plan) => sum + Number(plan.plannedQty || 0), 0));
   const plannedPaperValue = plannedPaper(production);
   const lineIncharge = firstText(explicitLineIncharge(board), processingLineIncharge(productionProcessing));
@@ -2550,7 +2705,7 @@ function buildTraceabilityRecord(production, input) {
     paperIssue,
     planning: {
       planQuantity,
-      plannedDate: formatDate2(plannedDate),
+      plannedDate: formatDate3(plannedDate),
       jobWeightKg: firstValue(production.totalWeightOfSet, production.totalPaperWeight),
       realizationPerKg: firstValue(production.realizationPerKg),
       customerSpecification,
@@ -2617,7 +2772,7 @@ function buildTraceabilityRecord(production, input) {
     dispatch: {
       plannedQuantity: firstValue(latestPlan?.plannedQty, planQuantity),
       dispatchQuantity: dispatchQuantity || firstValue(latestPlan?.loadedQty),
-      dispatchDate: formatDate2(firstText(latestSlip?.date, invoice?.date)),
+      dispatchDate: formatDate3(firstText(latestSlip?.date, invoice?.date)),
       invoiceNo: firstText(invoice?.invoiceNo, latestSlip?.invoiceNo),
       rate: firstValue(invoiceLine?.rate, production.rate, order?.rate),
       saleValue: firstValue(invoiceLine?.amount, order?.orderAmount),
@@ -2636,7 +2791,7 @@ function buildTraceabilityRecord(production, input) {
   };
 }
 function buildTraceabilitySearchIndex(input) {
-  const pdiNormalized = (value) => text3(value).toLowerCase();
+  const pdiNormalized = (value) => text4(value).toLowerCase();
   const groupBy = (list, keyOf) => {
     const map = /* @__PURE__ */ new Map();
     list.forEach((row) => {
@@ -2656,7 +2811,7 @@ function buildTraceabilitySearchIndex(input) {
     return map;
   };
   const boardlineByJob = groupBy(rows(input.boardline), (row) => normalizedJob(row.jobNo));
-  const printingByJob = groupBy(rows(input.printing), (row) => normalizedJob(row.jobNo));
+  const printingByJob2 = groupBy(rows(input.printing), (row) => normalizedJob(row.jobNo));
   const latestOfJob = (groups, jobNo) => latest(groups.get(normalizedJob(jobNo)) || [], (row) => row.updateTimestamp || row.timestamp);
   const inspectionsList = rows(input.inspections);
   const inspectionIndexById = groupBy(inspectionsList.map((row, index) => ({ row, index })), (entry) => pdiNormalized(entry.row.productionId));
@@ -2687,10 +2842,10 @@ function buildTraceabilitySearchIndex(input) {
   const orderById = firstByKey(rows(input.orders), (row) => key4(row.id));
   const companyById = firstByKey(rows(input.companies), (row) => key4(row.id));
   const complaintsByErp = groupBy(rows(input.complaints), (row) => key4(row.erpCode));
-  return rows(input.productions).filter((production) => Boolean(production && text3(production.id))).map((production) => {
+  return rows(input.productions).filter((production) => Boolean(production && text4(production.id))).map((production) => {
     const jobNo = firstText(production.transactionNo, production.jobCardNo);
     const board = latestOfJob(boardlineByJob, jobNo);
-    const printing = latestOfJob(printingByJob, jobNo);
+    const printing = latestOfJob(printingByJob2, jobNo);
     const inspection = findLatestInspection(inspectionsFor(production.id, jobNo), production.id, jobNo);
     const item = findItem(production.itemId, production.npdId, production.erpCode, board?.erp, printing?.erp);
     const schedule = scheduleById.get(key4(production.scheduleId));
@@ -2699,8 +2854,8 @@ function buildTraceabilitySearchIndex(input) {
     const erpCode = firstText(production.erpCode, inspection?.erpCode, board?.erp, printing?.erp, item?.erp);
     const partyName = firstText(production.companyName, inspection?.partyName, board?.partyName, printing?.partyName, company?.name);
     const itemName = firstText(production.itemName, item?.name, inspection?.itemName, board?.itemName, printing?.itemName);
-    const complaintLots = (complaintsByErp.get(key4(erpCode)) || []).filter((complaint) => sameJob(complaint.lotNo, jobNo)).map((complaint) => text3(complaint.lotNo));
-    const lotNumbers = [...new Set([text3(inspection?.lotNo), text3(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
+    const complaintLots = (complaintsByErp.get(key4(erpCode)) || []).filter((complaint) => sameJob(complaint.lotNo, jobNo)).map((complaint) => text4(complaint.lotNo));
+    const lotNumbers = [...new Set([text4(inspection?.lotNo), text4(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
     return {
       id: production.id,
       productionId: production.id,
@@ -2717,8 +2872,1336 @@ function buildTraceabilitySearchIndex(input) {
   });
 }
 function buildTraceabilityRecordById(input, productionId) {
-  const production = rows(input.productions).find((row) => Boolean(row && text3(row.id)) && row.id === productionId);
+  const production = rows(input.productions).find((row) => Boolean(row && text4(row.id)) && row.id === productionId);
   return production ? buildTraceabilityRecord(production, input) : null;
+}
+
+// src/lib/reports/whatsappReports.ts
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
+
+// src/lib/fluteBatch.ts
+var DEFAULT_FLUTE_BATCHES = {
+  A: "1",
+  B: "2",
+  "B+C": "3",
+  C: "4",
+  E: "5"
+};
+function normalizeFlute(value) {
+  return String(value ?? "").toUpperCase().trim().replace(/\s+/g, "");
+}
+function buildFluteBatchMap(masters) {
+  const rows2 = (masters || []).filter((row) => normalizeFlute(row.flute) && String(row.batchNo ?? "").trim() !== "");
+  if (rows2.length === 0) return { ...DEFAULT_FLUTE_BATCHES };
+  const map = {};
+  rows2.forEach((row) => {
+    map[normalizeFlute(row.flute)] = String(row.batchNo).trim();
+  });
+  return map;
+}
+function resolveFluteBatch(flute, map, stored) {
+  const fromMaster = map[normalizeFlute(flute)];
+  if (fromMaster) return fromMaster;
+  return String(stored ?? "").trim();
+}
+
+// src/lib/serial.ts
+function formatDate4(dateStr) {
+  return formatDate(dateStr);
+}
+
+// src/lib/productionPlanSorting.ts
+function toNumber(value) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function normalizeText2(value) {
+  return String(value || "").trim();
+}
+function getCompanyName(row) {
+  return normalizeText2(row.productionPlanCompanyName || row.companyName);
+}
+function getFluteBatch(row) {
+  return normalizeText2(row.fluteBatches);
+}
+function compareFluteBatch(a, b) {
+  if (!a || !b) return a === b ? 0 : a ? -1 : 1;
+  const numA = Number(a);
+  const numB = Number(b);
+  if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) return numA - numB;
+  return a.localeCompare(b, void 0, { sensitivity: "base", numeric: true });
+}
+function getReel(row) {
+  return toNumber(row.reelActualWithTrimming);
+}
+function getJobNumber(row) {
+  const text6 = normalizeText2(row.transactionNo || row.jobCardNo);
+  const match = text6.match(/(\d+)\s*$/);
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+function sortByCompanyThenReelDesc(a, b) {
+  return getCompanyName(a).localeCompare(getCompanyName(b), void 0, { sensitivity: "base" }) || getReel(b) - getReel(a);
+}
+function sortByReelDesc(a, b) {
+  return getReel(b) - getReel(a);
+}
+function mergeSmallRowsNearClosestReel(bigRows, smallRows) {
+  const merged = [...bigRows];
+  if (merged.length === 0) return [...smallRows];
+  smallRows.forEach((smallRow) => {
+    const smallReel = getReel(smallRow);
+    let closestBigRow = bigRows[0];
+    let closestDifference = Number.POSITIVE_INFINITY;
+    bigRows.forEach((row) => {
+      const difference = Math.abs(getReel(row) - smallReel);
+      if (difference < closestDifference) {
+        closestDifference = difference;
+        closestBigRow = row;
+      }
+    });
+    const matchedIndex = merged.indexOf(closestBigRow);
+    const insertAfter = smallReel <= getReel(closestBigRow);
+    merged.splice(Math.max(0, matchedIndex + (insertAfter ? 1 : 0)), 0, smallRow);
+  });
+  return merged;
+}
+function groupMergedRowsByCompany(rows2) {
+  const grouped = /* @__PURE__ */ new Map();
+  rows2.forEach((row) => {
+    const companyName = getCompanyName(row);
+    const key6 = companyName.toLowerCase();
+    grouped.set(key6, [...grouped.get(key6) || [], row]);
+  });
+  return Array.from(grouped.values()).sort((a, b) => {
+    const maxA = Math.max(...a.map(getReel));
+    const maxB = Math.max(...b.map(getReel));
+    return maxB - maxA || getCompanyName(a[0]).localeCompare(getCompanyName(b[0]), void 0, { sensitivity: "base" });
+  }).flat();
+}
+function sortProductionPlanRows(rows2) {
+  const inJobOrder = [...rows2].sort((a, b) => getJobNumber(a) - getJobNumber(b));
+  const groupedByFlute = /* @__PURE__ */ new Map();
+  inJobOrder.forEach((row) => {
+    const key6 = getFluteBatch(row).toLowerCase();
+    groupedByFlute.set(key6, [...groupedByFlute.get(key6) || [], row]);
+  });
+  return Array.from(groupedByFlute.values()).sort((a, b) => compareFluteBatch(getFluteBatch(a[0]), getFluteBatch(b[0]))).flatMap((batchRows) => {
+    const bigRows = batchRows.filter((row) => toNumber(row.plannedProductionInMeter) > 200).sort(sortByCompanyThenReelDesc);
+    const smallRows = batchRows.filter((row) => toNumber(row.plannedProductionInMeter) <= 200).sort(sortByReelDesc);
+    const mergedRows = mergeSmallRowsNearClosestReel(bigRows, smallRows);
+    return groupMergedRowsByCompany(mergedRows);
+  });
+}
+
+// src/lib/realizationTargets.ts
+var MONTH_OPTIONS = ["All", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function parseAppDate2(value) {
+  if (!value) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const onlyDate = trimmed.slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(onlyDate)) {
+    const [year, month, day] = onlyDate.split("-").map(Number);
+    const date = new Date(year, month - 1, day);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+function toDateInput(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+function normalizeDate2(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+function fyRangeToDates(fy, month) {
+  const match = String(fy || "").trim().match(/^(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const startYear = 2e3 + Number(match[1]);
+  const monthIndex = MONTH_OPTIONS.indexOf(month);
+  if (monthIndex > 0) {
+    const calendarYear = monthIndex >= 4 ? startYear : startYear + 1;
+    const start = new Date(calendarYear, monthIndex - 1, 1);
+    const end = new Date(calendarYear, monthIndex, 0);
+    return { dateFrom: toDateInput(start), dateTo: toDateInput(end) };
+  }
+  return {
+    dateFrom: toDateInput(new Date(startYear, 3, 1)),
+    dateTo: toDateInput(new Date(startYear + 1, 2, 31))
+  };
+}
+function parseRealizationTargets(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((row) => {
+      const value = Number(row?.value || 0);
+      const directDateFrom = String(row?.dateFrom || "").trim();
+      const directDateTo = String(row?.dateTo || "").trim();
+      const parsedDateFrom = parseAppDate2(directDateFrom);
+      const parsedDateTo = parseAppDate2(directDateTo);
+      if (parsedDateFrom && parsedDateTo) {
+        return {
+          dateFrom: toDateInput(parsedDateFrom),
+          dateTo: toDateInput(parsedDateTo),
+          value
+        };
+      }
+      const fy = String((row?.fy ?? row?.year) || "").trim();
+      const month = String(row?.month || "All").trim() || "All";
+      const legacyRange = fyRangeToDates(fy, MONTH_OPTIONS.includes(month) ? month : "All");
+      if (!legacyRange) return null;
+      return {
+        ...legacyRange,
+        value,
+        fy,
+        month: MONTH_OPTIONS.includes(month) ? month : "All"
+      };
+    }).filter((row) => Boolean(row) && Number.isFinite(row.value));
+  } catch {
+    return [];
+  }
+}
+function findRealizationTargetForDate(targets, value) {
+  const date = parseAppDate2(value);
+  if (!date) return null;
+  const dateValue = normalizeDate2(date).getTime();
+  return targets.reduce((selected, row) => {
+    const from = parseAppDate2(row.dateFrom);
+    const to = parseAppDate2(row.dateTo);
+    if (!from || !to) return selected;
+    const fromValue = normalizeDate2(from).getTime();
+    const toValue = normalizeDate2(to).getTime();
+    if (dateValue < fromValue || dateValue > toValue) return selected;
+    if (!selected) return row;
+    const selectedFrom = parseAppDate2(selected.dateFrom);
+    const selectedFromValue = selectedFrom ? normalizeDate2(selectedFrom).getTime() : Number.NEGATIVE_INFINITY;
+    return fromValue >= selectedFromValue ? row : selected;
+  }, null);
+}
+
+// src/lib/productionPlanCompany.ts
+var text5 = (value) => String(value ?? "").trim();
+function resolveProductionPlanCompany(production, schedule, order, companies) {
+  const company = order?.companyId ? companies.find((entry) => String(entry.id) === String(order.companyId)) : void 0;
+  const sources = [
+    { companyName: company?.name },
+    production,
+    schedule || {},
+    order || {}
+  ];
+  const name = sources.map((source) => text5(source.companyName)).find(Boolean) || text5(production.firmName) || text5(schedule?.firmName) || text5(order?.firmName) || "-";
+  return { name, companyId: text5(order?.companyId) };
+}
+
+// src/lib/productionPlanStatus.ts
+function normalizedText(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+function normalizeProductionPlanJobNumber(value) {
+  return String(value ?? "").replace(/,/g, "").replace(/\s+/g, "").trim();
+}
+function numericJobNumber(value) {
+  const normalized2 = normalizeProductionPlanJobNumber(value);
+  const match = normalized2.match(/(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
+function buildSampleJobNumbers(requests) {
+  const set = /* @__PURE__ */ new Set();
+  requests.forEach((row) => {
+    const job = normalizeProductionPlanJobNumber(row.jobCardNo);
+    if (!job) return;
+    set.add(job);
+    const number = numericJobNumber(job);
+    if (number !== null) set.add(String(number));
+  });
+  return set;
+}
+function deriveProductionPlanStatuses(rows2, sampleJobNumbers, minimumRealization) {
+  return rows2.map((row, index) => {
+    const previous = rows2[index - 1];
+    const currentJob = normalizeProductionPlanJobNumber(row.transactionNo || row.jobCardNo);
+    const previousJob = numericJobNumber(previous?.transactionNo || previous?.jobCardNo);
+    const consecutiveSameItem = Boolean(
+      previous && numericJobNumber(currentJob) !== null && previousJob !== null && numericJobNumber(currentJob) === previousJob + 1 && normalizedText(row.itemName) === normalizedText(previous.itemName)
+    );
+    const currentNumber = numericJobNumber(currentJob);
+    const inSampleList = sampleJobNumbers.has(currentJob) || currentNumber !== null && sampleJobNumbers.has(String(currentNumber));
+    const isSample = inSampleList || consecutiveSameItem;
+    const realization = Number(row.realizationPerKg);
+    const shouldHighlight = !isSample && minimumRealization !== null && Number.isFinite(realization) && realization < minimumRealization;
+    return { ...row, isSample, shouldHighlight };
+  });
+}
+
+// src/lib/firmDisplay.ts
+var LEGAL_SUFFIXES = /* @__PURE__ */ new Set(["LLP", "LTD", "LIMITED", "PRIVATE", "PVT", "COMPANY"]);
+function generateFirmShortName(firmName) {
+  const words = String(firmName || "").trim().split(/[^A-Za-z0-9]+/).filter(Boolean).filter((word) => !LEGAL_SUFFIXES.has(word.toUpperCase()));
+  const initials = words.map((word) => word[0]).join("").toUpperCase();
+  return (initials || String(firmName || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 4)).toUpperCase();
+}
+function getFirmDisplayName(firm) {
+  if (!firm) return "Unknown firm";
+  return String(firm.shortName || generateFirmShortName(firm.firmName) || "Unknown firm").trim();
+}
+function getFirmDisplayNameById(firmId, firms, _legacyTransactionName) {
+  const firm = firms.find((item) => String(item.id) === String(firmId || ""));
+  if (firm) return getFirmDisplayName(firm);
+  return String(firmId || "").trim() ? "Unknown firm" : "Unassigned";
+}
+
+// src/lib/phpPlateErps.ts
+function firstText2(...values) {
+  for (const value of values) {
+    const text6 = String(value ?? "").trim();
+    if (text6) return text6;
+  }
+  return "";
+}
+function getPhpPlateMainErp(job, item, fallback) {
+  return firstText2(job?.masterErp, item?.raw?.masterItemNameErpCode, fallback);
+}
+function getPhpPlateItemErp(job, item) {
+  return firstText2(job?.erpCode, item?.raw?.erpItemCode, item?.erp);
+}
+
+// src/lib/phpPlateFirm.ts
+function resolvePhpPlateFirmId(job, schedules, orders) {
+  if (String(job.firmId || "").trim()) return String(job.firmId).trim();
+  const schedule = schedules.find((entry) => entry.id === job.scheduleId);
+  if (String(schedule?.firmId || "").trim()) return String(schedule?.firmId).trim();
+  return String(orders.find((entry) => entry.id === schedule?.orderId)?.firmId || "").trim();
+}
+function workflowDate(value) {
+  return String(value.scheduledDate || value.date || "").slice(0, 10);
+}
+
+// src/lib/phpPlatePlan.ts
+var s3 = (value) => String(value ?? "").trim();
+var n3 = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+function buildPhpPlateWorkflowJobs(source, sourceJobs, fgProductions) {
+  const linkField = source === "PHP" ? "phpScheduledJobId" : "plateScheduledJobId";
+  const fgByLinkedId = /* @__PURE__ */ new Map();
+  fgProductions.forEach((production) => {
+    const id = s3(production[linkField]);
+    if (id && !fgByLinkedId.has(id)) fgByLinkedId.set(id, production);
+  });
+  const jobs = sourceJobs.map((job) => {
+    const linked = fgByLinkedId.get(job.id);
+    return linked && s3(linked.methodology).toUpperCase() === "SCRAP" ? { ...job, methodology: linked.methodology, scheduledDate: linked.scheduledDate || job.scheduledDate, plannedQty: linked.plannedQty || job.plannedQty, productionOutputQty: linked.prodFromFFG || linked.productionOutputQty || job.productionOutputQty, sequence: linked.sequence || job.sequence, shift: linked.shift || job.shift } : job;
+  });
+  const ids = new Set(jobs.map((job) => job.id));
+  const scrap = fgProductions.filter((production) => s3(production.methodology).toUpperCase() === "SCRAP" && s3(production[linkField]) && !ids.has(s3(production[linkField]))).map((production) => ({
+    ...production,
+    id: s3(production[linkField]),
+    scheduledDate: production.scheduledDate || production.date,
+    shift: production.shift || "Day",
+    productionOutputQty: production.prodFromFFG || production.productionOutputQty || 0
+  }));
+  return [...jobs, ...scrap];
+}
+var SHIFT_ORDER = ["day", "night"];
+var shiftRank = (shift) => {
+  const index = SHIFT_ORDER.indexOf(shift.toLowerCase());
+  return index === -1 ? SHIFT_ORDER.length : index;
+};
+function computePhpPlatePlanRows(args) {
+  const { source, date, filters = {} } = args;
+  const scheduleById = new Map(args.schedules.map((schedule) => [schedule.id, schedule]));
+  const orderById = new Map(args.orders.map((order) => [order.id, order]));
+  const companyById = new Map(args.companies.map((company) => [company.id, company]));
+  const itemById = new Map(args.sourceItems.map((item) => [s3(item.id), item]));
+  const rows2 = args.jobs.filter((job) => job.status !== "Cancelled" && !job.cancelTimestamp).filter((job) => s3(job.scheduledDate) && workflowDate(job) === date).map((job) => {
+    const schedule = scheduleById.get(s3(job.scheduleId));
+    const order = orderById.get(s3(schedule?.orderId)) || orderById.get(s3(job.orderId));
+    const company = companyById.get(s3(order?.companyId) || s3(job.companyId));
+    const firmId = resolvePhpPlateFirmId(job, args.schedules, args.orders);
+    const item = itemById.get(s3(job.itemId));
+    const plannedQty = n3(job.plannedQty || job.qty);
+    const producedQty = n3(job.productionOutputQty);
+    const done = job.status === "Completed" || s3(job.jobCompletionTimeOutput) && producedQty > 0;
+    const sequenceText = s3(job.sequence);
+    const sequence = sequenceText && Number.isFinite(Number(sequenceText)) ? Number(sequenceText) : null;
+    return {
+      job,
+      source,
+      date,
+      shift: s3(job.shift) || "-",
+      sequence,
+      jobNo: s3(job.transactionNo || job.jobCardNo),
+      firmId,
+      firmName: getFirmDisplayNameById(firmId, args.firms),
+      companyName: s3(company?.name || job.companyName),
+      itemName: s3(item?.name || job.itemId),
+      mainErp: getPhpPlateMainErp(job, item, order?.erpCode),
+      erp: getPhpPlateItemErp(job, item) || s3(order?.erpCode),
+      methodology: s3(job.methodology),
+      plannedQty,
+      producedQty,
+      balanceQty: Math.max(0, Math.round((plannedQty - producedQty) * 100) / 100),
+      status: done ? "Complete" : producedQty > 0 ? "In Progress" : "Pending"
+    };
+  }).filter((row) => (!filters.firm || row.firmId === filters.firm) && (!filters.company || row.companyName === filters.company) && (!filters.item || row.itemName === filters.item) && (!filters.shift || row.shift === filters.shift) && (!filters.methodology || row.methodology === filters.methodology));
+  return rows2.sort((a, b) => shiftRank(a.shift) - shiftRank(b.shift) || a.shift.localeCompare(b.shift) || (a.sequence === null ? 1 : 0) - (b.sequence === null ? 1 : 0) || (a.sequence ?? 0) - (b.sequence ?? 0) || a.jobNo.localeCompare(b.jobNo, void 0, { numeric: true }));
+}
+var phpPlatePlanTotals = (rows2) => rows2.reduce((sum, row) => ({
+  jobs: sum.jobs + 1,
+  planned: sum.planned + row.plannedQty,
+  produced: sum.produced + row.producedQty,
+  balance: sum.balance + row.balanceQty
+}), { jobs: 0, planned: 0, produced: 0, balance: 0 });
+function groupPhpPlatePlanByShift(rows2) {
+  const groups = [];
+  rows2.forEach((row) => {
+    const last = groups[groups.length - 1];
+    if (last && last.shift === row.shift) last.rows.push(row);
+    else groups.push({ shift: row.shift, rows: [row] });
+  });
+  return groups;
+}
+
+// src/lib/reports/whatsappReports.ts
+var WHATSAPP_REPORT_MENUS = {
+  "production-plan": "/production/plan",
+  "dispatch-plan": "/dispatch/plan",
+  "pending-loading": "/loading/pending",
+  "php-planning": "/production/php/pending-planning",
+  "plate-planning": "/production/plate/pending-planning",
+  "php-production-plan": "/production/php/plan",
+  "plate-production-plan": "/production/plate/plan"
+};
+var whatsappReportKeyForMenu = (menu) => Object.keys(WHATSAPP_REPORT_MENUS).find((key6) => WHATSAPP_REPORT_MENUS[key6] === menu);
+var DEFAULT_WHATSAPP_REPORT_MESSAGES = {
+  "production-plan": `\u{1F3ED} *PRODUCTION PLAN*
+
+*Plan Date:* {{date}}
+*Firm:* {{firm}}
+*Jobs:* {{jobs}}
+*Total Plan Qty:* {{totalQty}}
+*Total Paper Weight:* {{totalPaperWeight}} Kg
+*Total Value:* \u20B9{{totalValue}}
+
+\u{1F4C4} Production Plan PDF attached.`,
+  "dispatch-plan": `\u{1F69A} *DISPATCH PLAN*
+
+*Plan Date:* {{date}}
+*Plans:* {{plans}}
+*Planned Qty:* {{planned}}
+*Invoiced Qty:* {{invoiced}}
+*Pending Qty:* {{pending}}
+
+\u{1F4C4} Dispatch Plan PDF attached.`,
+  "pending-loading": `\u{1F4E6} *PENDING LOADING*
+
+*As on:* {{dateTime}}
+*Pending Plans:* {{plans}}
+*Planned Qty:* {{planned}}
+*Loaded Qty:* {{loaded}}
+*Pending Qty:* {{pending}}
+
+\u{1F4C4} Pending Loading PDF attached.`,
+  "php-planning": `\u{1F5C2}\uFE0F *PENDING PHP PLANNING*
+
+*As on:* {{dateTime}}
+*Firm:* {{firm}}
+*Schedules:* {{schedules}}
+*Required Qty:* {{required}}
+*Already Planned:* {{planned}}
+*Remaining to Plan:* {{remaining}}
+
+\u{1F4C4} Pending PHP Planning PDF attached.`,
+  "php-production-plan": `\u{1F3ED} *PHP PRODUCTION PLAN*
+
+*Plan Date:* {{date}}
+*Jobs:* {{jobs}}
+*Planned Qty:* {{planned}}
+*Produced:* {{produced}}
+*Balance:* {{balance}}
+
+{{shiftLines}}
+
+\u{1F4C4} PHP Production Plan PDF attached.`,
+  "plate-production-plan": `\u{1F3ED} *PLATE PRODUCTION PLAN*
+
+*Plan Date:* {{date}}
+*Jobs:* {{jobs}}
+*Planned Qty:* {{planned}}
+*Produced:* {{produced}}
+*Balance:* {{balance}}
+
+{{shiftLines}}
+
+\u{1F4C4} Plate Production Plan PDF attached.`,
+  "plate-planning": `\u{1F5C2}\uFE0F *PENDING PLATE PLANNING*
+
+*As on:* {{dateTime}}
+*Firm:* {{firm}}
+*Schedules:* {{schedules}}
+*Required Qty:* {{required}}
+*Already Planned:* {{planned}}
+*Remaining to Plan:* {{remaining}}
+
+\u{1F4C4} Pending Plate Planning PDF attached.`
+};
+function renderWhatsappReportMessage(template, values) {
+  const hidden = String(values.__hide || "").split(",").map((key6) => key6.trim()).filter(Boolean);
+  const text6 = hidden.length ? String(template || "").split("\n").filter((line) => !hidden.some((key6) => new RegExp(`\\{\\{\\s*${key6}\\s*\\}\\}`).test(line))).join("\n") : String(template || "");
+  return text6.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key6) => values[key6] ?? "");
+}
+var qtyText = (value) => Number(value || 0).toLocaleString("en-IN");
+var money2 = (value) => value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+var s4 = (value) => String(value ?? "").trim();
+var localDay = (value) => {
+  const date = new Date(s4(value));
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("sv-SE", { timeZone: "Asia/Kolkata" }).slice(0, 10);
+};
+function computeProductionPlanRows(lists, date, filters = {}) {
+  const { productions, schedules, orders, companies, sampleRequests, settings, fluteMasters, npdItems } = lists;
+  const fluteBatchMap = buildFluteBatchMap(fluteMasters);
+  const sampleJobNumbers = buildSampleJobNumbers(sampleRequests);
+  const target = findRealizationTargetForDate(parseRealizationTargets(settings[0]?.realizationPerKgTargets), date);
+  const requiredRealization = target ? Number(target.value || 0) * 0.98 : null;
+  const erpLeastGsm = /* @__PURE__ */ new Map();
+  productions.forEach((p) => {
+    if (p.status === "Cancelled" || p.cancelTimestamp) return;
+    const erp = s4(p.erpCode);
+    const gsm = Number(p.gsm || 0);
+    if (erp && gsm > 0 && (!erpLeastGsm.has(erp) || gsm < erpLeastGsm.get(erp))) erpLeastGsm.set(erp, gsm);
+  });
+  const itemById = new Map(npdItems.map((item) => [s4(item.id), item]));
+  const scheduleById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
+  const orderById = new Map(orders.map((order) => [order.id, order]));
+  const rows2 = productions.filter((p) => p.status !== "Cancelled" && !p.cancelTimestamp).filter((p) => (s4(p.date) ? localDay(p.date) || s4(p.date) : "") === date).map((production) => {
+    const schedule = scheduleById.get(production.scheduleId);
+    const order = schedule ? orderById.get(schedule.orderId) : void 0;
+    const company = resolveProductionPlanCompany(production, schedule, order, companies);
+    const item = itemById.get(s4(production.itemId));
+    return { production, company, item };
+  }).filter(({ production, company, item }) => {
+    if (filters.companies?.length && !filters.companies.some((selected) => selected === company.companyId || selected === company.name)) return false;
+    const itemKey = item?.id || `${item?.name || ""}::${production.erpCode || ""}`;
+    return !filters.item || itemKey === filters.item;
+  }).map(({ production, company, item }) => ({
+    ...production,
+    leastGsm: erpLeastGsm.get(s4(production.erpCode)) ?? production.leastGsm,
+    // Batch comes from the Flute Master, so a master change re-orders the plan.
+    fluteBatches: resolveFluteBatch(production.flute, fluteBatchMap, production.fluteBatches),
+    productionPlanCompanyName: company.name,
+    productionPlanCompanyId: company.companyId,
+    itemName: item?.name || ""
+  }));
+  return deriveProductionPlanStatuses(sortProductionPlanRows(rows2), sampleJobNumbers, requiredRealization);
+}
+function productionPlanPdfSpec(rows2, date, firmLabel = "") {
+  const pdfNumber = (value) => {
+    if (value === "" || value === null || value === void 0) return "";
+    const num = Number(value);
+    if (!Number.isFinite(num)) return String(value);
+    const rounded = Math.round(num * 100) / 100;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+  };
+  const jobNumber = (p) => {
+    const text6 = s4(p.transactionNo || p.jobCardNo);
+    return text6.match(/(\d+)\s*$/)?.[1] || text6 || "-";
+  };
+  let totalValue = 0;
+  let totalPaperWeight = 0;
+  let totalQty = 0;
+  const highlightRows = [];
+  const body = rows2.map((p, index) => {
+    const value = (Number(p.qty || 0) || 0) * (Number(p.rate || 0) || 0);
+    totalValue += value;
+    totalPaperWeight += Number(p.totalPaperWeight || 0) || 0;
+    totalQty += Number(p.qty || 0) || 0;
+    if (p.shouldHighlight) highlightRows.push(index);
+    return [
+      jobNumber(p),
+      s4(p.productionPlanCompanyName),
+      s4(p.itemName),
+      s4(p.erpCode),
+      pdfNumber(p.ups),
+      pdfNumber(p.qty),
+      pdfNumber(p.reelAsPerCalc),
+      pdfNumber(p.reelActualWithTrimming),
+      pdfNumber(p.cuttingWithTrimming),
+      pdfNumber(p.ply),
+      s4(p.flute),
+      pdfNumber(p.l1),
+      pdfNumber(p.f1),
+      pdfNumber(p.l2),
+      pdfNumber(p.f2),
+      pdfNumber(p.l3),
+      pdfNumber(p.gsm),
+      pdfNumber(p.totalPaperWeight),
+      pdfNumber(p.plannedProductionInMeter),
+      pdfNumber(p.realizationPerKg),
+      pdfNumber(p.sheetWeight),
+      pdfNumber(p.rate),
+      value.toFixed(2),
+      p.isSample ? "YES" : "",
+      s4(p.remarks)
+    ];
+  });
+  return {
+    report: "production-plan",
+    title: "Production Plan",
+    subtitle: `Date: ${formatDate4(date)}${firmLabel ? `   Firm: ${firmLabel}` : ""}`,
+    head: [
+      "Job\nNo",
+      "Company Name",
+      "Item Name",
+      "ERP\nCODE",
+      "UPS",
+      "Plan\nQTY",
+      "Reel As\nPer\nCalculation",
+      "REEL\nActual\nwith\nTRIMMING",
+      "CUTTING\nwith\nTRIMMING",
+      "PLY",
+      "FLUTE",
+      "L1",
+      "F1",
+      "L2",
+      "F2",
+      "L3",
+      "GSM",
+      "TOTAL\nPaper\nWEIGHT",
+      "Planned\nProduction\nin Meter",
+      "REALIZATION\nPER KG",
+      "SHEET\nWEIGHT",
+      "Rate",
+      "Value",
+      "Sample",
+      "Remark"
+    ],
+    body,
+    // TOTAL row: Total Paper Weight (column 18) and Value.
+    foot: ["TOTAL", ...Array(16).fill(""), totalPaperWeight.toFixed(2), ...Array(4).fill(""), totalValue.toFixed(2), "", ""],
+    highlightRows,
+    values: {
+      date: formatDate4(date),
+      firm: firmLabel || "All firms",
+      jobs: String(rows2.length),
+      totalQty: qtyText(Math.round(totalQty)),
+      totalPaperWeight: money2(totalPaperWeight),
+      totalValue: money2(totalValue)
+    },
+    fileName: `Production_Plan_${date}.pdf`
+  };
+}
+function computeDispatchPlanDayRows(lists, resolveOrderItem, date, toDate) {
+  const from = date;
+  const to = toDate && toDate >= date ? toDate : date;
+  const orderById = new Map(lists.orders.map((order) => [order.id, order]));
+  const companyById = new Map(lists.companies.map((company) => [company.id, company]));
+  const scheduleFirm = new Map(lists.schedules.map((row) => [row.id, row.firmId]));
+  const truckById = new Map(lists.trucks.map((truck) => [truck.id, truck]));
+  return lists.plans.filter((plan) => {
+    const day = localDay(plan.date);
+    return day >= from && day <= to;
+  }).map((plan) => {
+    const order = orderById.get(plan.orderId);
+    const item = resolveOrderItem(order);
+    const itemName = s4(item?.name);
+    const itemErp = s4(order?.erpCode || item?.erp);
+    const firmId = String(order?.firmId || plan.orderFirmId || plan.firmId || scheduleFirm.get(plan.scheduleId) || "");
+    const planned = Number(plan.plannedQty || 0);
+    const invoiced = Number(plan.loadedQty || 0);
+    const cancelled = Number(plan.canceledQty || 0);
+    return {
+      plan,
+      firmId,
+      firmName: getFirmDisplayNameById(firmId, lists.firms),
+      companyName: s4(companyById.get(order?.companyId)?.name),
+      orderNo: String(order?.orderNo || ""),
+      itemName: itemName && itemErp && !itemName.toLowerCase().includes(itemErp.toLowerCase()) ? `${itemName} - ${itemErp}` : itemName || itemErp,
+      itemKey: `${itemName}::${itemErp}`,
+      planDate: localDay(plan.date),
+      truckNo: String(truckById.get(String(plan.truckId || ""))?.truckNo || plan.truckNo || ""),
+      planned,
+      invoiced,
+      cancelled,
+      pending: planned - invoiced - cancelled
+    };
+  }).filter((row) => row.pending > 1e-4);
+}
+var sortDispatchPlanDayRows = (rows2) => [...rows2].sort((a, b) => a.planDate.localeCompare(b.planDate) || s4(a.plan.planNo).localeCompare(s4(b.plan.planNo), void 0, { numeric: true, sensitivity: "base" }));
+var dispatchPlanRangeLabel = (from, to) => !to || to === from ? formatDate4(from) : `From ${formatDate4(from)} To ${formatDate4(to)}`;
+function dispatchPlanColumns(rows2) {
+  const showInvoiced = rows2.some((row) => Math.abs(row.invoiced) > 1e-4);
+  const showCancelled = rows2.some((row) => Math.abs(row.cancelled) > 1e-4);
+  const sum = (pick) => (list) => list.reduce((total, row) => total + pick(row), 0);
+  const cols = [
+    { key: "sr", label: "Sr.", cell: (_row, index) => index + 1 },
+    { key: "planDate", label: "Plan Date", cell: (row) => formatDate4(row.planDate) },
+    { key: "planNo", label: "Plan No", cell: (row) => s4(row.plan.planNo) },
+    { key: "firmName", label: "Firm", cell: (row) => row.firmName },
+    { key: "companyName", label: "Company", cell: (row) => row.companyName },
+    { key: "orderNo", label: "Order No", cell: (row) => row.orderNo },
+    { key: "itemName", label: "Item", cell: (row) => row.itemName },
+    { key: "planned", label: "Planned", qty: true, cell: (row) => row.planned, total: sum((row) => row.planned) },
+    ...showInvoiced ? [{ key: "invoiced", label: "Invoice Qty", qty: true, cell: (row) => row.invoiced, total: sum((row) => row.invoiced) }] : [],
+    ...showCancelled ? [{ key: "cancelled", label: "Cancl", qty: true, cell: (row) => row.cancelled, total: sum((row) => row.cancelled) }] : [],
+    { key: "pending", label: "Pending", qty: true, cell: (row) => row.pending, total: sum((row) => row.pending) }
+  ];
+  return { cols, showInvoiced, showCancelled };
+}
+function dispatchPlanPdfSpec(rows2, date, toDate) {
+  const to = toDate && toDate >= date ? toDate : date;
+  const { cols: allCols, showInvoiced } = dispatchPlanColumns(rows2);
+  const cols = allCols.filter((col) => col.key !== "planNo" && col.key !== "orderNo");
+  const totalOf = (key6) => cols.find((col) => col.key === key6)?.total?.(rows2) || 0;
+  const rangeLabel = dispatchPlanRangeLabel(date, to);
+  return {
+    report: "dispatch-plan",
+    title: "Dispatch Plan",
+    orientation: "portrait",
+    subtitle: to === date ? `Date: ${rangeLabel}` : rangeLabel,
+    head: cols.map((col) => col.label),
+    body: rows2.map((row, index) => cols.map((col) => col.qty ? qtyText(col.cell(row, index)) : s4(col.cell(row, index)))),
+    foot: cols.map((col, index) => col.total ? qtyText(col.total(rows2)) : index === 0 ? "TOTAL" : ""),
+    rightColumns: cols.map((col, index) => col.qty ? index : -1).filter((index) => index >= 0),
+    values: {
+      date: rangeLabel,
+      plans: String(rows2.length),
+      planned: qtyText(totalOf("planned")),
+      invoiced: qtyText(rows2.reduce((total, row) => total + row.invoiced, 0)),
+      cancelled: qtyText(rows2.reduce((total, row) => total + row.cancelled, 0)),
+      pending: qtyText(totalOf("pending")),
+      ...showInvoiced ? {} : { __hide: "invoiced" }
+    },
+    fileName: to === date ? `Dispatch_Plan_${date}.pdf` : `Dispatch_Plan_${date}_to_${to}.pdf`
+  };
+}
+function pendingLoadingRowsFromProjections(projections, firms) {
+  return projections.map((projection) => ({
+    date: s4(projection.plan?.date),
+    planNo: s4(projection.plan?.planNo),
+    orderNo: s4(projection.order?.orderNo) || "N/A",
+    firmName: getFirmDisplayNameById(projection.firmId, firms),
+    companyName: s4(projection.company?.name) || "Company unavailable",
+    itemName: s4(projection.item?.name) || "Item unavailable",
+    itemSource: s4(projection.itemSource),
+    planned: Number(projection.plan?.plannedQty || 0),
+    loaded: Number(projection.plan?.loadedQty || 0),
+    pending: Number(projection.pendingQty || 0)
+  })).sort((a, b) => b.date.slice(0, 10).localeCompare(a.date.slice(0, 10)) || a.planNo.localeCompare(b.planNo, void 0, { numeric: true }));
+}
+var shortDocNo = (value) => value.match(/(\d{2}-\d{2}\/[^/]+)$/)?.[1] || value || "-";
+function pendingLoadingPdfSpec(rows2, asOf) {
+  const totals = rows2.reduce((sum, row) => ({ planned: sum.planned + row.planned, loaded: sum.loaded + row.loaded, pending: sum.pending + row.pending }), { planned: 0, loaded: 0, pending: 0 });
+  const dateTime = asOf.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
+  const stamp = asOf.toLocaleString("sv-SE", { timeZone: "Asia/Kolkata" }).slice(0, 16).replace(/[: ]/g, "-");
+  return {
+    report: "pending-loading",
+    title: "Pending Loading",
+    subtitle: `As on: ${dateTime}`,
+    head: ["Sr.", "Plan Date", "Plan No", "Order No", "Firm", "Company", "Item", "Source", "Planned", "Loaded", "Pending"],
+    body: rows2.map((row, index) => [
+      String(index + 1),
+      formatDate4(row.date),
+      shortDocNo(row.planNo),
+      shortDocNo(row.orderNo),
+      row.firmName,
+      row.companyName,
+      row.itemName,
+      row.itemSource,
+      qtyText(row.planned),
+      qtyText(row.loaded),
+      qtyText(row.pending)
+    ]),
+    foot: ["TOTAL", "", "", "", "", "", "", "", qtyText(totals.planned), qtyText(totals.loaded), qtyText(totals.pending)],
+    values: {
+      dateTime,
+      plans: String(rows2.length),
+      planned: qtyText(totals.planned),
+      loaded: qtyText(totals.loaded),
+      pending: qtyText(totals.pending)
+    },
+    fileName: `Pending_Loading_${stamp}.pdf`
+  };
+}
+function planningPdfSpec(report, rows2, asOf, firmLabel = "") {
+  const source = report === "php-planning" ? "PHP" : "Plate";
+  const totals = rows2.reduce((sum, row) => ({ required: sum.required + row.requiredQty, planned: sum.planned + row.alreadyPlannedQty, remaining: sum.remaining + row.remainingQty }), { required: 0, planned: 0, remaining: 0 });
+  const dateTime = asOf.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
+  const stamp = asOf.toLocaleString("sv-SE", { timeZone: "Asia/Kolkata" }).slice(0, 16).replace(/[: ]/g, "-");
+  return {
+    report,
+    title: `Pending ${source} Planning`,
+    subtitle: `As on: ${dateTime}${firmLabel ? `   Firm: ${firmLabel}` : ""}`,
+    head: ["Sr.", "Sched. Date", "Schedule No", "Firm", "Order No", "Company", "FG Item", "Main ERP", `${source} ERP`, `${source} Item`, "Sched. Qty", "Sets/Pcs", "Required", "Planned", "Remaining"],
+    body: rows2.map((row, index) => [
+      String(index + 1),
+      formatDate4(row.scheduledDate),
+      shortDocNo(row.scheduleNo),
+      row.firmName,
+      shortDocNo(row.orderNo),
+      row.companyName,
+      row.fgItem,
+      row.mainErp,
+      row.linkedErp || "",
+      row.linkedItem,
+      qtyText(row.scheduledQty),
+      row.setsPerBox,
+      qtyText(row.requiredQty),
+      qtyText(row.alreadyPlannedQty),
+      qtyText(row.remainingQty)
+    ]),
+    foot: ["TOTAL", "", "", "", "", "", "", "", "", "", "", "", qtyText(totals.required), qtyText(totals.planned), qtyText(totals.remaining)],
+    values: {
+      dateTime,
+      firm: firmLabel || "All firms",
+      schedules: String(rows2.length),
+      required: qtyText(totals.required),
+      planned: qtyText(totals.planned),
+      remaining: qtyText(totals.remaining)
+    },
+    fileName: `Pending_${source}_Planning_${stamp}.pdf`,
+    rightColumns: [10, 11, 12, 13, 14]
+  };
+}
+function phpPlatePlanPdfSpec(report, rows2, date) {
+  const label = report === "php-production-plan" ? "PHP" : "Plate";
+  const body = [];
+  const groupRows = [];
+  const shiftLines = [];
+  groupPhpPlatePlanByShift(rows2).forEach((group) => {
+    groupRows.push(body.length);
+    body.push([`${group.shift} Shift`, "", "", "", "", "", "", "", "", "", "", "", ""]);
+    group.rows.forEach((row) => body.push([
+      row.sequence === null ? "No seq." : String(row.sequence),
+      row.shift,
+      shortDocNo(row.jobNo),
+      row.firmName,
+      row.companyName,
+      row.itemName,
+      row.mainErp,
+      row.erp,
+      row.methodology,
+      qtyText(row.plannedQty),
+      qtyText(row.producedQty),
+      qtyText(row.balanceQty),
+      row.status
+    ]));
+    const totals2 = phpPlatePlanTotals(group.rows);
+    groupRows.push(body.length);
+    body.push([`${group.shift} total`, "", "", "", "", "", "", "", `${totals2.jobs} jobs`, qtyText(totals2.planned), qtyText(totals2.produced), qtyText(totals2.balance), ""]);
+    shiftLines.push(`*${group.shift}:* ${totals2.jobs} jobs, ${qtyText(totals2.planned)} planned, ${qtyText(totals2.balance)} balance`);
+  });
+  const totals = phpPlatePlanTotals(rows2);
+  return {
+    report,
+    title: `${label} Production Plan`,
+    subtitle: `Date: ${formatDate4(date)}`,
+    head: ["Seq", "Shift", "Job No", "Firm", "Company", `${label} Item`, "Main ERP", `${label} ERP`, "Methodology", "Planned", "Produced", "Balance", "Status"],
+    body,
+    foot: ["TOTAL", "", "", "", "", "", "", "", `${totals.jobs} jobs`, qtyText(totals.planned), qtyText(totals.produced), qtyText(totals.balance), ""],
+    groupRows,
+    values: {
+      date: formatDate4(date),
+      jobs: String(totals.jobs),
+      planned: qtyText(totals.planned),
+      produced: qtyText(totals.produced),
+      balance: qtyText(totals.balance),
+      shiftLines: shiftLines.join("\n") || "No jobs scheduled."
+    },
+    fileName: `${label}_Production_Plan_${date}.pdf`
+  };
+}
+function buildReportPdf(spec) {
+  const doc = new jsPDF({ orientation: spec.orientation || "landscape", unit: "mm", format: "a4" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const isProductionPlan = spec.report === "production-plan";
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(14);
+  doc.text(spec.title, pageWidth / 2, 12, { align: "center" });
+  doc.setFontSize(isProductionPlan ? 8 : 10);
+  doc.text(spec.subtitle, pageWidth / 2, 18, { align: "center" });
+  const highlight = new Set(spec.highlightRows || []);
+  if (isProductionPlan) {
+    autoTable(doc, {
+      head: [spec.head],
+      body: spec.body,
+      foot: spec.foot ? [spec.foot] : void 0,
+      startY: 22,
+      margin: { left: 6, right: 6 },
+      theme: "grid",
+      showFoot: "lastPage",
+      rowPageBreak: "avoid",
+      styles: { font: "helvetica", fontSize: 5.5, cellPadding: 0.8, halign: "center", valign: "middle", textColor: 0, lineColor: 0, lineWidth: 0.15, overflow: "linebreak" },
+      headStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: "bold", fontSize: 5.5 },
+      footStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: "bold" },
+      columnStyles: {
+        0: { cellWidth: 9 },
+        1: { cellWidth: 28 },
+        2: { cellWidth: 34 },
+        3: { cellWidth: 11 },
+        19: { cellWidth: 16 },
+        22: { cellWidth: 13 },
+        23: { cellWidth: 9 },
+        24: { cellWidth: 26 }
+      },
+      didParseCell: (data) => {
+        if (data.section === "foot" && data.column.index === 0) data.cell.styles.halign = "left";
+        if (data.section === "body" && highlight.has(data.row.index)) data.cell.styles.fillColor = [255, 153, 153];
+      }
+    });
+    return doc;
+  }
+  const qtyColumns = spec.rightColumns ? spec.rightColumns : spec.report === "pending-loading" ? [8, 9, 10] : spec.report === "php-production-plan" || spec.report === "plate-production-plan" ? [9, 10, 11] : [9, 10, 11, 12, 13];
+  const groups = new Set(spec.groupRows || []);
+  autoTable(doc, {
+    startY: 22,
+    head: [spec.head],
+    // Total as the last body row in bold (as the Dispatch Plan PDF had it).
+    body: spec.foot ? [...spec.body, spec.foot] : spec.body,
+    ...spec.orientation === "portrait" ? { margin: { left: 8, right: 8 } } : {},
+    styles: { fontSize: 7, cellPadding: 1.2, lineColor: [0, 0, 0], lineWidth: 0.1, overflow: "linebreak" },
+    headStyles: { fillColor: [49, 46, 129], textColor: 255, fontStyle: "bold" },
+    columnStyles: Object.fromEntries(qtyColumns.map((column) => [column, { halign: "right" }])),
+    didParseCell: (data) => {
+      if (data.section !== "body") return;
+      if (spec.foot && data.row.index === spec.body.length) data.cell.styles.fontStyle = "bold";
+      if (groups.has(data.row.index)) {
+        data.cell.styles.fontStyle = "bold";
+        data.cell.styles.fillColor = [226, 232, 240];
+      }
+    }
+  });
+  return doc;
+}
+
+// src/lib/pendingLoadingEligibility.ts
+var normalizeKey = (value) => String(value ?? "").trim().toLowerCase();
+var normalizeText3 = (value) => String(value ?? "").trim();
+function firstText3(...values) {
+  for (const value of values) {
+    const text6 = normalizeText3(value);
+    if (text6) return text6;
+  }
+  return "";
+}
+function addKey(keys, value) {
+  const key6 = normalizeKey(value);
+  if (key6) keys.add(key6);
+}
+function itemKeys(item, order) {
+  const keys = /* @__PURE__ */ new Set();
+  const raw = item?.raw || {};
+  [
+    item?.id,
+    item?.erp,
+    raw.id,
+    raw.itemId,
+    raw.npdId,
+    raw.phpId,
+    raw.plateId,
+    raw.materialId,
+    raw.erp,
+    raw.erpCode,
+    raw.erpItemCode,
+    raw.masterItemNameErpCode,
+    order?.itemId,
+    order?.npdId,
+    order?.erpCode
+  ].forEach((value) => addKey(keys, value));
+  return keys;
+}
+function productionItemKeys(production) {
+  const keys = /* @__PURE__ */ new Set();
+  [production.itemId, production.npdId, production.erpCode, production.masterErp].forEach((value) => addKey(keys, value));
+  return keys;
+}
+function getJobFirmId(production) {
+  return firstText3(
+    production.orderFirmId,
+    production.sourceFirmId,
+    production.destinationFirmId,
+    production.firmId
+  );
+}
+function isTruthyMarker(value) {
+  return ["yes", "true", "1", "posted", "tallied", "completed", "closed"].includes(normalizeKey(value));
+}
+function isCancelledJob(production) {
+  const status = normalizeKey(production.status);
+  return ["cancelled", "canceled"].includes(status) || Boolean(normalizeText3(production.cancelTimestamp));
+}
+function isClosedOrTallied(production) {
+  const status = normalizeKey(production.status);
+  return ["cancelled", "canceled", "completed", "closed", "tallied"].includes(status) || Boolean(normalizeText3(production.cancelTimestamp)) || Boolean(normalizeText3(production.tallyTimestamp)) || Boolean(normalizeText3(production.closeDate)) || normalizeKey(production.closeBy) === "yes" || isTruthyMarker(production.tallyPostingStatus);
+}
+function loadedQtyByJobId(slips) {
+  const loaded = /* @__PURE__ */ new Map();
+  slips.forEach((slip) => {
+    if (["cancelled", "canceled"].includes(normalizeKey(slip.status))) return;
+    (slip.lines || []).forEach((line) => {
+      (line.allocations || []).forEach((allocation) => {
+        if (normalizeKey(allocation.sourceType) !== "job") return;
+        const jobId = normalizeKey("jobId" in allocation ? allocation.jobId : "");
+        if (!jobId) return;
+        const quantity2 = Number("qty" in allocation ? allocation.qty || 0 : 0);
+        if (!Number.isFinite(quantity2) || quantity2 <= 0) return;
+        loaded.set(jobId, (loaded.get(jobId) || 0) + quantity2);
+      });
+    });
+  });
+  return loaded;
+}
+function loadingWastageByJobId(slips) {
+  const wastage = /* @__PURE__ */ new Map();
+  slips.forEach((slip) => {
+    if (["cancelled", "canceled"].includes(normalizeKey(slip.status))) return;
+    (slip.jobWastage || []).forEach((row) => {
+      const jobId = normalizeKey(row?.jobId);
+      const quantity2 = Number(row?.qty || 0);
+      if (!jobId || !Number.isFinite(quantity2) || quantity2 <= 0) return;
+      wastage.set(jobId, (wastage.get(jobId) || 0) + quantity2);
+    });
+  });
+  return wastage;
+}
+var LOADING_CLOSED_JOB_FIRST_DATE = "2026-11-17";
+function getDispatchPlanPendingQty(plan) {
+  const pending = Number(plan.plannedQty || 0) - Number(plan.loadedQty || 0) - Number(plan.canceledQty || 0);
+  return Number.isFinite(pending) ? Math.max(
+    0,
+    pending
+  ) : 0;
+}
+function getLoadingJobNumber(production) {
+  return firstText3(production.transactionNo, production.jobCardNo);
+}
+var jobIndexCache = /* @__PURE__ */ new WeakMap();
+function jobIndexFor(jobs) {
+  let index = jobIndexCache.get(jobs);
+  if (index) return index;
+  index = /* @__PURE__ */ new Map();
+  jobs.forEach((production, position) => {
+    productionItemKeys(production).forEach((key6) => {
+      const list = index.get(key6);
+      if (list) list.push(position);
+      else index.set(key6, [position]);
+    });
+  });
+  jobIndexCache.set(jobs, index);
+  return index;
+}
+function eligibleLoadingJobs(itemSource, itemId, firmId, productions, phpJobs, plateJobs, alreadyLoaded, itemAliases = [], corrugationQtyByJobId, atJobWorkerByJobId, wastageByJobId) {
+  const jobQty = (production) => {
+    if (source !== "FG") return Number(production.productionOutputQty || 0);
+    if (corrugationQtyByJobId) return corrugationQtyByJobId.get(String(production.id || "").trim()) || 0;
+    return Number(production.prodFromFFG || 0);
+  };
+  const source = normalizeOrderItemSource(itemSource);
+  const sourceJobs = source === "PHP" ? phpJobs : source === "PLATE" ? plateJobs : productions;
+  const targetItemKeys = /* @__PURE__ */ new Set();
+  [itemId, ...itemAliases].forEach((value) => addKey(targetItemKeys, value));
+  const targetFirm = normalizeKey(firmId);
+  if (targetItemKeys.size === 0) return [];
+  const index = jobIndexFor(sourceJobs);
+  const positions = /* @__PURE__ */ new Set();
+  targetItemKeys.forEach((key6) => index.get(key6)?.forEach((position) => positions.add(position)));
+  const candidates = Array.from(positions).sort((a, b) => a - b).map((position) => sourceJobs[position]);
+  return candidates.filter((production) => {
+    const jobFirm = normalizeKey(getJobFirmId(production));
+    if (targetFirm && jobFirm && targetFirm !== jobFirm) return false;
+    if (!targetFirm && jobFirm) return false;
+    if (isCancelledJob(production)) return false;
+    if (isClosedOrTallied(production) && String(production.date || "").slice(0, 10) < LOADING_CLOSED_JOB_FIRST_DATE) return false;
+    const productionQty = jobQty(production);
+    return Number.isFinite(productionQty) && productionQty > 0;
+  }).map((production) => {
+    const productionQty = jobQty(production);
+    const loaded = alreadyLoaded.get(normalizeKey(production.id)) || 0;
+    const atJobWorker = atJobWorkerByJobId?.get(String(production.id || "").trim()) || 0;
+    const loadingWastage = wastageByJobId?.get(normalizeKey(production.id)) || 0;
+    return {
+      jobId: production.id,
+      jobNo: getLoadingJobNumber(production),
+      productionQty,
+      alreadyLoaded: loaded,
+      loadingWastage,
+      atJobWorker,
+      yetToLoad: Math.max(0, productionQty - loaded - loadingWastage - atJobWorker)
+    };
+  }).filter((job) => Boolean(job.jobNo) && job.yetToLoad > 0).sort(
+    (a, b) => b.jobNo.localeCompare(a.jobNo, void 0, { numeric: true, sensitivity: "base" })
+  );
+}
+function resolveFirmId(plan, schedule, order, firms = []) {
+  const raw = firstText3(plan.orderFirmId, plan.firmId, schedule?.firmId, order?.firmId);
+  const firm = firms.find((row) => normalizeKey(row.id) === normalizeKey(raw));
+  return normalizeText3(firm?.id || raw);
+}
+function getPendingLoadingPlanProjections(args) {
+  const orderById = new Map(args.orders.map((order) => [normalizeKey(order.id), order]));
+  const scheduleById = new Map(args.schedules.map((schedule) => [normalizeKey(schedule.id), schedule]));
+  const companyById = new Map((args.companies || []).map((company) => [normalizeKey(company.id), company]));
+  const loaded = loadedQtyByJobId(args.loadingSlips);
+  const wastage = loadingWastageByJobId(args.loadingSlips);
+  return args.plans.flatMap((plan) => {
+    const pendingQty = getDispatchPlanPendingQty(plan);
+    if (pendingQty <= 0) return [];
+    const order = orderById.get(normalizeKey(plan.orderId));
+    const schedule = scheduleById.get(normalizeKey(plan.scheduleId));
+    const itemFromOrder = args.resolveOrderItem?.(order);
+    const source = normalizeOrderItemSource(order?.itemSource || itemFromOrder?.source);
+    const item = itemFromOrder || args.findItemAcrossSources?.(
+      firstText3(order?.itemId, order?.npdId),
+      source,
+      firstText3(order?.erpCode)
+    );
+    const firmId = resolveFirmId(plan, schedule, order, args.firms);
+    const eligibleJobs = eligibleLoadingJobs(
+      source,
+      item?.id || firstText3(order?.itemId, order?.npdId),
+      firmId,
+      args.productions,
+      args.phpJobs,
+      args.plateJobs,
+      loaded,
+      Array.from(itemKeys(item, order)),
+      args.corrugationQtyByJobId,
+      args.atJobWorkerByJobId,
+      wastage
+    );
+    return [{
+      plan,
+      order,
+      schedule,
+      item,
+      company: companyById.get(normalizeKey(order?.companyId)),
+      firmId,
+      itemSource: source,
+      pendingQty,
+      eligibleJobs
+    }];
+  });
+}
+
+// src/lib/pendingLinkedPlanning.ts
+var normalizeErpCode = (value) => String(value || "").trim().toLowerCase();
+function toOptionalNumber(value) {
+  const numberValue3 = Number(value);
+  return Number.isFinite(numberValue3) && numberValue3 > 0 ? numberValue3 : void 0;
+}
+var round27 = (value) => parseFloat(value.toFixed(2));
+var getScheduledQty = (schedule) => Math.max(Number(schedule.qty || 0) - Number(schedule.canceledQty || 0), 0);
+function findItemsByErp(items, erpCode) {
+  const normalizedErp = normalizeErpCode(erpCode);
+  if (!normalizedErp) return [];
+  return items.filter((item) => {
+    const raw = item.raw || {};
+    return [item.erp, raw.erpItemCode, raw.masterItemNameErpCode].some((value) => normalizeErpCode(value) === normalizedErp);
+  });
+}
+function plannedQtyByScheduleItem(jobRows) {
+  const byItem = /* @__PURE__ */ new Map();
+  const unassigned = /* @__PURE__ */ new Map();
+  jobRows.forEach((row) => {
+    if (!row.scheduleId) return;
+    if (row.status === "Cancelled" || row.cancelTimestamp) return;
+    const effectiveQty = Math.max(0, Number(row.plannedQty || row.qty || 0));
+    if (effectiveQty <= 0) return;
+    const itemId = String(row.itemId || "").trim();
+    const key6 = `${row.scheduleId}::${itemId}`;
+    byItem.set(key6, (byItem.get(key6) || 0) + effectiveQty);
+    if (!itemId) unassigned.set(row.scheduleId, (unassigned.get(row.scheduleId) || 0) + effectiveQty);
+  });
+  return (scheduleId, itemIds, itemId) => {
+    let qty = byItem.get(`${scheduleId}::${itemId}`) || 0;
+    if (itemIds[0] === itemId) {
+      byItem.forEach((value, key6) => {
+        const [sid, iid] = [key6.slice(0, key6.indexOf("::")), key6.slice(key6.indexOf("::") + 2)];
+        if (sid === scheduleId && iid && !itemIds.includes(iid)) qty += value;
+      });
+      qty += unassigned.get(scheduleId) || 0;
+    }
+    return qty;
+  };
+}
+var getSetsPerBox = (item) => toOptionalNumber((item?.raw || {}).numberOfSetsPerBox);
+var LINKED_PLANNING_FIRST_DATE = "2026-11-17";
+function isScheduleInLinkedPlanningWindow(_source, schedule) {
+  return String(schedule.scheduledDate || "").slice(0, 10) >= LINKED_PLANNING_FIRST_DATE;
+}
+function computePendingLinkedPlanningRows(args) {
+  const { source, schedules, sourceItems } = args;
+  const orderById = new Map(args.orders.map((order) => [order.id, order]));
+  const companyById = new Map(args.companies.map((company) => [company.id, company]));
+  const plannedFor = plannedQtyByScheduleItem(args.jobRows);
+  return schedules.filter((schedule) => isScheduleInLinkedPlanningWindow(source, schedule)).flatMap((schedule) => {
+    const order = orderById.get(schedule.orderId);
+    const fgItem = args.resolveOrderItem(order);
+    const company = order?.companyId ? companyById.get(order.companyId) : void 0;
+    const scheduledQty = getScheduledQty(schedule);
+    const isDirectSourceOrder = order?.itemSource === source;
+    const scheduleErp = String(order?.erpCode || fgItem?.erp || "").trim();
+    const linkedItems = isDirectSourceOrder ? sourceItems.filter((item) => item.id === String(order?.itemId || "").trim()).slice(0, 1) : findItemsByErp(sourceItems, scheduleErp);
+    const itemIds = linkedItems.map((item) => item.id);
+    return (linkedItems.length ? linkedItems : [void 0]).map((linkedItem) => {
+      const setsPerBox = getSetsPerBox(linkedItem);
+      const requiredQty = isDirectSourceOrder ? scheduledQty : linkedItem && setsPerBox ? round27(scheduledQty * setsPerBox) : 0;
+      const alreadyPlannedQty = linkedItem ? plannedFor(schedule.id, itemIds, linkedItem.id) : 0;
+      const remainingQty = Math.max(0, round27(requiredQty - alreadyPlannedQty));
+      let matchStatus = "Ready";
+      let selectable = true;
+      if (!linkedItem) {
+        matchStatus = isDirectSourceOrder ? `No ${source} item found for direct order` : `No ${source} master match for ERP`;
+        selectable = false;
+      } else if (!isDirectSourceOrder && !setsPerBox) {
+        matchStatus = "Sets/Pcs per box missing";
+        selectable = false;
+      } else if (remainingQty <= 0) {
+        matchStatus = "Already fully planned";
+        selectable = false;
+      }
+      const rowKey = `${schedule.id}::${linkedItem?.id || ""}`;
+      return { rowKey, schedule, order, company, fgItem, linkedItem, isDirectSourceOrder, scheduledQty, setsPerBox, requiredQty, alreadyPlannedQty, remainingQty, selectable, matchStatus };
+    });
+  }).filter((row) => {
+    if (row.scheduledQty <= 0 || !row.selectable || !row.linkedItem || row.remainingQty <= 0) return false;
+    return row.isDirectSourceOrder || Boolean(row.setsPerBox);
+  });
+}
+var planningRowItemKey = (row) => {
+  const item = row.linkedItem || row.fgItem;
+  return item?.id || `${item?.name || ""}::${item?.erp || row.order?.erpCode || ""}`;
+};
+var planningRowFirmId = (row) => String(row.schedule.firmId || row.order?.firmId || "");
+
+// src/lib/loadingWastageConfirmation.ts
+var LOADING_WASTAGE_CONFIRMATION_FIRST_DATE = "2026-11-17";
+var key5 = (value) => String(value ?? "").trim().toLowerCase();
+var isCancelled2 = (status) => ["cancelled", "canceled"].includes(key5(status));
+function parseJobConfirmations(slip) {
+  const raw = slip.jobConfirmations;
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+function slipFgJobs(slip) {
+  const byJob = /* @__PURE__ */ new Map();
+  (slip.lines || []).forEach((line) => {
+    if (String(line.itemSource || "FG").trim().toUpperCase() !== "FG") return;
+    (line.allocations || []).forEach((allocation) => {
+      if (key5(allocation?.sourceType) !== "job") return;
+      const jobId = String(allocation.jobId || "").trim();
+      if (!jobId) return;
+      const qty = Number(allocation.qty || 0);
+      const current = byJob.get(jobId) || {
+        jobId,
+        jobNo: String(allocation.jobNo || ""),
+        loadedQty: 0,
+        itemName: String(line.itemName || ""),
+        erpCode: String(line.erpCode || line.masterErp || line.erp || "")
+      };
+      current.loadedQty += Number.isFinite(qty) ? qty : 0;
+      byJob.set(jobId, current);
+    });
+  });
+  return Array.from(byJob.values());
+}
+function slipUnderWastageRule(slip) {
+  if (isCancelled2(slip.status)) return false;
+  if (String(slip.date || "").slice(0, 10) < LOADING_WASTAGE_CONFIRMATION_FIRST_DATE) return false;
+  return slipFgJobs(slip).length > 0;
+}
+var isJobConfirmed = (confirmation) => Boolean(confirmation && String(confirmation.confirmedAt || "").trim());
+function unconfirmedSlipJobs(slip) {
+  if (!slipUnderWastageRule(slip)) return [];
+  const confirmations = parseJobConfirmations(slip);
+  return slipFgJobs(slip).filter((job) => !isJobConfirmed(confirmations.find((row) => key5(row.jobId) === key5(job.jobId))));
+}
+function slipAwaitsWastageConfirmation(slip) {
+  if (["cancelled", "canceled"].includes(String(slip.status || "").toLowerCase())) return false;
+  return unconfirmedSlipJobs(slip).length > 0;
+}
+function slipJobWastage(slip, jobId) {
+  return (slip.jobWastage || []).reduce((sum, row) => key5(row.jobId) === key5(jobId) ? sum + (Number(row.qty) || 0) : sum, 0);
+}
+function printingByJob(processing, normalizeMachineName3) {
+  const printed = /* @__PURE__ */ new Map();
+  const corrugated = /* @__PURE__ */ new Map();
+  const complete = /* @__PURE__ */ new Set();
+  processing.forEach((entry) => {
+    const jobId = String(entry.productionId || "").trim();
+    if (!jobId) return;
+    const machine = normalizeMachineName3(entry.machineName);
+    if (machine === "Corrugation Liner") corrugated.set(jobId, (corrugated.get(jobId) || 0) + (Number(entry.qty) || 0));
+    if (machine !== "Printing") return;
+    printed.set(jobId, (printed.get(jobId) || 0) + (Number(entry.qty) || 0));
+    const status = key5(entry.completionStatus);
+    if (!status || status === "full") complete.add(jobId);
+  });
+  return { printed, complete, corrugated };
+}
+function loadedAndWastageByJob(slips) {
+  const loaded = /* @__PURE__ */ new Map();
+  const wastage = /* @__PURE__ */ new Map();
+  slips.forEach((slip) => {
+    if (isCancelled2(slip.status)) return;
+    slipFgJobs(slip).forEach((job) => loaded.set(key5(job.jobId), (loaded.get(key5(job.jobId)) || 0) + job.loadedQty));
+    (slip.jobWastage || []).forEach((row) => {
+      const qty = Number(row.qty || 0);
+      if (!row.jobId || !(qty > 0)) return;
+      wastage.set(key5(row.jobId), (wastage.get(key5(row.jobId)) || 0) + qty);
+    });
+  });
+  return { loaded, wastage };
+}
+function computePendingLoadingWastageRows(lists, normalizeMachineName3, firmName) {
+  const printing = printingByJob(lists.processing, normalizeMachineName3);
+  const totals = loadedAndWastageByJob(lists.loadingSlips);
+  const planById = new Map(lists.plans.map((plan) => [String(plan.id), plan]));
+  const orderById = new Map(lists.orders.map((order) => [String(order.id), order]));
+  const companyById = new Map(lists.companies.map((company) => [String(company.id), company]));
+  return lists.loadingSlips.filter((slip) => slipAwaitsWastageConfirmation(slip)).flatMap((slip) => {
+    const firstLine = slip.lines?.[0];
+    const plan = planById.get(String(firstLine?.dispatchPlanId || ""));
+    const order = orderById.get(String(plan?.orderId || ""));
+    const companyName = companyById.get(String(order?.companyId || slip.companyId || firstLine?.companyId || ""))?.name || slip.companyName || firstLine?.companyName || "";
+    const firmId = String(order?.firmId || slip.orderFirmId || slip.firmId || "");
+    return unconfirmedSlipJobs(slip).map((job) => {
+      const jobKey = key5(job.jobId);
+      const savedWastage = slipJobWastage(slip, job.jobId);
+      return {
+        key: `${slip.id}::${job.jobId}`,
+        slipId: String(slip.id),
+        slipNo: String(slip.slipNo || ""),
+        date: String(slip.date || "").slice(0, 10),
+        jobId: job.jobId,
+        jobNo: job.jobNo,
+        itemName: job.itemName,
+        erpCode: job.erpCode || String(order?.erpCode || ""),
+        loadedOnSlip: job.loadedQty,
+        companyName,
+        firmId,
+        firmName: firmName(firmId),
+        corrugated: printing.corrugated.get(String(job.jobId).trim()) || 0,
+        printed: printing.printed.get(String(job.jobId).trim()) || 0,
+        printingComplete: printing.complete.has(String(job.jobId).trim()),
+        loadedAll: totals.loaded.get(jobKey) || 0,
+        otherWastage: (totals.wastage.get(jobKey) || 0) - savedWastage,
+        savedWastage
+      };
+    });
+  });
 }
 
 // src/lib/reports/serverReports.ts
@@ -2727,6 +4210,23 @@ function catalogFrom(helpers) {
   return createOrderItemCatalog(rows2);
 }
 var REPORT_DEFINITIONS = {
+  // Pending Loading Wastage (Loading and Billing menus): only the waiting jobs go to the browser.
+  "pending-loading-wastage": {
+    permission: "/billing/pending-loading-wastage|/loading/pending-loading-wastage",
+    lists: [
+      { key: "loadingSlips", entity: "loading_slips", scope: "all" },
+      { key: "processing", entity: "production_processing", scope: "all" },
+      { key: "plans", entity: "dispatch_plans", scope: "all" },
+      { key: "orders", entity: "orders", scope: "all" },
+      { key: "companies", entity: "companies", scope: "all" },
+      { key: "firms", entity: "firms", scope: "all" }
+    ],
+    compute: (lists) => computePendingLoadingWastageRows(
+      { loadingSlips: lists.loadingSlips, processing: lists.processing, plans: lists.plans, orders: lists.orders, companies: lists.companies, firms: lists.firms },
+      normalizeMachineName,
+      (firmId) => getFirmDisplayNameById(firmId, lists.firms)
+    )
+  },
   "paper-requirement": {
     permission: "/reports/paper-requirement",
     catalog: true,
@@ -2808,7 +4308,10 @@ REPORT_DEFINITIONS["summary-sheet"] = {
     { key: "trucks", entity: "trucks", scope: "all" },
     { key: "companies", entity: "companies", scope: "firm" },
     { key: "firms", entity: "firms", scope: "firm" },
-    { key: "preAppDispatches", entity: "pre_app_dispatches", scope: "all" }
+    { key: "preAppDispatches", entity: "pre_app_dispatches", scope: "all" },
+    { key: "inspections", entity: "pre_dispatch_inspections", scope: "all" },
+    { key: "boardlineQc", entity: "boardline_qc_checks", scope: "all" },
+    { key: "printingQc", entity: "printing_qc_checks", scope: "all" }
   ],
   // Blank cells are left out to keep the download small (the page reads a missing value as blank).
   compute: (lists, _params, helpers) => computeSummarySheetRows(lists, (helpers.npdItems || []).map(normalizeNpdItem)).map((row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== "" && value !== null && value !== void 0)))
@@ -2830,7 +4333,11 @@ REPORT_DEFINITIONS["summary-sheet-tiles"] = {
     { key: "materialIn", entity: "material_in", scope: "all" },
     { key: "issueLines", entity: "material_issue_lines", scope: "all" },
     { key: "phpJobs", entity: "php_job_master", scope: "all" },
-    { key: "plateJobs", entity: "plate_job_master", scope: "all" }
+    { key: "plateJobs", entity: "plate_job_master", scope: "all" },
+    { key: "reelIssues", entity: "material_issues", scope: "all" },
+    { key: "reelIssueLines", entity: "material_issue_reel_lines", scope: "all" },
+    { key: "reelReturns", entity: "material_returns", scope: "all" },
+    { key: "reelReturnLines", entity: "material_return_reel_lines", scope: "all" }
   ],
   compute: (lists, _params, helpers) => computeSummarySheetExtras(lists, (helpers.npdItems || []).map(normalizeNpdItem))
 };
@@ -2942,12 +4449,170 @@ REPORT_DEFINITIONS["traceability-record"] = {
   ],
   compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...lists, items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || ""))
 };
+REPORT_DEFINITIONS["wa-production-plan"] = {
+  permission: "/production/plan",
+  catalog: true,
+  lists: [
+    { key: "productions", entity: "productions", scope: "firm" },
+    { key: "schedules", entity: "orders_schedule", scope: "firm" },
+    { key: "orders", entity: "orders", scope: "firm" },
+    { key: "companies", entity: "companies", scope: "firm" },
+    { key: "sampleRequests", entity: "sample_requests", scope: "firm" },
+    { key: "settings", entity: "settings", scope: "firm" },
+    { key: "fluteMasters", entity: "flute_masters", scope: "firm" }
+  ],
+  compute: (lists, params, helpers) => {
+    const npdItems = (helpers.catalogRows?.fgRows || []).map(normalizeNpdItem);
+    const filters = params.filters || {};
+    const rows2 = computeProductionPlanRows({ ...lists, npdItems }, String(params.date || ""), {
+      companies: Array.isArray(filters.companies) ? filters.companies.map(String) : [],
+      item: String(filters.item || "")
+    });
+    return productionPlanPdfSpec(rows2, String(params.date || ""), String(params.firmLabel || ""));
+  }
+};
+REPORT_DEFINITIONS["wa-dispatch-plan"] = {
+  permission: "/dispatch/plan",
+  catalog: true,
+  lists: [
+    { key: "plans", entity: "dispatch_plans", scope: "all" },
+    { key: "orders", entity: "orders", scope: "all" },
+    { key: "companies", entity: "companies", scope: "all" },
+    { key: "schedules", entity: "orders_schedule", scope: "all" },
+    { key: "trucks", entity: "trucks", scope: "all" },
+    { key: "firms", entity: "firms", scope: "all" }
+  ],
+  compute: (lists, params, helpers) => {
+    const { resolveOrderItem } = catalogFrom(helpers);
+    const filters = params.filters || {};
+    const fromDate = String(params.date || "");
+    const toDate = /^\d{4}-\d{2}-\d{2}$/.test(String(filters.toDate || "")) ? String(filters.toDate) : fromDate;
+    const companyList = (Array.isArray(filters.company) ? filters.company : filters.company ? [filters.company] : []).map((name) => String(name));
+    const rows2 = sortDispatchPlanDayRows(computeDispatchPlanDayRows(lists, resolveOrderItem, fromDate, toDate).filter(
+      (row) => (!filters.firm || row.firmId === String(filters.firm)) && (!companyList.length || companyList.includes(String(row.companyName))) && (!filters.item || row.itemKey === String(filters.item))
+    ));
+    return dispatchPlanPdfSpec(rows2, fromDate, toDate);
+  }
+};
+REPORT_DEFINITIONS["wa-pending-loading"] = {
+  permission: "/loading/pending",
+  catalog: true,
+  lists: [
+    { key: "plans", entity: "dispatch_plans", scope: "all" },
+    { key: "orders", entity: "orders", scope: "all" },
+    { key: "schedules", entity: "orders_schedule", scope: "all" },
+    { key: "firms", entity: "firms", scope: "all" },
+    { key: "companies", entity: "companies", scope: "all" },
+    { key: "productions", entity: "productions", scope: "all" },
+    { key: "phpJobs", entity: "php_job_master", scope: "all" },
+    { key: "plateJobs", entity: "plate_job_master", scope: "all" },
+    { key: "loadingSlips", entity: "loading_slips", scope: "all" },
+    { key: "processing", entity: "production_processing", scope: "all" }
+  ],
+  compute: (lists, params, helpers) => {
+    const rows2 = helpers.catalogRows || { fgRows: [], phpRows: [], plateRows: [], materialRows: [] };
+    const { resolveOrderItem, findItemAcrossSources } = createOrderItemCatalog({ ...rows2, materialRows: [] });
+    const atJobWorker = new Map(Object.entries(params.atJobWorkerByJobId || {}).map(([jobId, qty]) => [jobId, Number(qty || 0)]));
+    const projections = getPendingLoadingPlanProjections({
+      ...lists,
+      corrugationQtyByJobId: corrugationLinerQtyByJobId(lists.processing),
+      atJobWorkerByJobId: atJobWorker,
+      resolveOrderItem,
+      findItemAcrossSources
+    });
+    const filters = params.filters || {};
+    const filtered = projections.filter(
+      (projection) => (!filters.firm || String(projection.firmId || "").toLowerCase() === String(filters.firm).trim().toLowerCase()) && (!filters.source || projection.itemSource === String(filters.source)) && (!filters.company || (projection.company?.name || "Company unavailable") === String(filters.company)) && (!filters.item || (projection.item?.name || "Item unavailable") === String(filters.item))
+    );
+    return pendingLoadingPdfSpec(pendingLoadingRowsFromProjections(filtered, lists.firms), new Date(String(params.asOf || (/* @__PURE__ */ new Date()).toISOString())));
+  }
+};
+for (const [name, source, permission] of [["wa-php-planning", "PHP", "/production/php/pending-planning"], ["wa-plate-planning", "PLATE", "/production/plate/pending-planning"]]) {
+  REPORT_DEFINITIONS[name] = {
+    permission,
+    catalog: true,
+    lists: [
+      { key: "schedules", entity: "orders_schedule", scope: "all" },
+      { key: "orders", entity: "orders", scope: "all" },
+      { key: "companies", entity: "companies", scope: "firm" },
+      { key: "firms", entity: "firms", scope: "all" },
+      { key: "jobRows", entity: source === "PHP" ? "php_job_master" : "plate_job_master", scope: "firm" }
+    ],
+    compute: (lists, params, helpers) => {
+      const { resolveOrderItem, itemsBySource } = catalogFrom(helpers);
+      const filters = params.filters || {};
+      const rows2 = computePendingLinkedPlanningRows({
+        source,
+        schedules: lists.schedules,
+        orders: lists.orders,
+        companies: lists.companies,
+        jobRows: lists.jobRows,
+        sourceItems: itemsBySource[source] || [],
+        resolveOrderItem
+      }).filter((row) => {
+        const date = String(row.schedule.scheduledDate || "").slice(0, 10);
+        return (!filters.firm || planningRowFirmId(row) === String(filters.firm)) && (!filters.company || row.company?.id === String(filters.company)) && (!filters.item || planningRowItemKey(row) === String(filters.item)) && (!filters.from || date >= String(filters.from)) && (!filters.to || date <= String(filters.to));
+      }).sort((a, b) => new Date(b.schedule.scheduledDate).getTime() - new Date(a.schedule.scheduledDate).getTime());
+      return planningPdfSpec(name === "wa-php-planning" ? "php-planning" : "plate-planning", rows2.map((row) => ({
+        scheduledDate: String(row.schedule.scheduledDate || ""),
+        scheduleNo: String(row.schedule.scheduleNo || ""),
+        firmName: getFirmDisplayNameById(planningRowFirmId(row), lists.firms),
+        orderNo: String(row.order?.orderNo || ""),
+        companyName: String(row.company?.name || ""),
+        fgItem: row.isDirectSourceOrder ? "Direct Order" : String(row.fgItem?.name || ""),
+        mainErp: String(row.order?.erpCode || row.fgItem?.erp || ""),
+        linkedErp: String(row.linkedItem?.erp || ""),
+        linkedItem: String(row.linkedItem?.name || ""),
+        scheduledQty: row.scheduledQty,
+        setsPerBox: row.isDirectSourceOrder ? "Direct" : String(row.setsPerBox ?? ""),
+        requiredQty: row.requiredQty,
+        alreadyPlannedQty: row.alreadyPlannedQty,
+        remainingQty: row.remainingQty
+      })), new Date(String(params.asOf || (/* @__PURE__ */ new Date()).toISOString())), String(params.firmLabel || ""));
+    }
+  };
+}
+for (const [name, source, permission] of [["wa-php-production-plan", "PHP", "/production/php/plan"], ["wa-plate-production-plan", "PLATE", "/production/plate/plan"]]) {
+  REPORT_DEFINITIONS[name] = {
+    permission,
+    catalog: true,
+    lists: [
+      { key: "sourceJobs", entity: source === "PHP" ? "php_job_master" : "plate_job_master", scope: "all" },
+      { key: "productions", entity: "productions", scope: "all" },
+      { key: "schedules", entity: "orders_schedule", scope: "all" },
+      { key: "orders", entity: "orders", scope: "all" },
+      { key: "companies", entity: "companies", scope: "all" },
+      { key: "firms", entity: "firms", scope: "all" }
+    ],
+    compute: (lists, params, helpers) => {
+      const { itemsBySource } = catalogFrom(helpers);
+      const date = String(params.date || "");
+      const rows2 = computePhpPlatePlanRows({
+        source,
+        date,
+        jobs: buildPhpPlateWorkflowJobs(source, lists.sourceJobs, lists.productions),
+        schedules: lists.schedules,
+        orders: lists.orders,
+        companies: lists.companies,
+        firms: lists.firms,
+        sourceItems: itemsBySource[source] || [],
+        filters: params.filters || {}
+      });
+      return phpPlatePlanPdfSpec(source === "PHP" ? "php-production-plan" : "plate-production-plan", rows2, date);
+    }
+  };
+}
 function runReport(name, lists, params, helpers) {
   const definition = REPORT_DEFINITIONS[name];
   if (!definition) throw new Error(`Unknown report ${name}`);
   return definition.compute(lists, params, helpers);
 }
 export {
+  DEFAULT_WHATSAPP_REPORT_MESSAGES,
   REPORT_DEFINITIONS,
-  runReport
+  WHATSAPP_REPORT_MENUS,
+  buildReportPdf,
+  renderWhatsappReportMessage,
+  runReport,
+  whatsappReportKeyForMenu
 };

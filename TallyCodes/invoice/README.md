@@ -9,6 +9,12 @@
 `invFirm1.py` holds the engine; `invFirm2.py` and `invFirm3.py` reuse it, so keep all three in this folder.
 Each firm's Tally port comes from `firms.tallyPortNo`.
 
+## Sales ledger
+
+By line GST rate: `SALES 5%` / `SALES 18%`, else `Sales`. An **export invoice** ("Export" chosen
+in the app's GST Rate; `invoices.exportSupply = 'Yes'`, GST 0) goes to `Sales Export`
+(`SALES_EXPORT_LEDGER_NAME` in `.env` to rename). The ledger must exist in Tally.
+
 ## Who gives the invoice number
 
 By default the number **continues Tally's own Sales series** (`INVOICE_NUMBER_SOURCE=tally`).
@@ -43,7 +49,10 @@ python invFirm1.py --watch      # keep running; checks for new invoices every 20
 python invFirm1.py --watch --interval 30
 ```
 
-`start_invoice_watch.bat` opens all three firms in watch mode.
+For a one-time run without Tally master validation, run the matching `invFirm*_fast_once.py`
+script. These runs skip customer/ledger, stock-item, UOM, and part-number validation; Tally
+numbering and voucher import are still required.
+
 After a run stops on a problem invoice (missing ledger, Tally closed, ...) watch mode waits
 5 minutes before trying again (`TALLY_WATCH_RETRY_AFTER_ISSUE`, seconds). Fix the problem shown
 in the window / Billing Master remark and it will continue by itself.
