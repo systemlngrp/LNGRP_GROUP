@@ -115,7 +115,7 @@ export function ProductionMaster() {
     () => visibleColumnIndexes.length === PRODUCTION_MASTER_COLUMN_LABELS.length
       ? ""
       : PRODUCTION_MASTER_COLUMN_LABELS
-          .map((_, index) => visibleDataColumnSet.has(index) ? "" : `.production-master-table > thead > tr > th:nth-child(${index + 1}), .production-master-table > tbody > tr:not(.production-master-empty-row) > td:nth-child(${index + 1})`)
+          .map((_, index) => visibleDataColumnSet.has(index) ? "" : `.production-master-table > colgroup > col:nth-child(${index + 1}), .production-master-table > thead > tr > th:nth-child(${index + 1}), .production-master-table > tbody > tr:not(.production-master-empty-row) > td:nth-child(${index + 1})`)
           .filter(Boolean)
           .join(",\n"),
     [visibleColumnIndexes.length, visibleDataColumnSet],
@@ -791,7 +791,7 @@ export function ProductionMaster() {
           {columnSearch.trim() && !PRODUCTION_MASTER_COLUMN_LABELS.some((label) => label.toLowerCase().includes(columnSearch.trim().toLowerCase())) ? <p className="mt-2 text-sm font-semibold text-slate-600">No columns match your search.</p> : null}
         </div>
       ) : null}
-      {hiddenTableColumnsCss ? <style>{hiddenTableColumnsCss + " { display: none; }"}</style> : null}
+      {hiddenTableColumnsCss ? <style>{hiddenTableColumnsCss + " { display: none; }\n/* Hidden columns give up their width: size the table from the shown columns only. */\n.production-master-table { width: max-content !important; min-width: 100% !important; }"}</style> : null}
       <div className="space-y-2">
         {/* Mobile View - Cards */}
         <div className="block md:hidden space-y-4 p-2">
