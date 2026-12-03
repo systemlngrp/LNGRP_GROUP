@@ -147,6 +147,19 @@ describe("AI engine, end to end", () => {
     assert.equal(Buffer.from(withFile[1].inlineData.data, "base64").toString(), "%PDF schedule");
     assert.deepEqual(taskTags("Fresh schedule"), ["Schedule"]);
 
+    // 3b. An Excel attachment reaches the AI as text.
+    const XLSX = (await import("xlsx")).default;
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["Item", "Qty"], ["CFC DF 18g", 5000]]), "Plan");
+    const xlsx = XLSX.write(book, { type: "buffer", bookType: "xlsx" }).toString("base64");
+    await send("k3b", "Dispatch plan", { attachments: [{ filename: "plan.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 100, dataBase64: xlsx }] });
+    replies.push(JSON.stringify({ tags: [{ name: "Schedule" }], summary: "s", noAction: false, references: {}, needFiles: ["plan.xlsx"] }));
+    replies.push(JSON.stringify({ tags: [{ name: "Schedule" }], summary: "Plan for 5000 boxes.", noAction: false, references: { quantity: "5000" }, needFiles: [] }));
+    await ai.runMailAi(db, "test-model");
+    const withSheet = calls[calls.length - 1];
+    assert.equal(withSheet.length, 2);
+    assert.match(String(withSheet[1].text), /ATTACHED FILE "plan.xlsx"[\s\S]*Sheet "Plan":\nItem,Qty\nCFC DF 18g,5000/);
+
     // 4. A notification is marked as needing no action.
     await send("k4", "Delivery Status Notification (Failure)");
     replies.push(JSON.stringify({ tags: [{ name: "Mail Delivery Failure", isNew: true, description: "d", reason: "r" }], summary: "A mail could not be delivered.", noAction: true, references: {}, needFiles: [] }));
@@ -172,7 +185,7 @@ describe("AI engine, end to end", () => {
       return res;
     };
     let res = await call("GET /api/tasks", { query: { view: "my", status: "open" } });
-    assert.equal(res.body.length, 4);
+    assert.equal(res.body.length, 5);
     const po = res.body.find((row: any) => row.title === "Purchase order 4500018280");
     assert.equal(po.summary, "Customer sent PO 4500018280.");
     assert.deepEqual(po.tags.map((entry: any) => entry.name), ["Purchase Order"]);
