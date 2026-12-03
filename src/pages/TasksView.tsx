@@ -1,0 +1,360 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
+import { getDataAuthHeaders } from "../hooks/useData";
+import { MasterHeader } from "../components/MasterHeader";
+
+// Tasks View: every mail collected from the staff mailboxes is a task here.
+// "my" = I am an assignee (I was in To), "tracking" = I am a tracker (CC, BCC, or I reassigned it),
+// "unmatched" = Admin only, mails that could not be matched to any app user.
+export type TasksViewKind = "my" | "tracking" | "unmatched";
+
+type TaskRow = {
+  id: string; title: string; status: string; statusByName?: string; sender?: string;
+  lastMailAt?: string; createdAt?: string; lastUpdateAt?: string; lastUpdateBy?: string;
+  attachmentCount: number; assignees: string[]; trackers: string[];
+};
+type TaskDetail = {
+  task: TaskRow & { reassigned?: number };
+  myRole: "assignee" | "tracker" | null;
+  people: { userId: string; userName: string; role: string }[];
+  remarks: { id: string; userName: string; kind: string; remark: string; createdAt: string }[];
+  mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
+  attachments: { id: string; mailId: string; filename: string; sizeBytes: number; onServer: boolean }[];
+};
+type UserOption = { id: string; name: string; designation?: string };
+
+const STATUSES = ["Assigned", "In Progress", "Done"] as const;
+const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails" };
+
+const fmtDateTime = (iso?: string) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+const fmtSize = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+const senderName = (sender?: string) => String(sender || "").replace(/<[^>]*>/g, "").replace(/"/g, "").trim() || String(sender || "");
+
+function statusClass(status: string) {
+  if (status === "Done") return "bg-green-100 text-green-800 border-green-700";
+  if (status === "In Progress") return "bg-amber-100 text-amber-900 border-amber-700";
+  return "bg-indigo-100 text-indigo-900 border-indigo-700";
+}
+
+async function api<T>(url: string, body?: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { ...getDataAuthHeaders(false), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as any)?.error || `Request failed (${response.status})`);
+  return data as T;
+}
+
+export function TasksView({ view }: { view: TasksViewKind }) {
+  const [rows, setRows] = useState<TaskRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState<"open" | "done" | "all">("open");
+  const [search, setSearch] = useState("");
+  const [openId, setOpenId] = useState("");
+
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
+    try {
+      const query = new URLSearchParams({ view, status, search: search.trim() });
+      setRows(await api<TaskRow[]>(`/api/tasks?${query.toString()}`));
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [view, status, search]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, search ? 350 : 0);
+    return () => window.clearTimeout(timer);
+  }, [load, search]);
+
+  // New mails arrive all day: refresh quietly every minute while the list is open.
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  return (
+    <div className="space-y-4">
+      <MasterHeader title={TITLES[view]}>
+        <span className="text-xs font-bold text-slate-600">{rows.length} task{rows.length === 1 ? "" : "s"}</span>
+      </MasterHeader>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {(["open", "done", "all"] as const).map((key) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setStatus(key)}
+            className={`rounded border-2 border-black px-3 py-1 text-xs font-black uppercase ${status === key ? "bg-indigo-600 text-white" : "bg-white text-black hover:bg-slate-100"}`}
+          >
+            {key === "open" ? "Open" : key === "done" ? "Done" : "All"}
+          </button>
+        ))}
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search subject or sender"
+          className="h-8 w-64 max-w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm"
+        />
+      </div>
+
+      {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
+
+      <div className="overflow-x-auto rounded border-2 border-black bg-white">
+        <table className="min-w-full text-left text-sm">
+          <thead className="bg-slate-100 text-xs font-black uppercase">
+            <tr>
+              <th className="border-b-2 border-black px-3 py-2">Subject</th>
+              <th className="border-b-2 border-black px-3 py-2">From</th>
+              <th className="border-b-2 border-black px-3 py-2">Assigned To</th>
+              <th className="border-b-2 border-black px-3 py-2">Status</th>
+              <th className="border-b-2 border-black px-3 py-2">Last Update</th>
+              <th className="border-b-2 border-black px-3 py-2 text-right">Files</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer border-b border-slate-200 hover:bg-indigo-50">
+                <td className="max-w-md px-3 py-2 font-bold"><div className="truncate" title={row.title}>{row.title}</div></td>
+                <td className="px-3 py-2"><div className="max-w-[14rem] truncate" title={row.sender}>{senderName(row.sender)}</div></td>
+                <td className="px-3 py-2">{row.assignees.join(", ") || <span className="text-slate-400">Nobody matched</span>}</td>
+                <td className="px-3 py-2">
+                  <span className={`inline-block rounded border px-2 py-0.5 text-xs font-black ${statusClass(row.status)}`}>{row.status}</span>
+                  {row.status !== "Assigned" && row.statusByName ? <span className="ml-1 text-xs text-slate-600">by {row.statusByName}</span> : null}
+                </td>
+                <td className="whitespace-nowrap px-3 py-2 text-xs">
+                  {fmtDateTime(row.lastUpdateAt)}
+                  {row.lastUpdateBy && row.lastUpdateBy !== "System" ? <span className="text-slate-600"> · {row.lastUpdateBy}</span> : null}
+                </td>
+                <td className="px-3 py-2 text-right">{row.attachmentCount || ""}</td>
+              </tr>
+            ))}
+            {!rows.length ? (
+              <tr><td colSpan={6} className="px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tasks here."}</td></tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
+
+      {openId ? <TaskPanel id={openId} onClose={() => setOpenId("")} onChanged={() => void load(true)} /> : null}
+    </div>
+  );
+}
+
+function TaskPanel({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+  const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [remark, setRemark] = useState("");
+  const [users, setUsers] = useState<UserOption[]>([]);
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignTo, setReassignTo] = useState("");
+  const [reassignRemark, setReassignRemark] = useState("");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+
+  const load = useCallback(async () => {
+    try {
+      setDetail(await api<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`));
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [id]);
+  useEffect(() => { void load(); }, [load]);
+
+  const act = async (url: string, body: unknown, after?: () => void) => {
+    setBusy(true);
+    try {
+      await api(url, body);
+      after?.();
+      await load();
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openReassign = async () => {
+    setReassignOpen(true);
+    if (!users.length) {
+      try { setUsers(await api<UserOption[]>("/api/tasks/users")); } catch (e) { setError((e as Error).message); }
+    }
+  };
+
+  const download = async (fileId: string, filename: string) => {
+    try {
+      const response = await fetch(`/api/tasks/attachments/${encodeURIComponent(fileId)}`, { headers: getDataAuthHeaders(false) });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error((data as any)?.error || `Could not open the file (${response.status})`);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const isAssignee = detail?.myRole === "assignee";
+  const canRemark = Boolean(detail?.myRole);
+  const assignees = useMemo(() => (detail?.people || []).filter((person) => person.role === "assignee"), [detail]);
+  const trackers = useMemo(() => (detail?.people || []).filter((person) => person.role === "tracker"), [detail]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/40" onClick={onClose}>
+      <div className="flex h-full w-full max-w-3xl flex-col overflow-hidden border-l-2 border-black bg-white" onClick={(event) => event.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 border-b-2 border-black bg-slate-100 px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-xs font-black uppercase text-slate-600">Task</div>
+            <h3 className="break-words text-base font-black">{detail?.task.title || "Loading…"}</h3>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded border-2 border-black bg-white p-1 hover:bg-slate-200"><X size={18} /></button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 text-sm">
+          {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-2 text-sm font-bold text-red-800">{error}</div> : null}
+
+          {detail ? (
+            <>
+              <section className="space-y-2 rounded border-2 border-black p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-black uppercase">Status</span>
+                  {STATUSES.map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      disabled={!isAssignee || busy || detail.task.status === value}
+                      onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/status`, { status: value })}
+                      className={`rounded border-2 px-3 py-1 text-xs font-black ${detail.task.status === value ? statusClass(value) + " border-2" : "border-black bg-white hover:bg-slate-100"} disabled:cursor-default ${!isAssignee && detail.task.status !== value ? "opacity-40" : ""}`}
+                    >
+                      {value}
+                    </button>
+                  ))}
+                  {detail.task.statusByName && detail.task.statusByName !== "System" ? <span className="text-xs text-slate-600">by {detail.task.statusByName}</span> : null}
+                </div>
+                <div className="text-xs text-slate-700">
+                  <span className="font-black">Last update:</span> {fmtDateTime(detail.task.lastUpdateAt)}{detail.task.lastUpdateBy ? ` · ${detail.task.lastUpdateBy}` : ""}
+                </div>
+                <div><span className="text-xs font-black uppercase">Assigned to: </span>{assignees.map((person) => person.userName).join(", ") || "Nobody matched"}</div>
+                <div><span className="text-xs font-black uppercase">Trackers: </span>{trackers.map((person) => person.userName).join(", ") || "None"}</div>
+                {!detail.myRole ? <div className="text-xs font-bold text-slate-600">You are viewing this as Admin. Only assignees and trackers can act on it.</div> : null}
+                {detail.myRole === "tracker" ? <div className="text-xs font-bold text-slate-600">You are tracking this task. You can add remarks.</div> : null}
+
+                {isAssignee && detail.task.status !== "Done" ? (
+                  reassignOpen ? (
+                    <div className="space-y-2 rounded border border-slate-400 bg-slate-50 p-2">
+                      <div className="text-xs font-black uppercase">Reassign to</div>
+                      <select value={reassignTo} onChange={(event) => setReassignTo(event.target.value)} className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm">
+                        <option value="">Choose a user…</option>
+                        {users.map((user) => <option key={user.id} value={user.id}>{user.name}{user.designation ? ` — ${user.designation}` : ""}</option>)}
+                      </select>
+                      <input value={reassignRemark} onChange={(event) => setReassignRemark(event.target.value)} placeholder="Remark (optional)" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
+                      <div className="text-xs text-slate-600">The chosen user becomes the only assignee. Everyone assigned now becomes a tracker.</div>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={!reassignTo || busy}
+                          onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/reassign`, { userId: reassignTo, remark: reassignRemark }, () => { setReassignOpen(false); setReassignTo(""); setReassignRemark(""); })}
+                          className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                          Reassign
+                        </button>
+                        <button type="button" onClick={() => setReassignOpen(false)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" onClick={() => void openReassign()} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Reassign</button>
+                  )
+                ) : null}
+              </section>
+
+              <section className="space-y-2">
+                <div className="text-xs font-black uppercase">Mail{detail.mails.length === 1 ? "" : `s (${detail.mails.length})`}</div>
+                {detail.mails.map((mail) => {
+                  const files = detail.attachments.filter((file) => file.mailId === mail.id);
+                  const long = mail.bodyText.length > 1500;
+                  const shown = long && !expanded[mail.id] ? mail.bodyText.slice(0, 1500) + "…" : mail.bodyText;
+                  return (
+                    <div key={mail.id} className="rounded border-2 border-black">
+                      <div className="space-y-0.5 border-b border-slate-300 bg-slate-50 px-3 py-2 text-xs">
+                        <div className="flex flex-wrap justify-between gap-2"><span className="font-black">{mail.sender}</span><span>{fmtDateTime(mail.receivedAt)}</span></div>
+                        <div className="break-words"><span className="font-black">To:</span> {mail.toList}</div>
+                        {mail.ccList ? <div className="break-words"><span className="font-black">CC:</span> {mail.ccList}</div> : null}
+                        <div className="break-words"><span className="font-black">Subject:</span> {mail.subject}</div>
+                      </div>
+                      <div className="whitespace-pre-wrap break-words px-3 py-2 text-sm">{shown || <span className="text-slate-400">(no text)</span>}</div>
+                      {long ? (
+                        <button type="button" onClick={() => setExpanded((current) => ({ ...current, [mail.id]: !current[mail.id] }))} className="px-3 pb-2 text-xs font-black text-indigo-700 underline">
+                          {expanded[mail.id] ? "Show less" : "Show full mail"}
+                        </button>
+                      ) : null}
+                      {files.length ? (
+                        <div className="flex flex-wrap gap-2 border-t border-slate-300 px-3 py-2">
+                          {files.map((file) => (
+                            <button
+                              key={file.id}
+                              type="button"
+                              onClick={() => void download(file.id, file.filename)}
+                              title={file.onServer ? "Download" : "The working copy is no longer on the server; the permanent copy is in Google Drive"}
+                              className={`rounded border-2 border-black px-2 py-1 text-xs font-bold hover:bg-slate-100 ${file.onServer ? "bg-white" : "bg-slate-100 text-slate-500"}`}
+                            >
+                              {file.filename} <span className="font-normal text-slate-600">({fmtSize(file.sizeBytes)})</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </section>
+
+              <section className="space-y-2">
+                <div className="text-xs font-black uppercase">Remarks and history</div>
+                <div className="space-y-1">
+                  {detail.remarks.map((entry) => (
+                    <div key={entry.id} className={`rounded border px-3 py-1.5 ${entry.kind === "system" ? "border-slate-200 bg-slate-50 text-xs text-slate-600" : "border-slate-400 bg-white"}`}>
+                      <span className="font-black">{entry.userName}</span> <span className="text-xs text-slate-500">· {fmtDateTime(entry.createdAt)}</span>
+                      <div className="whitespace-pre-wrap break-words">{entry.remark}</div>
+                    </div>
+                  ))}
+                  {!detail.remarks.length ? <div className="text-xs text-slate-500">No remarks yet.</div> : null}
+                </div>
+                {canRemark ? (
+                  <div className="flex gap-2">
+                    <textarea value={remark} onChange={(event) => setRemark(event.target.value)} rows={2} placeholder="Add a remark" className="flex-1 rounded border-2 border-black bg-yellow-50 px-2 py-1 text-sm" />
+                    <button
+                      type="button"
+                      disabled={!remark.trim() || busy}
+                      onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/remarks`, { remark }, () => setRemark(""))}
+                      className="self-end rounded border-2 border-black bg-indigo-600 px-3 py-2 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      Add
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+            </>
+          ) : !error ? <div className="text-sm font-bold text-slate-500">Loading…</div> : null}
+        </div>
+      </div>
+    </div>
+  );
+}

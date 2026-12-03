@@ -473,6 +473,16 @@ export const NAVIGATION: NavGroup[] = [
     ],
   },
   {
+    // Mails collected from the staff mailboxes, as tasks.
+    section: "Tasks View",
+    color: "bg-rose-700",
+    items: [
+      { name: "My Tasks", href: "/tasks/my", icon: ClipboardList },
+      { name: "Tracking", href: "/tasks/tracking", icon: Activity },
+      { name: "Unmatched Mails", href: "/tasks/unmatched", icon: Database },
+    ],
+  },
+  {
     section: "Vendors",
     color: "bg-teal-700",
     items: [
