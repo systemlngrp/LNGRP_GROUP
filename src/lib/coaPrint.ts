@@ -1,4 +1,5 @@
 import type { CoaRecord, CoaTemplateCell, CoaTemplateRow } from "../types";
+import { coaParameterRowParts } from "./coa";
 
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char] || char));
 const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
@@ -6,8 +7,43 @@ const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
   return record.cellValues?.[cell.id]?.value || (cell.defaultValue || "");
 };
 
-function renderRows(record: CoaRecord, rows: CoaTemplateRow[]) {
+/**
+ * Parameter rows for the PDF (owner's rule, 3-Dec-2026): a parameter whose Standard,
+ * Observation and Remark / Result are all blank is left out, and the serial numbers are
+ * renumbered. Rows joined by a merged (row-spanning) cell always print, so the table
+ * keeps its shape.
+ */
+function printableParameterRows(record: CoaRecord, rows: CoaTemplateRow[]) {
+  const parts = coaParameterRowParts(record.templateSnapshot);
+  const partsByRow = new Map(parts.map((part) => [part.row, part]));
+  const spanned = new Set<CoaTemplateRow>();
+  rows.forEach((row, index) => {
+    const span = Math.max(1, ...row.cells.map((cell) => cell.rowSpan || 1));
+    if (span > 1) for (let at = index; at < Math.min(rows.length, index + span); at += 1) spanned.add(rows[at]);
+  });
+  const filled = (cells: CoaTemplateCell[]) => cells.some((cell) => String(cellValue(record, cell) ?? "").trim() !== "");
+  const kept = rows.filter((row) => {
+    const part = partsByRow.get(row);
+    if (!part || spanned.has(row)) return true;
+    if (!part.std.length && !part.obs.length && !part.remark.length) return true;
+    return filled(part.std) || filled(part.obs) || filled(part.remark);
+  });
+  // Renumber the serial cell (first cell holding only a number) of each parameter row kept.
+  const serials = new Map<string, string>();
+  if (kept.length !== rows.length) {
+    let serial = 0;
+    kept.forEach((row) => {
+      if (!partsByRow.has(row)) return;
+      const first = row.cells[0];
+      if (first && first.kind === "static" && /^\d+\.?$/.test(String(first.label || "").trim())) serials.set(first.id, String((serial += 1)));
+    });
+  }
+  return { rows: kept, serials };
+}
+
+function renderRows(record: CoaRecord, rows: CoaTemplateRow[], serials: Map<string, string> = new Map()) {
   return rows.map((row) => `<tr>${row.cells.map((cell) => {
+    if (serials.has(cell.id)) cell = { ...cell, label: serials.get(cell.id) };
     // Data cells are tinted only while empty (a reminder to fill them);
     // filled cells print white. Label/header cells keep their colour.
     const value = String(cellValue(record, cell) ?? "").trim();
@@ -34,10 +70,11 @@ export type CoaIssuer = { name?: string; address?: string; gst?: string; logo?: 
 
 export function buildCoaPrintHtml(record: CoaRecord, issuer: CoaIssuer = {}) {
   const layout = record.templateSnapshot;
+  const printableRows = printableParameterRows(record, layout.parameterRows || []);
   const logo = layout.logoEnabled && issuer.logo ? `<img class="logo" src="${escapeHtml(issuer.logo)}" alt="Logo">` : "";
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(record.coaNo || "COA")}</title><style>
     @page{size:A4 portrait;margin:10mm}*{box-sizing:border-box}body{margin:0;font-family:Arial,sans-serif;color:#111;background:#fff}.sheet{max-width:190mm;margin:auto}.brand{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 0 8px;text-align:center}.brand .logo{width:32mm;max-height:24mm;object-fit:contain;margin-bottom:2px}.brand-title{font-size:20px;font-weight:800}.brand-address{font-size:12px;max-width:160mm;white-space:pre-line}.brand-gst{font-size:12px;font-weight:700;white-space:pre-line}.subtitle{text-align:center;border:1px solid #111;border-top:0;padding:5px;font-weight:800}.issuer{text-align:center;font-size:10px;padding:3px}table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:6px}td{border:1px solid #111;padding:5px;min-height:20px;vertical-align:middle;white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px}.footer{margin-top:8px}.system-note{margin-top:10px;text-align:center;font-size:10px;font-style:italic;color:#444}@media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
-  </style></head><body><main class="sheet"><div class="brand">${logo}<div class="brand-title">${escapeHtml(issuer.name || record.headerData?.pdfFirmName || record.firmName || "")}</div>${issuer.address ? `<div class="brand-address">${escapeHtml(issuer.address)}</div>` : ""}${issuer.gst ? `<div class="brand-gst">${escapeHtml(issuer.gst)}</div>` : ""}</div><div class="subtitle" style="border-top:1px solid #111">${escapeHtml(layout.title || "CERTIFICATE OF ANALYSIS (COA)")}</div>${layout.subtitle ? `<div class="issuer">${escapeHtml(layout.subtitle)}</div>` : ""}<table>${renderRows(record, layout.metadataRows || [])}</table><table>${renderRows(record, layout.parameterRows || [])}</table><table class="footer">${renderRows(record, layout.footerRows || [])}</table><div class="system-note">This is a system generated document, therefore it requires no signature.</div></main></body></html>`;
+  </style></head><body><main class="sheet"><div class="brand">${logo}<div class="brand-title">${escapeHtml(issuer.name || record.headerData?.pdfFirmName || record.firmName || "")}</div>${issuer.address ? `<div class="brand-address">${escapeHtml(issuer.address)}</div>` : ""}${issuer.gst ? `<div class="brand-gst">${escapeHtml(issuer.gst)}</div>` : ""}</div><div class="subtitle" style="border-top:1px solid #111">${escapeHtml(layout.title || "CERTIFICATE OF ANALYSIS (COA)")}</div>${layout.subtitle ? `<div class="issuer">${escapeHtml(layout.subtitle)}</div>` : ""}<table>${renderRows(record, layout.metadataRows || [])}</table><table>${renderRows(record, printableRows.rows, printableRows.serials)}</table><table class="footer">${renderRows(record, layout.footerRows || [])}</table><div class="system-note">This is a system generated document, therefore it requires no signature.</div></main></body></html>`;
 }
 
 export function printCoaRecord(record: CoaRecord, issuer?: CoaIssuer) {
