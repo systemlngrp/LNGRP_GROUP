@@ -205,6 +205,7 @@ export function Companies() {
   const exportToExcel = () => {
     const dataToExport = sortedCompanies.map(c => ({
       "Company Name": c.name,
+      "Allowed Firm": allowedFirmOf(c),
       "Contact Person": c.contactPerson || "",
       "Contact Number": c.contactNumber || "",
       "Email Id": c.email || "",
@@ -366,23 +367,30 @@ export function Companies() {
   const [stateFilter, setStateFilter] = useState("");
   const [supplyFilter, setSupplyFilter] = useState("");
   const [activeFilter, setActiveFilter] = useState("");
+  // "Allowed Firm" = the company's Orders Only By Firm (blank: all firms).
+  const [allowedFirmFilter, setAllowedFirmFilter] = useState("");
+  const firmNameById = useMemo(() => new Map(firms.map((firm) => [String(firm.id), String(firm.firmName || "")])), [firms]);
+  const allowedFirmOf = (c: Company) => (c.orderFirmId ? firmNameById.get(String(c.orderFirmId)) || String(c.orderFirmId) : "All firms");
   const companyFilterOptions = useMemo(() => ({
     sales: toFilterOptions(companies.map((c) => c.salesPerson)),
     states: toFilterOptions(companies.map((c) => c.state)),
     supply: toFilterOptions(companies.map((c) => c.gstSupplyType || "INTRA_STATE")),
-  }), [companies]);
+    allowedFirms: toFilterOptions(companies.map((c) => allowedFirmOf(c))),
+  }), [companies, firmNameById]);
   const narrowedCompanies = useMemo(() => sortedCompanies.filter((c) =>
     (!salesFilter || String(c.salesPerson || "").trim() === salesFilter) &&
     (!stateFilter || String(c.state || "").trim() === stateFilter) &&
     (!supplyFilter || (c.gstSupplyType || "INTRA_STATE") === supplyFilter) &&
-    (!activeFilter || (c.active === "No" ? "No" : "Yes") === activeFilter)
-  ), [sortedCompanies, salesFilter, stateFilter, supplyFilter, activeFilter]);
-  const hasCompanyFilters = Boolean(searchTerm.trim() || salesFilter || stateFilter || supplyFilter || activeFilter);
-  const clearCompanyFilters = () => { setSearchTerm(""); setSalesFilter(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); };
+    (!activeFilter || (c.active === "No" ? "No" : "Yes") === activeFilter) &&
+    (!allowedFirmFilter || allowedFirmOf(c) === allowedFirmFilter)
+  ), [sortedCompanies, salesFilter, stateFilter, supplyFilter, activeFilter, allowedFirmFilter, firmNameById]);
+  const hasCompanyFilters = Boolean(searchTerm.trim() || salesFilter || stateFilter || supplyFilter || activeFilter || allowedFirmFilter);
+  const clearCompanyFilters = () => { setSearchTerm(""); setSalesFilter(""); setStateFilter(""); setSupplyFilter(""); setActiveFilter(""); setAllowedFirmFilter(""); };
   const openCreateCompany = () => { resetForm(); setEditingId(null); setIsFormOpen(true); };
 
   const filteredCompanies = useTableSearch(narrowedCompanies, searchTerm, (c) => [
     c.name,
+    allowedFirmOf(c),
     c.contactPerson,
     c.contactNumber,
     c.email,
@@ -412,6 +420,7 @@ export function Companies() {
     switch (key) {
       case "gstSupplyType": return c.gstSupplyType || "INTRA_STATE";
       case "active": return c.active === "No" ? "No" : "Yes";
+      case "allowedFirm": return allowedFirmOf(c);
       default: return (c as any)[key];
     }
   });
@@ -519,7 +528,7 @@ export function Companies() {
             </div>
 
             <div className="flex flex-col space-y-1">
-              <label className="font-bold text-black">Orders Only By Firm</label>
+              <label className="font-bold text-black">Allowed Firm (Orders Only By Firm)</label>
               <select
                 value={orderFirmId}
                 onChange={(e) => setOrderFirmId(e.target.value)}
@@ -654,6 +663,7 @@ export function Companies() {
         <SelectFilter label="State" value={stateFilter} onChange={setStateFilter} options={companyFilterOptions.states} />
         <SelectFilter label="GST Supply Type" value={supplyFilter} onChange={setSupplyFilter} options={companyFilterOptions.supply} />
         <SelectFilter label="Active" value={activeFilter} onChange={setActiveFilter} options={[{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }]} />
+        <SelectFilter label="Allowed Firm" value={allowedFirmFilter} onChange={setAllowedFirmFilter} options={companyFilterOptions.allowedFirms} />
       </ReportFilterBox>
 
       <div className="text-xs font-bold text-slate-700">{filteredCompanies.length.toLocaleString()} {filteredCompanies.length === 1 ? "company" : "companies"}</div>
@@ -674,7 +684,7 @@ export function Companies() {
                   <div className="text-xs text-slate-700">{c.email}</div>
                   <div className="text-xs text-slate-700">{c.district} {c.state ? `| ${c.state}` : ""} {c.pin ? `| ${c.pin}` : ""}</div>
                   <div className="text-xs text-slate-700">GST Supply Type: {c.gstSupplyType || "INTRA_STATE"} {c.gstType ? `| Type: ${c.gstType}` : ""}{String(c.tcsApplicable || "").toLowerCase() === "yes" ? ` | TCS ${Number(c.tcsRate || 0)}%` : ""}</div>
-                  <div className="text-xs text-slate-700">PAN: {c.panNo || "-"} | Sales Person: {c.salesPerson || "-"}</div>
+                  <div className="text-xs text-slate-700">PAN: {c.panNo || "-"} | Sales Person: {c.salesPerson || "-"} | Allowed Firm: {allowedFirmOf(c)}</div>
                   <div className="text-xs text-slate-700">Terms: {c.paymentTerms || "-"} | Priority: {c.priority || "-"}</div>
                   <div className="text-xs text-slate-700">Opening: {c.openingBalance ?? "-"} | Overdues: {c.overdues ?? "-"} | Target: {c.target ?? "-"}</div>
                   <div className="text-xs text-slate-700">Followup: {c.followupFrequency || "-"} | Auto Email: {c.autoEmail || "-"} | Approval: {c.followupApproval || "-"}</div>
@@ -699,6 +709,7 @@ export function Companies() {
               <tr className="divide-x divide-black">
                 <th className="px-4 py-2 text-right text-sm font-bold text-black uppercase border border-black">SL No</th>
                 <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Company" sortKey="name" sort={sort} onToggle={toggleSort} align="left" /></th>
+                <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Allowed Firm" sortKey="allowedFirm" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Contact Person" sortKey="contactPerson" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Contact Number" sortKey="contactNumber" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Email Id" sortKey="email" sort={sort} onToggle={toggleSort} align="left" /></th>
@@ -729,7 +740,7 @@ export function Companies() {
             <tbody className="divide-y divide-black bg-white">
               {filteredCompanies.length === 0 ? (
                 <tr>
-                  <td colSpan={27} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                  <td colSpan={28} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                     {isLoading ? <div className="flex justify-center"><Spinner /></div> : 'No companies found.'}
                   </td>
                 </tr>
@@ -742,6 +753,7 @@ export function Companies() {
                   >
                     <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-black text-right border border-black">{(page - 1) * pageSize + index + 1}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.name}</td>
+                    <td className={`px-4 py-3 whitespace-nowrap text-sm border border-black ${c.orderFirmId ? "font-bold text-indigo-800" : "text-slate-500"}`}>{allowedFirmOf(c)}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.contactPerson}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.contactNumber}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.email}</td>
