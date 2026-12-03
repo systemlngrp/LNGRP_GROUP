@@ -21,6 +21,7 @@ import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./
 import { changeFirm, FirmChangeError } from "./firmChange.js";
 import { mrrItemChangeStockError } from "./mrrStockGuard.js";
 import { changeParty, PartyChangeError, partyMismatchError } from "./partyChange.js";
+import { cancelScheduleQty, listScheduleCancels, logScheduleCancels, ScheduleCancelError } from "./scheduleCancel.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -1354,6 +1355,64 @@ app.post("/api/party-change", requireAuth, async (req, res) => {
             return res.status(error.status).json({ error: error.message });
         console.error("[PARTY CHANGE] failed", error);
         res.status(500).json({ error: error?.message || "Party change failed" });
+    }
+});
+// Schedule Cancel Qty with a remark, and the Cancel Master list (server/scheduleCancel.ts).
+const SCHEDULE_CANCEL_PAGES = ["/production/pending", "/production/upcoming", "/orders/scheduled"];
+const SCHEDULE_CANCEL_LOG_PAGES = ["/orders/pending-scheduling", "/orders/scheduled"];
+const SCHEDULE_CANCEL_VIEW_PAGES = ["/orders/cancel-master", "/orders/master"];
+function scheduleCancelFail(res, error, label) {
+    if (error instanceof ScheduleCancelError)
+        return res.status(error.status).json({ error: error.message });
+    console.error(`[SCHEDULE CANCEL] ${label} failed`, error);
+    return res.status(500).json({ error: error?.message || "Cancel failed" });
+}
+app.post("/api/schedule-cancel", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const user = await getRequestUser(req);
+        if (!user || !SCHEDULE_CANCEL_PAGES.some((page) => hasPermission(user, page)))
+            return res.status(403).json({ error: "You do not have access to cancel schedule qty." });
+        const result = await cancelScheduleQty(db, req.body || {}, user);
+        publishRealtimeDataChange(["orders_schedule", "schedule_cancel_logs"]);
+        res.json({ success: true, ...result });
+    }
+    catch (error) {
+        return scheduleCancelFail(res, error, "cancel");
+    }
+});
+app.post("/api/schedule-cancel-logs", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const user = await getRequestUser(req);
+        if (!user || !SCHEDULE_CANCEL_LOG_PAGES.some((page) => hasPermission(user, page)))
+            return res.status(403).json({ error: "You do not have access to record schedule cancels." });
+        const body = req.body || {};
+        const result = await logScheduleCancels(db, Array.isArray(body.entries) ? body.entries : [body], user);
+        publishRealtimeDataChange(["schedule_cancel_logs"]);
+        res.json({ success: true, ...result });
+    }
+    catch (error) {
+        return scheduleCancelFail(res, error, "log");
+    }
+});
+app.get("/api/schedule-cancel-logs", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const user = await getRequestUser(req);
+        if (!user || !SCHEDULE_CANCEL_VIEW_PAGES.some((page) => hasPermission(user, page)))
+            return res.status(403).json({ error: "Forbidden" });
+        res.setHeader("Cache-Control", "no-store");
+        res.json(await listScheduleCancels(db));
+    }
+    catch (error) {
+        return scheduleCancelFail(res, error, "list");
     }
 });
 app.get("/api/vendor-approvers", requireAuth, async (_req, res) => {
