@@ -79,9 +79,9 @@ export function TaskTagsMaster() {
   return (
     <div className="space-y-4">
       <MasterHeader title="Task Tags Master">
-        <span className="text-xs font-bold text-slate-600">{tags.length} tag{tags.length === 1 ? "" : "s"}{aiStatus ? "" : ` · AI tagging is ${aiOn ? "on" : "off"}`}</span>
+        <span className="text-xs font-bold text-black">{tags.length} tag{tags.length === 1 ? "" : "s"}{aiStatus ? "" : ` · AI tagging is ${aiOn ? "on" : "off"}`}</span>
       </MasterHeader>
-      <div className="text-xs text-slate-700">
+      <div className="text-xs text-black">
         The AI picks tags from this list for every new task and adds a tag only when none fits by meaning.
         {canManage ? " Rename a tag, or merge two that mean the same; the old name is kept as an other name so the AI keeps recognising it." : " Only the System Admin can change this list."}
       </div>
@@ -99,7 +99,7 @@ export function TaskTagsMaster() {
             {aiStatus.from ? <span><span className="font-black">Mails from:</span> {fmtDate(aiStatus.from)}</span> : null}
           </div>
           {aiStatus.lastError ? <div className="text-xs font-bold text-red-800">Last problem ({fmtDateTime(aiStatus.lastErrorAt)}): {aiStatus.lastError}</div> : null}
-          {!aiOn ? <div className="text-xs text-slate-600">AI tagging is switched off on the server (MAIL_AI).</div> : null}
+          {!aiOn ? <div className="text-xs text-black">AI tagging is switched off on the server (MAIL_AI).</div> : null}
         </div>
       ) : null}
 
@@ -124,7 +124,7 @@ export function TaskTagsMaster() {
                 </td>
                 <td className={TD} style={{ textAlign: "left", fontWeight: 400 }}>
                   {tag.description}
-                  {tag.isNew && tag.createdReason ? <div className="text-xs text-slate-500">Why new: {tag.createdReason}</div> : null}
+                  {tag.isNew && tag.createdReason ? <div className="text-xs text-black">Why new: {tag.createdReason}</div> : null}
                 </td>
                 <td className={TD} style={{ fontWeight: 400 }}>{tag.otherNames.join(", ")}</td>
                 <td className={TD} style={{ fontWeight: 400 }}>{tag.createdBy} · {fmtDate(tag.createdAt)}</td>
@@ -132,13 +132,13 @@ export function TaskTagsMaster() {
                 {canManage ? (
                   <td className={TD}>
                     <button type="button" onClick={() => { setMerge(null); setEdit({ id: tag.id, name: tag.name, description: tag.description || "", otherNames: tag.otherNames.join(", ") }); }} className="mr-2 text-xs font-black text-indigo-700 underline">Edit</button>
-                    <button type="button" disabled={tags.length < 2} onClick={() => { setEdit(null); setMerge({ id: tag.id, intoId: "" }); }} className="text-xs font-black text-indigo-700 underline disabled:text-slate-400">Merge</button>
+                    <button type="button" disabled={tags.length < 2} onClick={() => { setEdit(null); setMerge({ id: tag.id, intoId: "" }); }} className="text-xs font-black text-indigo-700 underline disabled:text-black">Merge</button>
                   </td>
                 ) : null}
               </tr>
             ))}
             {!tags.length ? (
-              <tr><td colSpan={canManage ? 6 : 5} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tags yet. The AI adds them as it reads mails."}</td></tr>
+              <tr><td colSpan={canManage ? 6 : 5} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{loading ? "Loading…" : "No tags yet. The AI adds them as it reads mails."}</td></tr>
             ) : null}
           </tbody>
         </table>
@@ -164,7 +164,7 @@ export function TaskTagsMaster() {
             <option value="">Choose the tag to keep…</option>
             {tags.filter((tag) => tag.id !== merge.id).map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
           </select>
-          <div className="text-xs text-slate-600">Every task with the first tag gets the chosen tag, and the first tag is removed. This cannot be undone.</div>
+          <div className="text-xs text-black">Every task with the first tag gets the chosen tag, and the first tag is removed. This cannot be undone.</div>
           <div className="flex gap-2">
             <button type="button" disabled={busy || !merge.intoId} onClick={() => void act(`/api/task-tags/${encodeURIComponent(merge.id)}/merge`, { intoId: merge.intoId }, () => setMerge(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Merge</button>
             <button type="button" onClick={() => setMerge(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>

@@ -431,8 +431,12 @@ export function registerMailTasks(app: Express, deps: Deps) {
       const mailIds = (mails as any[]).map((mail) => mail.id);
       let attachments: any[] = [];
       if (mailIds.length) {
-        const [files] = await db.query("SELECT `id`, `mailId`, `filename`, `sizeBytes`, `localPath` FROM `mail_attachments` WHERE `mailId` IN (?) ORDER BY `filename`", [mailIds]);
-        attachments = (files as any[]).map((file) => ({ id: file.id, mailId: file.mailId, filename: file.filename, sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath) }));
+        const [files] = await db.query("SELECT `id`, `mailId`, `filename`, `mimeType`, `sizeBytes`, `localPath`, `driveUrl` FROM `mail_attachments` WHERE `mailId` IN (?) ORDER BY `filename`", [mailIds]);
+        attachments = (files as any[]).map((file) => ({
+          id: file.id, mailId: file.mailId, filename: file.filename, mimeType: String(file.mimeType || ""), sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath),
+          // The permanent copy in Google Drive; it opens only for people who have access to that Drive folder.
+          driveUrl: /^https:\/\/(drive|docs)\.google\.com\//.test(String(file.driveUrl || "")) ? String(file.driveUrl) : "",
+        }));
       }
       const [tagRows] = await db.query("SELECT g.`id`, g.`name` FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE l.`taskId` = ? ORDER BY g.`name`", [taskId]);
       const [aiRows] = await db.query("SELECT `summary`, `noAction`, `refsJson`, `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [taskId]);

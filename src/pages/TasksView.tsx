@@ -24,7 +24,7 @@ type TaskDetail = {
   people: { userId: string; userName: string; role: string }[];
   remarks: { id: string; userName: string; kind: string; remark: string; createdAt: string }[];
   mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
-  attachments: { id: string; mailId: string; filename: string; sizeBytes: number; onServer: boolean }[];
+  attachments: { id: string; mailId: string; filename: string; mimeType?: string; sizeBytes: number; onServer: boolean; driveUrl?: string }[];
   tags?: TagRef[];
   ai?: { summary: string; noAction: boolean; references: Record<string, string>; read: boolean } | null;
 };
@@ -34,9 +34,11 @@ type UserOption = { id: string; name: string; designation?: string };
 
 const STATUSES = ["Assigned", "In Progress", "Done"] as const;
 // Every cell has a border; long text (subject, summary) reads from the left.
-const TH = "border border-slate-500 px-2 py-2";
-const TD = "border border-slate-400 px-2 py-2 align-top";
-const LONG_TEXT = { textAlign: "left" as const };
+const TH = "border border-slate-500 px-2 py-2 text-black";
+const TD = "border border-slate-400 px-2 py-2 align-top text-black";
+const LONG_TEXT = { textAlign: "left" as const, color: "#000" };
+// PDFs and pictures open in a new browser tab; other files are downloaded.
+const OPENS_IN_BROWSER = /^(application\/pdf|image\/(png|jpe?g|gif|webp))$/i;
 const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks" };
 
 const fmtDateTime = (iso?: string) => {
@@ -106,7 +108,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
   return (
     <div className="space-y-4">
       <MasterHeader title={TITLES[view]}>
-        <span className="text-xs font-bold text-slate-600">{rows.length} task{rows.length === 1 ? "" : "s"}</span>
+        <span className="text-xs font-bold text-black">{rows.length} task{rows.length === 1 ? "" : "s"}</span>
       </MasterHeader>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -172,25 +174,25 @@ export function TasksView({ view }: { view: TasksViewKind }) {
                         {entry.name}
                       </button>
                     ))}
-                    {row.noAction ? <span className="rounded border border-slate-400 bg-white px-1.5 text-[11px] font-bold text-slate-500">No action</span> : null}
+                    {row.noAction ? <span className="rounded border border-slate-400 bg-white px-1.5 text-[11px] font-bold text-black">No action</span> : null}
                   </div>
                 </td>
                 <td className={TD} title={row.sender}>{senderName(row.sender)}</td>
-                <td className={TD}>{row.assignees.join(", ") || <span className="text-slate-400">Nobody matched</span>}</td>
+                <td className={TD}>{row.assignees.join(", ") || <span className="text-black">Nobody matched</span>}</td>
                 {view === "all" ? <td className={TD}>{row.trackers.join(", ")}</td> : null}
                 <td className={TD}>
                   <span className={`inline-block rounded border px-2 py-0.5 text-xs font-black ${statusClass(row.status)}`}>{row.status}</span>
-                  {row.status !== "Assigned" && row.statusByName ? <div className="text-xs font-normal text-slate-600">by {row.statusByName}</div> : null}
+                  {row.status !== "Assigned" && row.statusByName ? <div className="text-xs font-normal text-black">by {row.statusByName}</div> : null}
                 </td>
                 <td className={TD}>
                   {fmtDateTime(row.lastUpdateAt)}
-                  {row.lastUpdateBy && row.lastUpdateBy !== "System" ? <div className="text-xs font-normal text-slate-600">{row.lastUpdateBy}</div> : null}
+                  {row.lastUpdateBy && row.lastUpdateBy !== "System" ? <div className="text-xs font-normal text-black">{row.lastUpdateBy}</div> : null}
                 </td>
                 <td className={TD}>{row.attachmentCount || ""}</td>
               </tr>
             ))}
             {!rows.length ? (
-              <tr><td colSpan={view === "all" ? 10 : 9} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading…" : "No tasks here."}</td></tr>
+              <tr><td colSpan={view === "all" ? 10 : 9} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{loading ? "Loading…" : "No tasks here."}</td></tr>
             ) : null}
           </tbody>
         </table>
@@ -244,14 +246,22 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
     }
   };
 
-  const download = async (fileId: string, filename: string) => {
+  const download = async (fileId: string, filename: string, mimeType = "") => {
+    // Open the tab at once (browsers block tabs opened later), then point it at the file.
+    const tab = OPENS_IN_BROWSER.test(mimeType) ? window.open("", "_blank") : null;
     try {
       const response = await fetch(`/api/tasks/attachments/${encodeURIComponent(fileId)}`, { headers: getDataAuthHeaders(false) });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new Error((data as any)?.error || `Could not open the file (${response.status})`);
       }
-      const url = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      const url = URL.createObjectURL(mimeType && blob.type !== mimeType ? blob.slice(0, blob.size, mimeType) : blob);
+      if (tab) {
+        tab.location.href = url;
+        window.setTimeout(() => URL.revokeObjectURL(url), 10 * 60_000);
+        return;
+      }
       const link = document.createElement("a");
       link.href = url;
       link.download = filename;
@@ -260,6 +270,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
     } catch (e) {
+      tab?.close();
       setError((e as Error).message);
     }
   };
@@ -275,7 +286,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
       <div className="flex h-full w-full max-w-3xl flex-col overflow-hidden border-l-2 border-black bg-white" onClick={(event) => event.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 border-b-2 border-black bg-slate-100 px-4 py-3">
           <div className="min-w-0">
-            <div className="text-xs font-black uppercase text-slate-600">Task</div>
+            <div className="text-xs font-black uppercase text-black">Task</div>
             <h3 className="break-words text-base font-black">{detail?.task.title || "Loading…"}</h3>
           </div>
           <button type="button" onClick={onClose} aria-label="Close" className="rounded border-2 border-black bg-white p-1 hover:bg-slate-200"><X size={18} /></button>
@@ -300,15 +311,15 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                       {value}
                     </button>
                   ))}
-                  {detail.task.statusByName && detail.task.statusByName !== "System" ? <span className="text-xs text-slate-600">by {detail.task.statusByName}</span> : null}
+                  {detail.task.statusByName && detail.task.statusByName !== "System" ? <span className="text-xs text-black">by {detail.task.statusByName}</span> : null}
                 </div>
-                <div className="text-xs text-slate-700">
+                <div className="text-xs text-black">
                   <span className="font-black">Last update:</span> {fmtDateTime(detail.task.lastUpdateAt)}{detail.task.lastUpdateBy ? ` · ${detail.task.lastUpdateBy}` : ""}
                 </div>
                 <div><span className="text-xs font-black uppercase">Assigned to: </span>{assignees.map((person) => person.userName).join(", ") || "Nobody matched"}</div>
                 <div><span className="text-xs font-black uppercase">Trackers: </span>{trackers.map((person) => person.userName).join(", ") || "None"}</div>
-                {!detail.myRole ? <div className="text-xs font-bold text-slate-600">{detail.canManage ? "You are not on this task. As System Admin you can change its status, add remarks and reassign it." : "You are viewing this task only. Assignees and trackers can act on it."}</div> : null}
-                {detail.myRole === "tracker" ? <div className="text-xs font-bold text-slate-600">You are tracking this task. You can add remarks.</div> : null}
+                {!detail.myRole ? <div className="text-xs font-bold text-black">{detail.canManage ? "You are not on this task. As System Admin you can change its status, add remarks and reassign it." : "You are viewing this task only. Assignees and trackers can act on it."}</div> : null}
+                {detail.myRole === "tracker" ? <div className="text-xs font-bold text-black">You are tracking this task. You can add remarks.</div> : null}
 
                 {isAssignee && detail.task.status !== "Done" ? (
                   reassignOpen ? (
@@ -319,7 +330,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                         {users.map((user) => <option key={user.id} value={user.id}>{user.name}{user.designation ? ` — ${user.designation}` : ""}</option>)}
                       </select>
                       <input value={reassignRemark} onChange={(event) => setReassignRemark(event.target.value)} placeholder="Remark (optional)" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
-                      <div className="text-xs text-slate-600">The chosen user becomes the only assignee. Everyone assigned now becomes a tracker.</div>
+                      <div className="text-xs text-black">The chosen user becomes the only assignee. Everyone assigned now becomes a tracker.</div>
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -344,7 +355,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                   {editTags === null ? (
                     <>
                       {(detail.tags || []).map((entry) => <span key={entry.id} className="rounded border border-slate-500 bg-slate-100 px-1.5 text-xs font-bold">{entry.name}</span>)}
-                      {!detail.tags?.length ? <span className="text-xs text-slate-500">{detail.ai?.read ? "None" : "Not read by AI yet"}</span> : null}
+                      {!detail.tags?.length ? <span className="text-xs text-black">{detail.ai?.read ? "None" : "Not read by AI yet"}</span> : null}
                       {isAssignee && tagOptions.length ? <button type="button" onClick={() => setEditTags((detail.tags || []).map((entry) => entry.id))} className="ml-1 text-xs font-black text-indigo-700 underline">Change</button> : null}
                     </>
                   ) : (
@@ -365,7 +376,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                           );
                         })}
                       </div>
-                      <div className="text-xs text-slate-600">Choose up to {MAX_TAGS}. New tags are added in the Task Tags Master.</div>
+                      <div className="text-xs text-black">Choose up to {MAX_TAGS}. New tags are added in the Task Tags Master.</div>
                       <div className="flex gap-2">
                         <button type="button" disabled={busy} onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/tags`, { tagIds: editTags }, () => setEditTags(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Save tags</button>
                         <button type="button" onClick={() => setEditTags(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
@@ -379,7 +390,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                     {Object.entries(detail.ai.references).map(([key, value]) => <span key={key}><span className="font-black">{REFERENCE_LABELS[key] || key}:</span> {value}</span>)}
                   </div>
                 ) : null}
-                {detail.ai?.summary || detail.tags?.length ? <div className="text-[11px] text-slate-500">Tags, summary and details are read by AI and can be wrong. Check the mail before acting.</div> : null}
+                {detail.ai?.summary || detail.tags?.length ? <div className="text-[11px] text-black">Tags, summary and details are read by AI and can be wrong. Check the mail before acting.</div> : null}
                 {isAssignee ? (
                   <button
                     type="button"
@@ -389,7 +400,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                   >
                     {detail.ai?.noAction ? "This needs action" : "Mark as no action"}
                   </button>
-                ) : detail.ai?.noAction ? <div className="text-xs font-bold text-slate-600">Marked as no action needed.</div> : null}
+                ) : detail.ai?.noAction ? <div className="text-xs font-bold text-black">Marked as no action needed.</div> : null}
               </section>
 
               <section className="space-y-2">
@@ -406,7 +417,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                         {mail.ccList ? <div className="break-words"><span className="font-black">CC:</span> {mail.ccList}</div> : null}
                         <div className="break-words"><span className="font-black">Subject:</span> {mail.subject}</div>
                       </div>
-                      <div className="whitespace-pre-wrap break-words px-3 py-2 text-sm">{shown || <span className="text-slate-400">(no text)</span>}</div>
+                      <div className="whitespace-pre-wrap break-words px-3 py-2 text-sm">{shown || <span className="text-black">(no text)</span>}</div>
                       {long ? (
                         <button type="button" onClick={() => setExpanded((current) => ({ ...current, [mail.id]: !current[mail.id] }))} className="px-3 pb-2 text-xs font-black text-indigo-700 underline">
                           {expanded[mail.id] ? "Show less" : "Show full mail"}
@@ -415,15 +426,27 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                       {files.length ? (
                         <div className="flex flex-wrap gap-2 border-t border-slate-300 px-3 py-2">
                           {files.map((file) => (
-                            <button
-                              key={file.id}
-                              type="button"
-                              onClick={() => void download(file.id, file.filename)}
-                              title={file.onServer ? "Download" : "The working copy is no longer on the server; the permanent copy is in Google Drive"}
-                              className={`rounded border-2 border-black px-2 py-1 text-xs font-bold hover:bg-slate-100 ${file.onServer ? "bg-white" : "bg-slate-100 text-slate-500"}`}
-                            >
-                              {file.filename} <span className="font-normal text-slate-600">({fmtSize(file.sizeBytes)})</span>
-                            </button>
+                            <span key={file.id} className="inline-flex items-stretch">
+                              <button
+                                type="button"
+                                onClick={() => void download(file.id, file.filename, file.mimeType)}
+                                title={file.onServer ? (OPENS_IN_BROWSER.test(file.mimeType || "") ? "Open in a new tab" : "Download") : "The working copy is no longer on the server; use the Drive link"}
+                                className={`rounded-l border-2 border-black px-2 py-1 text-xs font-bold text-black hover:bg-slate-100 ${file.onServer ? "bg-white" : "bg-slate-100"} ${file.driveUrl ? "" : "rounded-r"}`}
+                              >
+                                {file.filename} <span className="font-normal">({fmtSize(file.sizeBytes)})</span>
+                              </button>
+                              {file.driveUrl ? (
+                                <a
+                                  href={file.driveUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Open the permanent copy in Google Drive (needs access to the Drive folder)"
+                                  className="rounded-r border-2 border-l-0 border-black bg-white px-2 py-1 text-xs font-black text-indigo-700 underline hover:bg-slate-100"
+                                >
+                                  Drive
+                                </a>
+                              ) : null}
+                            </span>
                           ))}
                         </div>
                       ) : null}
@@ -436,12 +459,12 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                 <div className="text-xs font-black uppercase">Remarks and history</div>
                 <div className="space-y-1">
                   {detail.remarks.map((entry) => (
-                    <div key={entry.id} className={`rounded border px-3 py-1.5 ${entry.kind === "system" ? "border-slate-200 bg-slate-50 text-xs text-slate-600" : "border-slate-400 bg-white"}`}>
-                      <span className="font-black">{entry.userName}</span> <span className="text-xs text-slate-500">· {fmtDateTime(entry.createdAt)}</span>
+                    <div key={entry.id} className={`rounded border px-3 py-1.5 ${entry.kind === "system" ? "border-slate-200 bg-slate-50 text-xs text-black" : "border-slate-400 bg-white"}`}>
+                      <span className="font-black">{entry.userName}</span> <span className="text-xs text-black">· {fmtDateTime(entry.createdAt)}</span>
                       <div className="whitespace-pre-wrap break-words">{entry.remark}</div>
                     </div>
                   ))}
-                  {!detail.remarks.length ? <div className="text-xs text-slate-500">No remarks yet.</div> : null}
+                  {!detail.remarks.length ? <div className="text-xs text-black">No remarks yet.</div> : null}
                 </div>
                 {canRemark ? (
                   <div className="flex gap-2">
@@ -458,7 +481,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                 ) : null}
               </section>
             </>
-          ) : !error ? <div className="text-sm font-bold text-slate-500">Loading…</div> : null}
+          ) : !error ? <div className="text-sm font-bold text-black">Loading…</div> : null}
         </div>
       </div>
     </div>
