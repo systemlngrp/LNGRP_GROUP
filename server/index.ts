@@ -16,6 +16,7 @@ import { shouldExcludeFirmWiseNpdReceipt } from "./npdReceipt.js";
 import { buildNpdIndexes, computeInvoicedByItem, computeInvoiceOutputs, computeProcessedOutputs, ck as npdCk, round2 as npdRound2 } from "./npdStockFast.js";
 import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processingMachineRoute.js";
 import { registerSalesOrderSync } from "./salesOrderSync.js";
+import { registerMailIntake } from "./mailIntake.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
@@ -2039,6 +2040,8 @@ app.use("/api", (req, res, next) => {
     req.path === "/sales-order-sync" ||
     // Sales Analysis Apps Script push; checked against the sync secret in the handler.
     (req.method === "POST" && req.path === "/sales-targets") ||
+    // Email to Task Apps Script push; checked against the mail intake secret in the handler.
+    req.path === "/mail-intake" || req.path === "/mail-intake/status" ||
     req.path.startsWith("/tally-sync")
   ) return next();
   return requireAuth(req, res, next);
@@ -2053,7 +2056,10 @@ app.use("/api", (req, res, next) => {
   // Excluding it prevents Sidebar's realtime refresh from publishing another
   // event and continually requesting itself.
   const isReadOnlyPost = req.path === "/get-pending-job-closure";
-  if (!isMutation || isReadOnlyPost || req.path.startsWith("/auth/") || req.path.startsWith("/realtime/")) return next();
+  // Mail intake arrives every minute and writes only its own tables; it must not
+  // make every open screen refresh.
+  const isMailIntake = req.path === "/mail-intake";
+  if (!isMutation || isReadOnlyPost || isMailIntake || req.path.startsWith("/auth/") || req.path.startsWith("/realtime/")) return next();
 
   runWithChangeTracking(() => {
     res.on("finish", () => {
@@ -23463,6 +23469,7 @@ app.post("/api/table-column-widths", async (req, res) => {
 });
 
 registerSalesOrderSync(app, getPool);
+registerMailIntake(app, getPool);
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 
 async function startServer() {

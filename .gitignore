@@ -54,3 +54,6 @@ TallyCodes/**/Log/
 TallyCodes/**/*sync log.txt
 TallyCodes/**/*_xml_debug/
 TallyCodes/**/tally_debug/
+
+# Mail attachment working copies (server only, never committed)
+mail-files/
