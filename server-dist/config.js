@@ -17,3 +17,9 @@ export const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || "").trim();
 // Newest stable Gemini Flash model (Gemini API docs, Nov 2026).
 export const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 export const APP_BUILD_MARKER = "lngrp-erp-2026-09-08-npd-firm-wise-public-v2";
+// Mail intake ("Email to Task" Google script -> mail_messages). Off unless MAIL_TASKS=on.
+export const MAIL_TASKS_ENABLED = String(process.env.MAIL_TASKS || "off").trim().toLowerCase() === "on";
+export const MAIL_INTAKE_SECRET = String(process.env.MAIL_INTAKE_SECRET || "").trim();
+// Attachment working copies on the server: deleted after this many days, oldest first above the size cap.
+export const MAIL_FILES_KEEP_DAYS = Math.max(1, Number(process.env.MAIL_FILES_KEEP_DAYS) || 7);
+export const MAIL_FILES_MAX_BYTES = Math.max(50 * 1024 * 1024, Number(process.env.MAIL_FILES_MAX_BYTES) || 2 * 1024 * 1024 * 1024);
