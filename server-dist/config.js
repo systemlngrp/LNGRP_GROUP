@@ -31,6 +31,18 @@ export const MAIL_AI_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.MAIL_A
     ? new Date(String(process.env.MAIL_AI_FROM).trim() + "T00:00:00+05:30").toISOString()
     : "";
 // Optional: a different (for example cheaper) Gemini model for mail tagging only.
+// WhatsApp to Task: messages to the official WhatsApp number (Meta Cloud API) become tasks.
+// Needs MAIL_TASKS=on as well. WA_VERIFY_TOKEN is the word typed in Meta's console when the
+// webhook address is entered; WA_APP_SECRET checks that a call is from Meta; WA_ACCESS_TOKEN
+// downloads the files; WA_PHONE_NUMBER_ID (optional) accepts that number only;
+// WA_QUIET_MINUTES is how long a sender must be quiet before their messages are sorted.
+export const WHATSAPP_TASKS_ENABLED = MAIL_TASKS_ENABLED && String(process.env.WHATSAPP_TASKS || "").trim().toLowerCase() === "on";
+export const WA_VERIFY_TOKEN = String(process.env.WA_VERIFY_TOKEN || "").trim();
+export const WA_APP_SECRET = String(process.env.WA_APP_SECRET || "").trim();
+export const WA_ACCESS_TOKEN = String(process.env.WA_ACCESS_TOKEN || "").trim();
+export const WA_PHONE_NUMBER_ID = String(process.env.WA_PHONE_NUMBER_ID || "").trim();
+export const WA_GRAPH_VERSION = /^v\d+\.\d+$/.test(String(process.env.WA_GRAPH_VERSION || "").trim()) ? String(process.env.WA_GRAPH_VERSION).trim() : "";
+export const WA_QUIET_MS = Math.min(60, Math.max(1, Number(process.env.WA_QUIET_MINUTES) || 3)) * 60_000;
 // Tasks go to the Assignees and Trackers of their tags (Task Tags Master), not to whoever
 // received the mail. On whenever AI tagging is on; MAIL_TAG_ROUTING=off goes back to recipients.
 export const MAIL_TAG_ROUTING = MAIL_AI_ENABLED && String(process.env.MAIL_TAG_ROUTING || "on").trim().toLowerCase() !== "off";

@@ -3,11 +3,11 @@
 // and notes the references it finds. Off unless MAIL_TASKS=on and MAIL_AI=on.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
 import { GoogleGenAI } from "@google/genai";
 import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_TAG_ROUTING } from "./config.js";
 import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
-import { mailFilesDir } from "./mailIntake.js";
+import { storedFilePath } from "./mailIntake.js";
+import { joinSameMatter } from "./taskMerge.js";
 import { attachmentText, canReadAsText } from "./mailFileText.js";
 const LOG = "[MAIL_AI]";
 export const MAX_TAGS_PER_TASK = 3;
@@ -228,7 +228,6 @@ export async function loadMasterTags(db) {
 }
 async function readableFiles(files, wanted) {
     const parts = [];
-    const root = mailFilesDir();
     for (const name of wanted) {
         if (parts.length >= MAX_FILES)
             break;
@@ -240,8 +239,8 @@ async function readableFiles(files, wanted) {
         // PDFs and images go to the AI as they are; Excel, CSV and Word are turned into text first.
         if (!asText && !READABLE_FILE.test(mime))
             continue;
-        const full = path.resolve(root, String(file.localPath));
-        if (!full.startsWith(root + path.sep))
+        const full = storedFilePath(file.localPath);
+        if (!full)
             continue;
         try {
             const stat = fs.statSync(full);
@@ -305,6 +304,13 @@ export async function applyAiResult(db, taskId, result, master, model, previous 
     await db.query("INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, ?, ?, ?, 'Done', 1, ?, ?)", [taskId, result.summary, result.noAction ? 1 : 0, JSON.stringify(meta), model.slice(0, 60), now]);
     // The people of these tags come onto the task; without a mapped tag it stays held back.
     await routeTaskByTags(db, taskId);
+    // A WhatsApp task about the same party and order as another open one is joined to it.
+    try {
+        await joinSameMatter(db, taskId);
+    }
+    catch (error) {
+        console.warn(`${LOG} Joining task ${taskId} failed:`, error.message);
+    }
     return previous.tagsManual ? previous.tagIds : finalTagIds;
 }
 /**

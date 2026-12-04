@@ -1,0 +1,89 @@
+// Joining two tasks into one: by a person (Merge), or by itself when the AI finds that a
+// WhatsApp task is about the same party and the same order as another open WhatsApp task.
+import crypto from "node:crypto";
+const JOIN_WINDOW_DAYS = 7;
+/** Everything of task `fromId` moves into task `intoId`; `fromId` is then removed. */
+export async function mergeTasks(db, fromId, intoId, note, byName = "System") {
+    if (!fromId || !intoId || fromId === intoId)
+        return false;
+    const [rows] = await db.query("SELECT `id`, `lastMailAt` FROM `tasks` WHERE `id` IN (?)", [[fromId, intoId]]);
+    const tasks = new Map(rows.map((row) => [String(row.id), row]));
+    if (!tasks.has(fromId) || !tasks.has(intoId))
+        return false;
+    const now = new Date().toISOString();
+    await db.query("UPDATE `task_mails` SET `taskId` = ? WHERE `taskId` = ?", [intoId, fromId]);
+    const [tagRows] = await db.query("SELECT `tagId` FROM `task_tag_links` WHERE `taskId` = ?", [fromId]);
+    for (const row of tagRows)
+        await db.query("INSERT IGNORE INTO `task_tag_links` (`taskId`, `tagId`) VALUES (?, ?)", [intoId, String(row.tagId)]);
+    await db.query("DELETE FROM `task_tag_links` WHERE `taskId` = ?", [fromId]);
+    // People of both tasks stay on the joined task; an assignee stays an assignee.
+    const [intoPeople] = await db.query("SELECT `userId`, `role` FROM `task_people` WHERE `taskId` = ?", [intoId]);
+    const present = new Map(intoPeople.map((row) => [String(row.userId), String(row.role)]));
+    const [fromPeople] = await db.query("SELECT `id`, `userId`, `role` FROM `task_people` WHERE `taskId` = ?", [fromId]);
+    for (const person of fromPeople) {
+        const userId = String(person.userId);
+        if (!present.has(userId))
+            await db.query("UPDATE `task_people` SET `taskId` = ? WHERE `id` = ?", [intoId, String(person.id)]);
+        else if (person.role === "assignee" && present.get(userId) !== "assignee")
+            await db.query("UPDATE `task_people` SET `role` = 'assignee' WHERE `taskId` = ? AND `userId` = ?", [intoId, userId]);
+    }
+    await db.query("DELETE FROM `task_people` WHERE `taskId` = ?", [fromId]);
+    await db.query("UPDATE `task_remarks` SET `taskId` = ? WHERE `taskId` = ?", [intoId, fromId]);
+    // If either task had already gone to its people, the joined task has.
+    const [routing] = await db.query("SELECT `taskId`, `state` FROM `task_routing` WHERE `taskId` IN (?)", [[fromId, intoId]]);
+    const states = new Map(routing.map((row) => [String(row.taskId), String(row.state)]));
+    if (states.get(fromId) === "Routed" && states.get(intoId) === "Held")
+        await db.query("UPDATE `task_routing` SET `state` = 'Routed', `updatedAt` = ? WHERE `taskId` = ?", [now, intoId]);
+    await db.query("DELETE FROM `task_routing` WHERE `taskId` = ?", [fromId]);
+    // The AI reads the joined task again, with all its mails.
+    await db.query("DELETE FROM `task_ai` WHERE `taskId` = ?", [fromId]);
+    await db.query("UPDATE `task_ai` SET `aiStatus` = 'Stale', `updatedAt` = ? WHERE `taskId` = ? AND `aiStatus` IN ('Done', 'Stale', 'Manual')", [now, intoId]);
+    const lastMailAt = [String(tasks.get(fromId).lastMailAt || ""), String(tasks.get(intoId).lastMailAt || "")].sort().pop() || now;
+    await db.query("UPDATE `tasks` SET `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [lastMailAt, now, byName.slice(0, 255), intoId]);
+    await db.query("DELETE FROM `tasks` WHERE `id` = ?", [fromId]);
+    await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, ?, 'system', ?, ?)", [crypto.randomUUID(), intoId, byName.slice(0, 255), note.slice(0, 2000), now]);
+    return true;
+}
+// "PO-4521", "PO No. 4521" and "4521" are the same order number.
+const plain = (value) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^(purchaseorder|order|po|ref|reference|invoice|inv|bill)?(number|num|no)?(?=\d)/, "");
+const partyKey = (value) => String(value ?? "").toLowerCase().replace(/\b(pvt|private|ltd|limited|llp|inc|co|company|india|m\/s|ms)\b/g, " ").replace(/[^a-z0-9]+/g, "");
+function matterOf(refsJson) {
+    let data = {};
+    try {
+        data = JSON.parse(String(refsJson || "{}")) || {};
+    }
+    catch {
+        data = {};
+    }
+    const refs = data.references && typeof data.references === "object" ? data.references : data;
+    return { party: partyKey(refs?.customer || refs?.party || refs?.supplier), reference: plain(refs?.poNumber || refs?.invoiceNumber || refs?.reference) };
+}
+/** Same party and the same order number: both must be known, or nothing is joined. */
+export function sameMatter(a, b) {
+    if (!a.reference || a.reference !== b.reference)
+        return false;
+    if (a.party.length < 4 || b.party.length < 4)
+        return false;
+    return a.party === b.party || a.party.includes(b.party) || b.party.includes(a.party);
+}
+/**
+ * After the AI has read a WhatsApp task: if another open WhatsApp task of the last week is
+ * about the same party and the same order number (a PO and its annexure, a page sent
+ * later), this task is joined into that one. Returns the task it was joined into, or "".
+ */
+export async function joinSameMatter(db, taskId) {
+    const [ownRows] = await db.query("SELECT t.`id`, t.`createdAt`, m.`primaryMailbox`, ai.`refsJson` FROM `tasks` t JOIN `mail_messages` m ON m.`id` = t.`firstMailId` LEFT JOIN `task_ai` ai ON ai.`taskId` = t.`id` WHERE t.`id` = ? LIMIT 1", [taskId]);
+    const own = ownRows[0];
+    if (!own || String(own.primaryMailbox) !== "whatsapp")
+        return "";
+    const matter = matterOf(own.refsJson);
+    if (!matter.reference || matter.party.length < 4)
+        return "";
+    const since = new Date(Date.now() - JOIN_WINDOW_DAYS * 86_400_000).toISOString();
+    const [rows] = await db.query("SELECT t.`id`, ai.`refsJson` FROM `tasks` t JOIN `mail_messages` m ON m.`id` = t.`firstMailId` JOIN `task_ai` ai ON ai.`taskId` = t.`id` WHERE t.`id` <> ? AND t.`status` <> 'Done' AND t.`lastMailAt` >= ? AND m.`primaryMailbox` = 'whatsapp' AND ai.`aiStatus` IN ('Done', 'Stale') ORDER BY t.`createdAt` LIMIT 500", [taskId, since]);
+    const match = rows.find((row) => sameMatter(matter, matterOf(row.refsJson)));
+    if (!match)
+        return "";
+    const joined = await mergeTasks(db, taskId, String(match.id), "A further WhatsApp message about the same party and order was added to this task.");
+    return joined ? String(match.id) : "";
+}

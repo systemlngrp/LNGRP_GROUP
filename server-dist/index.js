@@ -17,6 +17,7 @@ import { buildNpdIndexes, computeInvoicedByItem, computeInvoiceOutputs, computeP
 import { getCurrentRequiredMachine, getProcessingMachineRoute } from "./processingMachineRoute.js";
 import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { registerMailIntake } from "./mailIntake.js";
+import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
@@ -123,7 +124,12 @@ process.on("unhandledRejection", (reason) => {
 process.on("uncaughtException", (error) => {
     console.error("[PROCESS] Uncaught exception:", error);
 });
-app.use(express.json({ limit: "50mb" }));
+app.use(express.json({
+    limit: "50mb",
+    // Meta signs the exact bytes of a WhatsApp webhook call; keep them for that one address.
+    verify: (req, _res, buf) => { if (String(req.url || "").startsWith("/api/whatsapp-intake"))
+        req.rawBody = buf; },
+}));
 function uploadedFileBuffer(value) {
     if (!value)
         return undefined;
@@ -2154,6 +2160,8 @@ app.use("/api", (req, res, next) => {
         (req.method === "POST" && req.path === "/sales-targets") ||
         // Email to Task Apps Script push; checked against the mail intake secret in the handler.
         req.path === "/mail-intake" || req.path.startsWith("/mail-intake/") ||
+        // WhatsApp to Task: Meta's webhook; checked against Meta's signature in the handler.
+        req.path === "/whatsapp-intake" ||
         req.path.startsWith("/tally-sync"))
         return next();
     return requireAuth(req, res, next);
@@ -2169,7 +2177,7 @@ app.use("/api", (req, res, next) => {
     const isReadOnlyPost = req.path === "/get-pending-job-closure";
     // Mail intake arrives every minute and writes only its own tables; it must not
     // make every open screen refresh.
-    const isMailIntake = req.path === "/mail-intake" || req.path.startsWith("/mail-intake/");
+    const isMailIntake = req.path === "/mail-intake" || req.path.startsWith("/mail-intake/") || req.path === "/whatsapp-intake";
     if (!isMutation || isReadOnlyPost || isMailIntake || req.path.startsWith("/auth/") || req.path.startsWith("/realtime/"))
         return next();
     runWithChangeTracking(() => {
@@ -23044,6 +23052,7 @@ app.post("/api/table-column-widths", async (req, res) => {
 });
 registerSalesOrderSync(app, getPool);
 registerMailIntake(app, getPool);
+registerWhatsappIntake(app, getPool);
 registerMailTasks(app, { getPool, getRequestUser, hasPermission, isSuperAdmin: (user) => isSystemAdminUser(user), geminiModel: resolveGeminiModel });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 async function startServer() {

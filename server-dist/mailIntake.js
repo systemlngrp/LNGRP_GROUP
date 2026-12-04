@@ -12,6 +12,19 @@ const MAX_BODY_CHARS = 2_000_000;
 // Working copies of attachments. Deliberately NOT under uploads/, which the app serves
 // to anyone who has the link; mail attachments are only ever sent through a checked route.
 export const mailFilesDir = () => path.join(process.cwd(), "mail-files");
+// WhatsApp files are kept apart from mail working copies: they have no Drive copy at first,
+// so the 7-day clean-up of mail-files must never touch them. Their stored path starts "wa/".
+export const waFilesDir = () => path.join(process.cwd(), "wa-files");
+/** Full path on the server of a stored attachment, or "" when the path is not a safe one. */
+export function storedFilePath(localPath) {
+    const value = String(localPath || "");
+    if (!value)
+        return "";
+    const isWhatsapp = value.startsWith("wa/");
+    const root = isWhatsapp ? waFilesDir() : mailFilesDir();
+    const full = path.resolve(root, isWhatsapp ? value.slice(3) : value);
+    return full.startsWith(root + path.sep) ? full : "";
+}
 const text = (value, max) => String(value ?? "").trim().slice(0, max);
 export function normalizeMailboxes(value) {
     const list = Array.isArray(value) ? value : String(value ?? "").split(/[,;\n]/);
