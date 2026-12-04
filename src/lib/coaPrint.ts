@@ -8,12 +8,11 @@ const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
 };
 
 /**
- * What is still empty on a COA (owner's rule, 4-Dec-2026): the PDF cannot be downloaded and
- * the COA cannot be finalized until it is filled.
- *  - Data: every input / fetched box in the top (metadata) part of the template.
- *  - Parameters: every parameter row that has a Standard needs its Observation.
- * Rows with no Standard, Observation or Remark are skipped (they are left out of the PDF).
- * Remark stays optional.
+ * What is still empty on a COA (owner's rule, 4-Dec-2026, updated the same evening): the COA
+ * cannot be saved, previewed, printed or finalized until it is filled.
+ *  - Data (top) and the bottom part: every input / fetched box.
+ *  - Parameters: every Standard and every Observation box of every parameter row.
+ * Only a per-parameter Remark / Result column stays optional.
  */
 export function coaMissingFields(record: CoaRecord): { ids: string[]; labels: string[] } {
   const layout = record.templateSnapshot;
@@ -21,7 +20,7 @@ export function coaMissingFields(record: CoaRecord): { ids: string[]; labels: st
   const labels: string[] = [];
   if (!layout) return { ids, labels };
   const blank = (cell: CoaTemplateCell) => String(cellValue(record, cell) ?? "").trim() === "";
-  (layout.metadataRows || []).forEach((row) => {
+  const checkPlainRows = (rows: CoaTemplateRow[], fallback: string) => rows.forEach((row) => {
     let label = "";
     row.cells.forEach((cell) => {
       if (cell.kind === "static") {
@@ -31,18 +30,26 @@ export function coaMissingFields(record: CoaRecord): { ids: string[]; labels: st
       }
       if (blank(cell)) {
         ids.push(cell.id);
-        labels.push(label || "Data box");
+        labels.push(label || fallback);
       }
     });
   });
-  coaParameterRowParts(layout).forEach((part) => {
-    const filled = (cells: CoaTemplateCell[]) => cells.some((cell) => !blank(cell));
-    if (!filled(part.std)) return;
-    const empty = part.obs.filter((cell) => cell.kind !== "static" && blank(cell));
-    if (!part.obs.length || !empty.length) return;
-    empty.forEach((cell) => ids.push(cell.id));
-    labels.push(`Observation – ${part.label || "parameter"}`);
+  checkPlainRows(layout.metadataRows || [], "Data box");
+  const parts = coaParameterRowParts(layout);
+  const remarkIds = new Set(parts.flatMap((part) => part.remark.map((cell) => cell.id)));
+  const partByRow = new Map(parts.map((part) => [part.row, part]));
+  (layout.parameterRows || []).forEach((row) => {
+    const part = partByRow.get(row);
+    const name = part?.label || "parameter";
+    row.cells.forEach((cell) => {
+      if (cell.kind === "static" || remarkIds.has(cell.id) || !blank(cell)) return;
+      ids.push(cell.id);
+      if (part?.std.some((value) => value.id === cell.id)) labels.push(`Standard – ${name}`);
+      else if (part?.obs.some((value) => value.id === cell.id)) labels.push(`Observation – ${name}`);
+      else labels.push(name);
+    });
   });
+  checkPlainRows(layout.footerRows || [], "Bottom box");
   return { ids, labels: [...new Set(labels)] };
 }
 
