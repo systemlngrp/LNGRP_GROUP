@@ -130,6 +130,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
               <div className="break-words text-base font-black">{tag.name}</div>
               {unmappedOnly && tag.waiting ? <span className="shrink-0 rounded border border-black px-1.5 text-xs font-black">{tag.waiting} waiting</span> : null}
             </div>
+            {tag.description ? <div className="break-words text-sm">{tag.description}</div> : null}
             <div><span className="text-xs font-black uppercase">Assignees: </span>{assigneeCell(tag)}</div>
             <div><span className="text-xs font-black uppercase">Trackers: </span>{names(tag.trackers)}</div>
             {hasActions ? actionButtons(tag, true) : null}
@@ -144,6 +145,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
               <th className={TH}>Tag</th>
+              <th className={TH}>Description</th>
               <th className={TH}>Assignees</th>
               <th className={TH}>Trackers</th>
               {unmappedOnly ? <th className={TH}>Tasks waiting</th> : null}
@@ -154,13 +156,14 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
             {tags.map((tag) => (
               <tr key={tag.id}>
                 <td className={TD}>{tag.name}</td>
+                <td className={TD} style={{ textAlign: "left", fontWeight: 400 }}>{tag.description}</td>
                 <td className={TD}>{assigneeCell(tag)}</td>
                 <td className={TD} style={{ fontWeight: 400 }}>{names(tag.trackers)}</td>
                 {unmappedOnly ? <td className={TD}>{tag.waiting || ""}</td> : null}
                 {hasActions ? <td className={TD}>{actionButtons(tag)}</td> : null}
               </tr>
             ))}
-            {!tags.length ? <tr><td colSpan={3 + (unmappedOnly ? 1 : 0) + (hasActions ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{empty}</td></tr> : null}
+            {!tags.length ? <tr><td colSpan={4 + (unmappedOnly ? 1 : 0) + (hasActions ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{empty}</td></tr> : null}
           </tbody>
         </table>
       </div>
@@ -169,6 +172,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
         <div className={WINDOW} onClick={closeAll}>
           <div className={`${BOX} sm:max-w-2xl`} onClick={(event) => event.stopPropagation()}>
             <div className="break-words text-sm font-black uppercase text-black">{allTags.find((tag) => tag.id === people.id)?.name}</div>
+            {allTags.find((tag) => tag.id === people.id)?.description ? <div className="break-words text-sm text-black">{allTags.find((tag) => tag.id === people.id)?.description}</div> : null}
             <input value={people.find} onChange={(event) => setPeople({ ...people, find: event.target.value })} placeholder="Find a user…" className={INPUT} />
             <div className="min-h-0 flex-1 divide-y divide-slate-300 overflow-y-auto border border-slate-400">
               {shownUsers.map((user) => {
