@@ -74,18 +74,23 @@ function PeopleCell({ label, people, users, onChange }: { label: string; people:
     try { pasteText(await navigator.clipboard.readText()); } catch { setNote("Click in the box and press Ctrl+V"); }
   };
   return (
-    <div className="min-w-[14rem] text-left">
-      <div className="flex flex-wrap items-center gap-1">
-        {people.map((person) => (
-          <span key={person.id} className="inline-flex items-center gap-1 rounded border border-black bg-slate-100 px-1.5 py-0.5 text-xs font-bold text-black">
-            {person.name}
-            <button type="button" aria-label={`Remove ${person.name} from ${label}`} onClick={() => onChange(people.filter((entry) => entry.id !== person.id))} className="text-black hover:text-red-700"><X className="h-3 w-3" /></button>
-          </span>
-        ))}
+    // Fits whatever width the column has: names wrap above, then one line with the box and two buttons.
+    <div className="w-full min-w-0 text-left">
+      {people.length ? (
+        <div className="mb-1 flex flex-wrap gap-1">
+          {people.map((person) => (
+            <span key={person.id} className="inline-flex max-w-full items-center gap-1 rounded border border-black bg-slate-100 px-1.5 py-0.5 text-xs font-bold text-black">
+              <span className="min-w-0 break-words">{person.name}</span>
+              <button type="button" aria-label={`Remove ${person.name} from ${label}`} onClick={() => onChange(people.filter((entry) => entry.id !== person.id))} className="shrink-0 text-black hover:text-red-700"><X className="h-3 w-3" /></button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <div className="flex w-full min-w-0 items-center gap-1">
         <input
           value={text}
           aria-label={`Add ${label}`}
-          placeholder="Type or paste names"
+          placeholder="Add name"
           onChange={(event) => { setText(event.target.value); setNote(""); }}
           onFocus={() => setFocused(true)}
           onBlur={() => window.setTimeout(() => setFocused(false), 150)}
@@ -98,10 +103,10 @@ function PeopleCell({ label, people, users, onChange }: { label: string; people:
             if (event.key === "Enter" && matches.length) { event.preventDefault(); add([matches[0]]); setText(""); }
             if (event.key === "Backspace" && !text && people.length) onChange(people.slice(0, -1));
           }}
-          className="h-7 min-w-[8rem] flex-1 rounded border border-slate-400 bg-yellow-50 px-1.5 text-xs text-black"
+          className="h-8 w-0 min-w-0 flex-1 rounded border border-slate-400 bg-yellow-50 px-1.5 text-xs text-black"
         />
-        <button type="button" title="Copy these names" aria-label={`Copy ${label}`} disabled={!people.length} onClick={() => void copy()} className="rounded border border-black bg-white p-1 text-black hover:bg-slate-100 disabled:opacity-30"><Copy className="h-3.5 w-3.5" /></button>
-        <button type="button" title="Paste copied names here" aria-label={`Paste ${label}`} onClick={() => void pasteFromClipboard()} className="rounded border border-black bg-white p-1 text-black hover:bg-slate-100"><ClipboardPaste className="h-3.5 w-3.5" /></button>
+        <button type="button" title="Copy these names" aria-label={`Copy ${label}`} disabled={!people.length} onClick={() => void copy()} className="shrink-0 rounded border border-black bg-white p-1.5 text-black hover:bg-slate-100 disabled:opacity-30"><Copy className="h-3.5 w-3.5" /></button>
+        <button type="button" title="Paste copied names here" aria-label={`Paste ${label}`} onClick={() => void pasteFromClipboard()} className="shrink-0 rounded border border-black bg-white p-1.5 text-black hover:bg-slate-100"><ClipboardPaste className="h-3.5 w-3.5" /></button>
       </div>
       {focused && matches.length ? (
         <div className="mt-1 flex flex-col rounded border border-black bg-white">
@@ -164,6 +169,14 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
   const tags = unmappedOnly
     ? allTags.filter((tag) => !(tag.assignees || []).length || touched.includes(tag.id)).sort((a, b) => place(a.id) - place(b.id) || a.name.localeCompare(b.name))
     : allTags;
+  // Cards with large buttons on any touch screen (a phone also when it asks for the
+  // "desktop site") and on narrow windows; the table elsewhere.
+  const [cards, setCards] = useState(() => typeof window !== "undefined" && (window.innerWidth < 768 || window.matchMedia?.("(pointer: coarse)").matches));
+  useEffect(() => {
+    const update = () => setCards(window.innerWidth < 768 || Boolean(window.matchMedia?.("(pointer: coarse)").matches));
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
   const hasActions = canManage || canMap;
   // On a computer the Assignees and Trackers cells are edited in place, so the Action
   // column is only for Edit and Merge (System Admin).
@@ -240,7 +253,8 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
       {unmappedOnly && !tagRouting && !loading ? <div className="rounded border-2 border-black bg-amber-100 p-2 text-xs font-bold text-black">Assigning by tag is switched off on the server.</div> : null}
 
       {/* Phone: one card per tag, with large buttons. */}
-      <div className="space-y-2 md:hidden">
+      {cards ? (
+      <div className="space-y-2">
         {tags.map((tag) => (
           <div key={tag.id} className="space-y-2 rounded border-2 border-black bg-white p-3 text-sm text-black">
             <div className="flex items-start justify-between gap-2">
@@ -256,8 +270,8 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
         {!tags.length ? <div className="rounded border-2 border-black bg-white p-6 text-center text-sm font-bold text-black">{empty}</div> : null}
       </div>
 
-      {/* Computer: a plain table. */}
-      <div className="hidden overflow-x-auto border-2 border-black bg-white md:block">
+      ) : (
+      <div className="overflow-x-auto border-2 border-black bg-white">
         <table className="min-w-full border-collapse text-sm text-black">
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
@@ -293,6 +307,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
           </tbody>
         </table>
       </div>
+      )}
 
       {people ? (
         <div className={WINDOW} onClick={closeAll}>
