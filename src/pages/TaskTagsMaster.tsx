@@ -2,25 +2,17 @@ import { useCallback, useEffect, useState } from "react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { MasterHeader } from "../components/MasterHeader";
 
-// Task Tags Master: the tags the AI chooses from when it reads a mail. The AI adds a tag
-// only when none fits; the System Admin can rename, describe and merge them.
-type AiStatus = { total: number; read: number; failed: number; waiting: number; lastReadAt: string | null; lastError: string; lastErrorAt: string | null; from: string | null; perMinute: number };
+// Task Tags Master: the tags the AI chooses from, and who gets the tasks of each tag
+// (Assignees and Trackers). Kept deliberately bare: tag, people and three buttons, usable
+// on a phone. "Unmapped Tags" is the same page, listing only tags without an assignee.
 const TH = "border border-slate-500 px-2 py-2";
-const TD = "border border-slate-400 px-2 py-2 align-top";
-const fmtDateTime = (iso?: string | null) => {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
-};
+const TD = "border border-slate-400 px-2 py-2 align-middle";
+const BTN = "rounded border-2 border-black px-3 py-2 text-xs font-black uppercase";
+const BTN_MAIN = `${BTN} bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50`;
+const BTN_PLAIN = `${BTN} bg-white text-black hover:bg-slate-100 disabled:opacity-50`;
 type Person = { id: string; name: string };
-type Tag = { id: string; name: string; description: string; otherNames: string[]; createdBy: string; createdReason: string; isNew: boolean; createdAt: string; usedIn: number; assignees?: Person[]; trackers?: Person[]; mappedBy?: string; waiting?: number; oldestWaiting?: string };
+type Tag = { id: string; name: string; description: string; otherNames: string[]; assignees?: Person[]; trackers?: Person[]; mappedBy?: string; waiting?: number };
 type UserOption = { id: string; name: string; designation?: string };
-
-const fmtDate = (iso?: string) => {
-  if (!iso) return "";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
-};
 
 async function api<T>(url: string, body?: unknown): Promise<T> {
   const response = await fetch(url, {
@@ -33,35 +25,31 @@ async function api<T>(url: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
-// unmappedOnly: the "Unmapped Tags" page, listing only tags that have no assignee yet.
+const names = (list?: Person[]) => (list || []).map((person) => person.name).join(", ");
+
 export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolean }) {
   const [allTags, setTags] = useState<Tag[]>([]);
+  const [canManage, setCanManage] = useState(false);
   const [canMap, setCanMap] = useState(false);
   const [tagRouting, setTagRouting] = useState(false);
   const [untagged, setUntagged] = useState(0);
   const [users, setUsers] = useState<UserOption[]>([]);
-  const [people, setPeople] = useState<{ id: string; assigneeIds: string[]; trackerIds: string[]; find: string } | null>(null);
-  const [canManage, setCanManage] = useState(false);
-  const [aiOn, setAiOn] = useState(false);
-  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [people, setPeople] = useState<{ id: string; assigneeIds: string[]; trackerIds: string[]; find: string } | null>(null);
   const [edit, setEdit] = useState<{ id: string; name: string; description: string; otherNames: string } | null>(null);
   const [merge, setMerge] = useState<{ id: string; intoId: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ tags: Tag[]; canManage: boolean; canMap?: boolean; tagRouting?: boolean; untagged?: number; mappingError?: string; aiOn: boolean; aiStatus: AiStatus | null }>("/api/task-tags");
-      setCanMap(Boolean(data.canMap));
-      if (data.mappingError) setError(`Assignees and Trackers could not be loaded: ${data.mappingError}`);
-      setTagRouting(Boolean(data.tagRouting));
-      setUntagged(Number(data.untagged || 0));
-      setAiStatus(data.aiStatus || null);
+      const data = await api<{ tags: Tag[]; canManage: boolean; canMap?: boolean; tagRouting?: boolean; untagged?: number; mappingError?: string }>("/api/task-tags");
       setTags(data.tags || []);
       setCanManage(Boolean(data.canManage));
-      setAiOn(Boolean(data.aiOn));
-      if (!data.mappingError) setError("");
+      setCanMap(Boolean(data.canMap));
+      setTagRouting(Boolean(data.tagRouting));
+      setUntagged(Number(data.untagged || 0));
+      setError(data.mappingError ? `Assignees and Trackers could not be loaded: ${data.mappingError}` : "");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -69,25 +57,25 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
-  // The AI works through tasks every minute: keep the numbers fresh while this page is open.
-  useEffect(() => {
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [load]);
-
   useEffect(() => {
     if (canMap && !users.length) api<UserOption[]>("/api/tasks/users").then(setUsers).catch(() => undefined);
   }, [canMap, users.length]);
-  // Tags whose tasks are waiting come first on the Unmapped Tags page.
+
+  // On the Unmapped Tags page, tags whose tasks are waiting come first.
   const tags = unmappedOnly
     ? allTags.filter((tag) => !(tag.assignees || []).length).sort((a, b) => Number(b.waiting || 0) - Number(a.waiting || 0) || a.name.localeCompare(b.name))
     : allTags;
-  const showPeople = tagRouting || allTags.some((tag) => (tag.assignees || []).length);
-  const columns = 4 + (showPeople ? 3 : 0) + (canManage || canMap ? 1 : 0);
-  const togglePerson = (list: "assigneeIds" | "trackerIds", userId: string) => {
+  const hasActions = canManage || canMap;
+  const closeAll = () => { setPeople(null); setEdit(null); setMerge(null); };
+  const openMap = (tag: Tag) => { closeAll(); setPeople({ id: tag.id, assigneeIds: (tag.assignees || []).map((person) => person.id), trackerIds: (tag.trackers || []).map((person) => person.id), find: "" }); };
+  const openEdit = (tag: Tag) => { closeAll(); setEdit({ id: tag.id, name: tag.name, description: tag.description || "", otherNames: (tag.otherNames || []).join(", ") }); };
+  const openMerge = (tag: Tag) => { closeAll(); setMerge({ id: tag.id, intoId: "" }); };
+  const setRole = (userId: string, role: "assignee" | "tracker") => {
     if (!people) return;
-    const other = list === "assigneeIds" ? "trackerIds" : "assigneeIds";
+    const list = role === "assignee" ? "assigneeIds" : "trackerIds";
+    const other = role === "assignee" ? "trackerIds" : "assigneeIds";
     const has = people[list].includes(userId);
+    // Tapping the chosen role again clears it; a person is one or the other.
     setPeople({ ...people, [list]: has ? people[list].filter((id) => id !== userId) : [...people[list], userId], [other]: people[other].filter((id) => id !== userId) });
   };
 
@@ -104,152 +92,139 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
     }
   };
 
+  const assigneeCell = (tag: Tag) => (
+    <>
+      {names(tag.assignees)}
+      {tag.mappedBy === "AI" && (tag.assignees || []).length ? <span title="Mapped by the AI. Open Map and save to confirm." className="ml-1.5 rounded border border-amber-700 bg-amber-100 px-1 text-[10px] font-black text-amber-900">AI</span> : null}
+    </>
+  );
+  const actionButtons = (tag: Tag, grow = false) => (
+    <div className={`flex gap-2 ${grow ? "" : "justify-center"}`}>
+      {canMap ? <button type="button" onClick={() => openMap(tag)} className={`${BTN_MAIN} ${grow ? "flex-1 py-3" : ""}`}>Map</button> : null}
+      {canManage ? <button type="button" onClick={() => openEdit(tag)} className={`${BTN_PLAIN} ${grow ? "flex-1 py-3" : ""}`}>Edit</button> : null}
+      {canManage ? <button type="button" disabled={allTags.length < 2} onClick={() => openMerge(tag)} className={`${BTN_PLAIN} ${grow ? "flex-1 py-3" : ""}`}>Merge</button> : null}
+    </div>
+  );
+  const shownUsers = people
+    ? users.filter((user) => people.assigneeIds.includes(user.id) || people.trackerIds.includes(user.id) || !people.find.trim() || `${user.name} ${user.designation || ""}`.toLowerCase().includes(people.find.trim().toLowerCase()))
+    : [];
+  const empty = loading ? "Loading…" : unmappedOnly ? "Every tag has an Assignee." : "No tags yet.";
+  // A window over the page: full screen on a phone, a centred box on a computer.
+  const WINDOW = "fixed inset-0 z-50 flex items-stretch justify-center bg-black/40 sm:items-center sm:p-4";
+  const BOX = "flex max-h-full w-full flex-col gap-3 overflow-hidden bg-white p-3 sm:rounded sm:border-2 sm:border-black";
+  const INPUT = "h-11 w-full rounded border-2 border-black bg-yellow-50 px-2 text-base sm:h-9 sm:text-sm";
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <MasterHeader title={unmappedOnly ? "Unmapped Tags" : "Task Tags Master"}>
-        <span className="text-xs font-bold text-black">{tags.length} tag{tags.length === 1 ? "" : "s"}{aiStatus ? "" : ` · AI tagging is ${aiOn ? "on" : "off"}`}</span>
+        {unmappedOnly && untagged ? <a href="#/tasks/untagged" className="text-xs font-black text-indigo-700 underline">{untagged} untagged task{untagged === 1 ? "" : "s"}</a> : null}
       </MasterHeader>
-      {unmappedOnly ? (
-        <div className="text-xs text-black">
-          These tags have no Assignee yet, so their tasks are held back and nobody sees them. Click Map, choose who gets the work, and the waiting tasks go to those people at once.
-          {untagged ? <> <a href="/tasks/untagged" className="font-black text-indigo-700 underline">{untagged} untagged task{untagged === 1 ? "" : "s"}</a> also need a tag.</> : null}
-        </div>
-      ) : (
-        <div className="text-xs text-black">
-          The AI picks tags from this list for every new task and adds a tag only when none fits by meaning.
-          {tagRouting ? " A task goes to the Assignees and Trackers of its tags, not to whoever received the mail." : ""}
-          {canManage ? " Rename a tag, or merge two that mean the same; the old name is kept as an other name so the AI keeps recognising it." : " Only the System Admin can rename or merge tags."}
-        </div>
-      )}
-      {!tagRouting && unmappedOnly && !loading ? <div className="rounded border-2 border-black bg-amber-100 p-2 text-xs font-bold text-black">Assigning by tag is switched off on the server (it needs AI tagging on).</div> : null}
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
+      {unmappedOnly && !tagRouting && !loading ? <div className="rounded border-2 border-black bg-amber-100 p-2 text-xs font-bold text-black">Assigning by tag is switched off on the server.</div> : null}
 
-      {aiStatus ? (
-        <div className="space-y-1 border-2 border-black bg-white p-3 text-sm">
-          <div className="flex flex-wrap gap-x-5 gap-y-1">
-            <span><span className="font-black">AI tagging:</span> {aiOn ? "On" : "Off"}</span>
-            <span><span className="font-black">Read:</span> {aiStatus.read} of {aiStatus.total} tasks</span>
-            <span><span className="font-black">Waiting:</span> {aiStatus.waiting}</span>
-            <span><span className="font-black">Failed:</span> {aiStatus.failed}</span>
-            <span><span className="font-black">Last read:</span> {fmtDateTime(aiStatus.lastReadAt) || "Not yet"}</span>
-            <span><span className="font-black">Speed:</span> up to {aiStatus.perMinute} a minute</span>
-            {aiStatus.from ? <span><span className="font-black">Mails from:</span> {fmtDate(aiStatus.from)}</span> : null}
+      {/* Phone: one card per tag, with large buttons. */}
+      <div className="space-y-2 md:hidden">
+        {tags.map((tag) => (
+          <div key={tag.id} className="space-y-2 rounded border-2 border-black bg-white p-3 text-sm text-black">
+            <div className="flex items-start justify-between gap-2">
+              <div className="break-words text-base font-black">{tag.name}</div>
+              {unmappedOnly && tag.waiting ? <span className="shrink-0 rounded border border-black px-1.5 text-xs font-black">{tag.waiting} waiting</span> : null}
+            </div>
+            <div><span className="text-xs font-black uppercase">Assignees: </span>{assigneeCell(tag)}</div>
+            <div><span className="text-xs font-black uppercase">Trackers: </span>{names(tag.trackers)}</div>
+            {hasActions ? actionButtons(tag, true) : null}
           </div>
-          {aiStatus.lastError ? <div className="text-xs font-bold text-red-800">Last problem ({fmtDateTime(aiStatus.lastErrorAt)}): {aiStatus.lastError}</div> : null}
-          {!aiOn ? <div className="text-xs text-black">AI tagging is switched off on the server (MAIL_AI).</div> : null}
-        </div>
-      ) : null}
+        ))}
+        {!tags.length ? <div className="rounded border-2 border-black bg-white p-6 text-center text-sm font-bold text-black">{empty}</div> : null}
+      </div>
 
-      <div className="overflow-x-auto border-2 border-black bg-white">
-        <table className="min-w-full border-collapse text-sm">
+      {/* Computer: a plain table. */}
+      <div className="hidden overflow-x-auto border-2 border-black bg-white md:block">
+        <table className="min-w-full border-collapse text-sm text-black">
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
               <th className={TH}>Tag</th>
-              {showPeople ? <th className={TH}>Assignees</th> : null}
-              {showPeople ? <th className={TH}>Trackers</th> : null}
-              {showPeople ? <th className={TH}>Tasks waiting</th> : null}
-              <th className={TH}>Other names</th>
-              <th className={TH}>Created</th>
-              <th className={TH}>Used in</th>
-              {canManage || canMap ? <th className={TH}>Action</th> : null}
+              <th className={TH}>Assignees</th>
+              <th className={TH}>Trackers</th>
+              {unmappedOnly ? <th className={TH}>Tasks waiting</th> : null}
+              {hasActions ? <th className={TH}>Action</th> : null}
             </tr>
           </thead>
           <tbody>
             {tags.map((tag) => (
               <tr key={tag.id}>
-                <td className={TD}>
-                  {tag.name}
-                  {tag.isNew ? <span className="ml-2 rounded border border-amber-700 bg-amber-100 px-1.5 text-[11px] font-black text-amber-900">New</span> : null}
-                </td>
-                {showPeople ? (
-                  <td className={TD}>
-                    {(tag.assignees || []).map((person) => person.name).join(", ") || <span className="rounded border border-red-700 bg-red-50 px-1.5 text-[11px] font-black text-red-800">Not mapped</span>}
-                    {tag.mappedBy === "AI" ? <div><span className="rounded border border-amber-700 bg-amber-100 px-1.5 text-[11px] font-black text-amber-900">Mapped by AI · please check</span></div> : null}
-                  </td>
-                ) : null}
-                {showPeople ? <td className={TD} style={{ fontWeight: 400 }}>{(tag.trackers || []).map((person) => person.name).join(", ")}</td> : null}
-                {showPeople ? <td className={TD}>{tag.waiting ? <>{tag.waiting}<div className="text-[11px] font-normal">oldest {fmtDate(tag.oldestWaiting)}</div></> : ""}</td> : null}
-                <td className={TD} style={{ fontWeight: 400 }}>{tag.otherNames.join(", ")}</td>
-                <td className={TD} style={{ fontWeight: 400 }}>{tag.createdBy} · {fmtDate(tag.createdAt)}</td>
-                <td className={TD}>{tag.usedIn}</td>
-                {canManage || canMap ? (
-                  <td className={TD}>
-                    {canMap ? <button type="button" onClick={() => { setMerge(null); setEdit(null); setPeople({ id: tag.id, assigneeIds: (tag.assignees || []).map((person) => person.id), trackerIds: (tag.trackers || []).map((person) => person.id), find: "" }); }} className="mr-2 text-xs font-black text-indigo-700 underline">Map</button> : null}
-                    {canManage ? <>
-                    <button type="button" onClick={() => { setMerge(null); setPeople(null); setEdit({ id: tag.id, name: tag.name, description: tag.description || "", otherNames: tag.otherNames.join(", ") }); }} className="mr-2 text-xs font-black text-indigo-700 underline">Edit</button>
-                    <button type="button" disabled={allTags.length < 2} onClick={() => { setEdit(null); setPeople(null); setMerge({ id: tag.id, intoId: "" }); }} className="text-xs font-black text-indigo-700 underline disabled:text-black">Merge</button>
-                    </> : null}
-                  </td>
-                ) : null}
+                <td className={TD}>{tag.name}</td>
+                <td className={TD}>{assigneeCell(tag)}</td>
+                <td className={TD} style={{ fontWeight: 400 }}>{names(tag.trackers)}</td>
+                {unmappedOnly ? <td className={TD}>{tag.waiting || ""}</td> : null}
+                {hasActions ? <td className={TD}>{actionButtons(tag)}</td> : null}
               </tr>
             ))}
-            {!tags.length ? (
-              <tr><td colSpan={columns} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{loading ? "Loading…" : unmappedOnly ? "Every tag has an Assignee. Nothing is waiting." : "No tags yet. The AI adds them as it reads mails."}</td></tr>
-            ) : null}
+            {!tags.length ? <tr><td colSpan={3 + (unmappedOnly ? 1 : 0) + (hasActions ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{empty}</td></tr> : null}
           </tbody>
         </table>
       </div>
 
       {people ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setPeople(null); setEdit(null); setMerge(null); }}>
-        <div className="max-h-full w-full max-w-3xl space-y-2 overflow-y-auto rounded border-2 border-black bg-white p-3" onClick={(event) => event.stopPropagation()}>
-          <div className="text-xs font-black uppercase">Who gets the tasks tagged "{allTags.find((tag) => tag.id === people.id)?.name}"</div>
-          <div className="text-xs text-black">Assignees do the work and can change the status. Trackers can see the task and add remarks. A person can be one or the other.</div>
-          <input value={people.find} onChange={(event) => setPeople({ ...people, find: event.target.value })} placeholder="Find a user…" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
-          <div className="max-h-72 overflow-y-auto border border-slate-400">
-            <table className="min-w-full border-collapse text-sm">
-              <thead className="bg-slate-100 text-xs font-black uppercase"><tr><th className={TH}>User</th><th className={TH}>Assignee</th><th className={TH}>Tracker</th></tr></thead>
-              <tbody>
-                {users
-                  .filter((user) => people.assigneeIds.includes(user.id) || people.trackerIds.includes(user.id) || !people.find.trim() || `${user.name} ${user.designation || ""}`.toLowerCase().includes(people.find.trim().toLowerCase()))
-                  .map((user) => (
-                    <tr key={user.id}>
-                      <td className={TD} style={{ textAlign: "left" }}>{user.name}{user.designation ? <span className="font-normal"> · {user.designation}</span> : null}</td>
-                      <td className={TD}><input type="checkbox" aria-label={`${user.name} assignee`} checked={people.assigneeIds.includes(user.id)} onChange={() => togglePerson("assigneeIds", user.id)} /></td>
-                      <td className={TD}><input type="checkbox" aria-label={`${user.name} tracker`} checked={people.trackerIds.includes(user.id)} onChange={() => togglePerson("trackerIds", user.id)} /></td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
+        <div className={WINDOW} onClick={closeAll}>
+          <div className={`${BOX} sm:max-w-2xl`} onClick={(event) => event.stopPropagation()}>
+            <div className="break-words text-sm font-black uppercase text-black">{allTags.find((tag) => tag.id === people.id)?.name}</div>
+            <input value={people.find} onChange={(event) => setPeople({ ...people, find: event.target.value })} placeholder="Find a user…" className={INPUT} />
+            <div className="min-h-0 flex-1 divide-y divide-slate-300 overflow-y-auto border border-slate-400">
+              {shownUsers.map((user) => {
+                const isAssignee = people.assigneeIds.includes(user.id);
+                const isTracker = people.trackerIds.includes(user.id);
+                return (
+                  <div key={user.id} className="flex items-center gap-2 px-2 py-2 text-black">
+                    <div className="min-w-0 flex-1">
+                      <div className="break-words text-sm font-bold">{user.name}</div>
+                      {user.designation ? <div className="break-words text-xs">{user.designation}</div> : null}
+                    </div>
+                    <button type="button" aria-pressed={isAssignee} onClick={() => setRole(user.id, "assignee")} className={`${BTN} min-w-[5.5rem] py-3 sm:py-2 ${isAssignee ? "bg-indigo-600 text-white" : "bg-white text-black"}`}>Assignee</button>
+                    <button type="button" aria-pressed={isTracker} onClick={() => setRole(user.id, "tracker")} className={`${BTN} min-w-[5.5rem] py-3 sm:py-2 ${isTracker ? "bg-emerald-600 text-white" : "bg-white text-black"}`}>Tracker</button>
+                  </div>
+                );
+              })}
+              {!shownUsers.length ? <div className="p-4 text-center text-sm font-bold text-black">{users.length ? "No user found." : "Loading users…"}</div> : null}
+            </div>
+            <div className="text-xs font-bold text-black">{people.assigneeIds.length} assignee{people.assigneeIds.length === 1 ? "" : "s"} · {people.trackerIds.length} tracker{people.trackerIds.length === 1 ? "" : "s"}{!people.assigneeIds.length && people.trackerIds.length ? " · choose at least one assignee" : ""}</div>
+            <div className="flex gap-2">
+              <button type="button" disabled={busy || (!people.assigneeIds.length && people.trackerIds.length > 0)} onClick={() => void act(`/api/task-tags/${encodeURIComponent(people.id)}/people`, { assigneeIds: people.assigneeIds, trackerIds: people.trackerIds }, closeAll)} className={`${BTN_MAIN} flex-1 py-3 sm:flex-none sm:py-2`}>Save</button>
+              <button type="button" onClick={closeAll} className={`${BTN_PLAIN} flex-1 py-3 sm:flex-none sm:py-2`}>Cancel</button>
+            </div>
           </div>
-          <div className="text-xs text-black">{people.assigneeIds.length} assignee{people.assigneeIds.length === 1 ? "" : "s"}, {people.trackerIds.length} tracker{people.trackerIds.length === 1 ? "" : "s"}. Tasks waiting on this tag go to them when you save. Tasks already with people are not changed.</div>
-          <div className="flex gap-2">
-            <button type="button" disabled={busy || (!people.assigneeIds.length && people.trackerIds.length > 0)} onClick={() => void act(`/api/task-tags/${encodeURIComponent(people.id)}/people`, { assigneeIds: people.assigneeIds, trackerIds: people.trackerIds }, () => setPeople(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Save</button>
-            <button type="button" onClick={() => setPeople(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
-          </div>
-        </div>
         </div>
       ) : null}
 
       {edit ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setPeople(null); setEdit(null); setMerge(null); }}>
-        <div className="w-full max-w-xl space-y-2 rounded border-2 border-black bg-white p-3" onClick={(event) => event.stopPropagation()}>
-          <div className="text-xs font-black uppercase">Edit tag</div>
-          <input value={edit.name} onChange={(event) => setEdit({ ...edit, name: event.target.value })} placeholder="Tag name (1 to 4 words, no numbers)" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
-          <input value={edit.description} onChange={(event) => setEdit({ ...edit, description: event.target.value })} placeholder="When should this tag be used?" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
-          <input value={edit.otherNames} onChange={(event) => setEdit({ ...edit, otherNames: event.target.value })} placeholder="Other names, separated by commas" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
-          <div className="flex gap-2">
-            <button type="button" disabled={busy || !edit.name.trim()} onClick={() => void act(`/api/task-tags/${encodeURIComponent(edit.id)}`, { name: edit.name, description: edit.description, otherNames: edit.otherNames.split(",").map((value) => value.trim()).filter(Boolean) }, () => setEdit(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Save</button>
-            <button type="button" onClick={() => setEdit(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
+        <div className={WINDOW} onClick={closeAll}>
+          <div className={`${BOX} sm:max-w-xl`} onClick={(event) => event.stopPropagation()}>
+            <div className="text-sm font-black uppercase text-black">Edit tag</div>
+            <input value={edit.name} onChange={(event) => setEdit({ ...edit, name: event.target.value })} placeholder="Tag name (1 to 4 words, no numbers)" className={INPUT} />
+            <input value={edit.description} onChange={(event) => setEdit({ ...edit, description: event.target.value })} placeholder="When should this tag be used?" className={INPUT} />
+            <input value={edit.otherNames} onChange={(event) => setEdit({ ...edit, otherNames: event.target.value })} placeholder="Other names, separated by commas" className={INPUT} />
+            <div className="flex gap-2">
+              <button type="button" disabled={busy || !edit.name.trim()} onClick={() => void act(`/api/task-tags/${encodeURIComponent(edit.id)}`, { name: edit.name, description: edit.description, otherNames: edit.otherNames.split(",").map((value) => value.trim()).filter(Boolean) }, closeAll)} className={`${BTN_MAIN} flex-1 py-3 sm:flex-none sm:py-2`}>Save</button>
+              <button type="button" onClick={closeAll} className={`${BTN_PLAIN} flex-1 py-3 sm:flex-none sm:py-2`}>Cancel</button>
+            </div>
           </div>
-        </div>
         </div>
       ) : null}
 
       {merge ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setPeople(null); setEdit(null); setMerge(null); }}>
-        <div className="w-full max-w-xl space-y-2 rounded border-2 border-black bg-white p-3" onClick={(event) => event.stopPropagation()}>
-          <div className="text-xs font-black uppercase">Merge "{allTags.find((tag) => tag.id === merge.id)?.name}" into</div>
-          <select value={merge.intoId} onChange={(event) => setMerge({ ...merge, intoId: event.target.value })} className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm">
-            <option value="">Choose the tag to keep…</option>
-            {allTags.filter((tag) => tag.id !== merge.id).map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-          </select>
-          <div className="text-xs text-black">Every task with the first tag gets the chosen tag, and the first tag is removed. This cannot be undone.</div>
-          <div className="flex gap-2">
-            <button type="button" disabled={busy || !merge.intoId} onClick={() => void act(`/api/task-tags/${encodeURIComponent(merge.id)}/merge`, { intoId: merge.intoId }, () => setMerge(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Merge</button>
-            <button type="button" onClick={() => setMerge(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
+        <div className={WINDOW} onClick={closeAll}>
+          <div className={`${BOX} sm:max-w-xl`} onClick={(event) => event.stopPropagation()}>
+            <div className="break-words text-sm font-black uppercase text-black">Merge "{allTags.find((tag) => tag.id === merge.id)?.name}" into</div>
+            <select value={merge.intoId} onChange={(event) => setMerge({ ...merge, intoId: event.target.value })} className={INPUT}>
+              <option value="">Choose the tag to keep…</option>
+              {allTags.filter((tag) => tag.id !== merge.id).map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
+            </select>
+            <div className="text-xs text-black">Its tasks move to the chosen tag and this tag is removed. This cannot be undone.</div>
+            <div className="flex gap-2">
+              <button type="button" disabled={busy || !merge.intoId} onClick={() => void act(`/api/task-tags/${encodeURIComponent(merge.id)}/merge`, { intoId: merge.intoId }, closeAll)} className={`${BTN_MAIN} flex-1 py-3 sm:flex-none sm:py-2`}>Merge</button>
+              <button type="button" onClick={closeAll} className={`${BTN_PLAIN} flex-1 py-3 sm:flex-none sm:py-2`}>Cancel</button>
+            </div>
           </div>
-        </div>
         </div>
       ) : null}
     </div>

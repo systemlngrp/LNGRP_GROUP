@@ -8,7 +8,7 @@ import type { Express, Request, Response } from "express";
 import type mysql from "mysql2/promise";
 import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
-import { AI_FINISHED, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
+import { AI_FINISHED, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 
 const LOG = "[MAIL_TASKS]";
@@ -393,7 +393,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
     if (!MAIL_TASKS_ENABLED) { res.status(503).json({ error: "Tasks View is switched off." }); return null; }
     const user = await deps.getRequestUser(req);
     if (!user) { res.status(401).json({ error: "Unauthorized" }); return null; }
-    if (![TASKS_MENU, TASKS_TRACKING_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU].some((menu) => deps.hasPermission(user, menu))) { res.status(403).json({ error: "Forbidden" }); return null; }
+    if (![TASKS_MENU, TASKS_TRACKING_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, TAGS_MASTER_MENU].some((menu) => deps.hasPermission(user, menu))) { res.status(403).json({ error: "Forbidden" }); return null; }
     const db = await deps.getPool();
     if (!db) { res.status(503).json({ error: "Database unavailable" }); return null; }
     await ensureMailTaskSchema(db);
@@ -401,8 +401,8 @@ export function registerMailTasks(app: Express, deps: Deps) {
   };
   const isSuper = (user: AppUser) => Boolean(deps.isSuperAdmin?.(user));
   // People who map tags to assignees and clear untagged tasks: the System Admin and users
-  // given the "Unmapped Tags" or "Untagged Tasks" menu.
-  const canMap = (user: AppUser) => isSuper(user) || deps.hasPermission(user, TAG_MAPPING_MENU) || deps.hasPermission(user, UNTAGGED_MENU);
+  // given the "Task Tags Master", "Unmapped Tags" or "Untagged Tasks" menu.
+  const canMap = (user: AppUser) => isSuper(user) || [TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU].some((menu) => deps.hasPermission(user, menu));
   // They may act on a task while it is still held back; the System Admin on any task.
   const manages = async (db: Db, user: AppUser, taskId: string) => isSuper(user) || (canMap(user) && (await routingState(db, taskId)) === "Held");
   const fail = (res: Response, label: string, error: unknown) => {

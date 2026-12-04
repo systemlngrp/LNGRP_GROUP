@@ -12,6 +12,7 @@ const LOG = "[MAIL_ROUTING]";
 type Db = Pick<mysql.Pool, "query">;
 export const TAG_MAPPING_MENU = "/tasks/unmapped-tags";
 export const UNTAGGED_MENU = "/tasks/untagged";
+export const TAGS_MASTER_MENU = "/tasks/tags";
 export type TagPeople = { assignees: { id: string; name: string }[]; trackers: { id: string; name: string }[]; mappedBy: string; mappedAt: string };
 
 const nowIso = () => new Date().toISOString();
@@ -235,7 +236,7 @@ export function buildUnmappedMessage(template: string, summary: { tags: { name: 
   return base
     .replace(/\{\{\s*tags\s*\}\}/g, tags)
     .replace(/\{\{\s*untagged\s*\}\}/g, String(summary.untagged))
-    .replace(/\{\{\s*link\s*\}\}/g, `${appUrl.replace(/\/+$/, "")}${TAG_MAPPING_MENU}`);
+    .replace(/\{\{\s*link\s*\}\}/g, `${appUrl.replace(/\/+$/, "")}/#${TAG_MAPPING_MENU}`);
 }
 
 /** India date and time of day, for the once-a-day reminder. */
