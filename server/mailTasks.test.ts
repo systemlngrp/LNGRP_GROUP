@@ -104,17 +104,27 @@ describe("who gets a task", () => {
 
   it("To are assignees; CC and BCC are trackers", () => {
     const result = tasks.decideTaskPeople({ toList: "N <NPD@lngrp.in>, x@cust.com", ccList: "operations@lngrp.in", seenInMailboxes: '["npd@lngrp.in","operations@lngrp.in","boss@lngrp.in"]', sender: "c@cust.com" }, byEmail);
-    assert.deepEqual(result, { assignees: ["A"], trackers: ["C", "D"] });
+    assert.deepEqual(result, { assignees: ["A"], trackers: ["C", "D"], sentOnly: false });
   });
 
   it("with none of our users in To, everyone who received it is an assignee", () => {
     const result = tasks.decideTaskPeople({ toList: "x@cust.com", ccList: "npd@lngrp.in", seenInMailboxes: "npd@lngrp.in, boss@lngrp.in", sender: "c@cust.com" }, byEmail);
-    assert.deepEqual(result, { assignees: ["A", "D"], trackers: [] });
+    assert.deepEqual(result, { assignees: ["A", "D"], trackers: [], sentOnly: false });
   });
 
   it("an internal sender tracks the task", () => {
     const result = tasks.decideTaskPeople({ toList: "misdesk@lngrp.in", ccList: "", seenInMailboxes: "misdesk@lngrp.in", sender: "Boss <boss@lngrp.in>" }, byEmail);
-    assert.deepEqual(result, { assignees: ["B"], trackers: ["D"] });
+    assert.deepEqual(result, { assignees: ["B"], trackers: ["D"], sentOnly: false });
+  });
+
+  it("our own mail to a customer has no assignee; the sender and CC'd colleagues track", () => {
+    const result = tasks.decideTaskPeople({ toList: "x@cust.com", ccList: "operations@lngrp.in", seenInMailboxes: "npd@lngrp.in, operations@lngrp.in", sender: "N <npd@lngrp.in>" }, byEmail);
+    assert.deepEqual(result, { assignees: [], trackers: ["C", "A"], sentOnly: true });
+  });
+
+  it("our own mail to a group address is a task for the colleagues who received it", () => {
+    const result = tasks.decideTaskPeople({ toList: "all@lngrp.in", ccList: "", seenInMailboxes: "boss@lngrp.in, npd@lngrp.in, misdesk@lngrp.in", sender: "boss@lngrp.in" }, byEmail);
+    assert.deepEqual(result, { assignees: ["A", "B"], trackers: ["D"], sentOnly: false });
   });
 
   it("reads the message ids a reply points to", () => {
@@ -266,5 +276,66 @@ describe("tasks from mails, end to end", () => {
     current.user = { id: "u-noaccess", name: "No", role: "Employee", status: "Active" };
     assert.equal((await call("GET /api/tasks", { query: { view: "my" } })).statusCode, 403);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM mail_messages WHERE processStatus <> 'Tasked'").get()!.n, 0);
+  });
+});
+
+describe("conversations: sent mails and late originals", () => {
+  it("keeps our own replies with the task without making them tasks", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    const { db, sqlite } = makeDb();
+    const insertUser = sqlite.prepare("INSERT INTO users (id, name, email, designation, role, status) VALUES (?, ?, ?, '', ?, ?)");
+    Object.values(users).forEach((user) => insertUser.run(user.id, user.name, user.email, user.role, user.status));
+    await tasks.ensureMailTaskSchema(db);
+    const current = { user: users.npd as any };
+    const { call } = makeApp(db, current);
+    const count = (sql: string) => Number((sqlite.prepare(sql).get() as any).n);
+    const status = (key: string) => (sqlite.prepare("SELECT processStatus FROM mail_messages WHERE uniqueKey = ?").get(key) as any).processStatus;
+
+    // 1. One of our users writes to a customer first: stored, but not a task.
+    await intake.saveMail(db, mail({ uniqueKey: "s1", messageId: "s1", internetMessageId: "<quote@lngrp.in>", sender: "Deborishi <npd@lngrp.in>", to: "Buyer <b@cust.com>", cc: "", subject: "Quotation for cartons", body: "Our quotation is attached.", receivedAt: "2026-12-01T09:00:00Z", seenInMailboxes: "npd@lngrp.in" }));
+    assert.equal(await tasks.processPendingMails(db), 1);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 0);
+    assert.equal(status("s1"), "SentOnly");
+
+    // 2. The customer answers: now it is a task, and it carries our quotation too.
+    await intake.saveMail(db, mail({ uniqueKey: "r1", messageId: "r1", internetMessageId: "<ans@cust.com>", inReplyTo: "<quote@lngrp.in>", references: "<quote@lngrp.in>", sender: "Buyer <b@cust.com>", to: "npd@lngrp.in", cc: "", subject: "Re: Quotation for cartons", body: "Please revise the rate.", receivedAt: "2026-12-01T11:00:00Z", seenInMailboxes: "npd@lngrp.in" }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 1);
+    assert.equal(status("s1"), "Tasked");
+    let res = await call("GET /api/tasks", { query: { view: "my" } });
+    assert.equal(res.body[0].mailCount, 2);
+    const taskId = res.body[0].id;
+    res = await call("GET /api/tasks/:id", { params: { id: taskId } });
+    assert.deepEqual(res.body.mails.map((entry: any) => entry.subject).sort(), ["Quotation for cartons", "Re: Quotation for cartons"]);
+
+    // 3. Our reply joins the task; the sender stays its assignee and a finished task stays finished.
+    assert.equal((await call("POST /api/tasks/:id/status", { params: { id: taskId }, body: { status: "Done" } })).statusCode, 200);
+    await intake.saveMail(db, mail({ uniqueKey: "s2", messageId: "s2", internetMessageId: "<rev@lngrp.in>", inReplyTo: "<ans@cust.com>", references: "<quote@lngrp.in> <ans@cust.com>", sender: "Deborishi <npd@lngrp.in>", to: "b@cust.com", cc: "operations@lngrp.in", subject: "Re: Quotation for cartons", body: "Revised rate attached.", receivedAt: "2026-12-01T12:00:00Z", seenInMailboxes: "npd@lngrp.in, operations@lngrp.in" }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 1);
+    res = await call("GET /api/tasks/:id", { params: { id: taskId } });
+    assert.equal(res.body.task.status, "Done");
+    assert.equal(res.body.mails.length, 3);
+    assert.deepEqual(sqlite.prepare("SELECT userId, role FROM task_people ORDER BY userId").all().map((row: any) => `${row.userId}:${row.role}`), ["u-npd:assignee", "u-ops:tracker"]);
+
+    // 4. The customer writes again: the task reopens.
+    await intake.saveMail(db, mail({ uniqueKey: "r2", messageId: "r2", internetMessageId: "<ok@cust.com>", inReplyTo: "<rev@lngrp.in>", sender: "Buyer <b@cust.com>", to: "npd@lngrp.in", cc: "", subject: "Re: Quotation for cartons", body: "One more change.", receivedAt: "2026-12-01T13:00:00Z", seenInMailboxes: "npd@lngrp.in" }));
+    await tasks.processPendingMails(db);
+    assert.equal((await call("GET /api/tasks/:id", { params: { id: taskId } })).body.task.status, "Assigned");
+
+    // 5. An original that is fetched after its reply (a backfill) joins the reply's task quietly.
+    await intake.saveMail(db, mail({ uniqueKey: "b2", messageId: "b2", internetMessageId: "<re-enq@cust.com>", inReplyTo: "<enq@cust.com>", sender: "Other <o@cust.com>", to: "misdesk@lngrp.in", cc: "", subject: "Re: Enquiry", receivedAt: "2026-11-20T10:00:00Z", seenInMailboxes: "misdesk@lngrp.in" }));
+    await tasks.processPendingMails(db);
+    current.user = users.mis;
+    const enquiry = (await call("GET /api/tasks", { query: { view: "my" } })).body[0];
+    assert.equal((await call("POST /api/tasks/:id/status", { params: { id: enquiry.id }, body: { status: "Done" } })).statusCode, 200);
+    await intake.saveMail(db, mail({ uniqueKey: "b1", messageId: "b1", internetMessageId: "<enq@cust.com>", sender: "Other <o@cust.com>", to: "misdesk@lngrp.in", cc: "", subject: "Enquiry", receivedAt: "2026-11-19T10:00:00Z", seenInMailboxes: "misdesk@lngrp.in" }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 2);
+    res = await call("GET /api/tasks/:id", { params: { id: enquiry.id } });
+    assert.equal(res.body.mails.length, 2);
+    assert.equal(res.body.task.status, "Done");
+    assert.equal(count("SELECT COUNT(*) AS n FROM mail_messages WHERE processStatus <> 'Tasked'"), 0);
   });
 });

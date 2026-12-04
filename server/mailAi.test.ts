@@ -230,3 +230,87 @@ describe("AI engine, end to end", () => {
     assert.deepEqual(taskTags("Delivery Status Notification (Failure)"), ["Purchase Order"]);
   });
 });
+
+describe("AI reads the whole conversation", () => {
+  it("re-reads a task when a mail joins, keeps tags a person set, and suggests done", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    const { db, sqlite } = makeDb();
+    sqlite.prepare("INSERT INTO users VALUES ('u1', 'Abhijit', 'misdesk@lngrp.in', '', 'Employee', 'Active')").run();
+    await tasks.ensureMailTaskSchema(db);
+    const send = async (key: string, extra: Record<string, unknown>) => {
+      await intake.saveMail(db, intake.parseMailPayload({ uniqueKey: key, mailbox: "misdesk@lngrp.in", messageId: key, internetMessageId: `<${key}@c>`, sender: "C <c@cust.com>", to: "misdesk@lngrp.in", subject: "Artwork for 18g carton", receivedAt: "2026-12-03T10:00:00Z", seenInMailboxes: "misdesk@lngrp.in", ...extra }) as any);
+      await tasks.processPendingMails(db);
+    };
+    const calls: any[][] = [];
+    const replies: (string | Error)[] = [];
+    ai.setAiGenerateForTests(async (parts) => { calls.push(parts); const next = replies.shift(); if (next instanceof Error) throw next; return next ?? "{}"; });
+    const reply = (extra: Record<string, unknown>) => JSON.stringify({ tags: [], summary: "", noAction: false, suggestDone: false, references: {}, needFiles: [], ...extra });
+    const aiRow = () => sqlite.prepare("SELECT summary, aiStatus, refsJson FROM task_ai").get() as any;
+    const tagsNow = () => sqlite.prepare("SELECT g.name FROM task_tag_links l JOIN task_tags g ON g.id = l.tagId ORDER BY g.name").all().map((row: any) => row.name);
+    const waitOver = () => sqlite.prepare("UPDATE task_ai SET updatedAt = '2026-01-01T00:00:00.000Z' WHERE aiStatus = 'Stale'").run();
+
+    // First mail: read alone.
+    await send("t1", { body: "Please share the artwork for approval." });
+    replies.push(reply({ tags: [{ name: "Artwork Approval", isNew: true, description: "d", reason: "r" }], summary: "Customer asks for the artwork." }));
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    assert.doesNotMatch(String(calls[0][0].text), /EARLIER MAILS OF THIS CONVERSATION/);
+
+    // Our reply joins: the task waits a few minutes, then the AI reads both mails together.
+    await send("t2", { internetMessageId: "<t2@lngrp.in>", inReplyTo: "<t1@c>", sender: "Abhijit <misdesk@lngrp.in>", to: "c@cust.com", subject: "Re: Artwork for 18g carton", body: "Artwork attached.\n\nOn Thu, 3 Dec 2026 at 10:00, C <c@cust.com> wrote:\n> Please share the artwork for approval.", receivedAt: "2026-12-03T11:00:00Z" });
+    assert.equal(aiRow().aiStatus, "Stale");
+    assert.equal(aiRow().summary, "Customer asks for the artwork.");
+    assert.equal(await ai.runMailAi(db, "m"), 0);
+    waitOver();
+    replies.push(reply({ tags: [{ name: "Artwork Approval" }, { name: "Dispatch", isNew: true, description: "d", reason: "r" }], summary: "We sent the artwork; customer's approval is awaited." }));
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    const prompt = String(calls[1][0].text);
+    assert.match(prompt, /EARLIER MAILS OF THIS CONVERSATION[\s\S]*Please share the artwork for approval\.[\s\S]*END OF EARLIER MAILS/);
+    assert.match(prompt, /already carries these tags: Artwork Approval/);
+    assert.match(prompt, /MAIL START[\s\S]*Artwork attached\./);
+    assert.equal(aiRow().summary, "We sent the artwork; customer's approval is awaited.");
+    assert.deepEqual(tagsNow(), ["Artwork Approval", "Dispatch"]);
+
+    // A person corrects the tags; later re-reads leave them alone.
+    const routes: Record<string, (req: any, res: any) => Promise<any>> = {};
+    tasks.registerMailTasks({ post: (p: string, h: any) => { routes["POST " + p] = h; }, get: (p: string, h: any) => { routes["GET " + p] = h; } } as any, {
+      getPool: async () => db, getRequestUser: async () => ({ id: "u1", name: "Abhijit", role: "Employee", status: "Active" }), hasPermission: () => true, isSuperAdmin: () => false,
+    });
+    const call = async (key: string, req: any = {}) => {
+      const res: any = { statusCode: 200, body: null };
+      res.status = (code: number) => { res.statusCode = code; return res; };
+      res.json = (body: any) => { res.body = body; return res; };
+      await routes[key]({ query: {}, params: {}, body: {}, headers: {}, ...req }, res);
+      return res;
+    };
+    const taskId = (sqlite.prepare("SELECT id FROM tasks").get() as any).id;
+    const artworkId = (sqlite.prepare("SELECT id FROM task_tags WHERE name = 'Artwork Approval'").get() as any).id;
+    assert.equal((await call("POST /api/tasks/:id/tags", { params: { id: taskId }, body: { tagIds: [artworkId] } })).statusCode, 200);
+    await send("t3", { inReplyTo: "<t2@lngrp.in>", subject: "Re: Artwork for 18g carton", body: "Approved, thank you. Nothing more needed.", receivedAt: "2026-12-03T12:00:00Z" });
+    waitOver();
+    replies.push(reply({ tags: [{ name: "Dispatch" }], summary: "Customer approved the artwork.", suggestDone: true, references: { item: "18g carton" } }));
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    assert.deepEqual(tagsNow(), ["Artwork Approval"]);
+    let detail = (await call("GET /api/tasks/:id", { params: { id: taskId } })).body;
+    assert.equal(detail.ai.summary, "Customer approved the artwork.");
+    assert.equal(detail.ai.suggestDone, true);
+    assert.deepEqual(detail.ai.references, { item: "18g carton" });
+    assert.equal((await call("GET /api/tasks", { query: { view: "my" } })).body[0].mailCount, 3);
+
+    // The hint goes once the task is done.
+    await call("POST /api/tasks/:id/status", { params: { id: taskId }, body: { status: "Done" } });
+    detail = (await call("GET /api/tasks/:id", { params: { id: taskId } })).body;
+    assert.equal(detail.ai.suggestDone, false);
+
+    // A failed re-read keeps the last good summary.
+    await send("t4", { inReplyTo: "<t3@c>", subject: "Re: Artwork for 18g carton", body: "One more thing.", receivedAt: "2026-12-03T13:00:00Z" });
+    waitOver();
+    replies.push(new Error("AI down"));
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    assert.deepEqual([aiRow().summary, aiRow().aiStatus], ["Customer approved the artwork.", "Done"]);
+
+    // The quoted trail under a mail is not sent twice.
+    assert.equal(ai.withoutQuotedTrail("Artwork attached, please check and confirm at the earliest.\n\nOn Thu, 3 Dec 2026 at 10:00, C <c@cust.com> wrote:\n> old text"), "Artwork attached, please check and confirm at the earliest.");
+    assert.deepEqual(ai.parseAiMeta('{"poNumber":"1"}'), { references: { poNumber: "1" }, suggestDone: false, tagsManual: false });
+  });
+});

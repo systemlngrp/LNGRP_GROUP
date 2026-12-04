@@ -12,7 +12,7 @@ export type TasksViewKind = "my" | "tracking" | "unmatched" | "all";
 type TaskRow = {
   id: string; title: string; status: string; statusByName?: string; sender?: string;
   lastMailAt?: string; createdAt?: string; lastUpdateAt?: string; lastUpdateBy?: string;
-  attachmentCount: number; assignees: string[]; trackers: string[];
+  attachmentCount: number; mailCount?: number; assignees: string[]; trackers: string[];
   summary?: string; noAction?: boolean; tags?: TagRef[];
 };
 type TagRef = { id: string; name: string };
@@ -26,7 +26,7 @@ type TaskDetail = {
   mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
   attachments: { id: string; mailId: string; filename: string; mimeType?: string; sizeBytes: number; onServer: boolean; driveUrl?: string }[];
   tags?: TagRef[];
-  ai?: { summary: string; noAction: boolean; references: Record<string, string>; read: boolean } | null;
+  ai?: { summary: string; noAction: boolean; references: Record<string, string>; read: boolean; suggestDone?: boolean } | null;
 };
 const MAX_TAGS = 3;
 const REFERENCE_LABELS: Record<string, string> = { customer: "Customer", poNumber: "PO Number", poDate: "PO Date", invoiceNumber: "Invoice Number", item: "Item", quantity: "Quantity", dueDate: "Due Date" };
@@ -159,7 +159,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
             {rows.map((row) => (
               <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer hover:bg-indigo-50">
                 <td className={TD}>{fmtDateTime(row.lastMailAt)}</td>
-                <td className={TD} style={LONG_TEXT}>{row.title}</td>
+                <td className={TD} style={LONG_TEXT}>{row.title}{Number(row.mailCount || 0) > 1 ? <span className="ml-2 whitespace-nowrap rounded border border-black px-1 text-[11px] font-black">{row.mailCount} mails</span> : null}</td>
                 <td className={TD} style={{ ...LONG_TEXT, fontWeight: 400 }}>{row.summary || ""}</td>
                 <td className={TD}>
                   <div className="flex flex-wrap justify-center gap-1">
@@ -388,6 +388,12 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                 {detail.ai && Object.keys(detail.ai.references || {}).length ? (
                   <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
                     {Object.entries(detail.ai.references).map(([key, value]) => <span key={key}><span className="font-black">{REFERENCE_LABELS[key] || key}:</span> {value}</span>)}
+                  </div>
+                ) : null}
+                {detail.ai?.suggestDone ? (
+                  <div className="flex flex-wrap items-center gap-2 rounded border-2 border-black bg-emerald-50 px-2 py-1 text-xs font-bold text-black">
+                    <span>AI reading of the conversation: nothing more seems to be needed.</span>
+                    {isAssignee ? <button type="button" disabled={busy} onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/status`, { status: "Done" })} className="rounded border-2 border-black bg-emerald-600 px-2 py-0.5 text-xs font-black uppercase text-white hover:bg-emerald-700 disabled:opacity-50">Mark Done</button> : null}
                   </div>
                 ) : null}
                 {detail.ai?.summary || detail.tags?.length ? <div className="text-[11px] text-black">Tags, summary and details are read by AI and can be wrong. Check the mail before acting.</div> : null}
