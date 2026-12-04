@@ -876,8 +876,6 @@ export function registerMailTasks(app, deps) {
                 if (userRows.length !== all.length)
                     return res.status(400).json({ error: "One of the chosen users is not active." });
             }
-            if (trackerIds.length && !assigneeIds.length)
-                return res.status(400).json({ error: "Choose at least one assignee. A tag with trackers only cannot take tasks." });
             await setTagPeople(db, id, assigneeIds, trackerIds, user.name);
             const released = assigneeIds.length ? await routeHeldTasksOfTag(db, id) : 0;
             return res.json({ ok: true, released });
