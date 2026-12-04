@@ -4,8 +4,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TASKS_ENABLED } from "./config.js";
+import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
+import { AI_FINISHED, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 const LOG = "[MAIL_TASKS]";
 export const TASK_STATUSES = ["Assigned", "In Progress", "Done"];
@@ -149,6 +150,7 @@ export async function ensureMailTaskSchema(db) {
     \`updatedAt\` VARCHAR(30),
     PRIMARY KEY (\`driveFileId\`, \`email\`)
   ) DEFAULT CHARSET=utf8mb4`);
+    await ensureRoutingSchema(db);
     schemaReady = true;
 }
 /**
@@ -178,6 +180,9 @@ async function addSystemRemark(db, taskId, remark, user) {
 }
 /** Adds people who are not on the task yet. Nobody already on it is moved up or down. */
 async function addPeople(db, taskId, decided, users, reassigned) {
+    // A task routed by tags takes its people from the Task Tags Master, never from recipients.
+    if (await routingState(db, taskId))
+        return;
     const [rows] = await db.query("SELECT `userId` FROM `task_people` WHERE `taskId` = ?", [taskId]);
     const present = new Set(rows.map((row) => String(row.userId)));
     const nameById = new Map(users.map((user) => [user.id, user.name]));
@@ -276,6 +281,9 @@ export async function processMailIntoTask(db, mail, users) {
             taskId = crypto.randomUUID();
             await db.query("INSERT INTO `tasks` (`id`, `title`, `status`, `statusByName`, `reassigned`, `firstMailId`, `sender`, `lastMailAt`, `createdAt`, `lastUpdateAt`, `lastUpdateBy`) VALUES (?, ?, 'Assigned', 'System', 0, ?, ?, ?, ?, ?, 'System')", [taskId, String(mail.subject || "").trim().slice(0, 1000) || "(no subject)", mailId, String(mail.sender || "").slice(0, 500), mail.receivedAt || now, now, now]);
             await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
+            // Routed by tags: held back until the AI has tagged it and the tag has people.
+            if (tagRoutingApplies(mail.receivedAt || now))
+                await holdTask(db, taskId);
             await addPeople(db, taskId, decided, users, false);
         }
         await attachReferencedMails(db, taskId, referenced);
@@ -339,7 +347,7 @@ export function registerMailTasks(app, deps) {
             res.status(401).json({ error: "Unauthorized" });
             return null;
         }
-        if (!deps.hasPermission(user, TASKS_MENU) && !deps.hasPermission(user, TASKS_TRACKING_MENU)) {
+        if (![TASKS_MENU, TASKS_TRACKING_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU].some((menu) => deps.hasPermission(user, menu))) {
             res.status(403).json({ error: "Forbidden" });
             return null;
         }
@@ -352,6 +360,11 @@ export function registerMailTasks(app, deps) {
         return { db, user };
     };
     const isSuper = (user) => Boolean(deps.isSuperAdmin?.(user));
+    // People who map tags to assignees and clear untagged tasks: the System Admin and users
+    // given the "Unmapped Tags" or "Untagged Tasks" menu.
+    const canMap = (user) => isSuper(user) || deps.hasPermission(user, TAG_MAPPING_MENU) || deps.hasPermission(user, UNTAGGED_MENU);
+    // They may act on a task while it is still held back; the System Admin on any task.
+    const manages = async (db, user, taskId) => isSuper(user) || (canMap(user) && (await routingState(db, taskId)) === "Held");
     const fail = (res, label, error) => {
         console.error(`${LOG} ${label} failed:`, error);
         return res.status(500).json({ error: `${label} failed.` });
@@ -374,10 +387,19 @@ export function registerMailTasks(app, deps) {
                 if (!isSuper(user))
                     return res.status(403).json({ error: "Only the System Admin can see all tasks." });
             }
+            else if (view === "untagged" || view === "held") {
+                // Held back: "untagged" = the AI could not tag it; "held" = everything still waiting.
+                if (!canMap(user))
+                    return res.status(403).json({ error: "Forbidden" });
+                join = "JOIN `task_routing` r ON r.`taskId` = t.`id` AND r.`state` = 'Held'";
+                if (view === "untagged")
+                    where.push(`${AI_FINISHED} AND NOT EXISTS (SELECT 1 FROM \`task_tag_links\` l WHERE l.\`taskId\` = t.\`id\`)`);
+            }
             else if (view === "unmatched") {
                 if (user.role !== "Admin")
                     return res.status(403).json({ error: "Forbidden" });
                 where.push("NOT EXISTS (SELECT 1 FROM `task_people` p WHERE p.`taskId` = t.`id`)");
+                where.push("NOT EXISTS (SELECT 1 FROM `task_routing` r WHERE r.`taskId` = t.`id`)");
             }
             else {
                 join = "JOIN `task_people` me ON me.`taskId` = t.`id` AND me.`userId` = ? AND me.`role` = ?";
@@ -459,7 +481,7 @@ export function registerMailTasks(app, deps) {
             const file = rows[0];
             if (!file)
                 return res.status(404).json({ error: "File not found." });
-            if (!isSuper(user) && !(await myRole(db, String(file.taskId), user.id)))
+            if (!(await manages(db, user, String(file.taskId))) && !(await myRole(db, String(file.taskId), user.id)))
                 return res.status(403).json({ error: "Forbidden" });
             const root = mailFilesDir();
             const full = file.localPath ? path.resolve(root, String(file.localPath)) : "";
@@ -491,7 +513,9 @@ export function registerMailTasks(app, deps) {
             const role = people.find((person) => String(person.userId) === user.id)?.role || null;
             // Only people on the task may open it. A task nobody could be matched to is open to
             // Admins, and the System Admin may open any task.
-            if (!role && !isSuper(user) && !(user.role === "Admin" && !people.length))
+            const routing = await routingState(db, taskId);
+            const managing = isSuper(user) || (canMap(user) && routing === "Held");
+            if (!role && !managing && !(user.role === "Admin" && !people.length && !routing))
                 return res.status(403).json({ error: "Forbidden" });
             const [remarks] = await db.query("SELECT `id`, `userName`, `kind`, `remark`, `createdAt` FROM `task_remarks` WHERE `taskId` = ? ORDER BY `createdAt`", [taskId]);
             const [mails] = await db.query("SELECT m.`id`, m.`sender`, m.`toList`, m.`ccList`, m.`subject`, m.`bodyText`, m.`receivedAt` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`, m.`collectedAt`", [taskId]);
@@ -511,7 +535,7 @@ export function registerMailTasks(app, deps) {
             const meta = parseAiMeta(aiRow?.refsJson);
             const wasRead = aiRow?.aiStatus === "Done" || aiRow?.aiStatus === "Stale";
             const ai = aiRow ? { summary: String(aiRow.summary || ""), noAction: Number(aiRow.noAction || 0) === 1, references: wasRead ? meta.references : {}, read: wasRead, suggestDone: wasRead && meta.suggestDone && String(task.status) !== "Done" } : null;
-            return res.json({ task, myRole: role, canManage: isSuper(user), people, remarks, mails, attachments, tags: tagRows, ai });
+            return res.json({ task, myRole: role, canManage: managing, held: routing === "Held", people, remarks, mails, attachments, tags: tagRows, ai });
         }
         catch (error) {
             return fail(res, "Loading the task", error);
@@ -527,7 +551,7 @@ export function registerMailTasks(app, deps) {
             const status = String(req.body?.status || "");
             if (!TASK_STATUSES.includes(status))
                 return res.status(400).json({ error: "Status must be Assigned, In Progress or Done." });
-            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
+            if (!(await manages(db, user, taskId)) && (await myRole(db, taskId, user.id)) !== "assignee")
                 return res.status(403).json({ error: "Only an assignee can change the status." });
             const now = nowIso();
             await db.query("UPDATE `tasks` SET `status` = ?, `statusByName` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [status, user.name, now, user.name, taskId]);
@@ -569,7 +593,7 @@ export function registerMailTasks(app, deps) {
             const remark = String(req.body?.remark || "").trim().slice(0, 1000);
             if (!toUserId)
                 return res.status(400).json({ error: "Choose a user." });
-            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
+            if (!(await manages(db, user, taskId)) && (await myRole(db, taskId, user.id)) !== "assignee")
                 return res.status(403).json({ error: "Only an assignee can reassign." });
             const [taskRows] = await db.query("SELECT `status` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
             if (String(taskRows[0]?.status) === "Done")
@@ -592,6 +616,8 @@ export function registerMailTasks(app, deps) {
                 await db.query("INSERT INTO `task_people` (`id`, `taskId`, `userId`, `userName`, `role`, `addedAt`) VALUES (?, ?, ?, ?, 'assignee', ?)", [crypto.randomUUID(), taskId, toUserId, String(target.name || ""), now]);
             }
             await db.query("UPDATE `tasks` SET `status` = 'Assigned', `statusByName` = ?, `reassigned` = 1, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [user.name, now, user.name, taskId]);
+            // Given to a person by hand: no longer waiting for a tag.
+            await markRouted(db, taskId);
             await addSystemRemark(db, taskId, `Reassigned to ${String(target.name || "")}.${remark ? " " + remark : ""}`, user);
             return res.json({ ok: true });
         }
@@ -607,7 +633,7 @@ export function registerMailTasks(app, deps) {
                 return;
             const { db, user } = ctx;
             const taskId = String(req.params.id);
-            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
+            if (!(await manages(db, user, taskId)) && (await myRole(db, taskId, user.id)) !== "assignee")
                 return res.status(403).json({ error: "Only an assignee can change the tags." });
             const wanted = [...new Set((Array.isArray(req.body?.tagIds) ? req.body.tagIds : []).map((id) => String(id || "").trim()).filter(Boolean))];
             if (wanted.length > MAX_TAGS_PER_TASK)
@@ -632,6 +658,8 @@ export function registerMailTasks(app, deps) {
                 await db.query("INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, '', 0, ?, 'Manual', 0, '', ?)", [taskId, JSON.stringify(meta), nowIso()]);
             await addSystemRemark(db, taskId, "Tags changed.", user);
             await touchTask(db, taskId, user.name);
+            // The people of the new tags come onto the task (and a held task is released).
+            await routeTaskByTags(db, taskId);
             return res.json({ ok: true });
         }
         catch (error) {
@@ -646,7 +674,7 @@ export function registerMailTasks(app, deps) {
                 return;
             const { db, user } = ctx;
             const taskId = String(req.params.id);
-            if (!isSuper(user) && (await myRole(db, taskId, user.id)) !== "assignee")
+            if (!(await manages(db, user, taskId)) && (await myRole(db, taskId, user.id)) !== "assignee")
                 return res.status(403).json({ error: "Only an assignee can change this." });
             const noAction = req.body?.noAction === true ? 1 : 0;
             const [rows] = await db.query("SELECT `taskId` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [taskId]);
@@ -697,11 +725,25 @@ export function registerMailTasks(app, deps) {
                     from: MAIL_AI_FROM || null, perMinute: MAIL_AI_BATCH,
                 };
             }
+            const tagPeople = await loadTagPeople(ctx.db);
+            const waiting = await unmappedSummary(ctx.db);
+            const waitingByTag = new Map(waiting.tags.map((tag) => [tag.id, tag]));
             return res.json({
                 canManage: isSuper(ctx.user),
+                canMap: canMap(ctx.user),
+                tagRouting: MAIL_TAG_ROUTING,
+                untagged: waiting.untagged,
                 aiOn: MAIL_AI_ENABLED,
                 aiStatus,
-                tags: rows.map((row) => ({ ...row, otherNames: parseOtherNames(row.otherNames), isNew: Number(row.isNew || 0) === 1, usedIn: Number(row.usedIn || 0) })),
+                tags: rows.map((row) => {
+                    const people = tagPeople.get(String(row.id));
+                    return {
+                        ...row, otherNames: parseOtherNames(row.otherNames), isNew: Number(row.isNew || 0) === 1, usedIn: Number(row.usedIn || 0),
+                        assignees: people?.assignees || [], trackers: people?.trackers || [], mappedBy: people?.mappedBy || "",
+                        // Tasks held back because this tag has no assignee yet.
+                        waiting: waitingByTag.get(String(row.id))?.waiting || 0, oldestWaiting: waitingByTag.get(String(row.id))?.oldest || "",
+                    };
+                }),
             });
         }
         catch (error) {
@@ -740,6 +782,38 @@ export function registerMailTasks(app, deps) {
             return fail(res, "Saving the tag", error);
         }
     });
+    // Who gets the tasks of this tag. Saving it releases every task that was waiting on the tag.
+    app.post("/api/task-tags/:id/people", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const { db, user } = ctx;
+            if (!canMap(user))
+                return res.status(403).json({ error: "You are not allowed to map tags." });
+            const id = String(req.params.id);
+            const [tagRows] = await db.query("SELECT `id` FROM `task_tags` WHERE `id` = ? AND `status` = 'Active' LIMIT 1", [id]);
+            if (!tagRows.length)
+                return res.status(404).json({ error: "Tag not found." });
+            const clean = (value) => [...new Set((Array.isArray(value) ? value : []).map((entry) => String(entry || "").trim()).filter(Boolean))].slice(0, 30);
+            const assigneeIds = clean(req.body?.assigneeIds);
+            const trackerIds = clean(req.body?.trackerIds);
+            const all = [...new Set([...assigneeIds, ...trackerIds])];
+            if (all.length) {
+                const [userRows] = await db.query("SELECT `id` FROM `users` WHERE `id` IN (?) AND `status` = 'Active'", [all]);
+                if (userRows.length !== all.length)
+                    return res.status(400).json({ error: "One of the chosen users is not active." });
+            }
+            if (trackerIds.length && !assigneeIds.length)
+                return res.status(400).json({ error: "Choose at least one assignee. A tag with trackers only cannot take tasks." });
+            await setTagPeople(db, id, assigneeIds, trackerIds, user.name);
+            const released = assigneeIds.length ? await routeHeldTasksOfTag(db, id) : 0;
+            return res.json({ ok: true, released });
+        }
+        catch (error) {
+            return fail(res, "Saving the tag's people", error);
+        }
+    });
     // System Admin: merge one tag into another. Every task carrying the old tag gets the other one.
     app.post("/api/task-tags/:id/merge", async (req, res) => {
         try {
@@ -767,6 +841,8 @@ export function registerMailTasks(app, deps) {
             }
             await db.query("UPDATE `task_tags` SET `otherNames` = ? WHERE `id` = ?", [JSON.stringify(otherNames), intoId]);
             await db.query("DELETE FROM `task_tags` WHERE `id` = ?", [fromId]);
+            await forgetTagPeople(db, fromId);
+            await routeHeldTasksOfTag(db, intoId);
             return res.json({ ok: true });
         }
         catch (error) {
@@ -831,4 +907,18 @@ export function registerMailTasks(app, deps) {
     setMailSavedHook(run);
     setTimeout(run, 90_000).unref();
     setInterval(run, 10 * 60_000).unref();
+    // WhatsApp to the people who map tags, while tasks are waiting on unmapped tags.
+    const alert = () => {
+        void (async () => {
+            const db = await deps.getPool();
+            if (!db)
+                return;
+            await ensureMailTaskSchema(db);
+            const outcome = await runRoutingAlert(db);
+            if (outcome === "sent")
+                console.log(`${LOG} Unmapped tags alert sent on WhatsApp.`);
+        })().catch((error) => console.warn(`${LOG} Unmapped tags alert failed:`, error.message));
+    };
+    setTimeout(alert, 5 * 60_000).unref();
+    setInterval(alert, 10 * 60_000).unref();
 }
