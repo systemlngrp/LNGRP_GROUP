@@ -848,7 +848,6 @@ export function registerMailTasks(app: Express, deps: Deps) {
         const [userRows] = await db.query("SELECT `id` FROM `users` WHERE `id` IN (?) AND `status` = 'Active'", [all]);
         if ((userRows as any[]).length !== all.length) return res.status(400).json({ error: "One of the chosen users is not active." });
       }
-      if (trackerIds.length && !assigneeIds.length) return res.status(400).json({ error: "Choose at least one assignee. A tag with trackers only cannot take tasks." });
       await setTagPeople(db, id, assigneeIds, trackerIds, user.name);
       const released = assigneeIds.length ? await routeHeldTasksOfTag(db, id) : 0;
       return res.json({ ok: true, released });

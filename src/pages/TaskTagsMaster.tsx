@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { ClipboardPaste, Copy, X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { MasterHeader } from "../components/MasterHeader";
 
@@ -26,6 +27,95 @@ async function api<T>(url: string, body?: unknown): Promise<T> {
 }
 
 const names = (list?: Person[]) => (list || []).map((person) => person.name).join(", ");
+const plain = (value: string) => value.toLowerCase().replace(/\s+/g, " ").trim();
+
+/** Finds the users named in pasted text (names separated by commas, semicolons, tabs or new lines). */
+export function usersFromText(text: string, users: UserOption[]): { found: UserOption[]; unknown: string[] } {
+  const found: UserOption[] = [];
+  const unknown: string[] = [];
+  for (const piece of text.split(/[,;\t\n\r]+/).map((part) => part.trim()).filter(Boolean)) {
+    const wanted = plain(piece);
+    const exact = users.filter((user) => plain(user.name) === wanted);
+    const starts = users.filter((user) => plain(user.name).startsWith(wanted));
+    const holds = users.filter((user) => plain(user.name).includes(wanted));
+    // A partial name counts only when it points to one person.
+    const match = exact[0] || (starts.length === 1 ? starts[0] : null) || (holds.length === 1 ? holds[0] : null);
+    if (!match) unknown.push(piece);
+    else if (!found.some((user) => user.id === match.id)) found.push(match);
+  }
+  return { found, unknown };
+}
+
+/**
+ * One Assignees or Trackers cell, edited in place: type a name to add, click the cross to
+ * remove, copy the names, or paste names copied from another cell or from a sheet.
+ */
+function PeopleCell({ label, people, users, onChange }: { label: string; people: Person[]; users: UserOption[]; onChange: (next: Person[]) => void }) {
+  const [text, setText] = useState("");
+  const [focused, setFocused] = useState(false);
+  const [note, setNote] = useState("");
+  const chosen = new Set(people.map((person) => person.id));
+  const matches = text.trim() ? users.filter((user) => !chosen.has(user.id) && plain(`${user.name} ${user.designation || ""}`).includes(plain(text))).slice(0, 6) : [];
+  const add = (list: UserOption[]) => {
+    const fresh = list.filter((user) => !chosen.has(user.id)).map((user) => ({ id: user.id, name: user.name }));
+    if (fresh.length) onChange([...people, ...fresh]);
+  };
+  const pasteText = (value: string) => {
+    const { found, unknown } = usersFromText(value, users);
+    add(found);
+    setText("");
+    setNote(unknown.length ? `Not found: ${unknown.join(", ")}` : "");
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(names(people)); setNote("Copied"); } catch { setNote("Copy is blocked by the browser"); }
+    window.setTimeout(() => setNote(""), 1500);
+  };
+  const pasteFromClipboard = async () => {
+    try { pasteText(await navigator.clipboard.readText()); } catch { setNote("Click in the box and press Ctrl+V"); }
+  };
+  return (
+    <div className="min-w-[14rem] text-left">
+      <div className="flex flex-wrap items-center gap-1">
+        {people.map((person) => (
+          <span key={person.id} className="inline-flex items-center gap-1 rounded border border-black bg-slate-100 px-1.5 py-0.5 text-xs font-bold text-black">
+            {person.name}
+            <button type="button" aria-label={`Remove ${person.name} from ${label}`} onClick={() => onChange(people.filter((entry) => entry.id !== person.id))} className="text-black hover:text-red-700"><X className="h-3 w-3" /></button>
+          </span>
+        ))}
+        <input
+          value={text}
+          aria-label={`Add ${label}`}
+          placeholder="Type or paste names"
+          onChange={(event) => { setText(event.target.value); setNote(""); }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => window.setTimeout(() => setFocused(false), 150)}
+          onPaste={(event) => {
+            const value = event.clipboardData.getData("text");
+            // Several names, or one complete name, are added straight away.
+            if (/[,;\t\n]/.test(value) || usersFromText(value, users).found.length) { event.preventDefault(); pasteText(value); }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && matches.length) { event.preventDefault(); add([matches[0]]); setText(""); }
+            if (event.key === "Backspace" && !text && people.length) onChange(people.slice(0, -1));
+          }}
+          className="h-7 min-w-[8rem] flex-1 rounded border border-slate-400 bg-yellow-50 px-1.5 text-xs text-black"
+        />
+        <button type="button" title="Copy these names" aria-label={`Copy ${label}`} disabled={!people.length} onClick={() => void copy()} className="rounded border border-black bg-white p-1 text-black hover:bg-slate-100 disabled:opacity-30"><Copy className="h-3.5 w-3.5" /></button>
+        <button type="button" title="Paste copied names here" aria-label={`Paste ${label}`} onClick={() => void pasteFromClipboard()} className="rounded border border-black bg-white p-1 text-black hover:bg-slate-100"><ClipboardPaste className="h-3.5 w-3.5" /></button>
+      </div>
+      {focused && matches.length ? (
+        <div className="mt-1 flex flex-col rounded border border-black bg-white">
+          {matches.map((user) => (
+            <button key={user.id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { add([user]); setText(""); }} className="px-2 py-1 text-left text-xs text-black hover:bg-indigo-100">
+              <span className="font-bold">{user.name}</span>{user.designation ? ` · ${user.designation}` : ""}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {note ? <div className="mt-0.5 text-[11px] font-bold text-red-800">{note}</div> : null}
+    </div>
+  );
+}
 
 export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolean }) {
   const [allTags, setTags] = useState<Tag[]>([]);
@@ -40,6 +130,8 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
   const [people, setPeople] = useState<{ id: string; assigneeIds: string[]; trackerIds: string[]; find: string } | null>(null);
   const [edit, setEdit] = useState<{ id: string; name: string; description: string; otherNames: string } | null>(null);
   const [merge, setMerge] = useState<{ id: string; intoId: string } | null>(null);
+  // Tags mapped during this visit stay on the Unmapped Tags page until it is opened again.
+  const [touched, setTouched] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -61,11 +153,21 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
     if (canMap && !users.length) api<UserOption[]>("/api/tasks/users").then(setUsers).catch(() => undefined);
   }, [canMap, users.length]);
 
-  // On the Unmapped Tags page, tags whose tasks are waiting come first.
+  // On the Unmapped Tags page, tags whose tasks are waiting come first. The order is fixed
+  // when the page opens, so rows do not jump while they are being mapped.
+  const [order, setOrder] = useState<string[]>([]);
+  useEffect(() => {
+    if (!unmappedOnly || order.length || !allTags.length) return;
+    setOrder([...allTags].sort((a, b) => Number(b.waiting || 0) - Number(a.waiting || 0) || a.name.localeCompare(b.name)).map((tag) => tag.id));
+  }, [unmappedOnly, order.length, allTags]);
+  const place = (id: string) => { const index = order.indexOf(id); return index < 0 ? order.length : index; };
   const tags = unmappedOnly
-    ? allTags.filter((tag) => !(tag.assignees || []).length).sort((a, b) => Number(b.waiting || 0) - Number(a.waiting || 0) || a.name.localeCompare(b.name))
+    ? allTags.filter((tag) => !(tag.assignees || []).length || touched.includes(tag.id)).sort((a, b) => place(a.id) - place(b.id) || a.name.localeCompare(b.name))
     : allTags;
   const hasActions = canManage || canMap;
+  // On a computer the Assignees and Trackers cells are edited in place, so the Action
+  // column is only for Edit and Merge (System Admin).
+  const tableActions = canManage;
   const closeAll = () => { setPeople(null); setEdit(null); setMerge(null); };
   const openMap = (tag: Tag) => { closeAll(); setPeople({ id: tag.id, assigneeIds: (tag.assignees || []).map((person) => person.id), trackerIds: (tag.trackers || []).map((person) => person.id), find: "" }); };
   const openEdit = (tag: Tag) => { closeAll(); setEdit({ id: tag.id, name: tag.name, description: tag.description || "", otherNames: (tag.otherNames || []).join(", ") }); };
@@ -77,6 +179,21 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
     const has = people[list].includes(userId);
     // Tapping the chosen role again clears it; a person is one or the other.
     setPeople({ ...people, [list]: has ? people[list].filter((id) => id !== userId) : [...people[list], userId], [other]: people[other].filter((id) => id !== userId) });
+  };
+
+  // Mapping straight in the table: shown at once, then saved; a failed save reloads the truth.
+  const savePeople = async (tag: Tag, assignees: Person[], trackers: Person[]) => {
+    const cleanTrackers = trackers.filter((person) => !assignees.some((entry) => entry.id === person.id));
+    setTouched((list) => (list.includes(tag.id) ? list : [...list, tag.id]));
+    setTags((list) => list.map((entry) => (entry.id === tag.id ? { ...entry, assignees, trackers: cleanTrackers, mappedBy: "" } : entry)));
+    try {
+      await api(`/api/task-tags/${encodeURIComponent(tag.id)}/people`, { assigneeIds: assignees.map((person) => person.id), trackerIds: cleanTrackers.map((person) => person.id) });
+      setError("");
+      if (unmappedOnly) await load();
+    } catch (e) {
+      setError((e as Error).message);
+      await load();
+    }
   };
 
   const act = async (url: string, body: unknown, after: () => void) => {
@@ -100,7 +217,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
   );
   const actionButtons = (tag: Tag, grow = false) => (
     <div className={`flex gap-2 ${grow ? "" : "justify-center"}`}>
-      {canMap ? <button type="button" onClick={() => openMap(tag)} className={`${BTN_MAIN} ${grow ? "flex-1 py-3" : ""}`}>Map</button> : null}
+      {canMap && grow ? <button type="button" onClick={() => openMap(tag)} className={`${BTN_MAIN} ${grow ? "flex-1 py-3" : ""}`}>Map</button> : null}
       {canManage ? <button type="button" onClick={() => openEdit(tag)} className={`${BTN_PLAIN} ${grow ? "flex-1 py-3" : ""}`}>Edit</button> : null}
       {canManage ? <button type="button" disabled={allTags.length < 2} onClick={() => openMerge(tag)} className={`${BTN_PLAIN} ${grow ? "flex-1 py-3" : ""}`}>Merge</button> : null}
     </div>
@@ -149,7 +266,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
               <th className={TH}>Assignees</th>
               <th className={TH}>Trackers</th>
               {unmappedOnly ? <th className={TH}>Tasks waiting</th> : null}
-              {hasActions ? <th className={TH}>Action</th> : null}
+              {tableActions ? <th className={TH}>Action</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -157,13 +274,22 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
               <tr key={tag.id}>
                 <td className={TD}>{tag.name}</td>
                 <td className={TD} style={{ textAlign: "left", fontWeight: 400 }}>{tag.description}</td>
-                <td className={TD}>{assigneeCell(tag)}</td>
-                <td className={TD} style={{ fontWeight: 400 }}>{names(tag.trackers)}</td>
+                <td className={TD}>
+                  {canMap ? (
+                    <>
+                      <PeopleCell label={`assignees of ${tag.name}`} people={tag.assignees || []} users={users} onChange={(next) => void savePeople(tag, next, (tag.trackers || []).filter((person) => !next.some((entry) => entry.id === person.id)))} />
+                      {tag.mappedBy === "AI" && (tag.assignees || []).length ? <div className="mt-1 text-left"><span title="Mapped by the AI. Change anything here to confirm." className="rounded border border-amber-700 bg-amber-100 px-1 text-[10px] font-black text-amber-900">AI</span></div> : null}
+                    </>
+                  ) : assigneeCell(tag)}
+                </td>
+                <td className={TD} style={{ fontWeight: 400 }}>
+                  {canMap ? <PeopleCell label={`trackers of ${tag.name}`} people={tag.trackers || []} users={users} onChange={(next) => void savePeople(tag, (tag.assignees || []).filter((person) => !next.some((entry) => entry.id === person.id)), next)} /> : names(tag.trackers)}
+                </td>
                 {unmappedOnly ? <td className={TD}>{tag.waiting || ""}</td> : null}
-                {hasActions ? <td className={TD}>{actionButtons(tag)}</td> : null}
+                {tableActions ? <td className={TD}>{actionButtons(tag)}</td> : null}
               </tr>
             ))}
-            {!tags.length ? <tr><td colSpan={4 + (unmappedOnly ? 1 : 0) + (hasActions ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{empty}</td></tr> : null}
+            {!tags.length ? <tr><td colSpan={4 + (unmappedOnly ? 1 : 0) + (tableActions ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{empty}</td></tr> : null}
           </tbody>
         </table>
       </div>

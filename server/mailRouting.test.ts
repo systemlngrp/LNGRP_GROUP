@@ -126,7 +126,9 @@ describe("tasks go to the people of their tags", () => {
     current.user = staff;
     assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: ["u2"] } })).statusCode, 403);
     current.user = mapper;
-    assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: [], trackerIds: ["u4"] } })).statusCode, 400);
+    // Trackers alone can be saved, but the tag stays unmapped and its tasks keep waiting.
+    assert.deepEqual((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: [], trackerIds: ["u4"] } })).body, { ok: true, released: 0 });
+    assert.equal((await call("GET /api/task-tags")).body.tags[0].waiting, 1);
     const saved = await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: ["u2"], trackerIds: ["u4", "u2"] } });
     assert.deepEqual([saved.statusCode, saved.body.released], [200, 1]);
 
