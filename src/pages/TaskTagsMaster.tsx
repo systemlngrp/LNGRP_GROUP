@@ -55,7 +55,7 @@ function PeopleCell({ label, people, users, onChange }: { label: string; people:
   const [focused, setFocused] = useState(false);
   const [note, setNote] = useState("");
   const chosen = new Set(people.map((person) => person.id));
-  const matches = text.trim() ? users.filter((user) => !chosen.has(user.id) && plain(`${user.name} ${user.designation || ""}`).includes(plain(text))).slice(0, 6) : [];
+  const matches = users.filter((user) => !chosen.has(user.id) && (!text.trim() || plain(`${user.name} ${user.designation || ""}`).includes(plain(text)))).slice(0, text.trim() ? 8 : 60);
   const add = (list: UserOption[]) => {
     const fresh = list.filter((user) => !chosen.has(user.id)).map((user) => ({ id: user.id, name: user.name }));
     if (fresh.length) onChange([...people, ...fresh]);
@@ -93,23 +93,31 @@ function PeopleCell({ label, people, users, onChange }: { label: string; people:
           placeholder="Add name"
           onChange={(event) => { setText(event.target.value); setNote(""); }}
           onFocus={() => setFocused(true)}
-          onBlur={() => window.setTimeout(() => setFocused(false), 150)}
+          onBlur={() => {
+            window.setTimeout(() => setFocused(false), 150);
+            // A name left typed in the box is not saved by itself: take it if it points to
+            // one person, otherwise say so, so it is never mistaken for a saved name.
+            if (!text.trim()) return;
+            const { found } = usersFromText(text, users);
+            if (found.length) { add(found); setText(""); setNote(""); }
+            else setNote(`No user "${text.trim()}". Pick from the list.`);
+          }}
           onPaste={(event) => {
             const value = event.clipboardData.getData("text");
             // Several names, or one complete name, are added straight away.
             if (/[,;\t\n]/.test(value) || usersFromText(value, users).found.length) { event.preventDefault(); pasteText(value); }
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && matches.length) { event.preventDefault(); add([matches[0]]); setText(""); }
+            if (event.key === "Enter" && text.trim() && matches.length) { event.preventDefault(); add([matches[0]]); setText(""); }
             if (event.key === "Backspace" && !text && people.length) onChange(people.slice(0, -1));
           }}
-          className="h-8 w-0 min-w-0 flex-1 rounded border border-slate-400 bg-yellow-50 px-1.5 text-xs text-black"
+          className={`h-8 w-0 min-w-0 flex-1 rounded border px-1.5 text-xs text-black ${note.startsWith("No user") ? "border-red-700 bg-red-50" : "border-slate-400 bg-yellow-50"}`}
         />
         <button type="button" title="Copy these names" aria-label={`Copy ${label}`} disabled={!people.length} onClick={() => void copy()} className="shrink-0 rounded border border-black bg-white p-1.5 text-black hover:bg-slate-100 disabled:opacity-30"><Copy className="h-3.5 w-3.5" /></button>
         <button type="button" title="Paste copied names here" aria-label={`Paste ${label}`} onClick={() => void pasteFromClipboard()} className="shrink-0 rounded border border-black bg-white p-1.5 text-black hover:bg-slate-100"><ClipboardPaste className="h-3.5 w-3.5" /></button>
       </div>
       {focused && matches.length ? (
-        <div className="mt-1 flex flex-col rounded border border-black bg-white">
+        <div className="mt-1 flex max-h-48 flex-col overflow-y-auto rounded border border-black bg-white">
           {matches.map((user) => (
             <button key={user.id} type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { add([user]); setText(""); }} className="px-2 py-1 text-left text-xs text-black hover:bg-indigo-100">
               <span className="font-bold">{user.name}</span>{user.designation ? ` · ${user.designation}` : ""}
@@ -271,41 +279,36 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
       </div>
 
       ) : (
+      // Built from plain boxes, not a <table>: the app's shared table handling squeezes
+      // columns that hold input boxes onto one line, which broke typing names here.
       <div className="overflow-x-auto border-2 border-black bg-white">
-        <table className="min-w-full border-collapse text-sm text-black">
-          <thead className="bg-slate-100 text-xs font-black uppercase">
-            <tr>
-              <th className={TH}>Tag</th>
-              <th className={TH}>Description</th>
-              <th className={TH}>Assignees</th>
-              <th className={TH}>Trackers</th>
-              {unmappedOnly ? <th className={TH}>Tasks waiting</th> : null}
-              {tableActions ? <th className={TH}>Action</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {tags.map((tag) => (
-              <tr key={tag.id}>
-                <td className={TD}>{tag.name}</td>
-                <td className={TD} style={{ textAlign: "left", fontWeight: 400 }}>{tag.description}</td>
-                <td className={TD}>
-                  {canMap ? (
-                    <>
-                      <PeopleCell label={`assignees of ${tag.name}`} people={tag.assignees || []} users={users} onChange={(next) => void savePeople(tag, next, (tag.trackers || []).filter((person) => !next.some((entry) => entry.id === person.id)))} />
-                      {tag.mappedBy === "AI" && (tag.assignees || []).length ? <div className="mt-1 text-left"><span title="Mapped by the AI. Change anything here to confirm." className="rounded border border-amber-700 bg-amber-100 px-1 text-[10px] font-black text-amber-900">AI</span></div> : null}
-                    </>
-                  ) : assigneeCell(tag)}
-                </td>
-                <td className={TD} style={{ fontWeight: 400 }}>
-                  {canMap ? <PeopleCell label={`trackers of ${tag.name}`} people={tag.trackers || []} users={users} onChange={(next) => void savePeople(tag, (tag.assignees || []).filter((person) => !next.some((entry) => entry.id === person.id)), next)} /> : names(tag.trackers)}
-                </td>
-                {unmappedOnly ? <td className={TD}>{tag.waiting || ""}</td> : null}
-                {tableActions ? <td className={TD}>{actionButtons(tag)}</td> : null}
-              </tr>
+        <div role="table" className="grid min-w-[58rem] text-sm text-black" style={{ gridTemplateColumns: `minmax(8rem, 1fr) minmax(12rem, 2fr) minmax(15rem, 2fr) minmax(15rem, 2fr)${unmappedOnly ? " 6rem" : ""}${tableActions ? " 11rem" : ""}` }}>
+          <div role="row" className="contents text-xs font-black uppercase">
+            {["Tag", "Description", "Assignees", "Trackers", ...(unmappedOnly ? ["Tasks waiting"] : []), ...(tableActions ? ["Action"] : [])].map((heading) => (
+              <div key={heading} role="columnheader" className={`${TH} flex items-center justify-center bg-slate-100 text-center`}>{heading}</div>
             ))}
-            {!tags.length ? <tr><td colSpan={4 + (unmappedOnly ? 1 : 0) + (tableActions ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{empty}</td></tr> : null}
-          </tbody>
-        </table>
+          </div>
+          {tags.map((tag) => (
+            <div key={tag.id} role="row" className="contents">
+              <div role="cell" className={`${TD} flex items-center justify-center text-center font-bold`}>{tag.name}</div>
+              <div role="cell" className={`${TD} flex items-center`}>{tag.description}</div>
+              <div role="cell" className={`${TD} min-w-0`}>
+                {canMap ? (
+                  <>
+                    <PeopleCell label={`assignees of ${tag.name}`} people={tag.assignees || []} users={users} onChange={(next) => void savePeople(tag, next, (tag.trackers || []).filter((person) => !next.some((entry) => entry.id === person.id)))} />
+                    {tag.mappedBy === "AI" && (tag.assignees || []).length ? <div className="mt-1"><span title="Mapped by the AI. Change anything here to confirm." className="rounded border border-amber-700 bg-amber-100 px-1 text-[10px] font-black text-amber-900">AI</span></div> : null}
+                  </>
+                ) : <span className="font-bold">{assigneeCell(tag)}</span>}
+              </div>
+              <div role="cell" className={`${TD} min-w-0`}>
+                {canMap ? <PeopleCell label={`trackers of ${tag.name}`} people={tag.trackers || []} users={users} onChange={(next) => void savePeople(tag, (tag.assignees || []).filter((person) => !next.some((entry) => entry.id === person.id)), next)} /> : names(tag.trackers)}
+              </div>
+              {unmappedOnly ? <div role="cell" className={`${TD} flex items-center justify-center font-bold`}>{tag.waiting || ""}</div> : null}
+              {tableActions ? <div role="cell" className={`${TD} flex items-center justify-center`}>{actionButtons(tag)}</div> : null}
+            </div>
+          ))}
+          {!tags.length ? <div className="col-span-full px-3 py-8 text-center text-sm font-bold text-black">{empty}</div> : null}
+        </div>
       </div>
       )}
 
