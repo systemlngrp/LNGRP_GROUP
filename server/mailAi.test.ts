@@ -344,7 +344,7 @@ describe("when the AI service itself is not answering", () => {
     // The first refusal stops the run: one call, no attempt counted, the given-up task is back in the queue.
     assert.equal(await ai.runMailAi(db, "m"), 0);
     assert.equal(calls, 1);
-    assert.deepEqual(sqlite.prepare("SELECT attempts, aiStatus FROM task_ai").all().map((row: any) => `${row.aiStatus}:${row.attempts}`), ["Error:0"]);
+    assert.deepEqual(sqlite.prepare("SELECT attempts, aiStatus FROM task_ai").all().map((row: any) => `${row.aiStatus}:${row.attempts}`), ["Error:0", "Error:0"]);
     assert.equal(ai.aiStoppedReason(), "Your prepayment credits are depleted.");
     // While paused nothing is asked.
     assert.equal(await ai.runMailAi(db, "m"), 0);
@@ -355,5 +355,24 @@ describe("when the AI service itself is not answering", () => {
     assert.equal(await ai.runMailAi(db, "m"), 3);
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_ai WHERE aiStatus = 'Done'").get()!.n, 3);
     assert.equal(ai.aiStoppedReason(), "");
+  });
+});
+
+describe("reading order", () => {
+  it("reads the newest mail first", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    ai.resetAiPauseForTests();
+    const { db, sqlite } = makeDb();
+    sqlite.prepare("INSERT INTO users VALUES ('u1', 'Abhijit', 'misdesk@lngrp.in', '', 'Employee', 'Active')").run();
+    await tasks.ensureMailTaskSchema(db);
+    for (const [key, when] of [["old", "2026-11-02T10:00:00Z"], ["new", "2026-12-04T10:00:00Z"], ["mid", "2026-11-20T10:00:00Z"]]) {
+      await intake.saveMail(db, intake.parseMailPayload({ uniqueKey: key, mailbox: "misdesk@lngrp.in", messageId: key, internetMessageId: `<${key}@c>`, sender: "c@cust.com", to: "misdesk@lngrp.in", subject: "Subject " + key, receivedAt: when, seenInMailboxes: "misdesk@lngrp.in" }) as any);
+    }
+    await tasks.processPendingMails(db);
+    const seen: string[] = [];
+    ai.setAiGenerateForTests(async (parts) => { seen.push(String(parts[0].text).match(/Subject (old|new|mid)/)?.[1] || "?"); return JSON.stringify({ tags: [], summary: "s", noAction: false, references: {}, needFiles: [] }); });
+    assert.equal(await ai.runMailAi(db, "m", 2), 2);
+    assert.deepEqual(seen, ["new", "mid"]);
   });
 });

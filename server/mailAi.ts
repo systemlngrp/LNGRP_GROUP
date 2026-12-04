@@ -410,6 +410,7 @@ export async function tagOneTask(db: Db, task: { id: string; firstMailId: string
       // Not this task's fault: keep its place in the queue and do not count the attempt.
       const [stateRows] = await db.query("SELECT `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [task.id]);
       if (String((stateRows as any[])[0]?.aiStatus) !== "Stale") await noteFailure(db, task.id, Number(task.attempts || 0), message);
+      pauseReason = plainAiError(message) || "The AI service is not answering.";
       return "service-down" as const;
     }
     const [rows] = await db.query("SELECT `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [task.id]);
@@ -432,7 +433,8 @@ export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): P
   try {
     await requeueServiceFailures(db);
     // A task that got a new mail is read again, but only after a pause, so a burst of
-    // replies is read once.
+    // replies is read once. Newest mail first: today's work gets its tags and people within
+    // minutes, and an older backlog (a backfill) fills in behind it.
     const params: any[] = [MAX_ATTEMPTS, new Date(Date.now() - STALE_WAIT_MS).toISOString()];
     let since = "";
     if (MAIL_AI_FROM) { since = "AND t.`lastMailAt` >= ?"; params.push(MAIL_AI_FROM); }
@@ -440,7 +442,7 @@ export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): P
     const [rows] = await db.query(
       `SELECT t.\`id\`, t.\`firstMailId\`, ai.\`attempts\` FROM \`tasks\` t LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
        WHERE (ai.\`taskId\` IS NULL OR (ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` < ?) OR (ai.\`aiStatus\` = 'Stale' AND ai.\`updatedAt\` <= ?)) ${since}
-       ORDER BY t.\`createdAt\` LIMIT ?`,
+       ORDER BY t.\`lastMailAt\` DESC, t.\`createdAt\` DESC LIMIT ?`,
       params,
     );
     const tasks = rows as any[];
@@ -450,8 +452,6 @@ export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): P
       const outcome = await tagOneTask(db, { id: String(task.id), firstMailId: String(task.firstMailId || ""), attempts: Number(task.attempts || 0) }, master, model);
       if (outcome === "service-down") {
         // Stop asking for a while; nothing is lost, the queue is kept.
-        const [errorRows] = await db.query("SELECT `refsJson` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [String(task.id)]);
-        pauseReason = plainAiError(String((errorRows as any[])[0]?.refsJson || "")) || "The AI service is not answering.";
         pausedUntil = Date.now() + SERVICE_PAUSE_MS;
         console.warn(`${LOG} AI service is not answering; reading paused for 10 minutes: ${pauseReason}`);
         break;
