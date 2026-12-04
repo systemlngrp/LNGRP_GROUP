@@ -309,6 +309,13 @@ describe("conversations: sent mails and late originals", () => {
     res = await call("GET /api/tasks/:id", { params: { id: taskId } });
     assert.deepEqual(res.body.mails.map((entry: any) => entry.subject).sort(), ["Quotation for cartons", "Re: Quotation for cartons"]);
 
+    // 2b. The assignee replies: the task moves from Assigned to In Progress in his name.
+    await intake.saveMail(db, mail({ uniqueKey: "s1b", messageId: "s1b", internetMessageId: "<ack@lngrp.in>", inReplyTo: "<ans@cust.com>", sender: "Deborishi <npd@lngrp.in>", to: "b@cust.com", cc: "", subject: "Re: Quotation for cartons", body: "Will revise and send.", receivedAt: "2026-12-01T11:30:00Z", seenInMailboxes: "npd@lngrp.in" }));
+    await tasks.processPendingMails(db);
+    res = await call("GET /api/tasks/:id", { params: { id: taskId } });
+    assert.deepEqual([res.body.task.status, res.body.task.statusByName], ["In Progress", "Deborishi"]);
+    assert.ok(res.body.remarks.some((remark: any) => remark.remark === "Moved to In Progress: reply sent by Deborishi."));
+
     // 3. Our reply joins the task; the sender stays its assignee and a finished task stays finished.
     assert.equal((await call("POST /api/tasks/:id/status", { params: { id: taskId }, body: { status: "Done" } })).statusCode, 200);
     await intake.saveMail(db, mail({ uniqueKey: "s2", messageId: "s2", internetMessageId: "<rev@lngrp.in>", inReplyTo: "<ans@cust.com>", references: "<quote@lngrp.in> <ans@cust.com>", sender: "Deborishi <npd@lngrp.in>", to: "b@cust.com", cc: "operations@lngrp.in", subject: "Re: Quotation for cartons", body: "Revised rate attached.", receivedAt: "2026-12-01T12:00:00Z", seenInMailboxes: "npd@lngrp.in, operations@lngrp.in" }));
@@ -316,7 +323,7 @@ describe("conversations: sent mails and late originals", () => {
     assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 1);
     res = await call("GET /api/tasks/:id", { params: { id: taskId } });
     assert.equal(res.body.task.status, "Done");
-    assert.equal(res.body.mails.length, 3);
+    assert.equal(res.body.mails.length, 4);
     assert.deepEqual(sqlite.prepare("SELECT userId, role FROM task_people ORDER BY userId").all().map((row: any) => `${row.userId}:${row.role}`), ["u-npd:assignee", "u-ops:tracker"]);
 
     // 4. The customer writes again: the task reopens.

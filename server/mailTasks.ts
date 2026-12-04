@@ -289,11 +289,24 @@ export async function processMailIntoTask(db: Db, mail: any, users: TaskUser[]):
       await markAiStale(db, taskId);
       // Our own reply to the customer never reopens a finished task; a mail coming in does.
       const reopened = String(parent.status) === "Done" && !decided.sentOnly;
+      // A reply sent by an assignee shows the task has been taken up: Assigned -> In Progress.
+      let takenUpBy = "";
+      if (!reopened && String(parent.status) === "Assigned") {
+        const senderIds = extractEmails(mail.sender).map((email) => userIdByEmail.get(email)).filter(Boolean) as string[];
+        if (senderIds.length) {
+          const [assigned] = await db.query("SELECT `userName` FROM `task_people` WHERE `taskId` = ? AND `role` = 'assignee' AND `userId` IN (?) LIMIT 1", [taskId, senderIds]);
+          const row = (assigned as any[])[0];
+          if (row) takenUpBy = String(row.userName || "") || "the assignee";
+        }
+      }
+      const nextStatus = reopened ? "Assigned" : takenUpBy ? "In Progress" : String(parent.status);
       await db.query(
-        "UPDATE `tasks` SET `status` = ?, `statusByName` = IF(?, 'System', `statusByName`), `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?",
-        [reopened ? "Assigned" : String(parent.status), reopened ? 1 : 0, mail.receivedAt || now, now, taskId],
+        "UPDATE `tasks` SET `status` = ?, `statusByName` = IF(?, ?, `statusByName`), `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?",
+        [nextStatus, reopened || takenUpBy ? 1 : 0, takenUpBy || "System", mail.receivedAt || now, now, taskId],
       );
-      await addSystemRemark(db, taskId, `New mail in this conversation from ${String(mail.sender || "unknown sender")}${reopened ? ". Task reopened." : "."}`);
+      await addSystemRemark(db, taskId, takenUpBy
+        ? `Moved to In Progress: reply sent by ${takenUpBy}.`
+        : `New mail in this conversation from ${String(mail.sender || "unknown sender")}${reopened ? ". Task reopened." : "."}`);
     } else {
       taskId = crypto.randomUUID();
       await db.query(
