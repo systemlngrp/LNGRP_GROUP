@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TASKS_ENABLED } from "./config.js";
-import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
+import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 const LOG = "[MAIL_TASKS]";
 export const TASK_STATUSES = ["Assigned", "In Progress", "Done"];
@@ -32,7 +32,9 @@ function mailboxList(value) {
  * - Users in "To" are assignees.
  * - Users in CC, and users who received it without being named (BCC), are trackers.
  * - If none of our users is in "To", every user who received it is an assignee.
- * - A user who sent the mail tracks it, unless they are also an assignee.
+ * - A user who sent the mail tracks it; sending a mail never makes you its assignee.
+ * - sentOnly: one of our users wrote to outsiders (colleagues at most in CC). Nobody is
+ *   assigned; the mail is kept for its conversation and CC'd colleagues only track.
  */
 export function decideTaskPeople(mail, userIdByEmail) {
     const ids = (emails) => [...new Set(emails.map((email) => userIdByEmail.get(email)).filter(Boolean))];
@@ -40,13 +42,17 @@ export function decideTaskPeople(mail, userIdByEmail) {
     const ccUsers = ids(extractEmails(mail.ccList));
     const receivedUsers = ids(mailboxList(mail.seenInMailboxes));
     const others = [...new Set([...ccUsers, ...receivedUsers])].filter((id) => !toUsers.includes(id));
-    const assignees = toUsers.length ? toUsers : others;
-    const trackers = toUsers.length ? others : [];
-    for (const id of ids(extractEmails(mail.sender))) {
+    const senders = ids(extractEmails(mail.sender));
+    // Users who got it without being named (BCC or a group address) and did not send it.
+    const unnamed = receivedUsers.filter((id) => !toUsers.includes(id) && !ccUsers.includes(id) && !senders.includes(id));
+    const sentOnly = senders.length > 0 && !toUsers.length && !unnamed.length;
+    const assignees = toUsers.length ? toUsers : sentOnly ? [] : others.filter((id) => !senders.includes(id));
+    const trackers = toUsers.length ? others : sentOnly ? others.filter((id) => !senders.includes(id)) : [];
+    for (const id of senders) {
         if (!assignees.includes(id) && !trackers.includes(id))
             trackers.push(id);
     }
-    return { assignees, trackers };
+    return { assignees, trackers, sentOnly };
 }
 /** Message ids this mail answers: In-Reply-To first, then References from newest to oldest. */
 export function referencedMessageIds(inReplyTo, references) {
@@ -187,6 +193,20 @@ async function addPeople(db, taskId, decided, users, reassigned) {
         await db.query("INSERT IGNORE INTO `task_people` (`id`, `taskId`, `userId`, `userName`, `role`, `addedAt`) VALUES (?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), taskId, person.userId, nameById.get(person.userId) || "", person.role, nowIso()]);
     }
 }
+/** A new mail joined the task: ask the AI to read the conversation again (after a short pause). */
+async function markAiStale(db, taskId) {
+    await db.query("UPDATE `task_ai` SET `aiStatus` = 'Stale', `updatedAt` = ? WHERE `taskId` = ? AND `aiStatus` IN ('Done', 'Stale', 'Manual')", [nowIso(), taskId]);
+}
+/** Mails this one answers that are stored without a task (our own sent mails) join the task too. */
+async function attachReferencedMails(db, taskId, referenced) {
+    if (!referenced.length)
+        return;
+    const [rows] = await db.query("SELECT m.`id` FROM `mail_messages` m LEFT JOIN `task_mails` tm ON tm.`mailId` = m.`id` WHERE m.`internetMessageId` IN (?) AND tm.`mailId` IS NULL", [referenced]);
+    for (const row of rows) {
+        await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [String(row.id), taskId]);
+        await db.query("UPDATE `mail_messages` SET `processStatus` = 'Tasked' WHERE `id` = ?", [String(row.id)]);
+    }
+}
 /** Turns one stored mail into a task, or adds it to the task of its conversation. */
 export async function processMailIntoTask(db, mail, users) {
     const userIdByEmail = new Map(users.map((user) => [user.email, user.id]));
@@ -207,11 +227,34 @@ export async function processMailIntoTask(db, mail, users) {
             const [parents] = await db.query("SELECT t.`id`, t.`status`, t.`reassigned` FROM `mail_messages` m JOIN `task_mails` tm ON tm.`mailId` = m.`id` JOIN `tasks` t ON t.`id` = tm.`taskId` WHERE m.`internetMessageId` IN (?) LIMIT 1", [referenced]);
             parent = parents[0] || null;
         }
-        if (parent) {
+        // An older mail of a conversation that arrives after its reply (for example through a
+        // backfill) joins the reply's task, without reopening it.
+        let child = null;
+        const ownId = String(mail.internetMessageId || "").trim();
+        if (!parent && ownId) {
+            const [children] = await db.query("SELECT t.`id`, t.`reassigned` FROM `mail_messages` m JOIN `task_mails` tm ON tm.`mailId` = m.`id` JOIN `tasks` t ON t.`id` = tm.`taskId` WHERE m.`inReplyTo` = ? LIMIT 1", [ownId]);
+            child = children[0] || null;
+        }
+        if (!parent && child) {
+            taskId = String(child.id);
+            await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
+            await addPeople(db, taskId, decided, users, Number(child.reassigned || 0) === 1);
+            await addSystemRemark(db, taskId, `An earlier mail of this conversation was added, from ${String(mail.sender || "unknown sender")}.`);
+            await markAiStale(db, taskId);
+        }
+        else if (!parent && decided.sentOnly) {
+            // One of our users wrote to outsiders: kept for the conversation, but it is not a task
+            // by itself. It joins the task when the reply comes.
+            await db.query("UPDATE `mail_messages` SET `processStatus` = 'SentOnly' WHERE `id` = ?", [mailId]);
+            return "";
+        }
+        else if (parent) {
             taskId = String(parent.id);
             await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
             await addPeople(db, taskId, decided, users, Number(parent.reassigned || 0) === 1);
-            const reopened = String(parent.status) === "Done";
+            await markAiStale(db, taskId);
+            // Our own reply to the customer never reopens a finished task; a mail coming in does.
+            const reopened = String(parent.status) === "Done" && !decided.sentOnly;
             await db.query("UPDATE `tasks` SET `status` = ?, `statusByName` = IF(?, 'System', `statusByName`), `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?", [reopened ? "Assigned" : String(parent.status), reopened ? 1 : 0, mail.receivedAt || now, now, taskId]);
             await addSystemRemark(db, taskId, `New mail in this conversation from ${String(mail.sender || "unknown sender")}${reopened ? ". Task reopened." : "."}`);
         }
@@ -221,6 +264,7 @@ export async function processMailIntoTask(db, mail, users) {
             await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
             await addPeople(db, taskId, decided, users, false);
         }
+        await attachReferencedMails(db, taskId, referenced);
     }
     await db.query("UPDATE `mail_messages` SET `processStatus` = 'Tasked' WHERE `id` = ?", [mailId]);
     return taskId;
@@ -239,7 +283,7 @@ export async function processPendingMails(db, limit = 100) {
         await ensureMailTaskSchema(db);
         do {
             processAgain = false;
-            const [rows] = await db.query("SELECT `id`, `inReplyTo`, `referencesIds`, `sender`, `toList`, `ccList`, `subject`, `receivedAt`, `seenInMailboxes` FROM `mail_messages` WHERE `processStatus` = 'New' ORDER BY `receivedAt`, `collectedAt` LIMIT ?", [limit]);
+            const [rows] = await db.query("SELECT `id`, `internetMessageId`, `inReplyTo`, `referencesIds`, `sender`, `toList`, `ccList`, `subject`, `receivedAt`, `seenInMailboxes` FROM `mail_messages` WHERE `processStatus` = 'New' ORDER BY `receivedAt`, `collectedAt` LIMIT ?", [limit]);
             const mails = rows;
             if (!mails.length)
                 break;
@@ -341,7 +385,8 @@ export function registerMailTasks(app, deps) {
                 where.push("(t.`title` LIKE ? OR t.`sender` LIKE ?)");
                 params.push(`%${search}%`, `%${search}%`);
             }
-            const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, ai.\`summary\`, ai.\`noAction\`
+            const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, ai.\`summary\`, ai.\`noAction\`,
+           (SELECT COUNT(*) FROM \`task_mails\` c WHERE c.\`taskId\` = t.\`id\`) AS mailCount
          FROM \`tasks\` t ${join} LEFT JOIN \`mail_messages\` m ON m.\`id\` = t.\`firstMailId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
          ${where.length ? "WHERE " + where.join(" AND ") : ""}
          ORDER BY (t.\`status\` = 'Done'), t.\`lastMailAt\` DESC LIMIT 300`, params);
@@ -367,6 +412,7 @@ export function registerMailTasks(app, deps) {
             return res.json(tasks.map((task) => ({
                 ...task,
                 attachmentCount: Number(task.attachmentCount || 0),
+                mailCount: Number(task.mailCount || 0),
                 summary: String(task.summary || ""),
                 noAction: Number(task.noAction || 0) === 1,
                 tags: tags.get(String(task.id)) || [],
@@ -448,14 +494,9 @@ export function registerMailTasks(app, deps) {
             const [tagRows] = await db.query("SELECT g.`id`, g.`name` FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE l.`taskId` = ? ORDER BY g.`name`", [taskId]);
             const [aiRows] = await db.query("SELECT `summary`, `noAction`, `refsJson`, `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [taskId]);
             const aiRow = aiRows[0];
-            let references = {};
-            try {
-                references = aiRow?.aiStatus === "Done" ? JSON.parse(String(aiRow.refsJson || "{}")) : {};
-            }
-            catch {
-                references = {};
-            }
-            const ai = aiRow ? { summary: String(aiRow.summary || ""), noAction: Number(aiRow.noAction || 0) === 1, references, read: aiRow.aiStatus === "Done" } : null;
+            const meta = parseAiMeta(aiRow?.refsJson);
+            const wasRead = aiRow?.aiStatus === "Done" || aiRow?.aiStatus === "Stale";
+            const ai = aiRow ? { summary: String(aiRow.summary || ""), noAction: Number(aiRow.noAction || 0) === 1, references: wasRead ? meta.references : {}, read: wasRead, suggestDone: wasRead && meta.suggestDone && String(task.status) !== "Done" } : null;
             return res.json({ task, myRole: role, canManage: isSuper(user), people, remarks, mails, attachments, tags: tagRows, ai });
         }
         catch (error) {
@@ -567,6 +608,14 @@ export function registerMailTasks(app, deps) {
             await db.query("DELETE FROM `task_tag_links` WHERE `taskId` = ?", [taskId]);
             for (const tagId of valid)
                 await db.query("INSERT IGNORE INTO `task_tag_links` (`taskId`, `tagId`) VALUES (?, ?)", [taskId, tagId]);
+            // Tags set by a person are never changed by the AI afterwards.
+            const [aiRows] = await db.query("SELECT `refsJson` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [taskId]);
+            const aiRow = aiRows[0];
+            const meta = { ...parseAiMeta(aiRow?.refsJson), tagsManual: true };
+            if (aiRow)
+                await db.query("UPDATE `task_ai` SET `refsJson` = ? WHERE `taskId` = ?", [JSON.stringify(meta), taskId]);
+            else
+                await db.query("INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, '', 0, ?, 'Manual', 0, '', ?)", [taskId, JSON.stringify(meta), nowIso()]);
             await addSystemRemark(db, taskId, "Tags changed.", user);
             await touchTask(db, taskId, user.name);
             return res.json({ ok: true });
@@ -614,7 +663,7 @@ export function registerMailTasks(app, deps) {
                 const since = MAIL_AI_FROM ? "AND t.`lastMailAt` >= ?" : "";
                 const sinceParams = MAIL_AI_FROM ? [MAIL_AI_FROM] : [];
                 const [countRows] = await ctx.db.query(`SELECT COUNT(*) AS total,
-             SUM(CASE WHEN ai.\`aiStatus\` = 'Done' THEN 1 ELSE 0 END) AS readCount,
+             SUM(CASE WHEN ai.\`aiStatus\` IN ('Done', 'Stale') THEN 1 ELSE 0 END) AS readCount,
              SUM(CASE WHEN ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` >= 3 THEN 1 ELSE 0 END) AS failed,
              SUM(CASE WHEN ai.\`taskId\` IS NULL OR (ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` < 3) THEN 1 ELSE 0 END) AS waiting
            FROM \`tasks\` t LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\` WHERE 1 = 1 ${since}`, sinceParams);
