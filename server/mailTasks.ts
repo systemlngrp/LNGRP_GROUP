@@ -9,7 +9,8 @@ import type mysql from "mysql2/promise";
 import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, aiStoppedReason, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
-import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
+import { ensureMailIntakeSchema, mailFilesDir, storedFilePath, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
+import { mergeTasks } from "./taskMerge.js";
 
 const LOG = "[MAIL_TASKS]";
 export const TASK_STATUSES = ["Assigned", "In Progress", "Done"] as const;
@@ -464,7 +465,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
         params.push(`%${search}%`, `%${search}%`);
       }
       const [rows] = await db.query(
-        `SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, ai.\`summary\`, ai.\`noAction\`,
+        `SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, m.\`primaryMailbox\`, ai.\`summary\`, ai.\`noAction\`,
            (SELECT COUNT(*) FROM \`task_mails\` c WHERE c.\`taskId\` = t.\`id\`) AS mailCount
          FROM \`tasks\` t ${join} LEFT JOIN \`mail_messages\` m ON m.\`id\` = t.\`firstMailId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
          ${where.length ? "WHERE " + where.join(" AND ") : ""}
@@ -494,6 +495,8 @@ export function registerMailTasks(app: Express, deps: Deps) {
         ...task,
         attachmentCount: Number(task.attachmentCount || 0),
         mailCount: Number(task.mailCount || 0),
+        // Where the task came from: a mail, or a message to the official WhatsApp number.
+        channel: String(task.primaryMailbox || "") === "whatsapp" ? "whatsapp" : "mail",
         summary: String(task.summary || ""),
         noAction: Number(task.noAction || 0) === 1,
         tags: tags.get(String(task.id)) || [],
@@ -575,9 +578,8 @@ export function registerMailTasks(app: Express, deps: Deps) {
       const file = (rows as any[])[0];
       if (!file) return res.status(404).json({ error: "File not found." });
       if (!canDash(user) && !(await manages(db, user, String(file.taskId))) && !(await myRole(db, String(file.taskId), user.id))) return res.status(403).json({ error: "Forbidden" });
-      const root = mailFilesDir();
-      const full = file.localPath ? path.resolve(root, String(file.localPath)) : "";
-      if (!full || !full.startsWith(root + path.sep) || !fs.existsSync(full)) {
+      const full = storedFilePath(file.localPath);
+      if (!full || !fs.existsSync(full)) {
         return res.status(410).json({ error: "The working copy of this file is no longer on the server. The permanent copy is in Google Drive." });
       }
       res.setHeader("Content-Type", String(file.mimeType || "application/octet-stream"));
@@ -841,6 +843,24 @@ export function registerMailTasks(app: Express, deps: Deps) {
       await db.query("UPDATE `task_tags` SET `name` = ?, `description` = ?, `otherNames` = ?, `isNew` = 0 WHERE `id` = ?", [name, description, JSON.stringify(otherNames), id]);
       return res.json({ ok: true });
     } catch (error) { return fail(res, "Saving the tag", error); }
+  });
+
+  // Join this task into another one (two tasks that are really one matter).
+  app.post("/api/tasks/:id/merge", async (req, res) => {
+    try {
+      const ctx = await guard(req, res);
+      if (!ctx) return;
+      const { db, user } = ctx;
+      const fromId = String(req.params.id);
+      const intoId = String(req.body?.intoId || "").trim();
+      if (!intoId || intoId === fromId) return res.status(400).json({ error: "Choose the task to join into." });
+      // Only someone who may act on both tasks.
+      const mayAct = async (taskId: string) => (await manages(db, user, taskId)) || (await myRole(db, taskId, user.id)) === "assignee";
+      if (!(await mayAct(fromId)) || !(await mayAct(intoId))) return res.status(403).json({ error: "Only an assignee of both tasks can join them." });
+      const joined = await mergeTasks(db, fromId, intoId, `Task joined into this one by ${user.name}.`, user.name);
+      if (!joined) return res.status(404).json({ error: "Task not found." });
+      return res.json({ ok: true, id: intoId });
+    } catch (error) { return fail(res, "Joining the tasks", error); }
   });
 
   // Who gets the tasks of this tag. Saving it releases every task that was waiting on the tag.

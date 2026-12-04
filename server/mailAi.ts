@@ -8,7 +8,8 @@ import type mysql from "mysql2/promise";
 import { GoogleGenAI } from "@google/genai";
 import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_TAG_ROUTING } from "./config.js";
 import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
-import { mailFilesDir } from "./mailIntake.js";
+import { storedFilePath } from "./mailIntake.js";
+import { joinSameMatter } from "./taskMerge.js";
 import { attachmentText, canReadAsText } from "./mailFileText.js";
 
 const LOG = "[MAIL_AI]";
@@ -243,7 +244,6 @@ export async function loadMasterTags(db: Db): Promise<MasterTag[]> {
 
 async function readableFiles(files: any[], wanted: string[]): Promise<Part[]> {
   const parts: Part[] = [];
-  const root = mailFilesDir();
   for (const name of wanted) {
     if (parts.length >= MAX_FILES) break;
     const file = files.find((row) => String(row.filename) === name);
@@ -252,8 +252,8 @@ async function readableFiles(files: any[], wanted: string[]): Promise<Part[]> {
     const asText = canReadAsText(name, mime);
     // PDFs and images go to the AI as they are; Excel, CSV and Word are turned into text first.
     if (!asText && !READABLE_FILE.test(mime)) continue;
-    const full = path.resolve(root, String(file.localPath));
-    if (!full.startsWith(root + path.sep)) continue;
+    const full = storedFilePath(file.localPath);
+    if (!full) continue;
     try {
       const stat = fs.statSync(full);
       if (stat.size > MAX_FILE_BYTES) continue;
@@ -315,6 +315,8 @@ export async function applyAiResult(db: Db, taskId: string, result: AiResult, ma
   );
   // The people of these tags come onto the task; without a mapped tag it stays held back.
   await routeTaskByTags(db, taskId);
+  // A WhatsApp task about the same party and order as another open one is joined to it.
+  try { await joinSameMatter(db, taskId); } catch (error) { console.warn(`${LOG} Joining task ${taskId} failed:`, (error as Error).message); }
   return previous.tagsManual ? previous.tagIds : finalTagIds;
 }
 

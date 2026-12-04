@@ -373,7 +373,7 @@ describe("reading order", () => {
     }
     await tasks.processPendingMails(db);
     const seen: string[] = [];
-    ai.setAiGenerateForTests(async (parts) => { seen.push(String(parts[0].text).match(/Subject (old|new|mid)/)?.[1] || "?"); return JSON.stringify({ tags: [], summary: "s", noAction: false, references: {}, needFiles: [] }); });
+    ai.setAiGenerateForTests(async (parts) => { seen.push(String((parts[0] as any).text).match(/Subject (old|new|mid)/)?.[1] || "?"); return JSON.stringify({ tags: [], summary: "s", noAction: false, references: {}, needFiles: [] }); });
     assert.equal(await ai.runMailAi(db, "m", 2), 2);
     assert.deepEqual(seen, ["new", "mid"]);
   });

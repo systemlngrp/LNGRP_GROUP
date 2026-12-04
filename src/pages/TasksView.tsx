@@ -12,7 +12,7 @@ export type TasksViewKind = "my" | "tracking" | "unmatched" | "all" | "untagged"
 type TaskRow = {
   id: string; title: string; status: string; statusByName?: string; sender?: string;
   lastMailAt?: string; createdAt?: string; lastUpdateAt?: string; lastUpdateBy?: string;
-  attachmentCount: number; mailCount?: number; assignees: string[]; trackers: string[];
+  attachmentCount: number; mailCount?: number; channel?: string; assignees: string[]; trackers: string[];
   summary?: string; noAction?: boolean; tags?: TagRef[];
 };
 type TagRef = { id: string; name: string };
@@ -163,7 +163,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
             {rows.map((row) => (
               <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer hover:bg-indigo-50">
                 <td className={TD}>{fmtDateTime(row.lastMailAt)}</td>
-                <td className={TD} style={LONG_TEXT}>{row.title}{Number(row.mailCount || 0) > 1 ? <span className="ml-2 whitespace-nowrap rounded border border-black px-1 text-[11px] font-black">{row.mailCount} mails</span> : null}</td>
+                <td className={TD} style={LONG_TEXT}>{row.channel === "whatsapp" ? <span className="mr-2 whitespace-nowrap rounded border border-emerald-800 bg-emerald-100 px-1 text-[11px] font-black text-emerald-900">WhatsApp</span> : null}{row.title}{Number(row.mailCount || 0) > 1 ? <span className="ml-2 whitespace-nowrap rounded border border-black px-1 text-[11px] font-black">{row.mailCount} mails</span> : null}</td>
                 <td className={TD} style={{ ...LONG_TEXT, fontWeight: 400 }}>{row.summary || ""}</td>
                 <td className={TD}>
                   <div className="flex flex-wrap justify-center gap-1">
