@@ -14586,6 +14586,16 @@ const createHandlers = (tableName) => {
                 }
                 // Orders: a customer locked to one firm (Company master) takes new orders only
                 // from that firm. An existing order that keeps its firm and customer is allowed.
+                // Orders: a Ref No. order needs its PO Number. Old orders that already have a blank one
+                // can still be saved for other changes until the team fills it in.
+                if (tableName === "orders" && data && !Array.isArray(data) && String(data.poType || "") === "Ref No." && !String(data.poNumber || "").trim()) {
+                    const recordId = String(data.id || "").trim();
+                    const [storedPoRows] = recordId ? await db.query("SELECT poType, poNumber FROM `orders` WHERE id = ? LIMIT 1", [recordId]) : [[]];
+                    const storedPo = storedPoRows[0];
+                    const alreadyBlank = storedPo && String(storedPo.poType || "") === "Ref No." && !String(storedPo.poNumber || "").trim();
+                    if (!alreadyBlank)
+                        return res.status(400).json({ error: "PO Number is required for Ref No." });
+                }
                 if (tableName === "orders" && data && !Array.isArray(data)) {
                     const lockError = await companyOrderFirmError(db, data.companyId, data.firmId);
                     if (lockError) {
@@ -21485,6 +21495,8 @@ app.post("/api/orders/bulk-upload", requireAuth, async (req, res) => {
                 throw new Error(`Row ${rowNo}: Rate must be valid.`);
             if (!String(row.companyId || "").trim() || !String(row.itemId || "").trim())
                 throw new Error(`Row ${rowNo}: Company and item are required.`);
+            if (String(row.poType || "") === "Ref No." && !String(row.poNumber || "").trim())
+                throw new Error(`Row ${rowNo}: PO Number is required for Ref No.`);
             return { ...row, rowNo, orderNo, qty, rate, amount: Number((qty * rate).toFixed(2)) };
         });
         for (const companyId of [...new Set(normalized.map((row) => String(row.companyId).trim()))]) {
