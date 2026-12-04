@@ -10,6 +10,7 @@ const LOG = "[MAIL_ROUTING]";
 export const TAG_MAPPING_MENU = "/tasks/unmapped-tags";
 export const UNTAGGED_MENU = "/tasks/untagged";
 export const TAGS_MASTER_MENU = "/tasks/tags";
+export const DASHBOARD_MENU = "/tasks/dashboard";
 const nowIso = () => new Date().toISOString();
 /** Is a mail received at this time routed by tags? Only mails the AI will read are. */
 export function tagRoutingApplies(receivedAt) {
