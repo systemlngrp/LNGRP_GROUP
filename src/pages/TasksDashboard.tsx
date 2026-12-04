@@ -50,7 +50,7 @@ function CountTable({ title, first, rows, open }: { title: string; first: string
 
 export function TasksDashboard() {
   const [params, setParams] = useSearchParams();
-  const [data, setData] = useState<{ tags: Row[]; assignees: Row[] } | null>(null);
+  const [data, setData] = useState<{ tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string } | null } | null>(null);
   const [error, setError] = useState("");
   const tag = params.get("tag") || "";
   const assignee = params.get("assignee") || "";
@@ -62,7 +62,7 @@ export function TasksDashboard() {
       const response = await fetch("/api/tasks/dashboard", { headers: getDataAuthHeaders(false) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error((body as any)?.error || `Request failed (${response.status})`);
-      setData(body as { tags: Row[]; assignees: Row[] });
+      setData(body as { tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string } | null });
       setError("");
     } catch (e) {
       setError((e as Error).message);
@@ -86,6 +86,13 @@ export function TasksDashboard() {
     <div className="space-y-3">
       <MasterHeader title="Tasks Dashboard" />
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
+      {data?.ai?.stopped ? (
+        <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">
+          AI tagging has stopped: {data.ai.stopped} {data.ai.waiting} task{data.ai.waiting === 1 ? " is" : "s are"} waiting. It starts again by itself within 10 minutes of the problem being fixed.
+        </div>
+      ) : data?.ai?.waiting ? (
+        <div className="text-xs font-bold text-black">AI is reading: {data.ai.waiting} task{data.ai.waiting === 1 ? "" : "s"} waiting for tags.</div>
+      ) : null}
       <div className="flex flex-col gap-4 lg:flex-row">
         <CountTable title="Tag wise" first="Tag" rows={data?.tags || []} open={(row, status) => setParams({ tag: row.id, status, name: row.name })} />
         <CountTable title="Assignee wise" first="Assignee" rows={data?.assignees || []} open={(row, status) => setParams({ assignee: row.id, status, name: row.name })} />

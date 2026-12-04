@@ -318,11 +318,48 @@ export async function applyAiResult(db: Db, taskId: string, result: AiResult, ma
   return previous.tagsManual ? previous.tagIds : finalTagIds;
 }
 
+/**
+ * The AI service itself is not answering (no credit, quota used up, key refused, service
+ * down). That is not the task's fault: the attempt is not counted, reading stops for a
+ * while, and tasks that were given up on for this reason are queued again.
+ */
+export function isAiServiceError(message: string): boolean {
+  // The error is often JSON inside JSON, with its quotes escaped.
+  const text = String(message || "").replace(/\\+"/g, '"');
+  return /"code":\s*(401|402|403|429|500|503)|prepayment|credits are depleted|quota|RESOURCE_EXHAUSTED|billing|API key|API_KEY|PERMISSION_DENIED|UNAVAILABLE|overloaded|fetch failed|ECONNRESET|ETIMEDOUT/i.test(text);
+}
+
+const SERVICE_PAUSE_MS = 10 * 60_000;
+let pausedUntil = 0;
+let pauseReason = "";
+/** Why the AI is not reading right now ("" when it is). */
+export function aiStoppedReason(now = Date.now()): string {
+  return now < pausedUntil ? pauseReason : "";
+}
+export function resetAiPauseForTests() { pausedUntil = 0; pauseReason = ""; }
+
+/** The plain sentence inside an AI service error. */
+export function plainAiError(message: string): string {
+  const text = String(message || "").replace(/\\+"/g, '"').replace(/\\+n/g, " ");
+  const inner = text.match(/"message":\s*"([^"]*)/);
+  return (inner ? inner[1] : text).split(/ Please go to | Learn more /)[0].trim().slice(0, 200);
+}
+
+/** Tasks given up on only because the AI service was not answering get another turn. */
+async function requeueServiceFailures(db: Db): Promise<number> {
+  const [rows] = await db.query("SELECT `taskId`, `refsJson` FROM `task_ai` WHERE `aiStatus` = 'Error' AND `attempts` >= ? LIMIT 5000", [MAX_ATTEMPTS]);
+  const ids = (rows as any[]).filter((row) => isAiServiceError(String(row.refsJson || ""))).map((row) => String(row.taskId));
+  for (let index = 0; index < ids.length; index += 500) {
+    await db.query("UPDATE `task_ai` SET `attempts` = 0 WHERE `taskId` IN (?)", [ids.slice(index, index + 500)]);
+  }
+  return ids.length;
+}
+
 async function noteFailure(db: Db, taskId: string, attempts: number, message: string) {
   await db.query("DELETE FROM `task_ai` WHERE `taskId` = ?", [taskId]);
   await db.query(
     "INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, '', 0, ?, 'Error', ?, '', ?)",
-    [taskId, JSON.stringify({ error: message.slice(0, 200) }), attempts, new Date().toISOString()],
+    [taskId, JSON.stringify({ error: message.slice(0, 300) }), attempts, new Date().toISOString()],
   );
 }
 
@@ -367,7 +404,14 @@ export async function tagOneTask(db: Db, task: { id: string; firstMailId: string
     }
     await applyAiResult(db, task.id, result, master, model, previous);
   } catch (error) {
-    console.warn(`${LOG} Task ${task.id} could not be read:`, (error as Error).message);
+    const message = String((error as Error).message || "AI error");
+    console.warn(`${LOG} Task ${task.id} could not be read:`, message);
+    if (isAiServiceError(message)) {
+      // Not this task's fault: keep its place in the queue and do not count the attempt.
+      const [stateRows] = await db.query("SELECT `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [task.id]);
+      if (String((stateRows as any[])[0]?.aiStatus) !== "Stale") await noteFailure(db, task.id, Number(task.attempts || 0), message);
+      return "service-down" as const;
+    }
     const [rows] = await db.query("SELECT `aiStatus` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [task.id]);
     if (String((rows as any[])[0]?.aiStatus) === "Stale") {
       // A re-read failed: keep the earlier summary and tags, and stop asking for now.
@@ -382,10 +426,11 @@ let running = false;
 
 /** Tags a few waiting tasks. One run at a time; no database connection is held while the AI answers. */
 export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): Promise<number> {
-  if (running) return 0;
+  if (running || Date.now() < pausedUntil) return 0;
   running = true;
   let done = 0;
   try {
+    await requeueServiceFailures(db);
     // A task that got a new mail is read again, but only after a pause, so a burst of
     // replies is read once.
     const params: any[] = [MAX_ATTEMPTS, new Date(Date.now() - STALE_WAIT_MS).toISOString()];
@@ -402,7 +447,15 @@ export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): P
     if (!tasks.length) return 0;
     const master = await loadMasterTags(db);
     for (const task of tasks) {
-      await tagOneTask(db, { id: String(task.id), firstMailId: String(task.firstMailId || ""), attempts: Number(task.attempts || 0) }, master, model);
+      const outcome = await tagOneTask(db, { id: String(task.id), firstMailId: String(task.firstMailId || ""), attempts: Number(task.attempts || 0) }, master, model);
+      if (outcome === "service-down") {
+        // Stop asking for a while; nothing is lost, the queue is kept.
+        const [errorRows] = await db.query("SELECT `refsJson` FROM `task_ai` WHERE `taskId` = ? LIMIT 1", [String(task.id)]);
+        pauseReason = plainAiError(String((errorRows as any[])[0]?.refsJson || "")) || "The AI service is not answering.";
+        pausedUntil = Date.now() + SERVICE_PAUSE_MS;
+        console.warn(`${LOG} AI service is not answering; reading paused for 10 minutes: ${pauseReason}`);
+        break;
+      }
       done += 1;
     }
   } finally {

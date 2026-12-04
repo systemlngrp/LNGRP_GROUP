@@ -316,3 +316,44 @@ describe("AI reads the whole conversation", () => {
     assert.deepEqual(ai.parseAiMeta('{"poNumber":"1"}'), { references: { poNumber: "1" }, suggestDone: false, tagsManual: false });
   });
 });
+
+describe("when the AI service itself is not answering", () => {
+  it("does not blame the tasks: no attempt is counted, reading pauses, and given-up tasks are queued again", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    ai.resetAiPauseForTests();
+    const { db, sqlite } = makeDb();
+    sqlite.prepare("INSERT INTO users VALUES ('u1', 'Abhijit', 'misdesk@lngrp.in', '', 'Employee', 'Active')").run();
+    await tasks.ensureMailTaskSchema(db);
+    for (const key of ["n1", "n2", "n3"]) {
+      await intake.saveMail(db, intake.parseMailPayload({ uniqueKey: key, mailbox: "misdesk@lngrp.in", messageId: key, internetMessageId: `<${key}@c>`, sender: "c@cust.com", to: "misdesk@lngrp.in", subject: "Subject " + key, receivedAt: "2026-12-04T10:00:00Z", seenInMailboxes: "misdesk@lngrp.in" }) as any);
+    }
+    await tasks.processPendingMails(db);
+    const noCredit = '{"error":{"code":402,"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing.","status":"FAILED_PRECONDITION"}}';
+    assert.equal(ai.isAiServiceError(noCredit), true);
+    assert.equal(ai.isAiServiceError("AI down"), false);
+    assert.equal(ai.plainAiError(JSON.stringify({ error: noCredit })), "Your prepayment credits are depleted.");
+
+    // A task that was given up on earlier for this reason (as on the live server).
+    const firstId = (sqlite.prepare("SELECT id FROM tasks ORDER BY createdAt LIMIT 1").get() as any).id;
+    sqlite.prepare("INSERT INTO task_ai (taskId, summary, noAction, refsJson, aiStatus, attempts, model, updatedAt) VALUES (?, '', 0, ?, 'Error', 3, '', '2026-12-04T10:00:00Z')").run(firstId, JSON.stringify({ error: noCredit.slice(0, 200) }));
+
+    let calls = 0;
+    let fail = true;
+    ai.setAiGenerateForTests(async () => { calls += 1; if (fail) throw new Error(noCredit); return JSON.stringify({ tags: [{ name: "Enquiry", isNew: true, description: "d", reason: "r" }], summary: "s", noAction: false, references: {}, needFiles: [] }); });
+    // The first refusal stops the run: one call, no attempt counted, the given-up task is back in the queue.
+    assert.equal(await ai.runMailAi(db, "m"), 0);
+    assert.equal(calls, 1);
+    assert.deepEqual(sqlite.prepare("SELECT attempts, aiStatus FROM task_ai").all().map((row: any) => `${row.aiStatus}:${row.attempts}`), ["Error:0"]);
+    assert.equal(ai.aiStoppedReason(), "Your prepayment credits are depleted.");
+    // While paused nothing is asked.
+    assert.equal(await ai.runMailAi(db, "m"), 0);
+    assert.equal(calls, 1);
+    // Credit is back and the pause is over: everything is read.
+    fail = false;
+    ai.resetAiPauseForTests();
+    assert.equal(await ai.runMailAi(db, "m"), 3);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_ai WHERE aiStatus = 'Done'").get()!.n, 3);
+    assert.equal(ai.aiStoppedReason(), "");
+  });
+});

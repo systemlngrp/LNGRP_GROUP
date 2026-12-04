@@ -7,7 +7,7 @@ import path from "node:path";
 import type { Express, Request, Response } from "express";
 import type mysql from "mysql2/promise";
 import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
-import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
+import { MAX_TAGS_PER_TASK, aiStoppedReason, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 
@@ -537,7 +537,20 @@ export function registerMailTasks(app: Express, deps: Deps) {
         // Most open work first.
         return [...byId.values()].sort((a, b) => b.assigned + b.inProgress - (a.assigned + a.inProgress) || a.name.localeCompare(b.name));
       };
-      return res.json({ doneFrom, tags: fold(tagRows as any[]), assignees: fold(peopleRows as any[]) });
+      // Is the AI keeping up? Shown on the Dashboard only when tasks wait or reading has stopped.
+      let ai: { waiting: number; stopped: string } | null = null;
+      if (MAIL_AI_ENABLED) {
+        const aiParams: any[] = [];
+        let since = "";
+        if (MAIL_AI_FROM) { since = "WHERE t.`lastMailAt` >= ?"; aiParams.push(MAIL_AI_FROM); }
+        const [waitRows] = await db.query(
+          `SELECT SUM(CASE WHEN ai.\`taskId\` IS NULL OR ai.\`aiStatus\` = 'Stale' OR (ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` < 3) THEN 1 ELSE 0 END) AS waiting
+           FROM \`tasks\` t LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\` ${since}`,
+          aiParams,
+        );
+        ai = { waiting: Number((waitRows as any[])[0]?.waiting || 0), stopped: aiStoppedReason() };
+      }
+      return res.json({ doneFrom, tags: fold(tagRows as any[]), assignees: fold(peopleRows as any[]), ai });
     } catch (error) { return fail(res, "Loading the dashboard", error); }
   });
 
