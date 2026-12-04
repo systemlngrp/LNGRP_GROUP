@@ -83,7 +83,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
     ? allTags.filter((tag) => !(tag.assignees || []).length).sort((a, b) => Number(b.waiting || 0) - Number(a.waiting || 0) || a.name.localeCompare(b.name))
     : allTags;
   const showPeople = tagRouting || allTags.some((tag) => (tag.assignees || []).length);
-  const columns = 5 + (showPeople ? 3 : 0) + (canManage || canMap ? 1 : 0);
+  const columns = 4 + (showPeople ? 3 : 0) + (canManage || canMap ? 1 : 0);
   const togglePerson = (list: "assigneeIds" | "trackerIds", userId: string) => {
     if (!people) return;
     const other = list === "assigneeIds" ? "trackerIds" : "assigneeIds";
@@ -145,7 +145,6 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
               <th className={TH}>Tag</th>
-              <th className={TH}>Description</th>
               {showPeople ? <th className={TH}>Assignees</th> : null}
               {showPeople ? <th className={TH}>Trackers</th> : null}
               {showPeople ? <th className={TH}>Tasks waiting</th> : null}
@@ -161,10 +160,6 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
                 <td className={TD}>
                   {tag.name}
                   {tag.isNew ? <span className="ml-2 rounded border border-amber-700 bg-amber-100 px-1.5 text-[11px] font-black text-amber-900">New</span> : null}
-                </td>
-                <td className={TD} style={{ textAlign: "left", fontWeight: 400 }}>
-                  {tag.description}
-                  {tag.isNew && tag.createdReason ? <div className="text-xs text-black">Why new: {tag.createdReason}</div> : null}
                 </td>
                 {showPeople ? (
                   <td className={TD}>
@@ -196,7 +191,8 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
       </div>
 
       {people ? (
-        <div className="max-w-3xl space-y-2 rounded border-2 border-black bg-white p-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setPeople(null); setEdit(null); setMerge(null); }}>
+        <div className="max-h-full w-full max-w-3xl space-y-2 overflow-y-auto rounded border-2 border-black bg-white p-3" onClick={(event) => event.stopPropagation()}>
           <div className="text-xs font-black uppercase">Who gets the tasks tagged "{allTags.find((tag) => tag.id === people.id)?.name}"</div>
           <div className="text-xs text-black">Assignees do the work and can change the status. Trackers can see the task and add remarks. A person can be one or the other.</div>
           <input value={people.find} onChange={(event) => setPeople({ ...people, find: event.target.value })} placeholder="Find a user…" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
@@ -222,10 +218,12 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
             <button type="button" onClick={() => setPeople(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
           </div>
         </div>
+        </div>
       ) : null}
 
       {edit ? (
-        <div className="max-w-xl space-y-2 rounded border-2 border-black bg-white p-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setPeople(null); setEdit(null); setMerge(null); }}>
+        <div className="w-full max-w-xl space-y-2 rounded border-2 border-black bg-white p-3" onClick={(event) => event.stopPropagation()}>
           <div className="text-xs font-black uppercase">Edit tag</div>
           <input value={edit.name} onChange={(event) => setEdit({ ...edit, name: event.target.value })} placeholder="Tag name (1 to 4 words, no numbers)" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
           <input value={edit.description} onChange={(event) => setEdit({ ...edit, description: event.target.value })} placeholder="When should this tag be used?" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
@@ -235,10 +233,12 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
             <button type="button" onClick={() => setEdit(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
           </div>
         </div>
+        </div>
       ) : null}
 
       {merge ? (
-        <div className="max-w-xl space-y-2 rounded border-2 border-black bg-white p-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setPeople(null); setEdit(null); setMerge(null); }}>
+        <div className="w-full max-w-xl space-y-2 rounded border-2 border-black bg-white p-3" onClick={(event) => event.stopPropagation()}>
           <div className="text-xs font-black uppercase">Merge "{allTags.find((tag) => tag.id === merge.id)?.name}" into</div>
           <select value={merge.intoId} onChange={(event) => setMerge({ ...merge, intoId: event.target.value })} className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm">
             <option value="">Choose the tag to keep…</option>
@@ -249,6 +249,7 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
             <button type="button" disabled={busy || !merge.intoId} onClick={() => void act(`/api/task-tags/${encodeURIComponent(merge.id)}/merge`, { intoId: merge.intoId }, () => setMerge(null))} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Merge</button>
             <button type="button" onClick={() => setMerge(null)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
           </div>
+        </div>
         </div>
       ) : null}
     </div>
