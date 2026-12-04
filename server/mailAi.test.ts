@@ -7,6 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 
 process.env.MAIL_TASKS = "on";
 process.env.MAIL_AI = "on";
+// These tests are about tagging; who gets the task is tested in mailRouting.test.ts.
+process.env.MAIL_TAG_ROUTING = "off";
 process.env.MAIL_INTAKE_SECRET = "test-secret";
 const intake = await import("./mailIntake.js");
 const tasks = await import("./mailTasks.js");

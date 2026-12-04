@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+
+process.env.MAIL_TASKS = "on";
+process.env.MAIL_AI = "on";
+process.env.MAIL_INTAKE_SECRET = "test-secret";
+const intake = await import("./mailIntake.js");
+const tasks = await import("./mailTasks.js");
+const ai = await import("./mailAi.js");
+const routing = await import("./mailRouting.js");
+
+function makeDb() {
+  const sqlite = new DatabaseSync(":memory:");
+  const translate = (sql: string) => {
+    let out = sql.replace(/DEFAULT CHARSET=utf8mb4/g, "").replace(/INSERT IGNORE/g, "INSERT OR IGNORE").replace(/\bIF\(/g, "IIF(");
+    if (/^\s*CREATE TABLE/.test(out)) {
+      const open = out.indexOf("(");
+      const close = out.lastIndexOf(")");
+      const lines = out.slice(open + 1, close).split("\n").map((line) => line.trim().replace(/,$/, "")).filter(Boolean)
+        .filter((line) => !/^KEY /.test(line))
+        .map((line) => line.replace(/^UNIQUE KEY `[^`]+` /, "UNIQUE ").replace(/\(\d+\)\)/g, ")"));
+      out = out.slice(0, open + 1) + lines.join(",\n") + ")";
+    }
+    return out;
+  };
+  const query = async (sql: string, params: any[] = []) => {
+    const flat: any[] = [];
+    let index = 0;
+    const text = translate(sql).replace(/\?/g, () => {
+      const value = params[index++];
+      if (Array.isArray(value)) { flat.push(...value); return value.map(() => "?").join(", "); }
+      flat.push(value === undefined ? null : typeof value === "boolean" ? Number(value) : value);
+      return "?";
+    });
+    try {
+      const statement = sqlite.prepare(text);
+      if (/^\s*SELECT/i.test(text)) return [statement.all(...flat)];
+      return [{ affectedRows: Number(statement.run(...flat).changes) }];
+    } catch (error) {
+      if (/UNIQUE constraint failed/.test(String((error as Error).message))) throw Object.assign(error as Error, { code: "ER_DUP_ENTRY" });
+      throw new Error(`${(error as Error).message}\nSQL: ${text}`);
+    }
+  };
+  sqlite.exec("CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, designation TEXT, role TEXT, status TEXT)");
+  return { db: { query } as any, sqlite };
+}
+
+
+let originalCwd = "";
+let workDir = "";
+before(() => { originalCwd = process.cwd(); workDir = fs.mkdtempSync(path.join(os.tmpdir(), "mail-routing-")); process.chdir(workDir); });
+after(() => { process.chdir(originalCwd); fs.rmSync(workDir, { recursive: true, force: true }); ai.setAiGenerateForTests(null); });
+
+describe("tasks go to the people of their tags", () => {
+  it("holds a task until its tag is mapped, then gives it to the tag's people", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    const { db, sqlite } = makeDb();
+    const addUser = sqlite.prepare("INSERT INTO users VALUES (?, ?, ?, '', 'Employee', 'Active')");
+    [["u1", "Abhijit", "misdesk@lngrp.in"], ["u2", "Deborishi", "npd@lngrp.in"], ["u3", "Hriday", "eamd@lngrp.in"], ["u4", "Atwar", "operations@lngrp.in"]].forEach((user) => addUser.run(...user));
+    sqlite.exec("CREATE TABLE whatsapp_configs (id TEXT, loginId TEXT, pass TEXT, groupId TEXT, menu TEXT, message TEXT, active TEXT, updateTimestamp TEXT)");
+    await tasks.ensureMailTaskSchema(db);
+    const send = async (key: string, subject: string, extra: Record<string, unknown> = {}) => {
+      await intake.saveMail(db, intake.parseMailPayload({ uniqueKey: key, mailbox: "misdesk@lngrp.in", messageId: key, internetMessageId: `<${key}@c>`, sender: "C <c@cust.com>", to: "misdesk@lngrp.in", cc: "operations@lngrp.in", subject, body: "Body of " + subject, receivedAt: "2026-12-04T10:00:00Z", seenInMailboxes: "misdesk@lngrp.in, operations@lngrp.in", ...extra }) as any);
+      await tasks.processPendingMails(db);
+    };
+    const calls: any[][] = [];
+    const replies: string[] = [];
+    ai.setAiGenerateForTests(async (parts) => { calls.push(parts); return replies.shift() ?? "{}"; });
+    const reply = (tags: unknown[]) => JSON.stringify({ tags, summary: "s", noAction: false, suggestDone: false, references: {}, needFiles: [] });
+    const people = (subject: string) => sqlite.prepare("SELECT p.userName, p.role FROM task_people p JOIN tasks t ON t.id = p.taskId WHERE t.title = ? ORDER BY p.userName").all(subject).map((row: any) => `${row.userName}:${row.role}`);
+
+    const routes: Record<string, (req: any, res: any) => Promise<any>> = {};
+    const current = { user: { id: "u1", name: "Abhijit", role: "Employee", status: "Active", menus: ["/tasks/my"] } as any };
+    tasks.registerMailTasks({ post: (p: string, h: any) => { routes["POST " + p] = h; }, get: (p: string, h: any) => { routes["GET " + p] = h; } } as any, {
+      getPool: async () => db, getRequestUser: async () => current.user, hasPermission: (user: any, menu: string) => user.menus.includes(menu), isSuperAdmin: (user: any) => user.id === "super",
+    });
+    const call = async (key: string, req: any = {}) => {
+      const res: any = { statusCode: 200, body: null };
+      res.status = (code: number) => { res.statusCode = code; return res; };
+      res.json = (body: any) => { res.body = body; return res; };
+      await routes[key]({ query: {}, params: {}, body: {}, headers: {}, ...req }, res);
+      return res;
+    };
+    const staff = { id: "u1", name: "Abhijit", role: "Employee", status: "Active", menus: ["/tasks/my"] };
+    const npd = { id: "u2", name: "Deborishi", role: "Employee", status: "Active", menus: ["/tasks/my"] };
+    const mapper = { id: "u3", name: "Hriday", role: "Employee", status: "Active", menus: ["/tasks/unmapped-tags", "/tasks/untagged"] };
+
+    // 1. A new mail is held back: the recipients do not get it.
+    await send("k1", "Purchase order 1");
+    assert.deepEqual(people("Purchase order 1"), []);
+    assert.equal((await call("GET /api/tasks", { query: { view: "my" } })).body.length, 0);
+
+    // 2. The AI tags it, but the tag has no people yet: still held, listed as waiting.
+    replies.push(reply([{ name: "Purchase Order", isNew: true, description: "d", reason: "r" }]));
+    await ai.runMailAi(db, "m");
+    assert.match(String(calls[0][0].text), /"tags": \[\] and a person will tag it/);
+    assert.deepEqual(people("Purchase order 1"), []);
+    assert.equal((await call("GET /api/tasks", { query: { view: "held" } })).statusCode, 403);
+    current.user = mapper;
+    assert.equal((await call("GET /api/tasks", { query: { view: "held" } })).body.length, 1);
+    assert.equal((await call("GET /api/tasks", { query: { view: "untagged" } })).body.length, 0);
+    let tagList = (await call("GET /api/task-tags")).body;
+    assert.deepEqual([tagList.canMap, tagList.canManage, tagList.tagRouting, tagList.tags[0].waiting, tagList.tags[0].assignees.length], [true, false, true, 1, 0]);
+    const poId = tagList.tags[0].id;
+
+    // 3. WhatsApp: nothing without a configuration; once per new unmapped tag with one.
+    const sent: string[] = [];
+    const sender = async (_config: any, message: string) => { sent.push(message); return { status: "Sent" }; };
+    const morning = new Date("2026-12-04T02:00:00Z"); // 07:30 in India
+    assert.equal(await routing.runRoutingAlert(db, { send: sender, now: morning }), "not-configured");
+    sqlite.prepare("INSERT INTO whatsapp_configs VALUES ('w1', 'login', 'pw', 'GROUP1', '/tasks/unmapped-tags', 'Tags alert', 'Yes', '2026-12-04')").run();
+    assert.equal(await routing.runRoutingAlert(db, { send: sender, now: morning }), "sent");
+    assert.match(sent[0], /• Purchase Order – 1 task\n[\s\S]*Untagged tasks:\* 0[\s\S]*\/tasks\/unmapped-tags/);
+    assert.equal(await routing.runRoutingAlert(db, { send: sender, now: morning }), "nothing");
+    // The morning reminder goes once a day while something is still waiting.
+    const later = new Date("2026-12-04T05:00:00Z"); // 10:30 in India
+    assert.equal(await routing.runRoutingAlert(db, { send: sender, now: later }), "sent");
+    assert.equal(await routing.runRoutingAlert(db, { send: sender, now: later }), "nothing");
+
+    // 4. Only a mapper sets the people; trackers alone are not enough.
+    current.user = staff;
+    assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: ["u2"] } })).statusCode, 403);
+    current.user = mapper;
+    assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: [], trackerIds: ["u4"] } })).statusCode, 400);
+    const saved = await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: ["u2"], trackerIds: ["u4", "u2"] } });
+    assert.deepEqual([saved.statusCode, saved.body.released], [200, 1]);
+
+    // 5. The waiting task goes to the tag's people, not to the mail's recipients.
+    assert.deepEqual(people("Purchase order 1"), ["Atwar:tracker", "Deborishi:assignee"]);
+    current.user = npd;
+    const mine = (await call("GET /api/tasks", { query: { view: "my" } })).body;
+    assert.equal(mine.length, 1);
+    const detail = (await call("GET /api/tasks/:id", { params: { id: mine[0].id } })).body;
+    assert.ok(detail.remarks.some((remark: any) => remark.remark === "Assigned by tag (Purchase Order) to Deborishi."));
+    assert.equal(detail.held, false);
+    current.user = staff;
+    assert.equal((await call("GET /api/tasks/:id", { params: { id: mine[0].id } })).statusCode, 403);
+    assert.equal(await routing.runRoutingAlert(db, { send: sender, now: later }), "nothing");
+
+    // 6. The next mail with a mapped tag is routed as soon as the AI has read it; a reply adds no recipients.
+    await send("k2", "Purchase order 2");
+    replies.push(reply([{ name: "PO" }]));
+    await ai.runMailAi(db, "m");
+    assert.match(String(calls[1][0].text), /"name":"Purchase Order"[^}]*"hasTeam":true/);
+    assert.deepEqual(people("Purchase order 2"), ["Atwar:tracker", "Deborishi:assignee"]);
+    await send("k2r", "Re: Purchase order 2", { inReplyTo: "<k2@c>", to: "misdesk@lngrp.in", receivedAt: "2026-12-04T11:00:00Z" });
+    assert.deepEqual(people("Purchase order 2"), ["Atwar:tracker", "Deborishi:assignee"]);
+
+    // 7. A new tag that belongs with a mapped one is mapped by the AI itself.
+    await send("k3", "Wrong rate in PO");
+    replies.push(reply([{ name: "Purchase Order Defect", isNew: true, description: "d", reason: "r", sameTeamAs: "Purchase Order" }]));
+    await ai.runMailAi(db, "m");
+    assert.deepEqual(people("Wrong rate in PO"), ["Atwar:tracker", "Deborishi:assignee"]);
+    current.user = mapper;
+    tagList = (await call("GET /api/task-tags")).body;
+    const defect = tagList.tags.find((tag: any) => tag.name === "Purchase Order Defect");
+    assert.deepEqual([defect.mappedBy, defect.assignees.map((person: any) => person.name)], ["AI", ["Deborishi"]]);
+    // A new tag the AI cannot place stays unmapped.
+    await send("k3b", "Vehicle insurance renewal");
+    replies.push(reply([{ name: "Insurance Renewal", isNew: true, description: "d", reason: "r", sameTeamAs: "No Such Tag" }]));
+    await ai.runMailAi(db, "m");
+    assert.deepEqual(people("Vehicle insurance renewal"), []);
+
+    // 8. When the AI is not sure it tags nothing: the task waits in Untagged Tasks for a mapper.
+    await send("k4", "Please see");
+    replies.push(reply([]));
+    await ai.runMailAi(db, "m");
+    const untagged = (await call("GET /api/tasks", { query: { view: "untagged" } })).body;
+    assert.deepEqual(untagged.map((row: any) => row.title), ["Please see"]);
+    assert.equal((await call("GET /api/task-tags")).body.untagged, 1);
+    const open = (await call("GET /api/tasks/:id", { params: { id: untagged[0].id } })).body;
+    assert.deepEqual([open.canManage, open.held], [true, true]);
+    assert.equal((await call("POST /api/tasks/:id/tags", { params: { id: untagged[0].id }, body: { tagIds: [poId] } })).statusCode, 200);
+    assert.deepEqual(people("Please see"), ["Atwar:tracker", "Deborishi:assignee"]);
+    assert.equal((await call("GET /api/tasks", { query: { view: "untagged" } })).body.length, 0);
+    // Once it has gone to its people, the mapper no longer manages it.
+    assert.equal((await call("GET /api/tasks/:id", { params: { id: untagged[0].id } })).statusCode, 403);
+
+    // 9. A task given to a person by hand is left alone by later mapping.
+    const held = (await call("GET /api/tasks", { query: { view: "held" } })).body;
+    assert.deepEqual(held.map((row: any) => row.title), ["Vehicle insurance renewal"]);
+    assert.equal((await call("POST /api/tasks/:id/reassign", { params: { id: held[0].id }, body: { userId: "u1" } })).statusCode, 200);
+    assert.equal((await call("GET /api/tasks", { query: { view: "held" } })).body.length, 0);
+    const insurance = (await call("GET /api/task-tags")).body.tags.find((tag: any) => tag.name === "Insurance Renewal");
+    assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: insurance.id }, body: { assigneeIds: ["u4"] } })).body.released, 0);
+    assert.deepEqual(people("Vehicle insurance renewal"), ["Abhijit:assignee"]);
+
+    // Older tasks (made before tag routing) are not touched and stay out of these views.
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_routing WHERE state = 'Held'").get()!.n, 0);
+  });
+});

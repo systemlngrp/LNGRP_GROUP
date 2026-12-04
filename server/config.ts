@@ -33,4 +33,7 @@ export const MAIL_AI_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.MAIL_A
   ? new Date(String(process.env.MAIL_AI_FROM).trim() + "T00:00:00+05:30").toISOString()
   : "";
 // Optional: a different (for example cheaper) Gemini model for mail tagging only.
+// Tasks go to the Assignees and Trackers of their tags (Task Tags Master), not to whoever
+// received the mail. On whenever AI tagging is on; MAIL_TAG_ROUTING=off goes back to recipients.
+export const MAIL_TAG_ROUTING = MAIL_AI_ENABLED && String(process.env.MAIL_TAG_ROUTING || "on").trim().toLowerCase() !== "off";
 export const MAIL_AI_MODEL = String(process.env.MAIL_AI_MODEL || "").trim();

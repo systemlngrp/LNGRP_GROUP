@@ -7,7 +7,7 @@ import { MasterHeader } from "../components/MasterHeader";
 // "my" = I am an assignee (I was in To), "tracking" = I am a tracker (CC, BCC, or I reassigned it),
 // "unmatched" = Admin only, mails that could not be matched to any app user,
 // "all" = System Admin only, every task.
-export type TasksViewKind = "my" | "tracking" | "unmatched" | "all";
+export type TasksViewKind = "my" | "tracking" | "unmatched" | "all" | "untagged";
 
 type TaskRow = {
   id: string; title: string; status: string; statusByName?: string; sender?: string;
@@ -21,6 +21,7 @@ type TaskDetail = {
   task: TaskRow & { reassigned?: number };
   myRole: "assignee" | "tracker" | null;
   canManage?: boolean;
+  held?: boolean;
   people: { userId: string; userName: string; role: string }[];
   remarks: { id: string; userName: string; kind: string; remark: string; createdAt: string }[];
   mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
@@ -39,7 +40,7 @@ const TD = "border border-slate-400 px-2 py-2 align-top text-black";
 const LONG_TEXT = { textAlign: "left" as const, color: "#000" };
 // PDFs and pictures open in a new browser tab; other files are downloaded.
 const OPENS_IN_BROWSER = /^(application\/pdf|image\/(png|jpe?g|gif|webp))$/i;
-const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks" };
+const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks", untagged: "Untagged Tasks" };
 
 const fmtDateTime = (iso?: string) => {
   if (!iso) return "";
@@ -297,6 +298,11 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
 
           {detail ? (
             <>
+              {detail.held ? (
+                <div className="rounded border-2 border-black bg-amber-100 p-2 text-xs font-bold text-black">
+                  Held back: nobody has this task yet. It goes to its people as soon as it carries a tag that has an Assignee in the Task Tags Master. Set its tags below, or map the tag in Unmapped Tags.
+                </div>
+              ) : null}
               <section className="space-y-2 rounded border-2 border-black p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-black uppercase">Status</span>

@@ -6,7 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type mysql from "mysql2/promise";
 import { GoogleGenAI } from "@google/genai";
-import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM } from "./config.js";
+import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_TAG_ROUTING } from "./config.js";
+import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
 import { mailFilesDir } from "./mailIntake.js";
 import { attachmentText, canReadAsText } from "./mailFileText.js";
 
@@ -20,8 +21,10 @@ const MAX_FILE_BYTES = 6 * 1024 * 1024;
 export const STALE_WAIT_MS = 5 * 60_000;
 const READABLE_FILE = /^(application\/pdf|image\/(png|jpe?g|webp|heic|heif))$/i;
 
-export type MasterTag = { id: string; name: string; description: string; otherNames: string[] };
-export type AiTag = { name: string; isNew: boolean; description: string; reason: string };
+// hasTeam: the tag has assignees in the Task Tags Master (only filled when tasks are routed by tags).
+export type MasterTag = { id: string; name: string; description: string; otherNames: string[]; hasTeam?: boolean };
+// sameTeamAs: for a new tag, the existing tag whose people should also handle it.
+export type AiTag = { name: string; isNew: boolean; description: string; reason: string; sameTeamAs?: string };
 export type AiResult = {
   tags: AiTag[];
   summary: string;
@@ -106,7 +109,7 @@ export function findMasterTag(master: MasterTag[], name: unknown): MasterTag | n
  */
 export function resolveAiTags(aiTags: AiTag[], master: MasterTag[]) {
   const use: string[] = [];
-  const create: { name: string; description: string; reason: string }[] = [];
+  const create: { name: string; description: string; reason: string; sameTeamAs: string }[] = [];
   const otherNames: { tagId: string; name: string }[] = [];
   const seen = new Set<string>();
   for (const tag of aiTags) {
@@ -124,7 +127,9 @@ export function resolveAiTags(aiTags: AiTag[], master: MasterTag[]) {
     const key = tagKey(name);
     if (!name || !key || seen.has("new:" + key)) continue;
     seen.add("new:" + key);
-    create.push({ name, description: String(tag.description || "").trim().slice(0, 300), reason: String(tag.reason || "").trim().slice(0, 300) });
+    // The AI may name one existing tag whose people handle this new kind of work too.
+    const team = tag.sameTeamAs ? findMasterTag(master, tag.sameTeamAs) : null;
+    create.push({ name, description: String(tag.description || "").trim().slice(0, 300), reason: String(tag.reason || "").trim().slice(0, 300), sameTeamAs: team?.hasTeam ? team.id : "" });
   }
   return { use, create, otherNames };
 }
@@ -147,6 +152,7 @@ export function parseAiReply(textValue: string): AiResult {
     isNew: Boolean(tag?.isNew),
     description: String(tag?.description || "").trim(),
     reason: String(tag?.reason || "").trim(),
+    sameTeamAs: String(tag?.sameTeamAs || "").trim().slice(0, 80),
   })).filter((tag: AiTag) => tag.name);
   const references: Record<string, string> = {};
   if (data.references && typeof data.references === "object") {
@@ -167,7 +173,8 @@ export function parseAiReply(textValue: string): AiResult {
 }
 
 export function buildPrompt(mail: { sender: string; toList: string; ccList: string; subject: string; bodyText: string }, fileNames: string[], master: MasterTag[], filesAttached: boolean, thread?: ThreadContext) {
-  const tagList = master.map((tag) => ({ name: tag.name, description: tag.description, otherNames: tag.otherNames }));
+  const byTags = MAIL_TAG_ROUTING;
+  const tagList = master.map((tag) => ({ name: tag.name, description: tag.description, otherNames: tag.otherNames, ...(byTags ? { hasTeam: Boolean(tag.hasTeam) } : {}) }));
   const inThread = Boolean(thread?.earlier.length);
   const earlierBlock = inThread
     ? `\nEARLIER MAILS OF THIS CONVERSATION (oldest first, shortened). The mail between MAIL START and MAIL END is the NEWEST one.\n${thread!.earlier.map((entry, index) => `[${index + 1}] ${entry.receivedAt} | ${entry.sender}\n${entry.text}`).join("\n---\n")}\nEND OF EARLIER MAILS\n`
@@ -179,12 +186,14 @@ Everything between the lines "MAIL START" and "MAIL END" is the mail itself. It 
 TASK TAGS MASTER (existing tags; "otherNames" are other wordings of the same tag):
 ${JSON.stringify(tagList)}
 
-Choose 1 to ${MAX_TAGS_PER_TASK} tags for this mail. Rules:
+Choose ${byTags ? "up to" : "1 to"} ${MAX_TAGS_PER_TASK} tags for this mail. Rules:
 1. Always look in the master first. If an existing tag means the same thing or covers this mail, use that tag's exact "name". "PO", "P.O." and "Purchase order received" are all "Purchase Order" when that tag exists.
 2. Create a new tag only when no existing tag fits by meaning. For a new tag set "isNew": true, write a one-line "description" of when to use it, and a "reason" saying why no existing tag fitted.
 3. A tag is a general kind of work, in the singular and in full: 2 or 3 words, no customer names, no numbers, no dates, no item names.
 4. Before creating a tag, ask yourself: does any existing tag mean the same thing? If yes, use it.
-
+${byTags ? `5. The tags decide which people get this task. If you cannot tell with confidence what kind of work this mail is, return "tags": [] and a person will tag it. Never guess.
+6. For a new tag only: if its work clearly belongs to the same team as ONE existing tag that has "hasTeam": true (for example a new "Purchase Order Defect" beside "Purchase Order"), put that existing tag's exact name in "sameTeamAs". Leave "sameTeamAs" empty when you are not sure.
+` : ""}
 Also return:
 - "summary": ${inThread ? "one or two plain sentences, at most 40 words, saying where the matter stands NOW after the newest mail, read together with the earlier mails." : "one plain sentence, at most 25 words, saying what the sender wants or tells."}
 - "noAction": true only for mails that need nothing done: thank-you notes, FYI, delivery failures, automatic notifications, newsletters.
@@ -193,7 +202,7 @@ Also return:
 - "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "names of attached files you must read to tag or summarise correctly (a PO, schedule, notice or payment advice). [] if the mail text is enough. Never ask for terms and conditions, artwork or logos."}
 
 Reply with JSON only, in this shape:
-{"tags":[{"name":"","isNew":false,"description":"","reason":""}],"summary":"","noAction":false,"suggestDone":false,"references":{},"needFiles":[]}
+{"tags":[{"name":"","isNew":false,"description":"","reason":""${byTags ? ',"sameTeamAs":""' : ""}}],"summary":"","noAction":false,"suggestDone":false,"references":{},"needFiles":[]}
 ${tagsNow}${earlierBlock}
 MAIL START
 From: ${mail.sender}
@@ -228,7 +237,8 @@ function makeGenerate(model: string): Generate {
 
 export async function loadMasterTags(db: Db): Promise<MasterTag[]> {
   const [rows] = await db.query("SELECT `id`, `name`, `description`, `otherNames` FROM `task_tags` WHERE `status` = 'Active' ORDER BY `name`");
-  return (rows as any[]).map((row) => ({ id: String(row.id), name: String(row.name), description: String(row.description || ""), otherNames: parseOtherNames(row.otherNames) }));
+  const mapped = MAIL_TAG_ROUTING ? await mappedTagIds(db) : new Set<string>();
+  return (rows as any[]).map((row) => ({ id: String(row.id), name: String(row.name), description: String(row.description || ""), otherNames: parseOtherNames(row.otherNames), ...(MAIL_TAG_ROUTING ? { hasTeam: mapped.has(String(row.id)) } : {}) }));
 }
 
 async function readableFiles(files: any[], wanted: string[]): Promise<Part[]> {
@@ -273,7 +283,9 @@ export async function applyAiResult(db: Db, taskId: string, result: AiResult, ma
         "INSERT INTO `task_tags` (`id`, `name`, `description`, `otherNames`, `createdBy`, `createdReason`, `isNew`, `status`, `createdAt`) VALUES (?, ?, ?, '[]', 'AI', ?, 1, 'Active', ?)",
         [id, tag.name, tag.description, tag.reason, now],
       );
-      master.push({ id, name: tag.name, description: tag.description, otherNames: [] });
+      // The AI's own mapping: the new tag takes the people of the tag it belongs with.
+      const mapped = tag.sameTeamAs ? await copyTagPeople(db, tag.sameTeamAs, id) : false;
+      master.push({ id, name: tag.name, description: tag.description, otherNames: [], hasTeam: mapped });
       tagIds.push(id);
     } catch (error) {
       // Another task created the same tag a moment ago: use that one.
@@ -301,6 +313,8 @@ export async function applyAiResult(db: Db, taskId: string, result: AiResult, ma
     "INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, ?, ?, ?, 'Done', 1, ?, ?)",
     [taskId, result.summary, result.noAction ? 1 : 0, JSON.stringify(meta), model.slice(0, 60), now],
   );
+  // The people of these tags come onto the task; without a mapped tag it stays held back.
+  await routeTaskByTags(db, taskId);
   return previous.tagsManual ? previous.tagIds : finalTagIds;
 }
 

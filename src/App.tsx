@@ -301,7 +301,9 @@ export default function App() {
           <Route path="tasks/tracking" element={<TasksView key="tracking" view="tracking" />} />
           <Route path="tasks/unmatched" element={<TasksView key="unmatched" view="unmatched" />} />
           <Route path="tasks/all" element={<TasksView key="all" view="all" />} />
-          <Route path="tasks/tags" element={<TaskTagsMaster />} />
+          <Route path="tasks/untagged" element={<TasksView key="untagged" view="untagged" />} />
+          <Route path="tasks/unmapped-tags" element={<TaskTagsMaster key="unmapped" unmappedOnly />} />
+          <Route path="tasks/tags" element={<TaskTagsMaster key="all" />} />
           <Route path="vendors/rate-list" element={<VendorRateList />} />
           <Route path="vendors/approval-history" element={<ApprovalHistory />} />
           <Route path="masters/states" element={<States />} />
