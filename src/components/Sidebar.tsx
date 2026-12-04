@@ -477,6 +477,7 @@ export const NAVIGATION: NavGroup[] = [
     section: "Tasks View",
     color: "bg-rose-700",
     items: [
+      { name: "Dashboard", href: "/tasks/dashboard", icon: Activity },
       { name: "My Tasks", href: "/tasks/my", icon: ClipboardList },
       { name: "Tracking", href: "/tasks/tracking", icon: Activity },
       { name: "Untagged Tasks", href: "/tasks/untagged", icon: ClipboardList },

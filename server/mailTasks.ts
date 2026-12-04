@@ -8,7 +8,7 @@ import type { Express, Request, Response } from "express";
 import type mysql from "mysql2/promise";
 import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
-import { AI_FINISHED, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
+import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, mailFilesDir, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 
 const LOG = "[MAIL_TASKS]";
@@ -393,7 +393,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
     if (!MAIL_TASKS_ENABLED) { res.status(503).json({ error: "Tasks View is switched off." }); return null; }
     const user = await deps.getRequestUser(req);
     if (!user) { res.status(401).json({ error: "Unauthorized" }); return null; }
-    if (![TASKS_MENU, TASKS_TRACKING_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, TAGS_MASTER_MENU].some((menu) => deps.hasPermission(user, menu))) { res.status(403).json({ error: "Forbidden" }); return null; }
+    if (![TASKS_MENU, TASKS_TRACKING_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, TAGS_MASTER_MENU, DASHBOARD_MENU].some((menu) => deps.hasPermission(user, menu))) { res.status(403).json({ error: "Forbidden" }); return null; }
     const db = await deps.getPool();
     if (!db) { res.status(503).json({ error: "Database unavailable" }); return null; }
     await ensureMailTaskSchema(db);
@@ -403,6 +403,8 @@ export function registerMailTasks(app: Express, deps: Deps) {
   // People who map tags to assignees and clear untagged tasks: the System Admin and users
   // given the "Task Tags Master", "Unmapped Tags" or "Untagged Tasks" menu.
   const canMap = (user: AppUser) => isSuper(user) || [TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU].some((menu) => deps.hasPermission(user, menu));
+  // The Dashboard counts every task; people given that menu may also open (not change) any task.
+  const canDash = (user: AppUser) => isSuper(user) || deps.hasPermission(user, DASHBOARD_MENU);
   // They may act on a task while it is still held back; the System Admin on any task.
   const manages = async (db: Db, user: AppUser, taskId: string) => isSuper(user) || (canMap(user) && (await routingState(db, taskId)) === "Held");
   const fail = (res: Response, label: string, error: unknown) => {
@@ -425,6 +427,16 @@ export function registerMailTasks(app: Express, deps: Deps) {
       let join = "";
       if (view === "all") {
         if (!isSuper(user)) return res.status(403).json({ error: "Only the System Admin can see all tasks." });
+      } else if (view === "dashboard") {
+        // The list behind a Dashboard number: every task, narrowed by tag, assignee and status.
+        if (!canDash(user)) return res.status(403).json({ error: "Forbidden" });
+        const assignee = String(req.query.assignee || "").trim();
+        if (assignee) {
+          where.push("EXISTS (SELECT 1 FROM `task_people` da WHERE da.`taskId` = t.`id` AND da.`role` = 'assignee' AND da.`userId` = ?)");
+          params.push(assignee);
+        }
+        const taskStatus = String(req.query.taskStatus || "").trim();
+        if (TASK_STATUSES.includes(taskStatus as TaskStatus)) { where.push("t.`status` = ?"); params.push(taskStatus); }
       } else if (view === "untagged" || view === "held") {
         // Held back: "untagged" = the AI could not tag it; "held" = everything still waiting.
         if (!canMap(user)) return res.status(403).json({ error: "Forbidden" });
@@ -490,6 +502,45 @@ export function registerMailTasks(app: Express, deps: Deps) {
     } catch (error) { return fail(res, "Loading tasks", error); }
   });
 
+  // Dashboard: open tasks by tag and by assignee, with Done counted for the current month.
+  app.get("/api/tasks/dashboard", async (req, res) => {
+    try {
+      const ctx = await guard(req, res);
+      if (!ctx) return;
+      const { db, user } = ctx;
+      if (!canDash(user)) return res.status(403).json({ error: "Forbidden" });
+      // The month starts at midnight in India.
+      const india = new Date(Date.now() + 5.5 * 3600_000);
+      const doneFrom = new Date(Date.UTC(india.getUTCFullYear(), india.getUTCMonth(), 1) - 5.5 * 3600_000).toISOString();
+      const counted = "(ai.`noAction` IS NULL OR ai.`noAction` = 0) AND (t.`status` <> 'Done' OR t.`lastUpdateAt` >= ?)";
+      const [tagRows] = await db.query(
+        `SELECT g.\`id\`, g.\`name\`, t.\`status\`, COUNT(*) AS n
+         FROM \`task_tag_links\` l JOIN \`task_tags\` g ON g.\`id\` = l.\`tagId\` JOIN \`tasks\` t ON t.\`id\` = l.\`taskId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
+         WHERE ${counted} GROUP BY g.\`id\`, g.\`name\`, t.\`status\``,
+        [doneFrom],
+      );
+      const [peopleRows] = await db.query(
+        `SELECT p.\`userId\` AS id, MAX(p.\`userName\`) AS name, t.\`status\`, COUNT(*) AS n
+         FROM \`task_people\` p JOIN \`tasks\` t ON t.\`id\` = p.\`taskId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
+         WHERE p.\`role\` = 'assignee' AND ${counted} GROUP BY p.\`userId\`, t.\`status\``,
+        [doneFrom],
+      );
+      const fold = (rows: any[]) => {
+        const byId = new Map<string, { id: string; name: string; assigned: number; inProgress: number; done: number }>();
+        for (const row of rows) {
+          const entry = byId.get(String(row.id)) || { id: String(row.id), name: String(row.name || ""), assigned: 0, inProgress: 0, done: 0 };
+          if (row.status === "Done") entry.done += Number(row.n || 0);
+          else if (row.status === "In Progress") entry.inProgress += Number(row.n || 0);
+          else entry.assigned += Number(row.n || 0);
+          byId.set(entry.id, entry);
+        }
+        // Most open work first.
+        return [...byId.values()].sort((a, b) => b.assigned + b.inProgress - (a.assigned + a.inProgress) || a.name.localeCompare(b.name));
+      };
+      return res.json({ doneFrom, tags: fold(tagRows as any[]), assignees: fold(peopleRows as any[]) });
+    } catch (error) { return fail(res, "Loading the dashboard", error); }
+  });
+
   app.get("/api/tasks/users", async (req, res) => {
     try {
       const ctx = await guard(req, res);
@@ -510,7 +561,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       );
       const file = (rows as any[])[0];
       if (!file) return res.status(404).json({ error: "File not found." });
-      if (!(await manages(db, user, String(file.taskId))) && !(await myRole(db, String(file.taskId), user.id))) return res.status(403).json({ error: "Forbidden" });
+      if (!canDash(user) && !(await manages(db, user, String(file.taskId))) && !(await myRole(db, String(file.taskId), user.id))) return res.status(403).json({ error: "Forbidden" });
       const root = mailFilesDir();
       const full = file.localPath ? path.resolve(root, String(file.localPath)) : "";
       if (!full || !full.startsWith(root + path.sep) || !fs.existsSync(full)) {
@@ -539,7 +590,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       // Admins, and the System Admin may open any task.
       const routing = await routingState(db, taskId);
       const managing = isSuper(user) || (canMap(user) && routing === "Held");
-      if (!role && !managing && !(user.role === "Admin" && !people.length && !routing)) return res.status(403).json({ error: "Forbidden" });
+      if (!role && !managing && !canDash(user) && !(user.role === "Admin" && !people.length && !routing)) return res.status(403).json({ error: "Forbidden" });
       const [remarks] = await db.query("SELECT `id`, `userName`, `kind`, `remark`, `createdAt` FROM `task_remarks` WHERE `taskId` = ? ORDER BY `createdAt`", [taskId]);
       const [mails] = await db.query(
         "SELECT m.`id`, m.`sender`, m.`toList`, m.`ccList`, m.`subject`, m.`bodyText`, m.`receivedAt` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`, m.`collectedAt`",

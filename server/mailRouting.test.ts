@@ -181,6 +181,18 @@ describe("tasks go to the people of their tags", () => {
     // Once it has gone to its people, the mapper no longer manages it.
     assert.equal((await call("GET /api/tasks/:id", { params: { id: untagged[0].id } })).statusCode, 403);
 
+    // Dashboard: counts by tag and by assignee; only people given that menu (or the System Admin).
+    assert.equal((await call("GET /api/tasks/dashboard")).statusCode, 403);
+    current.user = { id: "u9", name: "Viewer", role: "Employee", status: "Active", menus: ["/tasks/dashboard"] };
+    const board = (await call("GET /api/tasks/dashboard")).body;
+    assert.deepEqual(board.tags.map((row: any) => [row.name, row.assigned, row.inProgress, row.done]), [["Purchase Order", 3, 0, 0], ["Insurance Renewal", 1, 0, 0], ["Purchase Order Defect", 1, 0, 0]]);
+    assert.deepEqual(board.assignees.map((row: any) => [row.name, row.assigned]), [["Deborishi", 4]]);
+    const drill = (await call("GET /api/tasks", { query: { view: "dashboard", status: "all", assignee: "u2", taskStatus: "Assigned", tag: poId } })).body;
+    assert.equal(drill.length, 3);
+    assert.equal((await call("GET /api/tasks/:id", { params: { id: drill[0].id } })).body.canManage, false);
+    assert.equal((await call("POST /api/tasks/:id/status", { params: { id: drill[0].id }, body: { status: "Done" } })).statusCode, 403);
+    current.user = mapper;
+
     // 9. A task given to a person by hand is left alone by later mapping.
     const held = (await call("GET /api/tasks", { query: { view: "held" } })).body;
     assert.deepEqual(held.map((row: any) => row.title), ["Vehicle insurance renewal"]);

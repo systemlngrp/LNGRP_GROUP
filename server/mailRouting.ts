@@ -13,6 +13,7 @@ type Db = Pick<mysql.Pool, "query">;
 export const TAG_MAPPING_MENU = "/tasks/unmapped-tags";
 export const UNTAGGED_MENU = "/tasks/untagged";
 export const TAGS_MASTER_MENU = "/tasks/tags";
+export const DASHBOARD_MENU = "/tasks/dashboard";
 export type TagPeople = { assignees: { id: string; name: string }[]; trackers: { id: string; name: string }[]; mappedBy: string; mappedAt: string };
 
 const nowIso = () => new Date().toISOString();

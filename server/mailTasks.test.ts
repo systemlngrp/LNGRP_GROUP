@@ -73,7 +73,8 @@ function makeApp(db: any, current: { user: any }) {
   tasks.registerMailTasks(app as any, {
     getPool: async () => db,
     getRequestUser: async () => current.user,
-    hasPermission: (user: any) => user.role === "Admin" || user.id !== "u-noaccess",
+    // Everyone here has the task menus; nobody but Admins has the Dashboard menu.
+    hasPermission: (user: any, menu: string) => user.role === "Admin" || (user.id !== "u-noaccess" && menu !== "/tasks/dashboard"),
     isSuperAdmin: (user: any) => user.id === "u-super",
   });
   const call = async (key: string, req: any = {}) => {

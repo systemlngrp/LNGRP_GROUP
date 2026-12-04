@@ -63,6 +63,7 @@ const DailyConsumptionIssueForm = lazy(() => import("./pages/DailyConsumptionIss
 const DailyConsumptionMaster = lazy(() => import("./pages/DailyConsumptionMaster").then((module) => ({ default: module.DailyConsumptionMaster })));
 const Suppliers = lazy(() => import("./pages/Suppliers").then((module) => ({ default: module.Suppliers })));
 const TaskTagsMaster = lazy(() => import("./pages/TaskTagsMaster").then((module) => ({ default: module.TaskTagsMaster })));
+const TasksDashboard = lazy(() => import("./pages/TasksDashboard").then((module) => ({ default: module.TasksDashboard })));
 const TasksView = lazy(() => import("./pages/TasksView").then((module) => ({ default: module.TasksView })));
 const VendorRateList = lazy(() => import("./pages/VendorRateList").then((module) => ({ default: module.VendorRateList })));
 const ApprovalHistory = lazy(() => import("./pages/VendorRateList").then((module) => ({ default: module.ApprovalHistory })));
@@ -297,6 +298,7 @@ export default function App() {
           <Route path="masters/suppliers" element={<Suppliers />} />
           <Route path="vendors/approved" element={<Suppliers view="approved" />} />
           <Route path="vendors/unapproved" element={<Suppliers view="unapproved" />} />
+          <Route path="tasks/dashboard" element={<TasksDashboard />} />
           <Route path="tasks/my" element={<TasksView key="my" view="my" />} />
           <Route path="tasks/tracking" element={<TasksView key="tracking" view="tracking" />} />
           <Route path="tasks/unmatched" element={<TasksView key="unmatched" view="unmatched" />} />

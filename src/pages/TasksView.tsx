@@ -7,7 +7,7 @@ import { MasterHeader } from "../components/MasterHeader";
 // "my" = I am an assignee (I was in To), "tracking" = I am a tracker (CC, BCC, or I reassigned it),
 // "unmatched" = Admin only, mails that could not be matched to any app user,
 // "all" = System Admin only, every task.
-export type TasksViewKind = "my" | "tracking" | "unmatched" | "all" | "untagged";
+export type TasksViewKind = "my" | "tracking" | "unmatched" | "all" | "untagged" | "dashboard";
 
 type TaskRow = {
   id: string; title: string; status: string; statusByName?: string; sender?: string;
@@ -40,7 +40,7 @@ const TD = "border border-slate-400 px-2 py-2 align-top text-black";
 const LONG_TEXT = { textAlign: "left" as const, color: "#000" };
 // PDFs and pictures open in a new browser tab; other files are downloaded.
 const OPENS_IN_BROWSER = /^(application\/pdf|image\/(png|jpe?g|gif|webp))$/i;
-const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks", untagged: "Untagged Tasks" };
+const TITLES: Record<TasksViewKind, string> = { my: "My Tasks", tracking: "Tracking", unmatched: "Unmatched Mails", all: "All Tasks", untagged: "Untagged Tasks", dashboard: "Tasks" };
 
 const fmtDateTime = (iso?: string) => {
   if (!iso) return "";
@@ -67,12 +67,13 @@ async function api<T>(url: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
-export function TasksView({ view }: { view: TasksViewKind }) {
+// dashboardFilter: the list behind a Dashboard number (one tag or one assignee, one status).
+export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dashboardFilter?: { tag?: string; assignee?: string; taskStatus?: string; title?: string } }) {
   const [rows, setRows] = useState<TaskRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"open" | "done" | "noaction" | "all">("open");
-  const [tag, setTag] = useState("");
+  const [tag, setTag] = useState(dashboardFilter?.tag || "");
   const [tagOptions, setTagOptions] = useState<TagMaster[]>([]);
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState("");
@@ -81,6 +82,8 @@ export function TasksView({ view }: { view: TasksViewKind }) {
     if (!quiet) setLoading(true);
     try {
       const query = new URLSearchParams({ view, status, search: search.trim(), tag });
+      if (dashboardFilter?.assignee) query.set("assignee", dashboardFilter.assignee);
+      if (dashboardFilter?.taskStatus) query.set("taskStatus", dashboardFilter.taskStatus);
       setRows(await api<TaskRow[]>(`/api/tasks?${query.toString()}`));
       setError("");
     } catch (e) {
@@ -88,7 +91,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
     } finally {
       setLoading(false);
     }
-  }, [view, status, search, tag]);
+  }, [view, status, search, tag, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
 
   const loadTags = useCallback(() => {
     api<{ tags: TagMaster[] }>("/api/task-tags").then((data) => setTagOptions(data.tags || [])).catch(() => undefined);
@@ -108,7 +111,7 @@ export function TasksView({ view }: { view: TasksViewKind }) {
 
   return (
     <div className="space-y-4">
-      <MasterHeader title={TITLES[view]}>
+      <MasterHeader title={dashboardFilter?.title || TITLES[view]}>
         <span className="text-xs font-bold text-black">{rows.length} task{rows.length === 1 ? "" : "s"}</span>
       </MasterHeader>
 
