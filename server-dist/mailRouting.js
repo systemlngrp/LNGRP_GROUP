@@ -53,9 +53,21 @@ export async function routingState(db, taskId) {
 export async function markRouted(db, taskId) {
     await db.query("UPDATE `task_routing` SET `state` = 'Routed', `updatedAt` = ? WHERE `taskId` = ?", [nowIso(), taskId]);
 }
+// The users table and the task tables can have different text collations on the live
+// database, and MySQL refuses to join such columns. So users are read on their own and
+// matched here, never joined in SQL.
+async function activeUserNames(db) {
+    const [rows] = await db.query("SELECT `id`, `name` FROM `users` WHERE `status` = 'Active'");
+    return new Map(rows.map((row) => [String(row.id), String(row.name || "")]));
+}
 /** Assignees and trackers of every tag that has any. */
 export async function loadTagPeople(db) {
-    const [rows] = await db.query("SELECT p.`tagId`, p.`userId`, p.`role`, u.`name` FROM `task_tag_people` p JOIN `users` u ON u.`id` = p.`userId` WHERE u.`status` = 'Active' ORDER BY u.`name`");
+    const names = await activeUserNames(db);
+    const [peopleRows] = await db.query("SELECT `tagId`, `userId`, `role` FROM `task_tag_people`");
+    const rows = peopleRows
+        .filter((row) => names.has(String(row.userId)))
+        .map((row) => ({ ...row, name: names.get(String(row.userId)) || "" }))
+        .sort((a, b) => a.name.localeCompare(b.name));
     const [metaRows] = await db.query("SELECT `tagId`, `mappedBy`, `mappedAt` FROM `task_tag_mapping`");
     const meta = new Map(metaRows.map((row) => [String(row.tagId), row]));
     const map = new Map();
@@ -69,8 +81,9 @@ export async function loadTagPeople(db) {
 }
 /** Tags that have at least one assignee. */
 export async function mappedTagIds(db) {
-    const [rows] = await db.query("SELECT DISTINCT p.`tagId` FROM `task_tag_people` p JOIN `users` u ON u.`id` = p.`userId` WHERE p.`role` = 'assignee' AND u.`status` = 'Active'");
-    return new Set(rows.map((row) => String(row.tagId)));
+    const names = await activeUserNames(db);
+    const [rows] = await db.query("SELECT `tagId`, `userId` FROM `task_tag_people` WHERE `role` = 'assignee'");
+    return new Set(rows.filter((row) => names.has(String(row.userId))).map((row) => String(row.tagId)));
 }
 /** Replaces a tag's assignees and trackers. A person named in both is an assignee. */
 export async function setTagPeople(db, tagId, assigneeIds, trackerIds, mappedBy) {
@@ -109,7 +122,12 @@ export async function routeTaskByTags(db, taskId) {
     const task = taskRows[0];
     if (!task || Number(task.reassigned || 0) === 1)
         return "skipped";
-    const [rows] = await db.query("SELECT p.`userId`, p.`role`, u.`name`, g.`name` AS tagName FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` JOIN `task_tag_people` p ON p.`tagId` = l.`tagId` JOIN `users` u ON u.`id` = p.`userId` WHERE l.`taskId` = ? AND u.`status` = 'Active' ORDER BY u.`name`", [taskId]);
+    const names = await activeUserNames(db);
+    const [peopleRows] = await db.query("SELECT p.`userId`, p.`role`, g.`name` AS tagName FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` JOIN `task_tag_people` p ON p.`tagId` = l.`tagId` WHERE l.`taskId` = ?", [taskId]);
+    const rows = peopleRows
+        .filter((row) => names.has(String(row.userId)))
+        .map((row) => ({ ...row, name: names.get(String(row.userId)) || "" }))
+        .sort((a, b) => a.name.localeCompare(b.name));
     const wanted = new Map();
     const tagNames = new Set();
     for (const row of rows) {
