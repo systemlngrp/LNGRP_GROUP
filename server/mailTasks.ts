@@ -10,7 +10,7 @@ import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_R
 import { MAX_TAGS_PER_TASK, aiStoppedReason, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, mailFilesDir, storedFilePath, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
-import { mergeTasks } from "./taskMerge.js";
+import { mergeTasks, splitTask } from "./taskMerge.js";
 
 const LOG = "[MAIL_TASKS]";
 export const TASK_STATUSES = ["Assigned", "In Progress", "Done"] as const;
@@ -843,6 +843,41 @@ export function registerMailTasks(app: Express, deps: Deps) {
       await db.query("UPDATE `task_tags` SET `name` = ?, `description` = ?, `otherNames` = ?, `isNew` = 0 WHERE `id` = ?", [name, description, JSON.stringify(otherNames), id]);
       return res.json({ ok: true });
     } catch (error) { return fail(res, "Saving the tag", error); }
+  });
+
+  // Tasks this one could be joined into: open tasks the user may act on.
+  app.get("/api/tasks/:id/merge-candidates", async (req, res) => {
+    try {
+      const ctx = await guard(req, res);
+      if (!ctx) return;
+      const { db, user } = ctx;
+      const taskId = String(req.params.id);
+      const search = String(req.query.search || "").trim().slice(0, 100);
+      const where = ["t.`id` <> ?", "t.`status` <> 'Done'"];
+      const params: any[] = [taskId];
+      if (!isSuper(user)) {
+        where.push("EXISTS (SELECT 1 FROM `task_people` p WHERE p.`taskId` = t.`id` AND p.`userId` = ? AND p.`role` = 'assignee')");
+        params.push(user.id);
+      }
+      if (search) { where.push("(t.`title` LIKE ? OR t.`sender` LIKE ?)"); params.push(`%${search}%`, `%${search}%`); }
+      const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`sender\`, t.\`lastMailAt\` FROM \`tasks\` t WHERE ${where.join(" AND ")} ORDER BY t.\`lastMailAt\` DESC LIMIT 30`, params);
+      return res.json(rows);
+    } catch (error) { return fail(res, "Loading tasks to join", error); }
+  });
+
+  // Move chosen mails of this task into a new task (two matters that landed in one).
+  app.post("/api/tasks/:id/split", async (req, res) => {
+    try {
+      const ctx = await guard(req, res);
+      if (!ctx) return;
+      const { db, user } = ctx;
+      const taskId = String(req.params.id);
+      if (!(await manages(db, user, taskId)) && (await myRole(db, taskId, user.id)) !== "assignee") return res.status(403).json({ error: "Only an assignee can separate a task." });
+      const mailIds = (Array.isArray(req.body?.mailIds) ? req.body.mailIds : []).map((id: unknown) => String(id || "").trim()).filter(Boolean).slice(0, 200);
+      const newId = await splitTask(db, taskId, mailIds, user.name);
+      if (!newId) return res.status(400).json({ error: "Choose at least one mail to move, and leave at least one." });
+      return res.json({ ok: true, id: newId });
+    } catch (error) { return fail(res, "Separating the task", error); }
   });
 
   // Join this task into another one (two tasks that are really one matter).

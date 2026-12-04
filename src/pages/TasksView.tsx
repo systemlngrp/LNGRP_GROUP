@@ -217,6 +217,31 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignTo, setReassignTo] = useState("");
   const [reassignRemark, setReassignRemark] = useState("");
+  // Join into another task, and move chosen mails to a new task.
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [joinSearch, setJoinSearch] = useState("");
+  const [joinList, setJoinList] = useState<{ id: string; title: string; sender: string; lastMailAt: string }[]>([]);
+  const [joinInto, setJoinInto] = useState("");
+  const [moving, setMoving] = useState<string[]>([]);
+  useEffect(() => {
+    if (!joinOpen) return;
+    const timer = window.setTimeout(() => {
+      api<{ id: string; title: string; sender: string; lastMailAt: string }[]>(`/api/tasks/${encodeURIComponent(id)}/merge-candidates?search=${encodeURIComponent(joinSearch.trim())}`).then(setJoinList).catch((e) => setError((e as Error).message));
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [joinOpen, joinSearch, id]);
+  const join = async () => {
+    setBusy(true);
+    try {
+      await api(`/api/tasks/${encodeURIComponent(id)}/merge`, { intoId: joinInto });
+      // This task no longer exists: it is now part of the other one.
+      onChanged();
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
@@ -356,6 +381,30 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                     <button type="button" onClick={() => void openReassign()} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Reassign</button>
                   )
                 ) : null}
+                {isAssignee ? (
+                  joinOpen ? (
+                    <div className="space-y-2 rounded border-2 border-black bg-slate-50 p-2">
+                      <div className="text-xs font-black uppercase">Join this task into</div>
+                      <input value={joinSearch} onChange={(event) => { setJoinSearch(event.target.value); setJoinInto(""); }} placeholder="Search subject or sender" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
+                      <div className="max-h-48 overflow-y-auto border border-slate-400 bg-white">
+                        {joinList.map((task) => (
+                          <button key={task.id} type="button" onClick={() => setJoinInto(task.id)} className={`block w-full border-b border-slate-200 px-2 py-1.5 text-left text-xs ${joinInto === task.id ? "bg-indigo-600 text-white" : "text-black hover:bg-indigo-50"}`}>
+                            <span className="font-black">{task.title}</span>
+                            <span className="block">{task.sender} · {fmtDateTime(task.lastMailAt)}</span>
+                          </button>
+                        ))}
+                        {!joinList.length ? <div className="p-2 text-xs font-bold text-black">No other open task found.</div> : null}
+                      </div>
+                      <div className="text-[11px] text-black">All mails, files and remarks of this task move into the chosen one, and this task is removed. This cannot be undone.</div>
+                      <div className="flex gap-2">
+                        <button type="button" disabled={busy || !joinInto} onClick={() => void join()} className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50">Join</button>
+                        <button type="button" onClick={() => { setJoinOpen(false); setJoinInto(""); }} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button type="button" onClick={() => setJoinOpen(true)} className="ml-2 rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100">Join into another task</button>
+                  )
+                ) : null}
               </section>
 
               <section className="space-y-2 rounded border-2 border-black p-3">
@@ -419,7 +468,20 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
               </section>
 
               <section className="space-y-2">
-                <div className="text-xs font-black uppercase">Mail{detail.mails.length === 1 ? "" : `s (${detail.mails.length})`}</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-black uppercase">Mail{detail.mails.length === 1 ? "" : `s (${detail.mails.length})`}</div>
+                  {isAssignee && detail.mails.length > 1 ? (
+                    <button
+                      type="button"
+                      disabled={busy || !moving.length || moving.length >= detail.mails.length}
+                      onClick={() => void act(`/api/tasks/${encodeURIComponent(id)}/split`, { mailIds: moving }, () => setMoving([]))}
+                      className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-black uppercase hover:bg-slate-100 disabled:opacity-50"
+                      title="Tick the mails that belong to a different matter, then click here"
+                    >
+                      Move ticked to a new task{moving.length ? ` (${moving.length})` : ""}
+                    </button>
+                  ) : null}
+                </div>
                 {detail.mails.map((mail) => {
                   const files = detail.attachments.filter((file) => file.mailId === mail.id);
                   const long = mail.bodyText.length > 1500;
@@ -427,8 +489,14 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                   return (
                     <div key={mail.id} className="rounded border-2 border-black">
                       <div className="space-y-0.5 border-b border-slate-300 bg-slate-50 px-3 py-2 text-xs">
-                        <div className="flex flex-wrap justify-between gap-2"><span className="font-black">{mail.sender}</span><span>{fmtDateTime(mail.receivedAt)}</span></div>
-                        <div className="break-words"><span className="font-black">To:</span> {mail.toList}</div>
+                        <div className="flex flex-wrap justify-between gap-2">
+                          <span className="font-black">
+                            {isAssignee && detail.mails.length > 1 ? <input type="checkbox" aria-label={`Move ${mail.subject} to a new task`} checked={moving.includes(mail.id)} onChange={() => setMoving((list) => (list.includes(mail.id) ? list.filter((entry) => entry !== mail.id) : [...list, mail.id]))} className="mr-2 align-middle" /> : null}
+                            {mail.sender}
+                          </span>
+                          <span>{fmtDateTime(mail.receivedAt)}</span>
+                        </div>
+                        {mail.toList ? <div className="break-words"><span className="font-black">To:</span> {mail.toList}</div> : null}
                         {mail.ccList ? <div className="break-words"><span className="font-black">CC:</span> {mail.ccList}</div> : null}
                         <div className="break-words"><span className="font-black">Subject:</span> {mail.subject}</div>
                       </div>

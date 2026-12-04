@@ -52,6 +52,63 @@ export async function mergeTasks(db: Db, fromId: string, intoId: string, note: s
 }
 
 // "PO-4521", "PO No. 4521" and "4521" are the same order number.
+/** Tasks a person has separated by hand are never joined again by the app. */
+async function keptApart(db: Db, taskIds: string[]): Promise<boolean> {
+  const [rows] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` IN (?) LIMIT 1", [taskIds.map((id) => `nojoin:${id}`)]);
+  return (rows as any[]).length > 0;
+}
+
+/**
+ * Moves the chosen mails of a task into a new task (two matters that landed in one).
+ * The new task starts with the same people and tags; the AI reads both again.
+ * Returns the new task's id, or "" when nothing could be moved.
+ */
+export async function splitTask(db: Db, taskId: string, mailIds: string[], byName: string): Promise<string> {
+  const [taskRows] = await db.query("SELECT `id`, `status`, `reassigned`, `firstMailId` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
+  const task = (taskRows as any[])[0];
+  if (!task) return "";
+  const [mailRows] = await db.query(
+    "SELECT m.`id`, m.`subject`, m.`sender`, m.`receivedAt` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`, m.`collectedAt`",
+    [taskId],
+  );
+  const mails = mailRows as any[];
+  const wanted = new Set(mailIds.map(String));
+  const moving = mails.filter((mail) => wanted.has(String(mail.id)));
+  const staying = mails.filter((mail) => !wanted.has(String(mail.id)));
+  // At least one mail must move and at least one must stay.
+  if (!moving.length || !staying.length) return "";
+  const now = new Date().toISOString();
+  const newId = crypto.randomUUID();
+  const last = (list: any[]) => list.map((mail) => String(mail.receivedAt || "")).sort().pop() || now;
+  await db.query(
+    "INSERT INTO `tasks` (`id`, `title`, `status`, `statusByName`, `reassigned`, `firstMailId`, `sender`, `lastMailAt`, `createdAt`, `lastUpdateAt`, `lastUpdateBy`) VALUES (?, ?, 'Assigned', ?, ?, ?, ?, ?, ?, ?, ?)",
+    [newId, String(moving[0].subject || "(no subject)").slice(0, 500), byName.slice(0, 255), Number(task.reassigned || 0), String(moving[0].id), String(moving[0].sender || "").slice(0, 500), last(moving), now, now, byName.slice(0, 255)],
+  );
+  await db.query("UPDATE `task_mails` SET `taskId` = ? WHERE `taskId` = ? AND `mailId` IN (?)", [newId, taskId, moving.map((mail) => String(mail.id))]);
+  await db.query("UPDATE `tasks` SET `firstMailId` = ?, `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [String(staying[0].id), last(staying), now, byName.slice(0, 255), taskId]);
+
+  const [people] = await db.query("SELECT `userId`, `userName`, `role` FROM `task_people` WHERE `taskId` = ?", [taskId]);
+  for (const person of people as any[]) {
+    await db.query("INSERT IGNORE INTO `task_people` (`id`, `taskId`, `userId`, `userName`, `role`, `addedAt`) VALUES (?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), newId, String(person.userId), String(person.userName || ""), String(person.role), now]);
+  }
+  const [tags] = await db.query("SELECT `tagId` FROM `task_tag_links` WHERE `taskId` = ?", [taskId]);
+  for (const tag of tags as any[]) await db.query("INSERT IGNORE INTO `task_tag_links` (`taskId`, `tagId`) VALUES (?, ?)", [newId, String(tag.tagId)]);
+  const [routing] = await db.query("SELECT `state` FROM `task_routing` WHERE `taskId` = ? LIMIT 1", [taskId]);
+  const state = String((routing as any[])[0]?.state || "");
+  if (state) await db.query("INSERT IGNORE INTO `task_routing` (`taskId`, `state`, `updatedAt`) VALUES (?, ?, ?)", [newId, state, now]);
+
+  // The AI reads both again: the old summary covered both matters.
+  await db.query("UPDATE `task_ai` SET `aiStatus` = 'Stale', `updatedAt` = ? WHERE `taskId` = ? AND `aiStatus` IN ('Done', 'Stale', 'Manual')", [now, taskId]);
+  for (const id of [taskId, newId]) await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [`nojoin:${id}`, now]);
+  const remark = (id: string, text: string) => db.query(
+    "INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, ?, 'system', ?, ?)",
+    [crypto.randomUUID(), id, byName.slice(0, 255), text.slice(0, 2000), now],
+  );
+  await remark(taskId, `${moving.length} mail${moving.length === 1 ? "" : "s"} moved to a new task by ${byName}: ${String(moving[0].subject || "")}`);
+  await remark(newId, `Separated from another task by ${byName}.`);
+  return newId;
+}
+
 const plain = (value: unknown) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "").replace(/^(purchaseorder|order|po|ref|reference|invoice|inv|bill)?(number|num|no)?(?=\d)/, "");
 const partyKey = (value: unknown) => String(value ?? "").toLowerCase().replace(/\b(pvt|private|ltd|limited|llp|inc|co|company|india|m\/s|ms)\b/g, " ").replace(/[^a-z0-9]+/g, "");
 
@@ -90,6 +147,8 @@ export async function joinSameMatter(db: Db, taskId: string): Promise<string> {
   );
   const match = (rows as any[]).find((row) => sameMatter(matter, matterOf(row.refsJson)));
   if (!match) return "";
+  // Never undo what a person separated.
+  if (await keptApart(db, [taskId, String(match.id)])) return "";
   const joined = await mergeTasks(db, taskId, String(match.id), "A further WhatsApp message about the same party and order was added to this task.");
   return joined ? String(match.id) : "";
 }

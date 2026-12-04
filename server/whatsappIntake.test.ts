@@ -224,6 +224,19 @@ describe("WhatsApp messages become tasks", () => {
     assert.equal(await merge.mergeTasks(db, poD.id, poC.id, "Joined by test."), true);
     assert.equal(count(`SELECT COUNT(*) AS n FROM task_mails WHERE taskId = '${poC.id}'`), 2);
     assert.equal(count("SELECT COUNT(*) AS n FROM tasks WHERE title = 'PO D'"), 0);
+    // And separate one: the chosen mail becomes a new task with the same people and tags, and the
+    // app does not join them again even though the AI sees the same party and order.
+    const poAmails = sqlite.prepare("SELECT m.id, m.subject FROM task_mails tm JOIN mail_messages m ON m.id = tm.mailId WHERE tm.taskId = ?").all(poA.id) as any[];
+    const annexure = poAmails.find((mail) => mail.subject === "Annexure");
+    assert.equal(await merge.splitTask(db, poA.id, poAmails.map((mail) => mail.id), "Hriday"), "");
+    const splitId = await merge.splitTask(db, poA.id, [annexure.id], "Hriday");
+    assert.ok(splitId);
+    assert.equal((sqlite.prepare("SELECT title FROM tasks WHERE id = ?").get(splitId) as any).title, "Annexure");
+    assert.equal(count(`SELECT COUNT(*) AS n FROM task_mails WHERE taskId = '${poA.id}'`), 1);
+    assert.equal(count(`SELECT COUNT(*) AS n FROM task_tag_links WHERE taskId = '${splitId}'`), 1);
+    sqlite.prepare("UPDATE task_ai SET updatedAt = '2026-01-01T00:00:00.000Z' WHERE aiStatus = 'Stale'").run();
+    await ai.runMailAi(db, "m", 20);
+    assert.equal(count(`SELECT COUNT(*) AS n FROM tasks WHERE id IN ('${poA.id}', '${splitId}')`), 2);
     assert.equal(merge.sameMatter({ party: "abctraders", reference: "4521" }, { party: "abctraders", reference: "" }), false);
     assert.equal(merge.sameMatter({ party: "abctraders", reference: "4521" }, { party: "bharatfoods", reference: "4521" }), false);
   });
