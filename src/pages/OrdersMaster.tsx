@@ -97,6 +97,7 @@ export function OrdersMaster() {
   const [firmFilter, setFirmFilter] = useState("");
   const [itemFilter, setItemFilter] = useState("");
   const [orderByFilter, setOrderByFilter] = useState("");
+  const [poFilter, setPoFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -230,6 +231,10 @@ export function OrdersMaster() {
         if (itemFilter && row.itemKey !== itemFilter) return false;
         if (orderByFilter && row.orderByName !== orderByFilter) return false;
         if ((dateFrom || dateTo) && !isWithinDateRange(row.order.orderDate, dateFrom, dateTo)) return false;
+        if (poFilter) {
+          const poNumber = String(poOverrides[row.order.id]?.poNumber ?? row.order.poNumber ?? "").trim();
+          if ((poFilter === "Missing") !== !poNumber) return false;
+        }
 
         return matchesSearch(row);
       })
@@ -242,7 +247,7 @@ export function OrdersMaster() {
         const orderNoCompare = String(left.order.orderNo || "").localeCompare(String(right.order.orderNo || ""));
         return -orderNoCompare;
       });
-  }, [companyFilter, dateFrom, dateTo, firmFilter, itemFilter, orderByFilter, rows, searchTextByRow, searchWordsList]);
+  }, [companyFilter, dateFrom, dateTo, firmFilter, itemFilter, orderByFilter, poFilter, poOverrides, rows, searchTextByRow, searchWordsList]);
 
   const { sorted: sortedRows, sort, toggle: toggleSort } = useTableSort(filteredRows, (row, key) => {
     switch (key) {
@@ -327,8 +332,9 @@ export function OrdersMaster() {
     };
   }, [filteredRows]);
 
-  const hasActiveFilters = Boolean(searchTerm.trim() || firmFilter || companyFilter || itemFilter || orderByFilter || dateFrom || dateTo);
+  const hasActiveFilters = Boolean(searchTerm.trim() || firmFilter || companyFilter || itemFilter || orderByFilter || poFilter || dateFrom || dateTo);
   const clearAllFilters = () => {
+    setPoFilter("");
     setFirmFilter("");
     setCompanyFilter("");
     setItemFilter("");
@@ -438,6 +444,20 @@ export function OrdersMaster() {
               styles={compactSelectStyles}
             />
           </div>
+          <div className="min-w-0">
+            <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">PO Number</span>
+            <Select
+              options={[{ value: "Missing", label: "Missing" }, { value: "Filled", label: "Filled" }]}
+              value={poFilter ? { value: poFilter, label: poFilter } : null}
+              onChange={(opt) => setPoFilter(opt ? (opt as any).value : "")}
+              isClearable
+              placeholder="All"
+              menuPlacement="bottom"
+              menuPortalTarget={menuPortalTarget}
+              menuPosition="fixed"
+              styles={compactSelectStyles}
+            />
+          </div>
           <div data-date-pair="true" className="col-span-2 grid min-w-0 grid-cols-2 gap-2 sm:min-w-[260px]">
             <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Order From Date</span><input type="date" value={dateFrom} max={dateTo || undefined} onChange={(event) => setDateFrom(event.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></label>
           <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Order To Date</span><input type="date" value={dateTo} min={dateFrom || undefined} onChange={(event) => setDateTo(event.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></label>
@@ -487,7 +507,7 @@ export function OrdersMaster() {
                   <td className="border border-black px-3 py-2 whitespace-normal break-words">{row.itemName}</td>
                   <td className="border border-black px-3 py-2">
                     <div className="flex items-start justify-between gap-2">
-                      <div><div className="whitespace-nowrap font-semibold">{poOverrides[row.order.id]?.poNumber ?? row.order.poNumber}</div><div className="text-[10px] font-bold uppercase text-slate-500">{poOverrides[row.order.id]?.poType ?? row.order.poType ?? ""}</div></div>
+                      <div>{String(poOverrides[row.order.id]?.poNumber ?? row.order.poNumber ?? "").trim() ? <div className="whitespace-nowrap font-semibold">{poOverrides[row.order.id]?.poNumber ?? row.order.poNumber}</div> : <div className="whitespace-nowrap rounded bg-red-50 px-1 text-[11px] font-black uppercase text-red-700">PO missing</div>}<div className="text-[10px] font-bold uppercase text-slate-500">{poOverrides[row.order.id]?.poType ?? row.order.poType ?? ""}</div></div>
                       {canUpdatePo ? <button type="button" title="Update PO Type" aria-label="Update PO" onClick={() => { const current = poOverrides[row.order.id]; setPoError(""); setPoEdit({ order: row.order, poType: ((current?.poType ?? row.order.poType) === "Ref No." ? "Ref No." : "Verbal"), poNumber: String(current?.poNumber ?? row.order.poNumber ?? "") }); }} className="rounded border border-slate-400 p-1 text-slate-600 hover:bg-slate-100"><Pencil size={13} /></button> : null}
                     </div>
                   </td>

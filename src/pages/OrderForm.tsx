@@ -605,6 +605,10 @@ export function OrderForm() {
       alert("Order By is mandatory.");
       return;
     }
+    if (poType === "Ref No." && !poNumber.trim()) {
+      alert("PO Number is required for Ref No.");
+      return;
+    }
 
     if (!/^[0-9]+$/.test(qty)) {
       alert("Qty must be a whole number (no decimals) or enter integer value.");
