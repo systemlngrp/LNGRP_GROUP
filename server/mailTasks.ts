@@ -172,13 +172,17 @@ export async function ensureMailTaskSchema(db: Db) {
  * and reports back.
  */
 export async function pendingDriveShares(db: Db, limit = 50): Promise<{ driveFileId: string; email: string }[]> {
+  // The users table can have a different text collation from the task tables on the live
+  // database, and MySQL refuses to compare such columns. Both sides are therefore brought
+  // to one collation explicitly.
+  const same = (column: string) => `CONVERT(${column} USING utf8mb4) COLLATE utf8mb4_unicode_ci`;
   const [rows] = await db.query(
     `SELECT DISTINCT a.\`driveFileId\`, LOWER(u.\`email\`) AS email
      FROM \`mail_attachments\` a
      JOIN \`task_mails\` tm ON tm.\`mailId\` = a.\`mailId\`
      JOIN \`task_people\` p ON p.\`taskId\` = tm.\`taskId\`
-     JOIN \`users\` u ON u.\`id\` = p.\`userId\`
-     LEFT JOIN \`mail_file_shares\` s ON s.\`driveFileId\` = a.\`driveFileId\` AND s.\`email\` = LOWER(u.\`email\`)
+     JOIN \`users\` u ON ${same("u.\`id\`")} = ${same("p.\`userId\`")}
+     LEFT JOIN \`mail_file_shares\` s ON s.\`driveFileId\` = a.\`driveFileId\` AND ${same("s.\`email\`")} = ${same("LOWER(u.\`email\`)")}
      WHERE a.\`driveFileId\` IS NOT NULL AND a.\`driveFileId\` <> '' AND u.\`status\` = 'Active'
        AND u.\`email\` IS NOT NULL AND u.\`email\` LIKE '%@%' AND s.\`driveFileId\` IS NULL
      LIMIT ?`,
@@ -718,12 +722,22 @@ export function registerMailTasks(app: Express, deps: Deps) {
           from: MAIL_AI_FROM || null, perMinute: MAIL_AI_BATCH,
         };
       }
-      const tagPeople = await loadTagPeople(ctx.db);
-      const waiting = await unmappedSummary(ctx.db);
+      // The tag list itself must always load; a problem in the people part is shown, not fatal.
+      let tagPeople: Awaited<ReturnType<typeof loadTagPeople>> = new Map();
+      let waiting: Awaited<ReturnType<typeof unmappedSummary>> = { tags: [], untagged: 0 };
+      let mappingError = "";
+      try {
+        tagPeople = await loadTagPeople(ctx.db);
+        waiting = await unmappedSummary(ctx.db);
+      } catch (error) {
+        console.error(`${LOG} Loading tag people failed:`, error);
+        mappingError = String((error as Error)?.message || error).slice(0, 300);
+      }
       const waitingByTag = new Map(waiting.tags.map((tag) => [tag.id, tag]));
       return res.json({
         canManage: isSuper(ctx.user),
         canMap: canMap(ctx.user),
+        mappingError: canMap(ctx.user) ? mappingError : "",
         tagRouting: MAIL_TAG_ROUTING,
         untagged: waiting.untagged,
         aiOn: MAIL_AI_ENABLED,

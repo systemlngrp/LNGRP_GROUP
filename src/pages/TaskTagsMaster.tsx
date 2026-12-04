@@ -52,15 +52,16 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
 
   const load = useCallback(async () => {
     try {
-      const data = await api<{ tags: Tag[]; canManage: boolean; canMap?: boolean; tagRouting?: boolean; untagged?: number; aiOn: boolean; aiStatus: AiStatus | null }>("/api/task-tags");
+      const data = await api<{ tags: Tag[]; canManage: boolean; canMap?: boolean; tagRouting?: boolean; untagged?: number; mappingError?: string; aiOn: boolean; aiStatus: AiStatus | null }>("/api/task-tags");
       setCanMap(Boolean(data.canMap));
+      if (data.mappingError) setError(`Assignees and Trackers could not be loaded: ${data.mappingError}`);
       setTagRouting(Boolean(data.tagRouting));
       setUntagged(Number(data.untagged || 0));
       setAiStatus(data.aiStatus || null);
       setTags(data.tags || []);
       setCanManage(Boolean(data.canManage));
       setAiOn(Boolean(data.aiOn));
-      setError("");
+      if (!data.mappingError) setError("");
     } catch (e) {
       setError((e as Error).message);
     } finally {

@@ -63,15 +63,26 @@ export async function markRouted(db: Db, taskId: string) {
   await db.query("UPDATE `task_routing` SET `state` = 'Routed', `updatedAt` = ? WHERE `taskId` = ?", [nowIso(), taskId]);
 }
 
+// The users table and the task tables can have different text collations on the live
+// database, and MySQL refuses to join such columns. So users are read on their own and
+// matched here, never joined in SQL.
+async function activeUserNames(db: Db): Promise<Map<string, string>> {
+  const [rows] = await db.query("SELECT `id`, `name` FROM `users` WHERE `status` = 'Active'");
+  return new Map((rows as any[]).map((row) => [String(row.id), String(row.name || "")]));
+}
+
 /** Assignees and trackers of every tag that has any. */
 export async function loadTagPeople(db: Db): Promise<Map<string, TagPeople>> {
-  const [rows] = await db.query(
-    "SELECT p.`tagId`, p.`userId`, p.`role`, u.`name` FROM `task_tag_people` p JOIN `users` u ON u.`id` = p.`userId` WHERE u.`status` = 'Active' ORDER BY u.`name`",
-  );
+  const names = await activeUserNames(db);
+  const [peopleRows] = await db.query("SELECT `tagId`, `userId`, `role` FROM `task_tag_people`");
+  const rows = (peopleRows as any[])
+    .filter((row) => names.has(String(row.userId)))
+    .map((row) => ({ ...row, name: names.get(String(row.userId)) || "" }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const [metaRows] = await db.query("SELECT `tagId`, `mappedBy`, `mappedAt` FROM `task_tag_mapping`");
   const meta = new Map((metaRows as any[]).map((row) => [String(row.tagId), row]));
   const map = new Map<string, TagPeople>();
-  for (const row of rows as any[]) {
+  for (const row of rows) {
     const tagId = String(row.tagId);
     const entry = map.get(tagId) || { assignees: [], trackers: [], mappedBy: String(meta.get(tagId)?.mappedBy || ""), mappedAt: String(meta.get(tagId)?.mappedAt || "") };
     (row.role === "assignee" ? entry.assignees : entry.trackers).push({ id: String(row.userId), name: String(row.name || "") });
@@ -82,8 +93,9 @@ export async function loadTagPeople(db: Db): Promise<Map<string, TagPeople>> {
 
 /** Tags that have at least one assignee. */
 export async function mappedTagIds(db: Db): Promise<Set<string>> {
-  const [rows] = await db.query("SELECT DISTINCT p.`tagId` FROM `task_tag_people` p JOIN `users` u ON u.`id` = p.`userId` WHERE p.`role` = 'assignee' AND u.`status` = 'Active'");
-  return new Set((rows as any[]).map((row) => String(row.tagId)));
+  const names = await activeUserNames(db);
+  const [rows] = await db.query("SELECT `tagId`, `userId` FROM `task_tag_people` WHERE `role` = 'assignee'");
+  return new Set((rows as any[]).filter((row) => names.has(String(row.userId))).map((row) => String(row.tagId)));
 }
 
 /** Replaces a tag's assignees and trackers. A person named in both is an assignee. */
@@ -126,13 +138,18 @@ export async function routeTaskByTags(db: Db, taskId: string): Promise<"routed" 
   const [taskRows] = await db.query("SELECT `reassigned` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
   const task = (taskRows as any[])[0];
   if (!task || Number(task.reassigned || 0) === 1) return "skipped";
-  const [rows] = await db.query(
-    "SELECT p.`userId`, p.`role`, u.`name`, g.`name` AS tagName FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` JOIN `task_tag_people` p ON p.`tagId` = l.`tagId` JOIN `users` u ON u.`id` = p.`userId` WHERE l.`taskId` = ? AND u.`status` = 'Active' ORDER BY u.`name`",
+  const names = await activeUserNames(db);
+  const [peopleRows] = await db.query(
+    "SELECT p.`userId`, p.`role`, g.`name` AS tagName FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` JOIN `task_tag_people` p ON p.`tagId` = l.`tagId` WHERE l.`taskId` = ?",
     [taskId],
   );
+  const rows = (peopleRows as any[])
+    .filter((row) => names.has(String(row.userId)))
+    .map((row) => ({ ...row, name: names.get(String(row.userId)) || "" }))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const wanted = new Map<string, { name: string; role: "assignee" | "tracker" }>();
   const tagNames = new Set<string>();
-  for (const row of rows as any[]) {
+  for (const row of rows) {
     const userId = String(row.userId);
     const role = row.role === "assignee" ? "assignee" : "tracker";
     if (role === "assignee") tagNames.add(String(row.tagName));

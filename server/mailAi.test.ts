@@ -17,7 +17,7 @@ const ai = await import("./mailAi.js");
 function makeDb() {
   const sqlite = new DatabaseSync(":memory:");
   const translate = (sql: string) => {
-    let out = sql.replace(/DEFAULT CHARSET=utf8mb4/g, "").replace(/INSERT IGNORE/g, "INSERT OR IGNORE").replace(/\bIF\(/g, "IIF(");
+    let out = sql.replace(/CONVERT\(((?:[^()]|\([^()]*\))+) USING utf8mb4\) COLLATE utf8mb4_unicode_ci/g, "$1").replace(/DEFAULT CHARSET=utf8mb4/g, "").replace(/INSERT IGNORE/g, "INSERT OR IGNORE").replace(/\bIF\(/g, "IIF(");
     if (/^\s*CREATE TABLE/.test(out)) {
       const open = out.indexOf("(");
       const close = out.lastIndexOf(")");
