@@ -8,7 +8,7 @@ import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { activeTemplateForCompany, applyCoaParameterMarks, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
-import { printCoaRecord } from "../lib/coaPrint";
+import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { resolveCsStandard } from "../lib/pdiResult";
@@ -251,9 +251,14 @@ export function CoaForm() {
     const now = new Date().toISOString();
     return { id: editingRecord?.id || crypto.randomUUID(), coaNo: editingRecord?.coaNo || `COA-${new Date().getFullYear()}-${Date.now()}`, templateId, templateVersion: copiedFromTemplate ? (template?.version || 1) : (editingRecord?.templateVersion || template?.version || 1), templateSnapshot: copiedFromTemplate ? layout : (editingRecord?.templateSnapshot || layout), companyId: context.company.id, companyName: context.company.name, firmId: activeFirm?.id || context.firm?.id, firmName: activeFirm?.firmName || context.firm?.firmName || production.firmName, productionId: production.id, jobNo: text(production.transactionNo || production.jobCardNo), erpCode: headerData.erpCode || sourceMap.erpCode, itemName: headerData.itemName || sourceMap.itemName, invoiceNo: headerData.invoiceNo || "", invoiceQty: headerData.invoiceQty || "", batchNo: (canEditFetched && headerData.batchNo) || sourceMap.batchNo || headerData.batchNo || "", coaDate: headerData.coaDate || now.slice(0, 10), headerData, cellValues, status: editingRecord?.status === "Final" ? "Final" : "Draft", createdBy: editingRecord?.createdBy || text(user?.userId || user?.name), createdTimestamp: editingRecord?.createdTimestamp || now, updatedBy: text(user?.userId || user?.name) || "System User", updateTimestamp: now };
   };
+  const [missingIds, setMissingIds] = useState<string[]>([]);
   const preview = () => {
     const record = buildRecord();
     if (!record) return setMessage("Select a Job No. with a customer that has an active COA template.");
+    // No PDF until every data box and every parameter with a Standard has its Observation.
+    const missing = coaMissingFields(record);
+    setMissingIds(missing.ids);
+    if (missing.labels.length) return setMessage(coaMissingMessage("downloading the COA PDF", missing) + " Empty boxes are marked red.");
     // Heading as on the app's other PDFs: logo, firm name, address and GSTIN of the PDF firm (else the job firm).
     const firm = firms.find((value) => value.id === (record.headerData?.pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
     printCoaRecord(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) });
@@ -278,7 +283,7 @@ export function CoaForm() {
     const invoiceField = headerBound;
     const locked = !canEditFetched && (Boolean(cell.locked) || headerBound);
     const styles = { backgroundColor: cell.background || "transparent", color: cell.color || "#111", fontWeight: cell.bold ? 700 : 400, fontStyle: cell.italic ? "italic" : "normal", textAlign: cell.align || "center" } as const;
-    return <td key={cell.id} colSpan={Math.max(1, cell.colSpan || 1)} rowSpan={Math.max(1, cell.rowSpan || 1)} style={styles} className="border border-black p-1 align-middle">{cell.kind === "static" ? <span className="whitespace-pre-wrap">{value}</span> : cell.inputType === "textarea" ? <textarea className={`${field} min-h-16 border-black bg-white`} value={value} disabled={isReadOnly} onChange={(event) => updateCell(cell.id, event.target.value)} /> : <input className={`${locked ? lockedField : field} border-black`} style={{ fontWeight: cell.bold ? 700 : undefined, textAlign: locked ? "center" : undefined }} type={cell.inputType === "number" || cell.inputType === "date" ? cell.inputType : "text"} value={value} placeholder={observationHints[cell.id] || undefined} title={locked ? "Filled by the app (not typed)" : observationHints[cell.id] || undefined} disabled={isReadOnly} readOnly={locked} required={cell.required} onChange={(event) => {
+    return <td key={cell.id} colSpan={Math.max(1, cell.colSpan || 1)} rowSpan={Math.max(1, cell.rowSpan || 1)} style={styles} className={`border border-black p-1 align-middle ${missingIds.includes(cell.id) && !String(value ?? "").trim() ? "outline outline-2 -outline-offset-2 outline-red-600 bg-red-50" : ""}`}>{cell.kind === "static" ? <span className="whitespace-pre-wrap">{value}</span> : cell.inputType === "textarea" ? <textarea className={`${field} min-h-16 border-black bg-white`} value={value} disabled={isReadOnly} onChange={(event) => updateCell(cell.id, event.target.value)} /> : <input className={`${locked ? lockedField : field} border-black`} style={{ fontWeight: cell.bold ? 700 : undefined, textAlign: locked ? "center" : undefined }} type={cell.inputType === "number" || cell.inputType === "date" ? cell.inputType : "text"} value={value} placeholder={observationHints[cell.id] || undefined} title={locked ? "Filled by the app (not typed)" : observationHints[cell.id] || undefined} disabled={isReadOnly} readOnly={locked} required={cell.required} onChange={(event) => {
       if (locked) return;
       if (invoiceField) updateHeader(cell.binding, event.target.value);
       else updateCell(cell.id, event.target.value);

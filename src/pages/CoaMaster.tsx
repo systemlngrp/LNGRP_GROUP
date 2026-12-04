@@ -6,7 +6,7 @@ import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { printCoaRecord } from "../lib/coaPrint";
+import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
 import type { CoaRecord, Firm, PreDispatchInspection, Production, Setting } from "../types";
 import { pdiStatusByProduction } from "../lib/coaPdiGate";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
@@ -83,6 +83,10 @@ export function CoaMaster() {
 
   const changeStatus = async (record: CoaRecord, action: "finalize" | "reopen") => {
     setMessage("");
+    if (action === "finalize") {
+      const missing = coaMissingFields(record);
+      if (missing.labels.length) return setMessage(`${record.coaNo}: ${coaMissingMessage("finalizing", missing)} Open the COA, fill them and save.`);
+    }
     const token = window.localStorage.getItem("authToken") || "";
     const response = await fetch(`/api/coa-records/${record.id}/${action}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
     const data = await response.json().catch(() => ({}));
@@ -114,7 +118,12 @@ export function CoaMaster() {
               <td className="border border-black p-2"><span className={`rounded px-2 py-1 font-bold ${record.status === "Final" ? "bg-green-200 text-green-900" : "bg-amber-200 text-amber-900"}`}>{record.status}</span></td>
               <td className="border border-black p-2">{record.updatedBy || record.createdBy || "-"}</td>
               <td className="border border-black p-2"><div className="flex flex-wrap justify-center gap-2">
-                <button type="button" title="Preview / print" onClick={() => printCoaRecord(record, issuer(record))} className="inline-flex items-center gap-1 rounded bg-slate-700 px-2 py-1 font-bold text-white"><Eye size={14} /> Print</button>
+                <button type="button" title="Preview / print" onClick={() => {
+                  // Finalized COAs made before 4-Dec-2026 still print as they are; others must be complete.
+                  const missing = record.status === "Final" ? { ids: [], labels: [] } : coaMissingFields(record);
+                  if (missing.labels.length) { setMessage(`${record.coaNo}: ${coaMissingMessage("downloading the COA PDF", missing)} Open the COA, fill them and save.`); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+                  printCoaRecord(record, issuer(record));
+                }} className="inline-flex items-center gap-1 rounded bg-slate-700 px-2 py-1 font-bold text-white"><Eye size={14} /> Print</button>
                 {editable ? <button type="button" title="Edit COA" onClick={() => navigate(`/quality/coa/form/${record.id}`)} className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-1 font-bold text-white"><Pencil size={14} /> Edit</button> : <span className="inline-flex items-center gap-1 rounded bg-slate-200 px-2 py-1 font-bold text-slate-700"><LockKeyhole size={14} /> Read only</span>}
                 {canManage && record.status === "Draft" && <button type="button" onClick={() => void changeStatus(record, "finalize")} className="inline-flex items-center gap-1 rounded bg-green-700 px-2 py-1 font-bold text-white"><CheckCircle2 size={14} /> Finalize</button>}
                 {canManage && record.status === "Final" && <button type="button" onClick={() => void changeStatus(record, "reopen")} className="inline-flex items-center gap-1 rounded bg-orange-700 px-2 py-1 font-bold text-white"><RotateCcw size={14} /> Reopen</button>}

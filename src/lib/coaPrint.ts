@@ -8,6 +8,50 @@ const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
 };
 
 /**
+ * What is still empty on a COA (owner's rule, 4-Dec-2026): the PDF cannot be downloaded and
+ * the COA cannot be finalized until it is filled.
+ *  - Data: every input / fetched box in the top (metadata) part of the template.
+ *  - Parameters: every parameter row that has a Standard needs its Observation.
+ * Rows with no Standard, Observation or Remark are skipped (they are left out of the PDF).
+ * Remark stays optional.
+ */
+export function coaMissingFields(record: CoaRecord): { ids: string[]; labels: string[] } {
+  const layout = record.templateSnapshot;
+  const ids: string[] = [];
+  const labels: string[] = [];
+  if (!layout) return { ids, labels };
+  const blank = (cell: CoaTemplateCell) => String(cellValue(record, cell) ?? "").trim() === "";
+  (layout.metadataRows || []).forEach((row) => {
+    let label = "";
+    row.cells.forEach((cell) => {
+      if (cell.kind === "static") {
+        const textLabel = String(cell.label || "").replace(/[:\s]+$/, "").trim();
+        if (textLabel) label = textLabel;
+        return;
+      }
+      if (blank(cell)) {
+        ids.push(cell.id);
+        labels.push(label || "Data box");
+      }
+    });
+  });
+  coaParameterRowParts(layout).forEach((part) => {
+    const filled = (cells: CoaTemplateCell[]) => cells.some((cell) => !blank(cell));
+    if (!filled(part.std)) return;
+    const empty = part.obs.filter((cell) => cell.kind !== "static" && blank(cell));
+    if (!part.obs.length || !empty.length) return;
+    empty.forEach((cell) => ids.push(cell.id));
+    labels.push(`Observation – ${part.label || "parameter"}`);
+  });
+  return { ids, labels: [...new Set(labels)] };
+}
+
+export function coaMissingMessage(action: string, missing: { labels: string[] }) {
+  const shown = missing.labels.slice(0, 8).join(", ");
+  return `Fill before ${action}: ${shown}${missing.labels.length > 8 ? ` and ${missing.labels.length - 8} more` : ""}.`;
+}
+
+/**
  * Parameter rows for the PDF (owner's rule, 3-Dec-2026): a parameter whose Standard,
  * Observation and Remark / Result are all blank is left out, and the serial numbers are
  * renumbered. Rows joined by a merged (row-spanning) cell always print, so the table
