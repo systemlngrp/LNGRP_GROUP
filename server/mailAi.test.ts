@@ -344,7 +344,9 @@ describe("when the AI service itself is not answering", () => {
     // The first refusal stops the run: one call, no attempt counted, the given-up task is back in the queue.
     assert.equal(await ai.runMailAi(db, "m"), 0);
     assert.equal(calls, 1);
-    assert.deepEqual(sqlite.prepare("SELECT attempts, aiStatus FROM task_ai").all().map((row: any) => `${row.aiStatus}:${row.attempts}`), ["Error:0", "Error:0"]);
+    // Whichever task was asked first, no row has an attempt counted, and the given-up one is back at 0.
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_ai WHERE aiStatus <> 'Error' OR attempts <> 0").get()!.n, 0);
+    assert.equal((sqlite.prepare("SELECT attempts FROM task_ai WHERE taskId = ?").get(firstId) as any).attempts, 0);
     assert.equal(ai.aiStoppedReason(), "Your prepayment credits are depleted.");
     // While paused nothing is asked.
     assert.equal(await ai.runMailAi(db, "m"), 0);
