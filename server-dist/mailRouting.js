@@ -9,6 +9,7 @@ import { sendWhatsappTextMessage } from "./whatsappSender.js";
 const LOG = "[MAIL_ROUTING]";
 export const TAG_MAPPING_MENU = "/tasks/unmapped-tags";
 export const UNTAGGED_MENU = "/tasks/untagged";
+export const TAGS_MASTER_MENU = "/tasks/tags";
 const nowIso = () => new Date().toISOString();
 /** Is a mail received at this time routed by tags? Only mails the AI will read are. */
 export function tagRoutingApplies(receivedAt) {
@@ -202,7 +203,7 @@ export function buildUnmappedMessage(template, summary, appUrl) {
     return base
         .replace(/\{\{\s*tags\s*\}\}/g, tags)
         .replace(/\{\{\s*untagged\s*\}\}/g, String(summary.untagged))
-        .replace(/\{\{\s*link\s*\}\}/g, `${appUrl.replace(/\/+$/, "")}${TAG_MAPPING_MENU}`);
+        .replace(/\{\{\s*link\s*\}\}/g, `${appUrl.replace(/\/+$/, "")}/#${TAG_MAPPING_MENU}`);
 }
 /** India date and time of day, for the once-a-day reminder. */
 function indiaClock(now) {
