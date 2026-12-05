@@ -147,7 +147,7 @@ export function computeSummarySheetSections(
         // Owner's tiles (5-Dec-2026); each follows the page's From / To dates when chosen.
         { id: "totalPendingPoValue", label: "Total Pending PO Value", value: ordersTile(extras?.pendingPo), format: "money", tone: "bg-[#e06666] text-white", note: "Till date. Order value not yet planned into jobs: (order qty − cancelled − qty in jobs) × rate, by order date", href: "/production/pending" },
         { id: "pendingSchedulingValue", label: "Due Total Value for Scheduling", value: ordersTile(ready ? extras.pendingScheduling : undefined), format: "money", tone: "bg-[#ff0000] text-white", note: "Till date. Orders waiting for scheduling: (order qty − scheduled qty) × rate, by order date", href: "/orders/pending-scheduling" },
-        { id: "missedScheduledValue", label: "Missed Scheduled Value", value: ordersTile(extras?.missedScheduled?.filter(([date]) => Boolean(date) && date < today)), format: "money", tone: "bg-[#ff0000] text-white", note: "Till date. Scheduled before today but no job planned: (schedule qty − cancelled − qty in jobs) × rate, by schedule date (today and future left out)", href: "/production/pending" },
+        { id: "missedScheduledValue", label: "Missed Scheduled Value", value: ordersTile(extras?.missedScheduled?.filter(([date]) => Boolean(date) && date >= MISSED_SCHEDULE_FROM && date < today)), format: "money", tone: "bg-[#ff0000] text-white", note: "Schedules from 01-12-2026 to yesterday with no job planned: (schedule qty − cancelled − qty in jobs) × rate, by schedule date (today and future left out)", href: "/production/pending" },
         { id: "pendingDispatchPlanValue", label: "Pending Dispatch Plan", value: ordersTile(extras?.pendingDispatchPlan), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Till date. Not yet on a dispatch plan: (schedule qty − cancelled − already planned) × rate, by schedule date", href: "/dispatch/pending-planning" },
         { id: "pendingLoadingSlipValue", label: "Pending Loading Slip", value: ordersTile(extras?.pendingLoadingSlip), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Till date. Dispatch planned but not loaded: (plan qty − cancelled − loaded) × rate, by dispatch plan date", href: "/loading/pending" },
         { id: "pendingInvoicingValue", label: `Pending Invoicing${pendingInvoicingRecords ? ` (${pendingInvoicingRecords.length.toLocaleString("en-IN")} slips)` : ""}`, value: pendingInvoicingRecords ? total(pendingInvoicingRecords) : null, format: "money", tone: "bg-[#ffff00] text-slate-950", note: "Till date. Loading slips not invoiced yet: loaded qty × rate, by loading slip date", href: "/billing/pending" },
@@ -292,6 +292,9 @@ export function summarySheetCellClass(column: string, row: SummaryRow, now = new
       return "";
   }
 }
+
+/** Missed Scheduled Value counts schedules from this date (fixed start, owner 5-Dec-2026) to yesterday. */
+export const MISSED_SCHEDULE_FROM = "2026-12-01";
 
 /** [date, firm, party, item, erp, value] — kept small so the page can filter it. */
 export type ExtraRecord = [string, string, string, string, string, number];
