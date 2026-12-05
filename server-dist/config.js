@@ -31,6 +31,14 @@ export const MAIL_AI_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.MAIL_A
     ? new Date(String(process.env.MAIL_AI_FROM).trim() + "T00:00:00+05:30").toISOString()
     : "";
 // Optional: a different (for example cheaper) Gemini model for mail tagging only.
+// Senders that only produce automatic notices (calendar notices, script notices). Their
+// mails never become tasks. MAIL_SKIP_SENDERS adds more, separated by commas: a full address
+// (alerts@portal.com) or a whole domain starting with @ (@newsletter.com).
+export const MAIL_SKIP_SENDERS = [
+    "calendar-notification@google.com",
+    "noreply-apps-scripts-notifications@google.com",
+    ...String(process.env.MAIL_SKIP_SENDERS || "").toLowerCase().split(",").map((entry) => entry.trim()).filter((entry) => entry.includes("@")),
+];
 // WhatsApp to Task: messages to the official WhatsApp number (Meta Cloud API) become tasks.
 // Needs MAIL_TASKS=on as well. WA_VERIFY_TOKEN is the word typed in Meta's console when the
 // webhook address is entered; WA_APP_SECRET checks that a call is from Meta; WA_ACCESS_TOKEN
