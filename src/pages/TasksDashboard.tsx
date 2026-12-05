@@ -74,6 +74,15 @@ export function TasksDashboard() {
     return () => window.clearInterval(timer);
   }, [load, listing]);
 
+  const wa = (data as any)?.whatsapp as null | { calls: number; lastCallAt: string; badSignature: number; lastBadSignatureAt: string; otherNumber: number; lastOtherNumberId: string; lastError: string; lastErrorAt: string; missing: string[]; phoneNumberId: string; waiting: number; made: number; lastMessageAt: string };
+  const when = (iso: string) => (iso ? new Date(iso).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
+  // The first thing that stops WhatsApp messages from becoming tasks, in plain words.
+  const waProblem = !wa ? "" : wa.missing.length ? `not ready. Missing in the server settings: ${wa.missing.join(", ")}.`
+    : wa.badSignature ? `Meta's calls are being refused (${wa.badSignature} since the last restart, last ${when(wa.lastBadSignatureAt)}): the App Secret in the server setting WA_APP_SECRET does not match the Meta app.`
+    : wa.otherNumber ? `messages are arriving for a different number. Meta sends Phone Number ID ${wa.lastOtherNumberId}, but the server setting WA_PHONE_NUMBER_ID is ${wa.phoneNumberId}.`
+    : wa.lastError ? `a message could not be processed (${when(wa.lastErrorAt)}): ${wa.lastError}`
+    : "";
+
   if (listing) {
     return (
       <div className="space-y-3">
@@ -92,6 +101,11 @@ export function TasksDashboard() {
         </div>
       ) : data?.ai?.waiting ? (
         <div className="text-xs font-bold text-black">AI is reading: {data.ai.waiting} task{data.ai.waiting === 1 ? "" : "s"} waiting for tags.</div>
+      ) : null}
+      {wa ? (
+        <div className={`rounded border-2 p-2 text-xs font-bold ${waProblem ? "border-red-700 bg-red-50 text-red-800" : "border-black bg-white text-black"}`}>
+          WhatsApp intake: {waProblem || (wa.made || wa.waiting ? `working. ${wa.made} message${wa.made === 1 ? "" : "s"} made into tasks, ${wa.waiting} waiting to be sorted. Last message ${when(wa.lastMessageAt)}.` : `switched on, but no message has reached the app yet${wa.calls ? ` (${wa.calls} call${wa.calls === 1 ? "" : "s"} from Meta since the last restart, none with a message)` : " (no call from Meta since the last restart)"}.`)}
+        </div>
       ) : null}
       {data?.ai?.usage?.length ? (
         <div className="text-xs text-black">
