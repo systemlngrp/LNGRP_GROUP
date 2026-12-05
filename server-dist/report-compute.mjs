@@ -347,6 +347,28 @@ function resolveMaterialIssueRate(materialId, materials, materialIn, qty, option
     amount: calculateMaterialIssueAmount(qty, effectiveRate)
   };
 }
+function getMaterialLoadedQtyByMaterial(slips, options = {}) {
+  const map = /* @__PURE__ */ new Map();
+  slips.forEach((slip) => {
+    if (/cancel/i.test(String(slip.status || ""))) return;
+    if (options.excludeSlipId && slip.id === options.excludeSlipId) return;
+    const firmId = String(slip.firmId || "").trim();
+    if (options.firmId && firmId !== options.firmId) return;
+    const date = String(slip.date || "").slice(0, 10);
+    if (options.fromDate && date < options.fromDate) return;
+    if (options.toDate && date > options.toDate) return;
+    (slip.lines || []).forEach((line) => {
+      if (String(line.itemSource || "").toUpperCase() !== "MATERIAL") return;
+      const materialId = String(line.itemId || "").trim();
+      const qty = Number(line.loadedQty || 0);
+      if (!materialId || !(qty > 0)) return;
+      const byFirm = map.get(materialId) || /* @__PURE__ */ new Map();
+      byFirm.set(firmId, (byFirm.get(firmId) || 0) + qty);
+      map.set(materialId, byFirm);
+    });
+  });
+  return map;
+}
 
 // src/lib/reelStock.ts
 function round22(value) {
@@ -1850,6 +1872,10 @@ function computeStoreStocks(lists) {
   });
   const issues = /* @__PURE__ */ new Map();
   (lists.issueLines || []).forEach((line) => issues.set(String(line.materialId), (issues.get(String(line.materialId)) || 0) + n(line.qty)));
+  getMaterialLoadedQtyByMaterial(lists.slips || []).forEach((byFirm, materialId) => {
+    const loaded = [...byFirm.values()].reduce((sum, qty) => sum + qty, 0);
+    issues.set(materialId, (issues.get(materialId) || 0) + loaded);
+  });
   const result = {};
   STORE_STOCK_TILES.forEach((tile) => {
     const matched = materials.filter((material) => {
