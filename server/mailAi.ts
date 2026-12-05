@@ -192,7 +192,8 @@ Choose ${byTags ? "up to" : "1 to"} ${MAX_TAGS_PER_TASK} tags for this mail. Rul
 2. Create a new tag only when no existing tag fits by meaning. For a new tag set "isNew": true, write a one-line "description" of when to use it, and a "reason" saying why no existing tag fitted.
 3. A tag is a general kind of work, in the singular and in full: 2 or 3 words, no customer names, no numbers, no dates, no item names.
 4. Before creating a tag, ask yourself: does any existing tag mean the same thing? If yes, use it.
-${byTags ? `5. The tags decide which people get this task. If you cannot tell with confidence what kind of work this mail is, return "tags": [] and a person will tag it. Never guess.
+${byTags ? `5. The tags decide which people get this task, so every mail you understand must get a tag. If you can say what the mail is about (a daily report, an invoice copy, a schedule, a complaint) but no existing tag fits, CREATE a new tag for that kind of work; a person will then decide once who handles it. Routine and internal mails need a tag too.
+   Return "tags": [] only when the mail itself cannot be understood: no text, an unexplained file, or a message too vague to say what it is about. Never return "tags": [] merely because no existing tag fits.
 6. For a new tag only: if its work clearly belongs to the same team as ONE existing tag that has "hasTeam": true (for example a new "Purchase Order Defect" beside "Purchase Order"), put that existing tag's exact name in "sameTeamAs". Leave "sameTeamAs" empty when you are not sure.
 ` : ""}
 Also return:
@@ -357,6 +358,28 @@ async function requeueServiceFailures(db: Db): Promise<number> {
   return ids.length;
 }
 
+/**
+ * One time only: tasks the AI read but left without a tag and without people are read
+ * again. An earlier instruction made it leave understood mails untagged whenever no
+ * existing tag fitted; the instruction now tells it to create a tag in that case.
+ */
+const REQUEUE_UNTAGGED_KEY = "requeue-untagged-v2";
+async function requeueUntaggedOnce(db: Db): Promise<number> {
+  const [done] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [REQUEUE_UNTAGGED_KEY]);
+  if ((done as any[]).length) return 0;
+  const [rows] = await db.query(
+    "SELECT ai.`taskId` FROM `task_ai` ai WHERE ai.`aiStatus` = 'Done' AND ai.`noAction` = 0 AND NOT EXISTS (SELECT 1 FROM `task_tag_links` l WHERE l.`taskId` = ai.`taskId`) AND NOT EXISTS (SELECT 1 FROM `task_people` p WHERE p.`taskId` = ai.`taskId`) LIMIT 5000",
+  );
+  const ids = (rows as any[]).map((row) => String(row.taskId));
+  // An old time, so they are read straight away without the usual pause after a new mail.
+  for (let index = 0; index < ids.length; index += 500) {
+    await db.query("UPDATE `task_ai` SET `aiStatus` = 'Stale', `updatedAt` = '2000-01-01T00:00:00.000Z' WHERE `taskId` IN (?)", [ids.slice(index, index + 500)]);
+  }
+  await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [REQUEUE_UNTAGGED_KEY, new Date().toISOString()]);
+  if (ids.length) console.log(`${LOG} ${ids.length} untagged tasks queued to be read again.`);
+  return ids.length;
+}
+
 async function noteFailure(db: Db, taskId: string, attempts: number, message: string) {
   await db.query("DELETE FROM `task_ai` WHERE `taskId` = ?", [taskId]);
   await db.query(
@@ -434,6 +457,7 @@ export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): P
   let done = 0;
   try {
     await requeueServiceFailures(db);
+    await requeueUntaggedOnce(db);
     // A task that got a new mail is read again, but only after a pause, so a burst of
     // replies is read once. Newest mail first: today's work gets its tags and people within
     // minutes, and an older backlog (a backfill) fills in behind it.

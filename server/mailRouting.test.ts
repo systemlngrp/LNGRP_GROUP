@@ -98,7 +98,7 @@ describe("tasks go to the people of their tags", () => {
     // 2. The AI tags it, but the tag has no people yet: still held, listed as waiting.
     replies.push(reply([{ name: "Purchase Order", isNew: true, description: "d", reason: "r" }]));
     await ai.runMailAi(db, "m");
-    assert.match(String(calls[0][0].text), /"tags": \[\] and a person will tag it/);
+    assert.match(String(calls[0][0].text), /no existing tag fits, CREATE a new tag[\s\S]*Return "tags": \[\] only when the mail itself cannot be understood/);
     assert.deepEqual(people("Purchase order 1"), []);
     assert.equal((await call("GET /api/tasks", { query: { view: "held" } })).statusCode, 403);
     current.user = mapper;
@@ -206,5 +206,19 @@ describe("tasks go to the people of their tags", () => {
 
     // Older tasks (made before tag routing) are not touched and stay out of these views.
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_routing WHERE state = 'Held'").get()!.n, 0);
+
+    // One time: a task read under the old instruction and left untagged is read again.
+    await send("k5", "LNPI REPORT - BANJIT");
+    replies.push(reply([]));
+    await ai.runMailAi(db, "m");
+    sqlite.prepare("DELETE FROM task_alerts WHERE alertKey = 'requeue-untagged-v2'").run();
+    replies.push(reply([{ name: "Plant Daily Report", isNew: true, description: "d", reason: "r" }]));
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_tag_links l JOIN tasks t ON t.id = l.taskId WHERE t.title = 'LNPI REPORT - BANJIT'").get()!.n, 1);
+    // It happens once: a task left untagged afterwards is not read in a loop.
+    await send("k6", "Hmm");
+    replies.push(reply([]));
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    assert.equal(await ai.runMailAi(db, "m"), 0);
   });
 });
