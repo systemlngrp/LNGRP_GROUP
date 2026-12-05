@@ -15055,6 +15055,20 @@ const createHandlers = (tableName: string) => {
         }
         // Orders: a customer locked to one firm (Company master) takes new orders only
         // from that firm. An existing order that keeps its firm and customer is allowed.
+        // Orders: no PO Number (Ref No. or VERBAL-DD/MM/YY-ERP) on two active orders anywhere
+        // (owner, 5-Dec-2026). Cancelled orders do not count; checked only when the PO changes.
+        if (tableName === "orders" && data && !Array.isArray(data) && String(data.status || "") !== "Cancelled" && String(data.poNumber || "").trim()) {
+          const recordId = String(data.id || "").trim();
+          const poKey = String(data.poNumber).replace(/\s+/g, "").toUpperCase();
+          const [storedRows] = recordId ? await db.query("SELECT poNumber FROM `orders` WHERE id = ? LIMIT 1", [recordId]) : [[]];
+          const stored = (storedRows as any[])[0];
+          const changed = !stored || String(stored.poNumber || "").replace(/\s+/g, "").toUpperCase() !== poKey;
+          if (changed) {
+            const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? LIMIT 1", [recordId, poKey]);
+            const dup = (dupRows as any[])[0];
+            if (dup) return res.status(400).json({ error: `PO Number ${String(data.poNumber).trim()} is already used on ${dup.orderNo || "another order"}.` });
+          }
+        }
         // Orders: a Ref No. order needs its PO Number. Old orders that already have a blank one
         // can still be saved for other changes until the team fills it in.
         if (tableName === "orders" && data && !Array.isArray(data) && String(data.poType || "") === "Ref No." && !String(data.poNumber || "").trim()) {
@@ -22222,6 +22236,18 @@ app.post("/api/orders/bulk-upload", requireAuth, async (req, res) => {
       if (String(row.poType || "") === "Ref No." && !String(row.poNumber || "").trim()) throw new Error(`Row ${rowNo}: PO Number is required for Ref No.`);
       return { ...row, rowNo, orderNo, qty, rate, amount: Number((qty * rate).toFixed(2)) };
     });
+
+    // No PO Number on two active orders anywhere (owner, 5-Dec-2026), in the file or in the app.
+    const filePo = new Map<string, number>();
+    for (const row of normalized as any[]) {
+      if (!String(row.poNumber || "").trim()) continue;
+      const poKey = String(row.poNumber).replace(/\s+/g, "").toUpperCase();
+      if (filePo.has(poKey)) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: PO Number ${String(row.poNumber).trim()} is repeated in this file (row ${filePo.get(poKey)}).` }); }
+      filePo.set(poKey, row.rowNo);
+      const [dupRows] = await conn.query("SELECT orderNo FROM `orders` WHERE COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? LIMIT 1", [poKey]);
+      const dup = (dupRows as any[])[0];
+      if (dup) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: PO Number ${String(row.poNumber).trim()} is already used on ${dup.orderNo || "another order"}.` }); }
+    }
 
     for (const companyId of [...new Set(normalized.map((row: any) => String(row.companyId).trim()))]) {
       const lockError = await companyOrderFirmError(conn, companyId, firmId);

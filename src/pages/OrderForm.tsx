@@ -8,7 +8,6 @@ import { formatDate } from "../lib/utils";
 import { Select } from "../components/Select";
 import { useLocation, useNavigate } from "react-router-dom";
 import { User } from "../types";
-import { getFinancialYear } from "../lib/serial";
 import * as XLSX from "xlsx";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { useAuth } from "../auth/AuthContext";
@@ -79,21 +78,19 @@ export function OrderForm() {
 
   const currentSourceItems = itemsBySource[itemSource] || [];
 
-  const getNextVerbalPoNumber = (effectiveOrderDate: string, ignoreOrderId?: string | null) => {
-    const fy = getFinancialYear(effectiveOrderDate);
-    const matching = orders.filter(
-      (order) =>
-        order.id !== ignoreOrderId &&
-        order.poType === "Verbal" &&
-        String(order.poNumber || "").startsWith(`${fy}/`)
-    );
-    const maxNo = matching.reduce((max, order) => {
-      const parts = String(order.poNumber || "").split("/");
-      const num = parseInt(parts[1] || "0", 10);
-      return Number.isFinite(num) && num > max ? num : max;
-    }, 0);
-    return `${fy}/${maxNo + 1}`;
+  // PO rules (owner, 5-Dec-2026): Verbal PO = VERBAL-DD/MM/YY-ERP; no PO Number (Ref No. or Verbal)
+  // may be on two active orders anywhere. Cancelled orders do not count. Spaces / case ignored.
+  const verbalPoNumber = (date: string, erp: string) => {
+    const [yyyy, mm, dd] = String(date || "").slice(0, 10).split("-");
+    return yyyy && mm && dd && String(erp || "").trim() ? `VERBAL-${dd}/${mm}/${yyyy.slice(-2)}-${String(erp).trim()}` : "";
   };
+  const poKey = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toUpperCase();
+  const activePoOwner = (value: string, ignoreOrderId?: string | null) => {
+    const key = poKey(value);
+    if (!key) return undefined;
+    return orders.find((order) => order.id !== ignoreOrderId && order.status !== "Cancelled" && poKey(order.poNumber) === key);
+  };
+  const poOwnerText = (order: Order) => `${order.orderNo || "another order"} (${companies.find((company) => company.id === order.companyId)?.name || "company"})`;
 
   const normalizeOrderDate = (value: unknown) => {
     if (value instanceof Date && !isNaN(value.getTime())) {
@@ -359,16 +356,7 @@ export function OrderForm() {
         const selectedUser = users.find((user) => user.id === orderBy);
         const selectedFirm = firms.find((firm) => firm.id === firmId);
         const audit = { updatedBy: "System User", updateTimestamp: new Date().toISOString() } as const;
-        const nextVerbalPoNumbers = new Map<string, number>();
-
-        orders.forEach((order) => {
-          if (order.poType !== "Verbal") return;
-          const poNumberParts = String(order.poNumber || "").split("/");
-          const fy = poNumberParts[0] || "";
-          const numberPart = parseInt(poNumberParts[1] || "0", 10);
-          if (!fy || !Number.isFinite(numberPart)) return;
-          nextVerbalPoNumbers.set(fy, Math.max(nextVerbalPoNumbers.get(fy) || 0, numberPart));
-        });
+        const filePoKeys = new Map<string, number>();
 
         const newOrders: Order[] = orderRows.map(({ row, rowNumber }) => {
           const firmNameValue = String(row["Firm Name"] || row["Firm"] || selectedFirm?.firmName || "").trim();
@@ -442,12 +430,13 @@ export function OrderForm() {
             validationErrors.push(`Row ${rowNumber}: ${rowIssues.join(", ")}`);
           }
 
-          let resolvedPoNumber = poNumberValue;
-          if (poType === "Verbal" && orderDateValue) {
-            const fy = getFinancialYear(orderDateValue);
-            const nextNumber = (nextVerbalPoNumbers.get(fy) || 0) + 1;
-            nextVerbalPoNumbers.set(fy, nextNumber);
-            resolvedPoNumber = `${fy}/${nextNumber}`;
+          const resolvedPoNumber = poType === "Verbal" ? verbalPoNumber(orderDateValue, matchedItem?.erp || "") : poNumberValue;
+          if (resolvedPoNumber) {
+            const owner = activePoOwner(resolvedPoNumber);
+            const key = poKey(resolvedPoNumber);
+            if (owner) validationErrors.push(`Row ${rowNumber}: PO Number ${resolvedPoNumber} is already used on ${poOwnerText(owner)}`);
+            else if (filePoKeys.has(key)) validationErrors.push(`Row ${rowNumber}: PO Number ${resolvedPoNumber} is repeated in this file (row ${filePoKeys.get(key)})`);
+            else filePoKeys.set(key, rowNumber);
           }
 
           return {
@@ -565,19 +554,14 @@ export function OrderForm() {
 
   useEffect(() => {
     if (poType === "Verbal") {
-      const editingOrder = editingId ? orders.find((order) => order.id === editingId) : null;
-      if (editingOrder?.poType === "Verbal" && editingOrder.poNumber) {
-        setPoNumber(editingOrder.poNumber);
-      } else {
-        setPoNumber(getNextVerbalPoNumber(orderDate, editingId));
-      }
+      setPoNumber(verbalPoNumber(orderDate, erpCode));
     } else if (editingId) {
       const editingOrder = orders.find((order) => order.id === editingId);
       setPoNumber(editingOrder?.poType === "Ref No." ? editingOrder.poNumber || "" : "");
     } else {
       setPoNumber("");
     }
-  }, [poType, orderDate, editingId, orders]);
+  }, [poType, orderDate, erpCode, editingId, orders]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -609,6 +593,16 @@ export function OrderForm() {
       alert("PO Number is required for Ref No.");
       return;
     }
+    const finalPoNumber = poType === "Verbal" ? verbalPoNumber(orderDate, erpCode) : poNumber.trim();
+    if (!finalPoNumber) {
+      alert("Select the Order Date and Item first: the Verbal PO Number is made from them.");
+      return;
+    }
+    const poOwner = activePoOwner(finalPoNumber, editingId);
+    if (poOwner) {
+      alert(`PO Number ${finalPoNumber} is already used on ${poOwnerText(poOwner)}.${poType === "Verbal" ? " A Verbal order for this item on this date already exists." : ""}`);
+      return;
+    }
 
     if (!/^[0-9]+$/.test(qty)) {
       alert("Qty must be a whole number (no decimals) or enter integer value.");
@@ -631,7 +625,7 @@ export function OrderForm() {
         firmName: getFirmName(firmId),
         orderDate,
         companyId,
-        poNumber: poType === "Verbal" ? getNextVerbalPoNumber(orderDate, editingId) : poNumber,
+        poNumber: finalPoNumber,
         erpCode,
         itemId,
         itemSource,
