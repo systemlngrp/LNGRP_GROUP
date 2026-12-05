@@ -1024,16 +1024,18 @@ function SummaryTileGroup({ section }: { section: SummaryTileSection }) {
         <span>{section.title}</span>
       </div>
       <div className={section.columns === 4 ? "grid grid-cols-2 sm:grid-cols-4" : section.columns === 5 ? "grid grid-cols-2 sm:grid-cols-5" : section.columns === 6 ? "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6" : "grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(128px,1fr))]"}>
-        {section.tiles.map((tile) => (
-          <div
-            key={tile.id}
-            className={`flex min-h-[54px] flex-col justify-between border-b border-r border-black/40 px-2 py-1.5 ${tile.tone}`}
-            title={tile.value === null ? `${tile.label}: not recorded in the app yet` : tile.note ? `${tile.label}: ${tile.note}` : tile.label}
-          >
+        {section.tiles.map((tile) => {
+          const body = <>
             <div className="line-clamp-2 text-[9.5px] font-black uppercase leading-[1.15] tracking-wide">{tile.label}</div>
             <div className={`mt-1 truncate text-[15px] font-black leading-none ${tile.value === null ? "opacity-40" : ""}`}>{tile.value === null ? "—" : formatTileValue(tile)}</div>
-          </div>
-        ))}
+          </>;
+          const className = `flex min-h-[54px] flex-col justify-between border-b border-r border-black/40 px-2 py-1.5 ${tile.tone}`;
+          const title = tile.value === null ? `${tile.label}: not recorded in the app yet` : tile.note ? `${tile.label}: ${tile.note}` : tile.label;
+          // Tiles with a page open it on click (Orders & Dispatch).
+          return tile.href
+            ? <a key={tile.id} href={`#${tile.href}`} className={`${className} cursor-pointer no-underline hover:brightness-95 hover:underline`} title={`${title} — click to open`}>{body}</a>
+            : <div key={tile.id} className={className} title={title}>{body}</div>;
+        })}
       </div>
     </section>
   );

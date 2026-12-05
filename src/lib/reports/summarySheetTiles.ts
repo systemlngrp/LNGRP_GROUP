@@ -20,6 +20,8 @@ export type SummaryTile = {
   tone: string;
   /** Hover text (e.g. where the figure comes from). */
   note?: string;
+  /** Page the tile opens when clicked (hash route, e.g. "/loading/pending"). */
+  href?: string;
 };
 
 /** Figures pushed by the Sales Analysis sheet (POST /api/sales-targets). */
@@ -89,9 +91,11 @@ export function computeSummarySheetSections(
   const ready = extras?.version === 2;
   const total = (records: ExtraRecord[]) => records.reduce((sum, record) => sum + record[5], 0);
   const extraValue = (value: number) => (ready ? value : null);
-  const ordersRange = datesChosen ? range : undefined;
-  const ordersTile = (records: ExtraRecord[] | undefined) => (ready && records ? total(filterExtraRecords(records, filters, ordersRange)) : null);
-  const pendingInvoicingRecords = ready && extras.pendingInvoicing ? filterExtraRecords(extras.pendingInvoicing, filters, ordersRange) : null;
+  // Orders & Dispatch tiles are "till date" (owner, 5-Dec-2026): From / To are ignored; records
+  // dated after today are left out (no date = counted).
+  const tillToday = (records: ExtraRecord[]) => records.filter(([date]) => !date || date <= today);
+  const ordersTile = (records: ExtraRecord[] | undefined) => (ready && records ? total(tillToday(filterExtraRecords(records, filters))) : null);
+  const pendingInvoicingRecords = ready && extras.pendingInvoicing ? tillToday(filterExtraRecords(extras.pendingInvoicing, filters)) : null;
 
   return [
     {
@@ -141,12 +145,12 @@ export function computeSummarySheetSections(
       title: "Orders & Dispatch",
       tiles: [
         // Owner's tiles (5-Dec-2026); each follows the page's From / To dates when chosen.
-        { id: "totalPendingPoValue", label: "Total Pending PO Value", value: ordersTile(extras?.pendingPo), format: "money", tone: "bg-[#e06666] text-white", note: "Order value not yet planned into jobs: (order qty − cancelled − qty in jobs) × rate, by order date" },
-        { id: "pendingSchedulingValue", label: "Due Total Value for Scheduling", value: ordersTile(ready ? extras.pendingScheduling : undefined), format: "money", tone: "bg-[#ff0000] text-white", note: "Orders waiting for scheduling: (order qty − scheduled qty) × rate, by order date" },
-        { id: "missedScheduledValue", label: "Missed Scheduled Value", value: ordersTile(extras?.missedScheduled?.filter(([date]) => Boolean(date) && date < today)), format: "money", tone: "bg-[#ff0000] text-white", note: "Scheduled before today but no job planned: (schedule qty − cancelled − qty in jobs) × rate, by schedule date (today and future left out)" },
-        { id: "pendingDispatchPlanValue", label: "Pending Dispatch Plan", value: ordersTile(extras?.pendingDispatchPlan), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Not yet on a dispatch plan: (schedule qty − cancelled − already planned) × rate, by schedule date" },
-        { id: "pendingLoadingSlipValue", label: "Pending Loading Slip", value: ordersTile(extras?.pendingLoadingSlip), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Dispatch planned but not loaded: (plan qty − cancelled − loaded) × rate, by dispatch plan date" },
-        { id: "pendingInvoicingValue", label: `Pending Invoicing${pendingInvoicingRecords ? ` (${pendingInvoicingRecords.length.toLocaleString("en-IN")} slips)` : ""}`, value: pendingInvoicingRecords ? total(pendingInvoicingRecords) : null, format: "money", tone: "bg-[#ffff00] text-slate-950", note: "Loading slips not invoiced yet: loaded qty × rate, by loading slip date" },
+        { id: "totalPendingPoValue", label: "Total Pending PO Value", value: ordersTile(extras?.pendingPo), format: "money", tone: "bg-[#e06666] text-white", note: "Till date. Order value not yet planned into jobs: (order qty − cancelled − qty in jobs) × rate, by order date", href: "/production/pending" },
+        { id: "pendingSchedulingValue", label: "Due Total Value for Scheduling", value: ordersTile(ready ? extras.pendingScheduling : undefined), format: "money", tone: "bg-[#ff0000] text-white", note: "Till date. Orders waiting for scheduling: (order qty − scheduled qty) × rate, by order date", href: "/orders/pending-scheduling" },
+        { id: "missedScheduledValue", label: "Missed Scheduled Value", value: ordersTile(extras?.missedScheduled?.filter(([date]) => Boolean(date) && date < today)), format: "money", tone: "bg-[#ff0000] text-white", note: "Till date. Scheduled before today but no job planned: (schedule qty − cancelled − qty in jobs) × rate, by schedule date (today and future left out)", href: "/production/pending" },
+        { id: "pendingDispatchPlanValue", label: "Pending Dispatch Plan", value: ordersTile(extras?.pendingDispatchPlan), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Till date. Not yet on a dispatch plan: (schedule qty − cancelled − already planned) × rate, by schedule date", href: "/dispatch/pending-planning" },
+        { id: "pendingLoadingSlipValue", label: "Pending Loading Slip", value: ordersTile(extras?.pendingLoadingSlip), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Till date. Dispatch planned but not loaded: (plan qty − cancelled − loaded) × rate, by dispatch plan date", href: "/loading/pending" },
+        { id: "pendingInvoicingValue", label: `Pending Invoicing${pendingInvoicingRecords ? ` (${pendingInvoicingRecords.length.toLocaleString("en-IN")} slips)` : ""}`, value: pendingInvoicingRecords ? total(pendingInvoicingRecords) : null, format: "money", tone: "bg-[#ffff00] text-slate-950", note: "Till date. Loading slips not invoiced yet: loaded qty × rate, by loading slip date", href: "/billing/pending" },
       ],
     },
     {
