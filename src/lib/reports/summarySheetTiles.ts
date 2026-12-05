@@ -86,14 +86,12 @@ export function computeSummarySheetSections(
   const netRangeSale = netSales ? netSales.filter((record) => inRange(record[0])).reduce((total, record) => total + record[5], 0) : null;
   const netSaleNote = "Invoice value before GST, by invoice date (Megha Trading scrap included; inter-firm invoices left out)";
   const wastageTone = (value: number) => value <= 8 ? "bg-[#00ff00] text-slate-950" : value <= 10 ? "bg-[#ff9900] text-slate-950" : "bg-[#ff0000] text-white";
-  const dueUntil = localDayKey(3, now);
   const ready = extras?.version === 2;
   const total = (records: ExtraRecord[]) => records.reduce((sum, record) => sum + record[5], 0);
-  const pendingOrders = ready ? filterExtraRecords(extras.pendingOrders, filters) : [];
-  const slipRecords = ready ? filterExtraRecords(extras.loadingSlips, filters, datesChosen ? range : undefined) : [];
-  const invoiceRecords = ready ? filterExtraRecords(extras.invoices, filters, datesChosen ? range : undefined) : [];
-  const interFirmInvoiceRecords = ready ? filterExtraRecords(extras.interFirmInvoices, filters, datesChosen ? range : undefined) : [];
   const extraValue = (value: number) => (ready ? value : null);
+  const ordersRange = datesChosen ? range : undefined;
+  const ordersTile = (records: ExtraRecord[] | undefined) => (ready && records ? total(filterExtraRecords(records, filters, ordersRange)) : null);
+  const pendingInvoicingRecords = ready && extras.pendingInvoicing ? filterExtraRecords(extras.pendingInvoicing, filters, ordersRange) : null;
 
   return [
     {
@@ -142,14 +140,13 @@ export function computeSummarySheetSections(
       id: "orders",
       title: "Orders & Dispatch",
       tiles: [
-        { id: "duePendingOrderValue", label: "Due Pending Order Value", value: extraValue(total(pendingOrders.filter(([date]) => date && date <= dueUntil))), format: "money", tone: "bg-[#ff0000] text-white" },
-        { id: "totalPendingOrderValue", label: "Total Pending Order Value", value: extraValue(total(pendingOrders)), format: "money", tone: "bg-[#e06666] text-white" },
-        { id: "pendingSchedulingValue", label: "Total Due Planning Value", value: extraValue(ready ? total(filterExtraRecords(extras.pendingScheduling, filters)) : 0), format: "money", tone: "bg-[#ff0000] text-white" },
-        { id: "fgStockValue", label: "FG Stock Value", value: extraValue(ready ? total(filterExtraRecords(extras.fgStock, filters)) : 0), format: "money", tone: "bg-[#ffe599] text-slate-950" },
-        { id: "loadingSlips", label: "Total Loading Slip", value: extraValue(slipRecords.length), format: "count", tone: "bg-[#fce5cd] text-slate-950" },
-        { id: "invoices", label: "Total Inv", value: extraValue(invoiceRecords.length), format: "count", tone: "bg-[#fce5cd] text-slate-950" },
-        { id: "interFirmInvoices", label: "Inter-Firm Inv", value: extraValue(interFirmInvoiceRecords.length), format: "count", tone: "bg-[#fce5cd] text-slate-950" },
-        { id: "slipsNotInvoiced", label: "Loading Slip Not Invoiced", value: extraValue(slipRecords.filter((record) => record[5] === 0).length), format: "count", tone: "bg-[#ffff00] text-slate-950" },
+        // Owner's tiles (5-Dec-2026); each follows the page's From / To dates when chosen.
+        { id: "totalPendingPoValue", label: "Total Pending PO Value", value: ordersTile(extras?.pendingPo), format: "money", tone: "bg-[#e06666] text-white", note: "Order value not yet planned into jobs: (order qty − cancelled − qty in jobs) × rate, by order date" },
+        { id: "pendingSchedulingValue", label: "Due Total Value for Scheduling", value: ordersTile(ready ? extras.pendingScheduling : undefined), format: "money", tone: "bg-[#ff0000] text-white", note: "Orders waiting for scheduling: (order qty − scheduled qty) × rate, by order date" },
+        { id: "missedScheduledValue", label: "Missed Scheduled Value", value: ordersTile(extras?.missedScheduled), format: "money", tone: "bg-[#ff0000] text-white", note: "Scheduled but no job planned: (schedule qty − cancelled − qty in jobs) × rate, by schedule date" },
+        { id: "pendingDispatchPlanValue", label: "Pending Dispatch Plan", value: ordersTile(extras?.pendingDispatchPlan), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Not yet on a dispatch plan: (schedule qty − cancelled − already planned) × rate, by schedule date" },
+        { id: "pendingLoadingSlipValue", label: "Pending Loading Slip", value: ordersTile(extras?.pendingLoadingSlip), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "Dispatch planned but not loaded: (plan qty − cancelled − loaded) × rate, by dispatch plan date" },
+        { id: "pendingInvoicingValue", label: `Pending Invoicing${pendingInvoicingRecords ? ` (${pendingInvoicingRecords.length.toLocaleString("en-IN")} slips)` : ""}`, value: pendingInvoicingRecords ? total(pendingInvoicingRecords) : null, format: "money", tone: "bg-[#ffff00] text-slate-950", note: "Loading slips not invoiced yet: loaded qty × rate, by loading slip date" },
       ],
     },
     {
@@ -170,13 +167,13 @@ export function computeSummarySheetSections(
     {
       id: "stocks",
       title: "Stocks (Balance)",
-      tiles: STORE_STOCK_TILES.map((tile) => {
+      tiles: [{ id: "fgStockValue", label: "FG Stock Value", value: extraValue(ready ? total(filterExtraRecords(extras.fgStock, filters)) : 0), format: "money", tone: "bg-[#ffe599] text-slate-950" } as SummaryTile, ...STORE_STOCK_TILES.map((tile) => {
         const stock = extras?.storeStocks?.[tile.id];
         if (!stock) return blank(tile.id, tile.label, tile.tone);
         // Sheet colours: up to the low level red, between light green, above green.
         const tone = stock.qty <= tile.red ? "bg-[#ff0000] text-white" : stock.qty < tile.green ? "bg-[#b7e1cd] text-slate-950" : "bg-[#00ff00] text-slate-950";
         return { id: tile.id, label: stock.unit ? `${tile.label} (${stock.unit})` : tile.label, value: stock.qty, format: "qty" as const, tone };
-      }),
+      })],
     },
     {
       id: "phpPlate",
@@ -316,6 +313,17 @@ export type SummarySheetExtras = {
   scrapSales?: ExtraRecord[];
   /** FG stock quantity (positive balance) per item; no date. */
   fgStockQty?: ExtraRecord[];
+  /** Orders & Dispatch tiles (5-Dec-2026). Values in ₹ (qty × order rate).
+   *  pendingPo: per order, order qty − cancelled − qty in jobs; date = order date. */
+  pendingPo?: ExtraRecord[];
+  /** Per schedule: schedule qty − cancelled − qty in jobs for it; date = schedule date. */
+  missedScheduled?: ExtraRecord[];
+  /** Per schedule: schedule qty − cancelled − already on dispatch plans; date = schedule date. */
+  pendingDispatchPlan?: ExtraRecord[];
+  /** Per dispatch plan: plan qty − cancelled − loaded; date = plan date. */
+  pendingLoadingSlip?: ExtraRecord[];
+  /** Per active loading slip not invoiced: loaded qty × rate; date = slip date. */
+  pendingInvoicing?: ExtraRecord[];
   /** Store stock balance (opening + receipts − issues, as on the Materials page) by tile; null = no such material yet. */
   storeStocks?: Record<string, { qty: number; unit: string; materials: string[] } | null>;
   /** Live PHP + Plate job counts waiting on the Scheduling / Sequencing / Production screens. */
@@ -415,9 +423,72 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
     })
     .filter((record) => record[5] > 0);
 
+  // ---- Orders & Dispatch tiles (owner's definitions, 5-Dec-2026) ----
+  const scheduleById = new Map((lists.schedules || []).map((schedule) => [String(schedule.id), schedule]));
+  // Job qty per schedule: FG jobs (not cancelled) linked to the schedule directly or through
+  // the PHP / Plate job they were started from (same link as Pending Dispatch Planning).
+  const linkedSchedule = new Map<string, string>();
+  [...(lists.phpJobs || []), ...(lists.plateJobs || [])].forEach((job) => { if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim()); });
+  const jobQtyBySchedule = new Map<string, number>();
+  const jobQtyByOrder = new Map<string, number>();
+  (lists.productions || []).forEach((job) => {
+    if (job.status === "Cancelled" || job.cancelTimestamp) return;
+    const scheduleId = String(job.scheduleId || "").trim() || linkedSchedule.get(String(job.phpScheduledJobId || "").trim()) || linkedSchedule.get(String(job.plateScheduledJobId || "").trim()) || "";
+    const orderId = String(scheduleById.get(scheduleId)?.orderId || job.orderId || "").trim();
+    if (scheduleId) jobQtyBySchedule.set(scheduleId, (jobQtyBySchedule.get(scheduleId) || 0) + n(job.qty));
+    if (orderId) jobQtyByOrder.set(orderId, (jobQtyByOrder.get(orderId) || 0) + n(job.qty));
+  });
+  const cancelByOrder = new Map<string, number>();
+  (lists.schedules || []).forEach((schedule) => cancelByOrder.set(String(schedule.orderId), (cancelByOrder.get(String(schedule.orderId)) || 0) + n(schedule.canceledQty)));
+  const orderRecord = (order: any, date: string, qty: number): ExtraRecord => {
+    const item = orderItem(order);
+    return [date, orderFirm(order), orderParty(order), item.name, item.erp, round(qty * n(order.rate))];
+  };
+  const pendingPo: ExtraRecord[] = orders
+    .map((order) => orderRecord(order, isoDateText(order.orderDate), Math.max(0, n(order.qty) - (cancelByOrder.get(String(order.id)) || 0) - (jobQtyByOrder.get(String(order.id)) || 0))))
+    .filter((record) => record[5] > 0);
+  const plans = (lists.plans || []).filter((plan) => !isCancelled(plan));
+  const plannedBySchedule = new Map<string, number>();
+  plans.forEach((plan) => plannedBySchedule.set(String(plan.scheduleId), (plannedBySchedule.get(String(plan.scheduleId)) || 0) + Math.max(0, n(plan.plannedQty) - n(plan.canceledQty))));
+  const missedScheduled: ExtraRecord[] = [];
+  const pendingDispatchPlan: ExtraRecord[] = [];
+  (lists.schedules || []).forEach((schedule) => {
+    const order = orderById.get(String(schedule.orderId));
+    if (!order) return;
+    const open = n(schedule.qty) - n(schedule.canceledQty);
+    const date = isoDateText(schedule.scheduledDate);
+    const noJob = open - (jobQtyBySchedule.get(String(schedule.id)) || 0);
+    if (noJob > 0) missedScheduled.push(orderRecord(order, date, noJob));
+    const notPlanned = open - (plannedBySchedule.get(String(schedule.id)) || 0);
+    if (notPlanned > 0) pendingDispatchPlan.push(orderRecord(order, date, notPlanned));
+  });
+  const loadedByPlan = new Map<string, number>();
+  slips.forEach((slip) => (slip.lines || []).forEach((line: any) => {
+    const planId = String(line?.dispatchPlanId || "").trim();
+    if (planId) loadedByPlan.set(planId, (loadedByPlan.get(planId) || 0) + n(line?.loadedQty));
+  }));
+  const pendingLoadingSlip: ExtraRecord[] = [];
+  plans.forEach((plan) => {
+    const order = orderById.get(String(plan.orderId || scheduleById.get(String(plan.scheduleId))?.orderId || ""));
+    if (!order) return;
+    const pending = Math.max(0, n(plan.plannedQty) - n(plan.canceledQty)) - (loadedByPlan.get(String(plan.id)) || 0);
+    if (pending > 0) pendingLoadingSlip.push(orderRecord(order, isoDateText(plan.date), pending));
+  });
+  const planById = new Map((lists.plans || []).map((plan) => [String(plan.id), plan]));
+
   const invoiceRows = (lists.invoices || []).filter((invoice) => !isCancelled(invoice));
   const invoiceIds = new Set(invoiceRows.map((invoice) => String(invoice.id)));
   const invoicedSlipIds = new Set((lists.invoiceLines || []).filter((line) => invoiceIds.has(String(line.invoiceId))).map((line) => String(line.loadingSlipId || "")));
+  const pendingInvoicing: ExtraRecord[] = slips
+    .filter((slip) => !((slip.invoiceId && invoiceIds.has(String(slip.invoiceId))) || invoicedSlipIds.has(String(slip.id))))
+    .map((slip) => {
+      const value = (slip.lines || []).reduce((sum: number, line: any) => {
+        const plan = planById.get(String(line?.dispatchPlanId || "").trim());
+        const order = orderById.get(String(line?.orderId || plan?.orderId || scheduleById.get(String(plan?.scheduleId || ""))?.orderId || ""));
+        return sum + n(line?.loadedQty) * n(line?.rate || order?.rate);
+      }, 0);
+      return [isoDateText(slip.date), firmName.get(String(slip.firmId)) || "", s(slip.companyName) || companyName.get(String(slip.companyId)) || "", "", "", round(value)] as ExtraRecord;
+    });
   const loadingSlips: ExtraRecord[] = slips.map((slip) => {
     const invoiced = (slip.invoiceId && invoiceIds.has(String(slip.invoiceId))) || invoicedSlipIds.has(String(slip.id));
     return [isoDateText(slip.date), firmName.get(String(slip.firmId)) || "", s(slip.companyName) || companyName.get(String(slip.companyId)) || "", "", "", invoiced ? 1 : 0];
@@ -496,7 +567,7 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
   const netSales: ExtraRecord[] = invoiceRows
     .filter((invoice) => !isInterFirm(invoice))
     .map((invoice) => [isoDateText(invoice.date), firmName.get(String(invoice.firmId || invoice.orderFirmId)) || "", s(invoice.companyName) || companyName.get(String(invoice.companyId)) || "", "", "", round(n(invoice.totalBeforeGst))] as ExtraRecord);
-  return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
+  return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, pendingPo, missedScheduled, pendingDispatchPlan, pendingLoadingSlip, pendingInvoicing, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
 }
 
 

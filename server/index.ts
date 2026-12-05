@@ -23127,8 +23127,8 @@ const SUMMARY_SHEET_TILE_ROW_FIELDS: Record<string, string[]> = {
 const SUMMARY_SHEET_TILE_EXTRA_KEYS: Record<string, string[]> = {
   production: ["reelUsage", "scrapSales"],
   sales: ["netSales"],
-  orders: ["pendingOrders", "pendingScheduling", "fgStock", "loadingSlips", "invoices", "interFirmInvoices"],
-  stocks: ["storeStocks"],
+  orders: ["pendingScheduling", "pendingPo", "missedScheduled", "pendingDispatchPlan", "pendingLoadingSlip", "pendingInvoicing"],
+  stocks: ["storeStocks", "fgStock"],
   phpPlate: ["phpPlate"],
 };
 async function loadSummarySheetUserTiles(db: mysql.Pool): Promise<Record<string, string[]>> {
