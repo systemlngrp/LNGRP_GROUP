@@ -94,10 +94,30 @@ export function QcUpdateForm() {
     }));
     setMessage(saved ? "Saved QC update data loaded." : "");
   }, [form.npdId, form.erpNo, items, savedRecords]);
+  // Zones (5-Dec-2026): Z1–Z15, every zone already used on saved records (legacy), and zones
+  // added here with "+" (kept once a record is saved with them).
+  const [addedZones, setAddedZones] = useState<string[]>([]);
+  const [newZone, setNewZone] = useState<string | null>(null);
+  const usedZones = useMemo(() => {
+    const seen = new Map<string, string>();
+    savedRecords.forEach((record) => { const zone = String(record.zoneNo || "").trim(); if (zone && !ZONES.some((value) => same(value, zone))) seen.set(zone.toLowerCase(), zone); });
+    return [...seen.values()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  }, [savedRecords]);
   const zoneOptions = useMemo(() => {
     const options = ZONES.map((zone) => ({ value: zone, label: zone }));
-    return form.zoneNo && !ZONES.some((zone) => same(zone, form.zoneNo)) ? [{ value: form.zoneNo, label: `${form.zoneNo} (Legacy)` }, ...options] : options;
-  }, [form.zoneNo]);
+    const extra = [...addedZones.filter((zone) => !usedZones.some((used) => same(used, zone))).map((zone) => ({ value: zone, label: zone })), ...usedZones.map((zone) => ({ value: zone, label: `${zone} (Legacy)` }))];
+    const all = [...options, ...extra];
+    return form.zoneNo && !all.some((option) => same(option.value, form.zoneNo)) ? [...all, { value: form.zoneNo, label: `${form.zoneNo} (Legacy)` }] : all;
+  }, [form.zoneNo, addedZones, usedZones]);
+  const addZone = () => {
+    const value = String(newZone || "").trim().toUpperCase();
+    if (!value) { setError("Type the new Zone first."); return; }
+    if (zoneOptions.some((option) => same(option.value, value))) { setError(`Zone ${value} already exists.`); return; }
+    setAddedZones((current) => [...current, value]);
+    setNewZone(null); setError("");
+    pickZone(value);
+    setMessage(`Zone ${value} added. It is kept once you save this record.`);
+  };
   const locationOptions = useMemo(() => locations.filter(location => String(location.active || "").toLowerCase() === "yes").map(location => ({ value: location.name, label: location.name })), [locations]);
   const fileNoSelectOptions = useMemo(() => fileNoOptions(fileNos, form.fileNo), [fileNos, form.fileNo]);
   return <div className="mx-auto max-w-5xl space-y-5 text-black">
@@ -113,7 +133,11 @@ export function QcUpdateForm() {
           {newFileNo !== null && <div className="flex gap-2 pt-1"><input autoFocus className={inputClass} value={newFileNo} onChange={(e) => setNewFileNo(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void addFileNo(); } }} placeholder="New File No." /><button type="button" onClick={() => void addFileNo()} className="rounded bg-indigo-700 px-3 text-sm font-bold text-white">Add</button></div>}
         </div>
         <label className="space-y-1"><span className="font-bold">Index No. <span className="text-gray-500">(auto, next in the file)</span></span><input className={lockedClass} readOnly value={form.indexNo} placeholder="Pick a File No." /></label>
-        <label className="space-y-1"><span className="font-bold">Control Sample Zone Number <span className="text-gray-500">(optional)</span></span><Select value={form.zoneNo} onChange={pickZone} options={zoneOptions} placeholder="Select Zone (Z1 to Z15)" /></label>
+        <div className="space-y-1"><span className="font-bold">Control Sample Zone Number <span className="text-gray-500">(optional)</span></span>
+          <div className="flex items-start gap-2"><div className="min-w-0 flex-1"><Select value={form.zoneNo} onChange={pickZone} options={zoneOptions} placeholder="Select Zone" /></div>
+            <button type="button" title="Add a new Zone" aria-label="Add a new Zone" onClick={() => setNewZone(newZone === null ? "" : null)} className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded border-2 border-black bg-white hover:bg-slate-100"><Plus size={18} /></button></div>
+          {newZone !== null && <div className="flex gap-2 pt-1"><input autoFocus className={inputClass} value={newZone} onChange={(e) => setNewZone(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addZone(); } }} placeholder="New Zone, e.g. Z16" /><button type="button" onClick={addZone} className="rounded bg-indigo-700 px-3 text-sm font-bold text-white">Add</button></div>}
+        </div>
         <label className="space-y-1"><span className="font-bold">Block Location <span className="text-gray-500">(optional)</span></span><Select value={form.location} onChange={(value) => setField("location", value)} options={locationOptions} placeholder="Select Location" /></label>
         <label className="space-y-1"><span className="font-bold">Control Sample Number <span className="text-gray-500">(suggested, editable)</span></span><input className={inputClass} value={form.sampleNo} onChange={(e) => setField("sampleNo", e.target.value)} /></label>
         <label className="space-y-1 md:col-span-2"><span className="font-bold">Remarks</span><textarea className={`${inputClass} min-h-24`} value={form.remarks} onChange={(e) => setField("remarks", e.target.value)} /></label>
