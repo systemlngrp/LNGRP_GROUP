@@ -1,5 +1,5 @@
 import type { CoaRecord, CoaTemplateCell, CoaTemplateRow } from "../types";
-import { coaParameterRowParts } from "./coa";
+import { coaNotNeededObservationIds, coaParameterRowParts } from "./coa";
 
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char] || char));
 const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
@@ -36,13 +36,15 @@ export function coaMissingFields(record: CoaRecord): { ids: string[]; labels: st
   });
   checkPlainRows(layout.metadataRows || [], "Data box");
   const parts = coaParameterRowParts(layout);
+  // Extra Observation boxes not needed once a reading passes (owner, 5-Dec-2026).
+  const notNeeded = coaNotNeededObservationIds(layout, (cell) => String(cellValue(record, cell) ?? ""));
   const remarkIds = new Set(parts.flatMap((part) => part.remark.map((cell) => cell.id)));
   const partByRow = new Map(parts.map((part) => [part.row, part]));
   (layout.parameterRows || []).forEach((row) => {
     const part = partByRow.get(row);
     const name = part?.label || "parameter";
     row.cells.forEach((cell) => {
-      if (cell.kind === "static" || remarkIds.has(cell.id) || !blank(cell)) return;
+      if (cell.kind === "static" || remarkIds.has(cell.id) || notNeeded.has(cell.id) || !blank(cell)) return;
       ids.push(cell.id);
       if (part?.std.some((value) => value.id === cell.id)) labels.push(`Standard – ${name}`);
       else if (part?.obs.some((value) => value.id === cell.id)) labels.push(`Observation – ${name}`);

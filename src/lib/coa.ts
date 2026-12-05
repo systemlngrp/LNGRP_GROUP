@@ -665,16 +665,37 @@ export function lockMetReadings(layout: CoaTemplateLayout, values: Record<string
 }
 
 /**
- * QC target per empty observation cell (cell id -> hint), shown as grey placeholder text.
- * A hint is never saved as an observation.
+ * Empty extra Observation boxes that are not needed (owner, 5-Dec-2026): in a row with one Standard
+ * value, once a filled Observation passes (e.g. CS at or above standard, Moisture within range),
+ * the row's other empty Observation boxes need no reading — no Target hint, not "missing".
+ * Rows with several Standard values (e.g. L × B × H) are not affected.
  */
-export function coaObservationHints(layout: CoaTemplateLayout, sourceMap: Record<string, string>, parameters: CoaParameter[] = COA_PARAMETERS): Record<string, string> {
+export function coaNotNeededObservationIds(layout: CoaTemplateLayout, valueOf: (cell: CoaTemplateRow["cells"][number]) => string, parameters: CoaParameter[] = COA_PARAMETERS): Set<string> {
+  const ids = new Set<string>();
+  for (const parts of coaParameterRowParts(layout)) {
+    if (parts.obs.length < 2) continue;
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (!parameter) continue;
+    const standards = parts.std.map((cell) => text(valueOf(cell))).filter(Boolean);
+    if (standards.length !== 1) continue;
+    const readings = parts.obs.map((cell) => text(valueOf(cell)));
+    if (!readings.some((reading) => reading && checkCoaObservation(parameter, standards[0], reading) === "PASS")) continue;
+    parts.obs.forEach((cell, index) => { if (!readings[index]) ids.add(cell.id); });
+  }
+  return ids;
+}
+
+/**
+ * QC target per empty observation cell (cell id -> hint), shown as grey placeholder text.
+ * A hint is never saved as an observation. Boxes not needed (see above) get no hint.
+ */
+export function coaObservationHints(layout: CoaTemplateLayout, sourceMap: Record<string, string>, parameters: CoaParameter[] = COA_PARAMETERS, notNeeded: Set<string> = new Set()): Record<string, string> {
   const hints: Record<string, string> = {};
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
     if (!parameter || !parts.obs.length) continue;
     const target = coaTargetFor(parameter, sourceMap["production.flute"] || "");
-    if (target) parts.obs.forEach((cell) => { hints[cell.id] = `Target: ${target}`; });
+    if (target) parts.obs.forEach((cell) => { if (!notNeeded.has(cell.id)) hints[cell.id] = `Target: ${target}`; });
   }
   return hints;
 }

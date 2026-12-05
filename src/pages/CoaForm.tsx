@@ -6,7 +6,7 @@ import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { activeTemplateForCompany, applyCoaParameterMarks, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
+import { activeTemplateForCompany, applyCoaParameterMarks, coaNotNeededObservationIds, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
@@ -280,7 +280,8 @@ export function CoaForm() {
     try { if (editingRecord) await api.saveItem(record); else await api.addItem(record); navigate("/quality/coa/master", { replace: true }); } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save COA."); }
   };
   // QC targets shown in empty observation boxes (hint only; never saved as a reading).
-  const observationHints = useMemo(() => coaObservationHints(layout, sourceMap, coaParameters), [layout, sourceMap, coaParameters]);
+  const notNeededObservations = useMemo(() => coaNotNeededObservationIds(layout, (cell) => String(getCoaCellValue(cell, cellValues, sourceMap, headerData) ?? ""), coaParameters), [layout, cellValues, sourceMap, headerData, coaParameters]);
+  const observationHints = useMemo(() => coaObservationHints(layout, sourceMap, coaParameters, notNeededObservations), [layout, sourceMap, coaParameters, notNeededObservations]);
   const renderCell = (cell: any) => {
     const value = cell.kind === "static" ? cell.label || "" : getCoaCellValue(cell, cellValues, sourceMap, headerData);
     // Fetched values (locked readings, item name, invoice no./qty) are editable by an Admin only.
