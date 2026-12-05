@@ -347,3 +347,37 @@ describe("conversations: sent mails and late originals", () => {
     assert.equal(count("SELECT COUNT(*) AS n FROM mail_messages WHERE processStatus <> 'Tasked'"), 0);
   });
 });
+
+describe("automatic notices", () => {
+  it("never become tasks, and the ones already made are removed once", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    const { db, sqlite } = makeDb();
+    const insertUser = sqlite.prepare("INSERT INTO users (id, name, email, designation, role, status) VALUES (?, ?, ?, '', ?, ?)");
+    Object.values(users).forEach((user) => insertUser.run(user.id, user.name, user.email, user.role, user.status));
+    await tasks.ensureMailTaskSchema(db);
+    const count = (sql: string) => Number((sqlite.prepare(sql).get() as any).n);
+    assert.equal(tasks.isNoiseSender("Western Australia Holidays (Google Calendar) <calendar-notification@google.com>"), true);
+    assert.equal(tasks.isNoiseSender("Ravi <ravi@customer.com>"), false);
+    assert.equal(tasks.isNoiseSender("Alerts <x@portal.com>", ["@portal.com"]), true);
+
+    // Tasks made before the sender was on the list (as on the live server), and a real one.
+    const calendar = "Western Australia Holidays (Google Calendar) <calendar-notification@google.com>";
+    await intake.saveMail(db, mail({ uniqueKey: "c1", messageId: "c1", internetMessageId: "<c1@g>", sender: "Holidays <old-notice@example.com>", subject: "New event: Boxing Day" }));
+    await intake.saveMail(db, mail({ uniqueKey: "real", messageId: "real", internetMessageId: "<real@c>", sender: "Ravi <ravi@customer.com>", subject: "Order" }));
+    await tasks.processPendingMails(db);
+    sqlite.prepare("UPDATE mail_messages SET sender = ? WHERE uniqueKey = 'c1'").run(calendar);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 2);
+    assert.equal(await tasks.purgeNoiseTasks(db), 1);
+    assert.deepEqual(sqlite.prepare("SELECT title FROM tasks").all().map((row: any) => row.title), ["Order"]);
+    assert.equal(count("SELECT COUNT(*) AS n FROM task_mails"), 1);
+    assert.equal((sqlite.prepare("SELECT processStatus FROM mail_messages WHERE uniqueKey = 'c1'").get() as any).processStatus, "Skipped");
+    assert.equal(await tasks.purgeNoiseTasks(db), 0);
+
+    // A new notice is stored but makes no task.
+    await intake.saveMail(db, mail({ uniqueKey: "c2", messageId: "c2", internetMessageId: "<c2@g>", sender: calendar, subject: "New event: Anzac Day" }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 1);
+    assert.equal((sqlite.prepare("SELECT processStatus FROM mail_messages WHERE uniqueKey = 'c2'").get() as any).processStatus, "Skipped");
+  });
+});

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Express, Request, Response } from "express";
 import type mysql from "mysql2/promise";
-import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
+import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_SKIP_SENDERS, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED } from "./config.js";
 import { MAX_TAGS_PER_TASK, aiStoppedReason, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, mailFilesDir, storedFilePath, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
@@ -337,6 +337,51 @@ let processing = false;
 let processAgain = false;
 
 /** Makes tasks for mails still marked New. Safe to call often; runs one at a time. */
+/** Is this an automatic notice from a sender on the skip list? Such mails never become tasks. */
+export function isNoiseSender(sender: unknown, list: string[] = MAIL_SKIP_SENDERS): boolean {
+  const addresses = extractEmails(sender);
+  return addresses.some((address) => list.some((entry) => (entry.startsWith("@") ? address.endsWith(entry) : address === entry)));
+}
+
+/**
+ * Removes the tasks that were made from skip-list senders before they were on the list
+ * (the holiday-calendar notices). Only tasks whose every mail is such a notice are removed.
+ * Runs once for each version of the list.
+ */
+export async function purgeNoiseTasks(db: Db, list: string[] = MAIL_SKIP_SENDERS): Promise<number> {
+  if (!list.length) return 0;
+  const key = `purge-noise:${crypto.createHash("sha1").update([...list].sort().join(",")).digest("hex").slice(0, 16)}`;
+  const [done] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [key]);
+  if ((done as any[]).length) return 0;
+  const [found] = await db.query(
+    `SELECT DISTINCT tm.\`taskId\` FROM \`task_mails\` tm JOIN \`mail_messages\` m ON m.\`id\` = tm.\`mailId\` WHERE ${list.map(() => "m.`sender` LIKE ?").join(" OR ")} LIMIT 5000`,
+    list.map((entry) => `%${entry}%`),
+  );
+  const remove: string[] = [];
+  const mailIds: string[] = [];
+  for (const row of found as any[]) {
+    const taskId = String(row.taskId);
+    const [mails] = await db.query("SELECT m.`id`, m.`sender` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ?", [taskId]);
+    if (!(mails as any[]).every((mail) => isNoiseSender(mail.sender, list))) continue;
+    remove.push(taskId);
+    mailIds.push(...(mails as any[]).map((mail) => String(mail.id)));
+  }
+  for (let index = 0; index < remove.length; index += 300) {
+    const ids = remove.slice(index, index + 300);
+    for (const table of ["task_mails", "task_people", "task_remarks", "task_ai", "task_tag_links", "task_routing"]) {
+      await db.query(`DELETE FROM \`${table}\` WHERE \`taskId\` IN (?)`, [ids]);
+    }
+    await db.query("DELETE FROM `tasks` WHERE `id` IN (?)", [ids]);
+  }
+  // The mails stay stored, marked as skipped, so they are not made into tasks again.
+  for (let index = 0; index < mailIds.length; index += 300) {
+    await db.query("UPDATE `mail_messages` SET `processStatus` = 'Skipped' WHERE `id` IN (?)", [mailIds.slice(index, index + 300)]);
+  }
+  await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [key, nowIso()]);
+  if (remove.length) console.log(`${LOG} Removed ${remove.length} tasks made from automatic notices.`);
+  return remove.length;
+}
+
 export async function processPendingMails(db: Db, limit = 100): Promise<number> {
   if (processing) { processAgain = true; return 0; }
   processing = true;
@@ -354,6 +399,11 @@ export async function processPendingMails(db: Db, limit = 100): Promise<number> 
       const users = await loadTaskUsers(db);
       for (const mail of mails) {
         try {
+          if (isNoiseSender(mail.sender)) {
+            // An automatic notice: kept on record, never a task.
+            await db.query("UPDATE `mail_messages` SET `processStatus` = 'Skipped' WHERE `id` = ?", [mail.id]);
+            continue;
+          }
           await processMailIntoTask(db, mail, users);
           done += 1;
         } catch (error) {
@@ -993,6 +1043,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       if (!db) return;
       const made = await processPendingMails(db);
       if (made) console.log(`${LOG} Mails turned into tasks: ${made}`);
+      await purgeNoiseTasks(db);
     })().catch((error) => console.warn(`${LOG} Task run failed:`, (error as Error).message));
   };
   // Right after mails arrive, once shortly after start-up (backlog), and as a slow safety net.
