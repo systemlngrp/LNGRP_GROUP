@@ -56,4 +56,7 @@ export const WA_QUIET_MS = Math.min(60, Math.max(1, Number(process.env.WA_QUIET_
 // Tasks go to the Assignees and Trackers of their tags (Task Tags Master), not to whoever
 // received the mail. On whenever AI tagging is on; MAIL_TAG_ROUTING=off goes back to recipients.
 export const MAIL_TAG_ROUTING = MAIL_AI_ENABLED && String(process.env.MAIL_TAG_ROUTING || "on").trim().toLowerCase() !== "off";
+// How much the AI "thinks" before answering a mail. Thinking is charged at the output rate
+// and was most of the cost. low (default), minimal, or default (the model's own choice).
+export const MAIL_AI_THINKING = ((value) => (["low", "minimal", "default"].includes(value) ? value : "low"))(String(process.env.MAIL_AI_THINKING || "").trim().toLowerCase());
 export const MAIL_AI_MODEL = String(process.env.MAIL_AI_MODEL || "").trim();

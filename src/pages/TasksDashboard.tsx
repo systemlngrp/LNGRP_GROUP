@@ -50,7 +50,7 @@ function CountTable({ title, first, rows, open }: { title: string; first: string
 
 export function TasksDashboard() {
   const [params, setParams] = useSearchParams();
-  const [data, setData] = useState<{ tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string } | null } | null>(null);
+  const [data, setData] = useState<{ tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string; usage?: { day: string; calls: number; promptTokens: number; outputTokens: number; thoughtTokens: number }[] } | null } | null>(null);
   const [error, setError] = useState("");
   const tag = params.get("tag") || "";
   const assignee = params.get("assignee") || "";
@@ -62,7 +62,7 @@ export function TasksDashboard() {
       const response = await fetch("/api/tasks/dashboard", { headers: getDataAuthHeaders(false) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error((body as any)?.error || `Request failed (${response.status})`);
-      setData(body as { tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string } | null });
+      setData(body as { tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string; usage?: { day: string; calls: number; promptTokens: number; outputTokens: number; thoughtTokens: number }[] } | null });
       setError("");
     } catch (e) {
       setError((e as Error).message);
@@ -92,6 +92,12 @@ export function TasksDashboard() {
         </div>
       ) : data?.ai?.waiting ? (
         <div className="text-xs font-bold text-black">AI is reading: {data.ai.waiting} task{data.ai.waiting === 1 ? "" : "s"} waiting for tags.</div>
+      ) : null}
+      {data?.ai?.usage?.length ? (
+        <div className="text-xs text-black">
+          <span className="font-bold">AI use: </span>
+          {data.ai.usage.map((day) => `${day.day.slice(8)}/${day.day.slice(5, 7)}: ${day.calls} reads, ${(day.promptTokens / 1000).toFixed(0)}k in, ${((day.outputTokens + day.thoughtTokens) / 1000).toFixed(0)}k out (of which ${(day.thoughtTokens / 1000).toFixed(0)}k thinking)`).join("  ·  ")}
+        </div>
       ) : null}
       <div className="flex flex-col gap-4 lg:flex-row">
         <CountTable title="Tag wise" first="Tag" rows={data?.tags || []} open={(row, status) => setParams({ tag: row.id, status, name: row.name })} />

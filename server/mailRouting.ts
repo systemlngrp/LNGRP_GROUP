@@ -43,6 +43,14 @@ export async function ensureRoutingSchema(db: Db) {
     \`updatedAt\` VARCHAR(30),
     KEY \`idx_task_routing_state\` (\`state\`)
   ) DEFAULT CHARSET=utf8mb4`);
+  // What the mail AI used each day (India date), to compare with the Gemini bill.
+  await db.query(`CREATE TABLE IF NOT EXISTS \`task_ai_usage\` (
+    \`day\` VARCHAR(10) PRIMARY KEY,
+    \`calls\` INT NOT NULL DEFAULT 0,
+    \`promptTokens\` BIGINT NOT NULL DEFAULT 0,
+    \`outputTokens\` BIGINT NOT NULL DEFAULT 0,
+    \`thoughtTokens\` BIGINT NOT NULL DEFAULT 0
+  ) DEFAULT CHARSET=utf8mb4`);
   await db.query(`CREATE TABLE IF NOT EXISTS \`task_alerts\` (
     \`alertKey\` VARCHAR(100) PRIMARY KEY,
     \`sentAt\` VARCHAR(30)
