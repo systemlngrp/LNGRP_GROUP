@@ -23,7 +23,7 @@ import { formatDate } from "../lib/utils";
 import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 
-import { calculateMaterialIssueAmount, getAllAvailableReelPackingSlips, getAvailableReelPackingSlips, getNonReelAvailableQty, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
+import { calculateMaterialIssueAmount, getAllAvailableReelPackingSlips, getMaterialLoadedQtyByMaterial, getAvailableReelPackingSlips, getNonReelAvailableQty, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
 import {
   buildProductionCorrugatedSheetUsageMap,
   buildProductionMaterialUsageMap,
@@ -171,6 +171,7 @@ export function MaterialIssueForm() {
   const [materialIssueReelLines, setMaterialIssueReelLines, , { refresh: refreshMaterialIssueReelLines }] = useData<MaterialIssueReelLine>("material-issue-reel-lines", []);
   const [materialReturns] = useData<MaterialReturn>("material-returns", [], { firmScope: "all" });
   const [materialReturnLines] = useData<MaterialReturnLine>("material-return-lines", [], { firmScope: "all" });
+  const [loadingSlipsForStock] = useData<any>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
   const [materialReturnReelLines] = useData<MaterialReturnReelLine>("material-return-reel-lines", []);
   // Only id, ERP, name, UOM, rate and consumable are used here: the NPD name
   // list has them without waiting for the firm-wise stock calculation.
@@ -395,6 +396,9 @@ export function MaterialIssueForm() {
   const issueLinesTotalAmount = lines.reduce((sum, line) => sum + Number(line.amount || 0), 0);
 
   const getMaterial = (materialId: string) => issueMaterials.find((material) => material.id === materialId);
+  // Store materials already loaded out on loading slips of this firm are not available to issue.
+  const loadedByMaterial = useMemo(() => getMaterialLoadedQtyByMaterial(loadingSlipsForStock, { firmId: issueFirmId || undefined }), [loadingSlipsForStock, issueFirmId]);
+  const availableAfterLoading = (materialId: string) => Math.max(0, getNonReelAvailableQty(materialId, firmMaterialIn, firmMaterialIssueLines, firmMaterialReturnLines, getFirmOpening(materialId)?.openingQty) - (loadedByMaterial.get(String(materialId))?.get(issueFirmId) || 0));
   const getFirmOpening = (materialId: string) =>
     materialFirmOpenings.find(
       (opening) => opening.materialId === materialId && String(opening.firmId || "").trim() === issueFirmId
@@ -427,13 +431,7 @@ export function MaterialIssueForm() {
       const qty = Number(currentQty || 0);
       if (qty <= 0) return;
       if (issueType === "Job" && !isNpdConsumable) {
-        const availableQty = getNonReelAvailableQty(
-          currentMaterialId,
-          firmMaterialIn,
-          firmMaterialIssueLines,
-          firmMaterialReturnLines,
-          getFirmOpening(currentMaterialId)?.openingQty
-        );
+        const availableQty = availableAfterLoading(currentMaterialId);
         if (qty > availableQty) {
           alert(`Available quantity is only ${availableQty}.`);
           return;
@@ -1115,13 +1113,7 @@ export function MaterialIssueForm() {
                   {lines.map((line, index) => {
                     const material = getMaterial(line.materialId);
                     const availableQty = !line.isReel
-                      ? getNonReelAvailableQty(
-                          line.materialId,
-                          firmMaterialIn,
-                          firmMaterialIssueLines,
-                          firmMaterialReturnLines,
-                          getFirmOpening(line.materialId)?.openingQty
-                        )
+                      ? availableAfterLoading(line.materialId)
                       : null;
                     const isConsumableNpdMaterial = isNpdConsumableOption(material);
                     const availableReels = line.isReel ? getLineAvailableReels(line.id, line.materialId) : [];
@@ -1192,13 +1184,7 @@ export function MaterialIssueForm() {
                   {lines.map((line, index) => {
                     const material = getMaterial(line.materialId);
                     const availableQty = !line.isReel
-                      ? getNonReelAvailableQty(
-                          line.materialId,
-                          firmMaterialIn,
-                          firmMaterialIssueLines,
-                          firmMaterialReturnLines,
-                          getFirmOpening(line.materialId)?.openingQty
-                        )
+                      ? availableAfterLoading(line.materialId)
                       : null;
                     const isConsumableNpdMaterial = isNpdConsumableOption(material);
                     const availableReels = line.isReel ? getLineAvailableReels(line.id, line.materialId) : [];

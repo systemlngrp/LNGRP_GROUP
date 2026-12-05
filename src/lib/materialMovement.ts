@@ -333,3 +333,34 @@ export function getPendingReturnJobReelLines(
   return getAllReturnableReelLines(issueReelLines, returnReelLines, productions)
     .filter((line) => !jobsWithReturn.has(line.productionId));
 }
+
+/**
+ * Qty of a store material (non-reel) loaded out on active loading slips, e.g. on a Direct Loading
+ * Slip (owner, 5-Dec-2026). Cancelled slips do not count, so cancelling a slip puts the qty back.
+ * Optional firm and date range; a slip id can be left out (the slip being saved).
+ */
+export function getMaterialLoadedQtyByMaterial(
+  slips: Array<{ id?: string; firmId?: string; date?: string; status?: string; lines?: Array<{ itemId?: string; itemSource?: string; loadedQty?: number | string }> }>,
+  options: { firmId?: string; fromDate?: string; toDate?: string; excludeSlipId?: string } = {},
+) {
+  const map = new Map<string, Map<string, number>>();
+  slips.forEach((slip) => {
+    if (/cancel/i.test(String(slip.status || ""))) return;
+    if (options.excludeSlipId && slip.id === options.excludeSlipId) return;
+    const firmId = String(slip.firmId || "").trim();
+    if (options.firmId && firmId !== options.firmId) return;
+    const date = String(slip.date || "").slice(0, 10);
+    if (options.fromDate && date < options.fromDate) return;
+    if (options.toDate && date > options.toDate) return;
+    (slip.lines || []).forEach((line) => {
+      if (String(line.itemSource || "").toUpperCase() !== "MATERIAL") return;
+      const materialId = String(line.itemId || "").trim();
+      const qty = Number(line.loadedQty || 0);
+      if (!materialId || !(qty > 0)) return;
+      const byFirm = map.get(materialId) || new Map<string, number>();
+      byFirm.set(firmId, (byFirm.get(firmId) || 0) + qty);
+      map.set(materialId, byFirm);
+    });
+  });
+  return map;
+}

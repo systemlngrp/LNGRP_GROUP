@@ -1,5 +1,6 @@
 import { n, s, isoDateText } from "./summarySheet";
 import { isCorrugatedScrap, isMeghaTrading } from "../scrapSales";
+import { getMaterialLoadedQtyByMaterial } from "../materialMovement";
 export { isCorrugatedScrap } from "../scrapSales";
 import type { SummaryRow } from "./summarySheet";
 
@@ -386,6 +387,11 @@ function computeStoreStocks(lists: Record<string, any[]>) {
   });
   const issues = new Map<string, number>();
   (lists.issueLines || []).forEach((line) => issues.set(String(line.materialId), (issues.get(String(line.materialId)) || 0) + n(line.qty)));
+  // Store materials loaded out on loading slips reduce stock too (owner, 5-Dec-2026).
+  getMaterialLoadedQtyByMaterial(lists.slips || []).forEach((byFirm, materialId) => {
+    const loaded = [...byFirm.values()].reduce((sum, qty) => sum + qty, 0);
+    issues.set(materialId, (issues.get(materialId) || 0) + loaded);
+  });
   const result: Record<string, { qty: number; unit: string; materials: string[] } | null> = {};
   STORE_STOCK_TILES.forEach((tile) => {
     const matched = materials.filter((material) => {

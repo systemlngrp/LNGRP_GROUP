@@ -1,13 +1,14 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useData } from "../hooks/useData";
-import type { Company, DispatchPlan, Firm, LoadingSlip, Order, Truck } from "../types";
+import type { Company, DispatchPlan, Firm, LoadingSlip, Material, MaterialFirmOpening, MaterialIn, MaterialIssue, MaterialIssueLine, MaterialReturn, MaterialReturnLine, Order, Truck } from "../types";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { upsertFgLinkedChildSlip } from "../lib/linkedLoadingSlipSync";
 import { checkLiveStock } from "../lib/liveStockCheck";
 import { DirectLoadingSlipModal } from "../components/DirectLoadingSlipModal";
 import { usePhpPlateReceipts } from "../hooks/usePhpPlateReceipts";
-import { isMeghaTrading } from "../lib/scrapSales";
+import { isMeghaTrading, isScrapItem } from "../lib/scrapSales";
+import { getMaterialLoadedQtyByMaterial, getNonReelAvailableQty } from "../lib/materialMovement";
 
 // Direct Loading Slip as its own form page (moved out of Loading Master).
 // Saving works exactly as the Loading Master button did.
@@ -26,6 +27,37 @@ export function DirectLoadingSlip() {
   const [plateItemMaster] = useData<any>("plate_item_master", []);
   const [phpLoadingSlips, setPhpLoadingSlips] = useData<LoadingSlip>("php_loading_slips", []);
   const [plateLoadingSlips, setPlateLoadingSlips] = useData<LoadingSlip>("plate_loading_slips", []);
+  // Store materials (owner, 5-Dec-2026): HSN / GST must be filled and the qty cannot be more than
+  // the firm's balance (opening + receipts − issues + returns − already loaded).
+  const [materials] = useData<Material>("materials", [], { firmScope: "all" });
+  const [materialFirmOpenings] = useData<MaterialFirmOpening>("material-firm-openings", [], { firmScope: "all" });
+  const [materialIn] = useData<MaterialIn>("material-in", [], { firmScope: "all", fields: ["lines", "firmId"] });
+  const [materialIssues] = useData<MaterialIssue>("material-issues", [], { firmScope: "all", fields: ["firmId"] });
+  const [materialIssueLines] = useData<MaterialIssueLine>("material-issue-lines", [], { firmScope: "all", fields: ["materialIssueId", "materialId", "qty"] });
+  const [materialReturns] = useData<MaterialReturn>("material-returns", [], { firmScope: "all", fields: ["firmId"] });
+  const [materialReturnLines] = useData<MaterialReturnLine>("material-return-lines", [], { firmScope: "all", fields: ["materialReturnId", "materialId", "qty"] });
+  const materialProblem = (slip: LoadingSlip): string => {
+    const firmId = String(slip.firmId || "").trim();
+    for (const line of slip.lines || []) {
+      if (String(line.itemSource || "").toUpperCase() !== "MATERIAL") continue;
+      const material = materials.find((entry) => String(entry.id) === String(line.itemId || ""));
+      if (!material) continue;
+      if (isScrapItem({ erp: material.erpCode, name: material.name })) continue; // scrap sales keep working as before
+      const name = material.name || line.itemName || "This material";
+      if (!String(material.hsnCode || "").trim() || material.gstRate === undefined || material.gstRate === null || String(material.gstRate) === "") {
+        return `${name}: fill its HSN Code and GST Rate in the Materials master before loading it.`;
+      }
+      if (material.type === "Reel") continue;
+      const issueIds = new Set(materialIssues.filter((issue) => String(issue.firmId || "").trim() === firmId).map((issue) => issue.id));
+      const returnIds = new Set(materialReturns.filter((entry) => String(entry.firmId || "").trim() === firmId).map((entry) => entry.id));
+      const opening = materialFirmOpenings.find((row) => row.materialId === material.id && String(row.firmId || "").trim() === firmId)?.openingQty;
+      const stock = getNonReelAvailableQty(material.id, materialIn.filter((entry) => String(entry.firmId || "").trim() === firmId), materialIssueLines.filter((row) => issueIds.has(row.materialIssueId)), materialReturnLines.filter((row) => returnIds.has(row.materialReturnId)), opening);
+      const loaded = getMaterialLoadedQtyByMaterial(loadingSlips, { firmId }).get(String(material.id))?.get(firmId) || 0;
+      const available = Math.max(0, stock - loaded);
+      if (Number(line.loadedQty || 0) > available) return `${name}: only ${available.toLocaleString("en-IN")} ${material.uom || ""} in stock for this firm. Cannot load ${Number(line.loadedQty || 0).toLocaleString("en-IN")}.`;
+    }
+    return "";
+  };
   const { resolveOrderItem, itemsBySource, allItems } = useOrderItemCatalog();
   const [formKey, setFormKey] = useState(0);
   // Last rate per item on Megha Trading (scrap) slips, newest slip first.
@@ -54,6 +86,11 @@ export function DirectLoadingSlip() {
         updatedBy: "System User",
         updateTimestamp: timestamp,
       };
+      const materialMessage = materialProblem(newSlip);
+      if (materialMessage) {
+        alert(materialMessage);
+        return false;
+      }
       // Stock (physical count + movements since) cannot go below zero, FG and linked PHP / Plate.
       const stockMessage = await checkLiveStock("loading_slips", [newSlip]);
       if (stockMessage) {

@@ -8,7 +8,7 @@ import { Edit, Plus, Trash2, Search, Upload, Download, CheckCircle, Package, Dis
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { Material, MaterialFirmOpening, MaterialGroup, MaterialIn, MaterialInPackingSlip, MaterialIssue, MaterialIssueLine, MaterialIssueReelLine, MaterialReturn, MaterialReturnLine, MaterialReturnReelLine, Supplier, UnitMaster, Item, ColorMaster, Setting, Firm, GstRateMaster } from "../types";
+import { LoadingSlip, Material, MaterialFirmOpening, MaterialGroup, MaterialIn, MaterialInPackingSlip, MaterialIssue, MaterialIssueLine, MaterialIssueReelLine, MaterialReturn, MaterialReturnLine, MaterialReturnReelLine, Supplier, UnitMaster, Item, ColorMaster, Setting, Firm, GstRateMaster } from "../types";
 import { Spinner } from "../components/Spinner";
 import { ClientPagination } from "../components/ClientPagination";
 import { Select } from "../components/Select";
@@ -17,7 +17,8 @@ import { useClientPagination } from "../hooks/useClientPagination";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { getNextPlainNumber } from "../lib/materialNumbering";
 import { useConfirm } from "../components/ConfirmDialog";
-import { OPENING_REEL_MATERIAL_IN_ID, isOpeningReelPackingSlip } from "../lib/materialMovement";
+import { OPENING_REEL_MATERIAL_IN_ID, getMaterialLoadedQtyByMaterial, isOpeningReelPackingSlip } from "../lib/materialMovement";
+import { isScrapItem } from "../lib/scrapSales";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
 import { CREATED_MATERIAL_STORAGE_KEY } from "../lib/createdMaterialSignal";
 import { useTableSearch } from "../lib/tableSearch";
@@ -190,6 +191,8 @@ export function Materials() {
   const [returnLines] = useData<MaterialReturnLine>("material-return-lines", [], { fields: ["materialReturnId", "materialId", "qty", "amount", "rate", "lastPurchaseRate", "openingRate"] });
   const [reelReturnLines] = useData<MaterialReturnReelLine>("material-return-reel-lines", [], { fields: ["materialReturnId", "materialReturnLineId", "materialId", "weightKg", "packingSlipId"] });
   const [suppliers] = useData<Supplier>("suppliers", []);
+  // Store materials loaded out on loading slips (e.g. Direct Loading Slip) reduce their stock.
+  const [loadingSlipsForStock] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
   const npdItems = useNpdItemsWithoutStock();
   const unitOneFirm = useMemo(() => findUnitOneFirm(firms), [firms]);
 
@@ -353,6 +356,18 @@ export function Materials() {
       current.issueValue += Number(l.amount ?? qty * Number(l.rate || l.lastPurchaseRate || l.openingRate || 0));
     });
 
+    // Loaded out on loading slips (non-reel, not scrap): counted with Issued Qty.
+    getMaterialLoadedQtyByMaterial(loadingSlipsForStock, { firmId: selectedFirmId || undefined, fromDate: fromDate || undefined, toDate: toDate || undefined }).forEach((byFirm, materialId) => {
+      if (materialTypeMap.get(materialId) === "Reel") return;
+      const material = materials.find((entry) => String(entry.id) === materialId);
+      if (isScrapItem({ erp: material?.erpCode, name: material?.name })) return;
+      byFirm.forEach((qty, firmId) => {
+        const current = getMovement(materialId, firmId);
+        current.issues += qty;
+        current.issueValue += qty * Number(material?.openingRate || 0);
+      });
+    });
+
     // Aggregate Returns
     const returnLineById = new Map(returnLines.map((line) => [line.id, line]));
     reelReturnLines.forEach(l => {
@@ -378,7 +393,7 @@ export function Materials() {
     });
 
     return map;
-  }, [materials, materialFirmOpenings, packingSlips, materialIn, materialIssues, issueLines, reelIssueLines, materialReturnsHeader, returnLines, reelReturnLines, fromDate, toDate, selectedFirmId]);
+  }, [materials, materialFirmOpenings, packingSlips, materialIn, materialIssues, issueLines, reelIssueLines, materialReturnsHeader, returnLines, reelReturnLines, loadingSlipsForStock, fromDate, toDate, selectedFirmId]);
   const materialDisplayRows = useMemo<MaterialDisplayRow[]>(() => {
     const existingMaterialIds = new Set(materials.map((material) => String(material.id)));
     const virtualRows = new Map<string, MaterialDisplayRow>();
