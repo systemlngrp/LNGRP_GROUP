@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { DateRangeFilter, ReportFilterBox, SelectFilter } from "../components/ReportFilterBox";
 import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
@@ -27,7 +28,7 @@ const columns = [
 export function WastageReport() {
   const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-wastage-report" });
   const [productions] = useData<Production>("productions", []);
-  const [search, setSearch] = useState(""); const [from, setFrom] = useState(""); const [to, setTo] = useState(""); const [machine, setMachine] = useState("");
+  const [search, setSearch] = useState(""); const [searchParams] = useSearchParams(); const [from, setFrom] = useState(() => /^\d{4}-\d{2}-\d{2}$/.test(searchParams.get("from") || "") ? String(searchParams.get("from")) : ""); const [to, setTo] = useState(() => /^\d{4}-\d{2}-\d{2}$/.test(searchParams.get("to") || "") ? String(searchParams.get("to")) : ""); /* From / To can come from the Summary Sheet "Total Wastage %" tile. */ const [machine, setMachine] = useState("");
   const filteredRows = useMemo(() => buildProductionWastageRows(processing, productions, { fromDate: from, toDate: to, machine }), [processing, productions, from, to, machine]);
   // Search matches the table's columns as displayed.
   const rows = useTableSearch(filteredRows, search, (r) => [
