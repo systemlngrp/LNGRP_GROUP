@@ -16,6 +16,7 @@ import path from "node:path";
 import { MAIL_FILES_KEEP_DAYS, WA_ACCESS_TOKEN, WA_APP_SECRET, WA_GRAPH_VERSION, WA_PHONE_NUMBER_ID, WA_QUIET_MS, WA_VERIFY_TOKEN, WHATSAPP_TASKS_ENABLED } from "./config.js";
 import { ensureMailIntakeSchema, mailIntakeSecretError, safeFileName, saveMail, storedFilePath, waFilesDir } from "./mailIntake.js";
 import { ensureMailTaskSchema, processPendingMails } from "./mailTasks.js";
+import { waSeen } from "./waStatus.js";
 const LOG = "[WA_INTAKE]";
 const MAX_MEDIA_BYTES = 30 * 1024 * 1024;
 const MEDIA_ATTEMPTS = 5;
@@ -396,20 +397,45 @@ export function registerWhatsappIntake(app, getPool) {
     app.post("/api/whatsapp-intake", async (req, res) => {
         if (!WHATSAPP_TASKS_ENABLED)
             return off(res);
-        if (!validMetaSignature(req.rawBody, req.headers["x-hub-signature-256"]))
+        const stamp = new Date().toISOString();
+        waSeen.calls += 1;
+        waSeen.lastCallAt = stamp;
+        if (!validMetaSignature(req.rawBody, req.headers["x-hub-signature-256"])) {
+            // Almost always a wrong WA_APP_SECRET: the call cannot be trusted, so it is refused.
+            waSeen.badSignature += 1;
+            waSeen.lastBadSignatureAt = stamp;
+            console.warn(`${LOG} A call was refused: its signature does not match WA_APP_SECRET.`);
             return res.status(401).json({ error: "Signature does not match." });
+        }
         try {
             const db = await getPool();
             if (!db)
                 return res.status(503).json({ error: "Database unavailable" });
             const messages = parseWhatsappWebhook(req.body, WA_PHONE_NUMBER_ID);
-            if (messages.length)
-                await storeWhatsappMessages(db, messages);
+            if (!messages.length) {
+                // Messages for another phone number (WA_PHONE_NUMBER_ID does not match), or a call
+                // with nothing to make a task from (a delivery status, a reaction).
+                const forOthers = WA_PHONE_NUMBER_ID ? parseWhatsappWebhook(req.body, "") : [];
+                if (forOthers.length) {
+                    waSeen.otherNumber += forOthers.length;
+                    waSeen.lastOtherNumberId = String(req.body?.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id || "").slice(0, 40);
+                }
+                else
+                    waSeen.nothingUseful += 1;
+            }
+            if (messages.length) {
+                const stored = await storeWhatsappMessages(db, messages);
+                waSeen.stored += stored;
+                if (stored)
+                    waSeen.lastStoredAt = stamp;
+            }
             res.status(200).json({ ok: true });
             if (messages.length)
-                void processWhatsapp(db).catch((error) => console.warn(`${LOG} Processing failed:`, error.message));
+                void processWhatsapp(db).catch((error) => { waSeen.lastError = String(error.message || error).slice(0, 300); waSeen.lastErrorAt = new Date().toISOString(); console.warn(`${LOG} Processing failed:`, error.message); });
         }
         catch (error) {
+            waSeen.lastError = String(error.message || error).slice(0, 300);
+            waSeen.lastErrorAt = stamp;
             console.error(`${LOG} Receiving failed:`, error);
             if (!res.headersSent)
                 res.status(500).json({ error: "Receiving failed." });
@@ -491,7 +517,7 @@ export function registerWhatsappIntake(app, getPool) {
             if (!db)
                 return;
             await processWhatsapp(db);
-        })().catch((error) => console.warn(`${LOG} Processing failed:`, error.message));
+        })().catch((error) => { waSeen.lastError = String(error.message || error).slice(0, 300); waSeen.lastErrorAt = new Date().toISOString(); console.warn(`${LOG} Processing failed:`, error.message); });
     };
     setInterval(run, 60_000).unref();
     setInterval(() => {
