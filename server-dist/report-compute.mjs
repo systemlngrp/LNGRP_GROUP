@@ -1823,7 +1823,10 @@ function computePhpPlateCounts(lists) {
   const open = jobs.filter((job) => job.status !== "Completed");
   const sequence = open.filter((job) => filled(job.scheduledDate) && filled(job.shift) && filled(job.methodology) && !filled(job.sequence)).length;
   const production = open.filter((job) => filled(job.scheduledDate) && filled(job.shift) && filled(job.sequence) && (!filled(job.jobCompletionTimeOutput) || !(n(job.productionOutputQty) > 0))).length;
-  return { scheduling, sequence, production };
+  const jobQty = (job) => n(job.plannedQty) > 0 ? n(job.plannedQty) : n(job.qty);
+  const schedulingQty = jobs.filter((job) => !filled(job.scheduledDate) || !filled(job.shift) || !filled(job.methodology) || !(n(job.plannedQty) > 0)).reduce((sum, job) => sum + jobQty(job), 0);
+  const productionQty = open.filter((job) => filled(job.scheduledDate) && filled(job.shift) && filled(job.sequence) && (!filled(job.jobCompletionTimeOutput) || !(n(job.productionOutputQty) > 0))).reduce((sum, job) => sum + Math.max(0, jobQty(job) - n(job.productionOutputQty)), 0);
+  return { scheduling, sequence, production, schedulingQty, productionQty };
 }
 var STORE_STOCK_TILES = [
   { id: "starch", label: "Starch", keywords: ["starch", "corrugation gum", "pasting gum"], red: 4e3, green: 7e3, tone: "bg-[#ffd966] text-slate-950" },
