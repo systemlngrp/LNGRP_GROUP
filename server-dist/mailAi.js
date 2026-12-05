@@ -4,7 +4,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
-import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_TAG_ROUTING } from "./config.js";
+import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_THINKING, MAIL_TAG_ROUTING } from "./config.js";
 import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
 import { storedFilePath } from "./mailIntake.js";
 import { joinSameMatter } from "./taskMerge.js";
@@ -13,9 +13,12 @@ const LOG = "[MAIL_AI]";
 export const MAX_TAGS_PER_TASK = 3;
 const MAX_ATTEMPTS = 3;
 const AI_TIMEOUT_MS = 45_000;
-const MAX_FILES = 3;
-const MAX_FILE_BYTES = 6 * 1024 * 1024;
-export const STALE_WAIT_MS = 5 * 60_000;
+// Cost limits. Every character and every file sent to the AI is paid for.
+const MAX_FILES = 2;
+const MAX_FILE_BYTES = 3 * 1024 * 1024;
+const MAIL_TEXT_CHARS = 6000;
+// A task that got a new mail is read again only after this pause, so a run of replies costs one read.
+export const STALE_WAIT_MS = 20 * 60_000;
 const READABLE_FILE = /^(application\/pdf|image\/(png|jpe?g|webp|heic|heif))$/i;
 /** What is kept beside the summary. Older rows hold just the references. */
 export function parseAiMeta(value) {
@@ -190,7 +193,7 @@ Also return:
 - "noAction": true only for mails that need nothing done: thank-you notes, FYI, delivery failures, automatic notifications, newsletters.
 - "suggestDone": true only when the conversation clearly shows that nothing more is needed from Laxmi Narayan Group (for example the customer confirms receipt, or our own reply completed what was asked). Otherwise false.
 - "references": what you can find of customer, poNumber, poDate, invoiceNumber, item, quantity, dueDate. Leave out what is not stated.
-- "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "names of attached files you must read to tag or summarise correctly (a PO, schedule, notice or payment advice). [] if the mail text is enough. Never ask for terms and conditions, artwork or logos."}
+- "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "[] in almost every case. Reading a file costs money, so ask for one ONLY when the subject, the mail text and the file names together do not tell you what the mail is about (for example a forwarded file with no text). Then name at most 2 files. Never ask for a file just to fill in references, and never for terms and conditions, artwork, photos or logos."}
 
 Reply with JSON only, in this shape:
 {"tags":[{"name":"","isNew":false,"description":"","reason":""${byTags ? ',"sameTeamAs":""' : ""}}],"summary":"","noAction":false,"suggestDone":false,"references":{},"needFiles":[]}
@@ -202,11 +205,15 @@ CC: ${mail.ccList}
 Subject: ${mail.subject}
 Attached files: ${fileNames.length ? fileNames.join("; ") : "none"}
 
-${String(mail.bodyText || "").slice(0, 12000)}
+${String(mail.bodyText || "").slice(0, MAIL_TEXT_CHARS)}
 MAIL END`;
 }
 let generateOverride = null;
 export function setAiGenerateForTests(fn) { generateOverride = fn; }
+// What the AI calls of this run used, added to the day's total after the run.
+const usage = { calls: 0, promptTokens: 0, outputTokens: 0, thoughtTokens: 0 };
+// Some models refuse a thinking setting; then it is left out for the rest of this run of the server.
+let thinkingAccepted = true;
 function makeGenerate(model) {
     if (generateOverride)
         return generateOverride;
@@ -214,13 +221,58 @@ function makeGenerate(model) {
         if (!GEMINI_API_KEY)
             throw new Error("GEMINI_API_KEY is not configured on the server.");
         const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
-        let timer;
-        const response = await Promise.race([
-            ai.models.generateContent({ model, contents: [{ role: "user", parts }], config: { responseMimeType: "application/json" } }),
-            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("The AI service did not answer in time.")), AI_TIMEOUT_MS); }),
-        ]).finally(() => clearTimeout(timer));
-        return String(response.text || "");
+        const ask = async (withThinking) => {
+            let timer;
+            const config = { responseMimeType: "application/json" };
+            if (withThinking)
+                config.thinkingConfig = { thinkingLevel: MAIL_AI_THINKING === "minimal" ? "MINIMAL" : "LOW" };
+            return Promise.race([
+                ai.models.generateContent({ model, contents: [{ role: "user", parts }], config: config }),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("The AI service did not answer in time.")), AI_TIMEOUT_MS); }),
+            ]).finally(() => clearTimeout(timer));
+        };
+        const limitThinking = thinkingAccepted && MAIL_AI_THINKING !== "default";
+        let response;
+        try {
+            response = await ask(limitThinking);
+        }
+        catch (error) {
+            const message = String(error.message || "");
+            // The model does not take this thinking setting: carry on without it, never fail the task for it.
+            if (!limitThinking || isAiServiceError(message) || !/thinking|INVALID_ARGUMENT|"code":\s*400/i.test(message))
+                throw error;
+            response = await ask(false);
+            // It worked without the setting, so the setting was the problem: leave it out from now on.
+            thinkingAccepted = false;
+            console.warn(`${LOG} The model refused the thinking setting; continuing without it.`);
+        }
+        const used = response?.usageMetadata || {};
+        usage.calls += 1;
+        usage.promptTokens += Number(used.promptTokenCount || 0);
+        usage.outputTokens += Number(used.candidatesTokenCount || 0);
+        usage.thoughtTokens += Number(used.thoughtsTokenCount || 0);
+        return String(response?.text || "");
     };
+}
+/** India's date, for the daily usage total. */
+const indiaDay = (now = new Date()) => new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+/** Adds what this run used to the day's total, so cost can be compared with the bill. */
+async function saveUsage(db) {
+    if (!usage.calls)
+        return;
+    const add = { ...usage };
+    usage.calls = 0;
+    usage.promptTokens = 0;
+    usage.outputTokens = 0;
+    usage.thoughtTokens = 0;
+    const day = indiaDay();
+    await db.query("INSERT IGNORE INTO `task_ai_usage` (`day`, `calls`, `promptTokens`, `outputTokens`, `thoughtTokens`) VALUES (?, 0, 0, 0, 0)", [day]);
+    await db.query("UPDATE `task_ai_usage` SET `calls` = `calls` + ?, `promptTokens` = `promptTokens` + ?, `outputTokens` = `outputTokens` + ?, `thoughtTokens` = `thoughtTokens` + ? WHERE `day` = ?", [add.calls, add.promptTokens, add.outputTokens, add.thoughtTokens, day]);
+}
+/** AI use of the last days, newest first. */
+export async function aiUsage(db, days = 3) {
+    const [rows] = await db.query("SELECT `day`, `calls`, `promptTokens`, `outputTokens`, `thoughtTokens` FROM `task_ai_usage` ORDER BY `day` DESC LIMIT ?", [days]);
+    return rows.map((row) => ({ day: String(row.day), calls: Number(row.calls || 0), promptTokens: Number(row.promptTokens || 0), outputTokens: Number(row.outputTokens || 0), thoughtTokens: Number(row.thoughtTokens || 0) }));
 }
 export async function loadMasterTags(db) {
     const [rows] = await db.query("SELECT `id`, `name`, `description`, `otherNames` FROM `task_tags` WHERE `status` = 'Active' ORDER BY `name`");
@@ -372,8 +424,8 @@ async function noteFailure(db, taskId, attempts, message) {
     await db.query("DELETE FROM `task_ai` WHERE `taskId` = ?", [taskId]);
     await db.query("INSERT INTO `task_ai` (`taskId`, `summary`, `noAction`, `refsJson`, `aiStatus`, `attempts`, `model`, `updatedAt`) VALUES (?, '', 0, ?, 'Error', ?, '', ?)", [taskId, JSON.stringify({ error: message.slice(0, 300) }), attempts, new Date().toISOString()]);
 }
-const EARLIER_MAIL_CHARS = 1500;
-const EARLIER_TOTAL_CHARS = 9000;
+const EARLIER_MAIL_CHARS = 800;
+const EARLIER_TOTAL_CHARS = 4000;
 /**
  * Reads one task with the AI: the newest mail in full, the earlier mails of the conversation
  * in short form, and saves tags, summary, no-action, references and the done suggestion.
@@ -455,7 +507,7 @@ export async function runMailAi(db, model, batch = MAIL_AI_BATCH) {
         }
         params.push(batch);
         const [rows] = await db.query(`SELECT t.\`id\`, t.\`firstMailId\`, ai.\`attempts\` FROM \`tasks\` t LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
-       WHERE (ai.\`taskId\` IS NULL OR (ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` < ?) OR (ai.\`aiStatus\` = 'Stale' AND ai.\`updatedAt\` <= ?)) ${since}
+       WHERE (ai.\`taskId\` IS NULL OR (ai.\`aiStatus\` = 'Error' AND ai.\`attempts\` < ?) OR (ai.\`aiStatus\` = 'Stale' AND ai.\`updatedAt\` <= ? AND t.\`status\` <> 'Done')) ${since}
        ORDER BY t.\`lastMailAt\` DESC, t.\`createdAt\` DESC LIMIT ?`, params);
         const tasks = rows;
         if (!tasks.length)
@@ -474,6 +526,7 @@ export async function runMailAi(db, model, batch = MAIL_AI_BATCH) {
     }
     finally {
         running = false;
+        await saveUsage(db).catch(() => undefined);
     }
     return done;
 }
