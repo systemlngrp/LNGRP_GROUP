@@ -64,6 +64,11 @@ export interface CoaParameter {
    * the lowest is shown, for QC to recheck.
    */
   checkAllReadings?: boolean;
+  /**
+   * Source-map key this row needs (e.g. "php.size"). When the COA's item has no value for it
+   * (no PHP / Plate linked to the main item), the row is left off the COA form and PDF.
+   */
+  hideWithoutSource?: string;
 }
 
 /** Flute code of a job: "A", "B", "C", "E", "B+C", "B+A" (accepts "BC", "C+B", "AB" …). */
@@ -91,8 +96,17 @@ export const COA_PARAMETERS: CoaParameter[] = [
   { code: "DIM_OD", name: "External Dimension L×W×H (mm)", standard: "From NPD: item outer size (OD) L × W × H", observation: { standard: true }, observationLabel: "Same as standard", plain: { tolerance: 2 }, passRule: "Same as standard", labels: ["EXTERNAL DIMENSION (L*W*H)"], standardBinding: "item.boxSizeOd", standardBindingLabel: "From NPD" },
   // Standard = the item's ply from NPD; Observation = the same value.
   { code: "PLY", name: "Ply of CFB", standard: "From NPD: item Ply", observation: { standard: true }, observationLabel: "Same as standard", plain: "equal", passRule: "Same as standard", labels: ["PLY OF CFB"], standardBinding: "production.ply", standardBindingLabel: "From NPD" },
-  { code: "PHP", name: "PHP", standard: "PHP Item Master (ERP · size · ply)", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "—", labels: ["PHP"] },
-  { code: "BS_PHP", name: "BS of PHP", standard: "From NPD: BS of PHP", observation: { manual: true }, observationLabel: "Auto: NPD standard + random 0.5–1.0", plain: "min", passRule: "≥ standard", labels: ["BS OF PHP"], standardBinding: "item.bsPhp", standardBindingLabel: "From NPD", target: "Standard + 0.5 to 1.0" },
+  { code: "PHP", name: "PHP", standard: "PHP Item Master (ERP · size · ply)", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "—", labels: ["PHP"], hideWithoutSource: "item.php" },
+  { code: "BS_PHP", name: "BS of PHP", standard: "From NPD: BS of PHP", observation: { manual: true }, observationLabel: "Auto: NPD standard + random 0.5–1.0", plain: "min", passRule: "≥ standard", labels: ["BS OF PHP"], standardBinding: "item.bsPhp", standardBindingLabel: "From NPD", target: "Standard + 0.5 to 1.0", hideWithoutSource: "item.bsPhp" },
+  // PHP / Plate items linked to the main item (Master Item Name ERP Code), 5-Dec-2026:
+  // Standard from the PHP / Plate Item Master, Observation = the same value (locked).
+  // Rows are left off the COA when the item has no PHP / Plate.
+  { code: "PHP_SIZE", name: "PHP Size (L × W)", standard: "PHP Item Master: Length × Breadth", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["PHP SIZE", "PHP SIZE (L X W)", "PHP (L X W)"], standardBinding: "php.size", standardBindingLabel: "From PHP Item Master", hideWithoutSource: "php.size" },
+  { code: "PHP_PLY", name: "Ply of PHP", standard: "PHP Item Master: No. of Ply", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["PLY OF PHP", "PHP PLY"], standardBinding: "php.ply", standardBindingLabel: "From PHP Item Master", hideWithoutSource: "php.ply" },
+  { code: "PHP_BS", name: "BS of PHP (Item Master)", standard: "PHP Item Master: Bursting Strength (Req)", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["PHP BS", "BS OF PHP (ITEM MASTER)"], standardBinding: "php.bs", standardBindingLabel: "From PHP Item Master", hideWithoutSource: "php.bs" },
+  { code: "PLATE_SIZE", name: "Plate Size (L × W), all plate types", standard: "Plate Item Master: Type of Plate – Length × Breadth", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["PLATE SIZE", "PLATE SIZE (L X W)", "PLATE (L X W)"], standardBinding: "plate.size", standardBindingLabel: "From Plate Item Master", hideWithoutSource: "plate.size" },
+  { code: "PLATE_PLY", name: "Ply of Plate", standard: "Plate Item Master: No. of Ply", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["PLY OF PLATE", "PLATE PLY"], standardBinding: "plate.ply", standardBindingLabel: "From Plate Item Master", hideWithoutSource: "plate.ply" },
+  { code: "PLATE_BS", name: "BS of Plate", standard: "Plate Item Master: Bursting Strength (Req)", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["BS OF PLATE", "PLATE BS"], standardBinding: "plate.bs", standardBindingLabel: "From Plate Item Master", hideWithoutSource: "plate.bs" },
   { code: "CS", name: "Compression Strength (kgf)", standard: "Item CS Std", observation: { readings: ["pdi.csAchieved", "printing.csAchieved"] }, observationLabel: "PDI: CS Achieved · Printing QC: CS Achieved", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["COMPRESSION STRENGTH (KGF)", "COMPRESSION STRENGTH"], target: "Std + 30", lockWhenMet: true },
   { code: "BS_CFB", name: "Bursting Strength of CFB (kg/cm²)", standard: "From NPD: Item BS Std", observation: { manual: true }, observationLabel: "Auto: NPD standard + random 0.5–1.0", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["BS OF CFB (KG/CM2)", "BURSTING STRENGTH"], standardBinding: "item.bsStandard", standardBindingLabel: "From NPD", target: "Standard + 0.5 to 1.0" },
   // Standard = the item's Stitching/Gluing from NPD (the template's wording when NPD has none); Observation = the same value.
@@ -118,12 +132,12 @@ export const COA_PARAMETERS: CoaParameter[] = [
   { code: "JOINT_ADH", name: "Joint Adhesion", standard: "Fiber Tear Test", observation: { standard: true }, observationLabel: "Fixed: No fiber tear observed (no PDI)", plain: "none", passRule: "Fixed observation", labels: ["JOINT ADHESION"] },
   { code: "PLY_BOND", name: "Bond between Paper Layers", standard: "Fibre tear test", observation: { check: "pdi.jointCheck", okText: "NO FIBRE TEAR OBSERVED" }, observationLabel: "PDI: Joint Pasting check", plain: "none", passRule: "PDI check OK", labels: ["BOND BETWEEN PAPER LAYER"] },
   { code: "ODOUR", name: "Odour", standard: "-", observation: { text: "None" }, observationLabel: "Fixed: None (no PDI)", plain: "none", passRule: "—", labels: ["ODOUR"] },
-  { code: "CENTER_PLATE", name: "Center Plate (L × W)", standard: "L × W (±3 mm)", observation: { standard: true }, observationLabel: "Same as NPD standard (fixed)", plain: { tolerance: 3 }, passRule: "Same as standard", labels: ["CENTER PLATE (L X W)"], standardBinding: "item.centerPlate", standardBindingLabel: "From NPD", target: "Within ± 1 mm" },
+  { code: "CENTER_PLATE", name: "Center Plate (L × W)", standard: "L × W (±3 mm)", observation: { standard: true }, observationLabel: "Same as NPD standard (fixed)", plain: { tolerance: 3 }, passRule: "Same as standard", labels: ["CENTER PLATE (L X W)"], standardBinding: "item.centerPlate", standardBindingLabel: "From NPD", target: "Within ± 1 mm", hideWithoutSource: "item.centerPlate" },
   { code: "QTY_CFB", name: "Qty / CFB", standard: "As NPD", observation: { standard: true }, observationLabel: "Same as standard", plain: "equal", passRule: "Equal to standard", labels: ["QTY / CFB", "QUANTITY PER CFB", "CENTER PLATE QUANTITY PER CFB"], standardBinding: "item.centerPlateQty", standardBindingLabel: "From NPD" },
-  { code: "HORIZONTAL_PLATE", name: "Horizontal Plate (L × W)", standard: "From NPD: L × W", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["HORIZONTAL PLATE", "HORIZONTAL PLATE (L X W)"], standardBinding: "item.horizontalPlate", standardBindingLabel: "From NPD" },
-  { code: "HORIZONTAL_QTY", name: "Horizontal Plate Quantity per CFB", standard: "From NPD", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["HORIZONTAL PLATE QUANTITY PER CFB", "HORIZONTAL PLATE QTY / CFB"], standardBinding: "item.horizontalPlateQty", standardBindingLabel: "From NPD" },
-  { code: "VERTICAL_PLATE", name: "Vertical Plate (L × W)", standard: "From NPD: L × W", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["VERTICAL PLATE", "VERTICAL PLATE (L X W)"], standardBinding: "item.verticalPlate", standardBindingLabel: "From NPD" },
-  { code: "VERTICAL_QTY", name: "Vertical Plate Quantity per CFB", standard: "From NPD", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["VERTICAL PLATE QUANTITY PER CFB", "VERTICAL PLATE QTY / CFB"], standardBinding: "item.verticalPlateQty", standardBindingLabel: "From NPD" },
+  { code: "HORIZONTAL_PLATE", name: "Horizontal Plate (L × W)", standard: "From NPD: L × W", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["HORIZONTAL PLATE", "HORIZONTAL PLATE (L X W)"], standardBinding: "item.horizontalPlate", standardBindingLabel: "From NPD", hideWithoutSource: "item.horizontalPlate" },
+  { code: "HORIZONTAL_QTY", name: "Horizontal Plate Quantity per CFB", standard: "From NPD", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["HORIZONTAL PLATE QUANTITY PER CFB", "HORIZONTAL PLATE QTY / CFB"], standardBinding: "item.horizontalPlateQty", standardBindingLabel: "From NPD", hideWithoutSource: "item.horizontalPlateQty" },
+  { code: "VERTICAL_PLATE", name: "Vertical Plate (L × W)", standard: "From NPD: L × W", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["VERTICAL PLATE", "VERTICAL PLATE (L X W)"], standardBinding: "item.verticalPlate", standardBindingLabel: "From NPD", hideWithoutSource: "item.verticalPlate" },
+  { code: "VERTICAL_QTY", name: "Vertical Plate Quantity per CFB", standard: "From NPD", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Same as standard", labels: ["VERTICAL PLATE QUANTITY PER CFB", "VERTICAL PLATE QTY / CFB"], standardBinding: "item.verticalPlateQty", standardBindingLabel: "From NPD", hideWithoutSource: "item.verticalPlateQty" },
   { code: "PROC_CHECKS", name: "Process checks (Corrugation, Pasting, Adhesive, Pre-folding / Creasing, Slotting)", standard: "OK / NOT OK", observation: { text: "Okay" }, observationLabel: "Fixed: Okay (no PDI)", plain: "none", passRule: "OK", labels: ["CORRUGATION CHECK", "PASTING CHECK", "ADHESIVE CHECK", "PRE-FOLDING / CREASING CHECK", "SLOTTING CHECK"] },
 ];
 
@@ -263,6 +277,7 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
       standardByFlute: base?.standardByFlute,
       observationEditable: base?.observationEditable,
       checkAllReadings: base?.checkAllReadings,
+      hideWithoutSource: base?.hideWithoutSource,
     };
   };
   const merged = COA_PARAMETERS.flatMap((base) => {

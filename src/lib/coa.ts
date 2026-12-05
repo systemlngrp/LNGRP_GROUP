@@ -99,6 +99,9 @@ export type CoaSourceContext = {
   item?: AnyRecord;
   /** PHP (pad) linked to the box: PHP Item Master row whose Master Item Name ERP Code is the box ERP. */
   phpItem?: AnyRecord;
+  /** Every PHP and Plate item linked to the box (Master Item Name ERP Code = box ERP). */
+  phpItemsLinked?: AnyRecord[];
+  plateItems?: AnyRecord[];
 };
 
 // Template used for any customer without its own active template.
@@ -143,7 +146,7 @@ export function buildCoaObservations(readings: {
   };
 }
 
-export function resolveCoaSourceContext(production: Production, companies: Company[], firms: Firm[], orders: Order[], schedules: OrderSchedule[], invoices: Invoice[], invoiceLines: InvoiceLineItem[], pdis: PreDispatchInspection[], boardlineRows: BoardLineQcCheck[], printingRows: PrintingQcCheck[], items: AnyRecord[] = [], loadingRecords?: JobLoadingRecord[], latestPdi?: PreDispatchInspection | null, phpItems: AnyRecord[] = []): CoaSourceContext {
+export function resolveCoaSourceContext(production: Production, companies: Company[], firms: Firm[], orders: Order[], schedules: OrderSchedule[], invoices: Invoice[], invoiceLines: InvoiceLineItem[], pdis: PreDispatchInspection[], boardlineRows: BoardLineQcCheck[], printingRows: PrintingQcCheck[], items: AnyRecord[] = [], loadingRecords?: JobLoadingRecord[], latestPdi?: PreDispatchInspection | null, phpItems: AnyRecord[] = [], plateItemRows: AnyRecord[] = []): CoaSourceContext {
   const schedule = schedules.find((value) => id(value.id) === id(production.scheduleId));
   const order = orders.find((value) => id(value.id) === id(schedule?.orderId) || (id(value.companyId) === id((production as AnyRecord).companyId) && id(value.itemId) === id(production.itemId)));
   const companyId = id((production as AnyRecord).companyId || order?.companyId);
@@ -198,11 +201,26 @@ export function resolveCoaSourceContext(production: Production, companies: Compa
     || (erp ? items.find((value) => text(value.erp) === erp) : undefined);
   const boxErp = (erp || text(item?.erp)).toLowerCase();
   const phpItem = boxErp ? phpItems.find((value) => text(value.masterItemNameErpCode).toLowerCase() === boxErp) : undefined;
-  return { production, company, firm, order, invoice, invoiceLine, jobInvoices, jobInvoiceQty, jobInvoiceQtyById, pdi, boardline, printing, item, phpItem };
+  const phpItemsLinked = boxErp ? phpItems.filter((value) => text(value.masterItemNameErpCode).toLowerCase() === boxErp) : [];
+  const plateItems = boxErp ? plateItemRows.filter((value) => text(value.masterItemNameErpCode).toLowerCase() === boxErp) : [];
+  return { production, company, firm, order, invoice, invoiceLine, jobInvoices, jobInvoiceQty, jobInvoiceQtyById, pdi, boardline, printing, item, phpItem, phpItemsLinked, plateItems };
 }
 
 export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date().toISOString().slice(0, 10)): Record<string, string> {
-  const { production, company, firm, order, invoice, jobInvoices, jobInvoiceQty, pdi, boardline, printing, item, phpItem } = context;
+  const { production, company, firm, order, invoice, jobInvoices, jobInvoiceQty, pdi, boardline, printing, item, phpItem, phpItemsLinked = [], plateItems = [] } = context;
+  // PHP / Plate rows (5-Dec-2026): one value per linked item; several items are listed with their type.
+  const linkedValue = (rows: AnyRecord[], pick: (row: AnyRecord) => string, typeOf: (row: AnyRecord) => string) => {
+    const entries = rows.map((row) => ({ type: typeOf(row), value: pick(row) })).filter((entry) => entry.value);
+    if (!entries.length) return "";
+    // Same value on every linked item (e.g. all plates 3 ply) -> written once.
+    if (new Set(entries.map((entry) => entry.value)).size === 1) return entries[0].value;
+    return entries.map((entry) => (entry.type ? `${entry.type}: ${entry.value}` : entry.value)).join(" · ");
+  };
+  const sizeOf = (row: AnyRecord) => [row.length, row.breadth].map(wholeNumber).filter(Boolean).join(" X ");
+  const plyOf = (row: AnyRecord) => wholeNumber(row.noOfPly);
+  const bsOf = (row: AnyRecord) => sourceValue(row.brustingStrengthReq);
+  const phpType = (row: AnyRecord) => phpItemsLinked.length > 1 ? text(row.itemName || row.erpItemCode) : "";
+  const plateType = (row: AnyRecord) => text(row.typeOfPlate) || (plateItems.length > 1 ? text(row.itemName || row.erpItemCode) : "");
   const job = production as AnyRecord;
   // NPD item fields can sit on the item or under its raw sheet row.
   const npd = (...keys: string[]) => { for (const key of keys) { const value = text(item?.[key] ?? item?.raw?.[key]); if (value) return value; } return ""; };
@@ -251,6 +269,12 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
       [phpItem.length, phpItem.breadth, phpItem.height].map(text).filter(Boolean).join(" x "),
       text(phpItem.noOfPly) && `${text(phpItem.noOfPly)} Ply`,
     ].filter(Boolean).join(" · ") : "",
+    "php.size": linkedValue(phpItemsLinked, sizeOf, phpType),
+    "php.ply": linkedValue(phpItemsLinked, plyOf, phpType),
+    "php.bs": linkedValue(phpItemsLinked, bsOf, phpType),
+    "plate.size": linkedValue(plateItems, sizeOf, plateType),
+    "plate.ply": linkedValue(plateItems, plyOf, plateType),
+    "plate.bs": linkedValue(plateItems, bsOf, plateType),
     "item.bsPhp": npd("bsPhp", "bsOfPhp", "brustingStrengthReq", "burstingStrengthPhp") || sourceValue(phpItem?.brustingStrengthReq),
     "item.centerPlate": [npd("centerPlateLength", "centrePlateLength", "centerPlateL"), npd("centerPlateWidth", "centrePlateWidth", "centerPlateW")].filter(Boolean).join(" X ") || npd("centerPlate", "centrePlate", "centerPlateSize"),
     "item.centerPlateQty": npd("centerPlateQty", "centerPlateQuantityPerCfb", "centerPlateQuantity", "qtyPerCfb"),
@@ -592,6 +616,20 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
   }
   if (!marks.size) return layout;
   return { ...layout, parameterRows: layout.parameterRows.map((row) => ({ ...row, cells: row.cells.map((cell) => (marks.has(cell.id) ? { ...cell, ...marks.get(cell.id) } : cell)) })) };
+}
+
+/**
+ * Rows of parameters that need a PHP / Plate (or other item source) the COA's item does not have are
+ * left off this COA, so they never show on the form or the PDF (owner's rule, 5-Dec-2026).
+ */
+export function dropRowsWithoutSource(layout: CoaTemplateLayout, sourceMap: Record<string, string>, parameters: CoaParameter[] = COA_PARAMETERS): CoaTemplateLayout {
+  const drop = new Set<CoaTemplateRow>();
+  for (const parts of coaParameterRowParts(layout)) {
+    const parameter = coaParameterForLabel(parts.label, parameters);
+    if (parameter?.hideWithoutSource && !String(sourceMap[parameter.hideWithoutSource] || "").trim()) drop.add(parts.row);
+  }
+  if (!drop.size) return layout;
+  return { ...layout, parameterRows: (layout.parameterRows || []).filter((row) => !drop.has(row)) };
 }
 
 /** Standard / Observation cells filled with a machine-fixed value for the job's flute are locked on the new COA. */

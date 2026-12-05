@@ -6,7 +6,7 @@ import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { activeTemplateForCompany, applyCoaParameterMarks, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
+import { activeTemplateForCompany, applyCoaParameterMarks, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
@@ -45,6 +45,7 @@ export function CoaForm() {
   const [pdis] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all" });
   // COA Parameter Master (built-in list + saved edits).
   const [phpItems] = useData<any>("php_item_master", [], { firmScope: "all" });
+  const [plateItemRows] = useData<any>("plate_item_master", [], { firmScope: "all" });
   const [parameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
   const coaParameters = useMemo(() => mergeCoaParameters(parameterRecords), [parameterRecords]);
   // Loading slips and plans: which invoices belong to the job.
@@ -81,10 +82,10 @@ export function CoaForm() {
   }, [npdItems, pdis, productions]);
   const pdiPassed = (jobId: string) => pdiStatus.get(jobId) === "PASS";
   const jobLoading = useMemo(() => buildJobLoadingRecords(productions, loadingSlips, dispatchPlans), [productions, loadingSlips, dispatchPlans]);
-  const contextFor = (job: Production) => resolveCoaSourceContext(job, companies, firms, orders, schedules, invoices, invoiceLines, pdis, boardlineRows, printingRows, npdItems as any[], jobLoading.get(job.id) || [], latestPdi.get(job.id) || null, phpItems as any[]);
+  const contextFor = (job: Production) => resolveCoaSourceContext(job, companies, firms, orders, schedules, invoices, invoiceLines, pdis, boardlineRows, printingRows, npdItems as any[], jobLoading.get(job.id) || [], latestPdi.get(job.id) || null, phpItems as any[], plateItemRows as any[]);
   const context = useMemo<CoaSourceContext | undefined>(() => production ? contextFor(production) : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [boardlineRows, companies, firms, invoiceLines, invoices, npdItems, orders, pdis, printingRows, production, schedules, jobLoading, latestPdi, phpItems]);
+    [boardlineRows, companies, firms, invoiceLines, invoices, npdItems, orders, pdis, printingRows, production, schedules, jobLoading, latestPdi, phpItems, plateItemRows]);
   const sourceMap = useMemo(() => context ? buildCoaSourceMap(context, headerData.coaDate || new Date().toISOString().slice(0, 10)) : {}, [context, headerData.coaDate]);
   const activeTemplate = context?.company ? activeTemplateForCompany(templates, context.company.id) : undefined;
   const pdiTag = (status?: JobPdiStatus) => status === "PASS" ? "✅ PDI PASS" : status === "FAIL" ? "❌ PDI FAIL" : status === "PENDING" ? "⚠️ PDI not PASS" : "⚠️ PDI not recorded";
@@ -133,7 +134,7 @@ export function CoaForm() {
     const picked = free.length === 1 ? free[0] : undefined;
     const nextSource = { ...buildCoaSourceMap(nextContext), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
     const nextValues = nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {};
-    setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? lockFluteFixedCells(lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters), nextSource["production.flute"] || "", coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
+    setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? dropRowsWithoutSource(lockFluteFixedCells(lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters), nextSource["production.flute"] || "", coaParameters), nextSource, coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
   };
   // A new COA stopped for PDI opens by itself once that job's PDI shows as PASS (late-arriving PDIs).
   useEffect(() => {
@@ -234,11 +235,11 @@ export function CoaForm() {
     if (!activeTemplate) return setMessage("No active COA template is available for this customer.");
     if (!window.confirm("Copy the latest customer template into this COA? This replaces the current parameter layout, standards and observations. The COA will not change until you click Save.")) return;
     const nextValues = buildInitialCellValues(activeTemplate.layout, { ...sourceMap, ...headerData }, coaParameters);
-    const nextLayout = lockFluteFixedCells(
+    const nextLayout = dropRowsWithoutSource(lockFluteFixedCells(
       lockMetReadings(applyCoaParameterMarks(activeTemplate.layout, coaParameters), nextValues, coaParameters),
       sourceMap["production.flute"] || "",
       coaParameters,
-    );
+    ), sourceMap, coaParameters);
     setTemplateId(activeTemplate.id);
     setLayout(nextLayout);
     setCellValues(nextValues);
