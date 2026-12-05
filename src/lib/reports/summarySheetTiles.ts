@@ -187,9 +187,11 @@ export function computeSummarySheetSections(
       id: "phpPlate",
       title: "PHP & Plate",
       tiles: [
-        { id: "phpScheduling", label: "Pending Scheduling", value: extras?.phpPlate ? extras.phpPlate.scheduling : null, format: "count", tone: "bg-[#7f6000] text-white" },
-        { id: "phpSequence", label: "Pending Sequence", value: extras?.phpPlate ? extras.phpPlate.sequence : null, format: "count", tone: "bg-[#7f6000] text-white" },
-        { id: "phpProduction", label: "Pending Production", value: extras?.phpPlate ? extras.phpPlate.production : null, format: "count", tone: "bg-[#7f6000] text-white" },
+        // Owner, 5-Dec-2026: count and qty for Pending Scheduling and Pending Production (Pending Sequence removed).
+        { id: "phpScheduling", label: "Pending Scheduling", value: extras?.phpPlate ? extras.phpPlate.scheduling : null, format: "count", tone: "bg-[#7f6000] text-white", note: "PHP + Plate jobs waiting on the Scheduling screen" },
+        { id: "phpSchedulingQty", label: "Pending Scheduling Qty", value: extras?.phpPlate?.schedulingQty ?? null, format: "count", tone: "bg-[#bf9000] text-white", note: "Planned qty (job qty where not planned yet) of jobs waiting for scheduling" },
+        { id: "phpProduction", label: "Pending Production", value: extras?.phpPlate ? extras.phpPlate.production : null, format: "count", tone: "bg-[#7f6000] text-white", note: "PHP + Plate jobs waiting on the Production screen" },
+        { id: "phpProductionQty", label: "Pending Production Qty", value: extras?.phpPlate?.productionQty ?? null, format: "count", tone: "bg-[#bf9000] text-white", note: "Planned qty less output already entered, of jobs waiting for production" },
       ],
     },
   ];
@@ -340,7 +342,7 @@ export type SummarySheetExtras = {
   /** Store stock balance (opening + receipts − issues, as on the Materials page) by tile; null = no such material yet. */
   storeStocks?: Record<string, { qty: number; unit: string; materials: string[] } | null>;
   /** Live PHP + Plate job counts waiting on the Scheduling / Sequencing / Production screens. */
-  phpPlate?: { scheduling: number; sequence: number; production: number };
+  phpPlate?: { scheduling: number; sequence: number; production: number; schedulingQty?: number; productionQty?: number };
 };
 
 /** Same rules as the PHP & Plate Scheduling, Sequencing and Production screens. */
@@ -351,7 +353,12 @@ function computePhpPlateCounts(lists: Record<string, any[]>) {
   const open = jobs.filter((job) => job.status !== "Completed");
   const sequence = open.filter((job) => filled(job.scheduledDate) && filled(job.shift) && filled(job.methodology) && !filled(job.sequence)).length;
   const production = open.filter((job) => filled(job.scheduledDate) && filled(job.shift) && filled(job.sequence) && (!filled(job.jobCompletionTimeOutput) || !(n(job.productionOutputQty) > 0))).length;
-  return { scheduling, sequence, production };
+  // Qty (owner, 5-Dec-2026): planned qty (job qty until planned) of jobs waiting for scheduling;
+  // planned qty less output already entered for jobs waiting for production.
+  const jobQty = (job: any) => (n(job.plannedQty) > 0 ? n(job.plannedQty) : n(job.qty));
+  const schedulingQty = jobs.filter((job) => !filled(job.scheduledDate) || !filled(job.shift) || !filled(job.methodology) || !(n(job.plannedQty) > 0)).reduce((sum, job) => sum + jobQty(job), 0);
+  const productionQty = open.filter((job) => filled(job.scheduledDate) && filled(job.shift) && filled(job.sequence) && (!filled(job.jobCompletionTimeOutput) || !(n(job.productionOutputQty) > 0))).reduce((sum, job) => sum + Math.max(0, jobQty(job) - n(job.productionOutputQty)), 0);
+  return { scheduling, sequence, production, schedulingQty, productionQty };
 }
 
 /** Store stock tiles: Materials whose name contains one of the words. */
