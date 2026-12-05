@@ -1899,9 +1899,66 @@ function computeSummarySheetExtras(lists, npdItems) {
     const item = orderItem(order);
     return [isoDateText(order.orderDate), orderFirm(order), orderParty(order), item.name, item.erp, round(Math.max(0, n(order.qty) - (scheduledByOrder.get(String(order.id)) || 0)) * n(order.rate))];
   }).filter((record) => record[5] > 0);
+  const scheduleById = new Map((lists.schedules || []).map((schedule) => [String(schedule.id), schedule]));
+  const linkedSchedule = /* @__PURE__ */ new Map();
+  [...lists.phpJobs || [], ...lists.plateJobs || []].forEach((job) => {
+    if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim());
+  });
+  const jobQtyBySchedule = /* @__PURE__ */ new Map();
+  const jobQtyByOrder = /* @__PURE__ */ new Map();
+  (lists.productions || []).forEach((job) => {
+    if (job.status === "Cancelled" || job.cancelTimestamp) return;
+    const scheduleId = String(job.scheduleId || "").trim() || linkedSchedule.get(String(job.phpScheduledJobId || "").trim()) || linkedSchedule.get(String(job.plateScheduledJobId || "").trim()) || "";
+    const orderId = String(scheduleById.get(scheduleId)?.orderId || job.orderId || "").trim();
+    if (scheduleId) jobQtyBySchedule.set(scheduleId, (jobQtyBySchedule.get(scheduleId) || 0) + n(job.qty));
+    if (orderId) jobQtyByOrder.set(orderId, (jobQtyByOrder.get(orderId) || 0) + n(job.qty));
+  });
+  const cancelByOrder = /* @__PURE__ */ new Map();
+  (lists.schedules || []).forEach((schedule) => cancelByOrder.set(String(schedule.orderId), (cancelByOrder.get(String(schedule.orderId)) || 0) + n(schedule.canceledQty)));
+  const orderRecord = (order, date, qty) => {
+    const item = orderItem(order);
+    return [date, orderFirm(order), orderParty(order), item.name, item.erp, round(qty * n(order.rate))];
+  };
+  const pendingPo = orders.map((order) => orderRecord(order, isoDateText(order.orderDate), Math.max(0, n(order.qty) - (cancelByOrder.get(String(order.id)) || 0) - (jobQtyByOrder.get(String(order.id)) || 0)))).filter((record) => record[5] > 0);
+  const plans = (lists.plans || []).filter((plan) => !isCancelled(plan));
+  const plannedBySchedule = /* @__PURE__ */ new Map();
+  plans.forEach((plan) => plannedBySchedule.set(String(plan.scheduleId), (plannedBySchedule.get(String(plan.scheduleId)) || 0) + Math.max(0, n(plan.plannedQty) - n(plan.canceledQty))));
+  const missedScheduled = [];
+  const pendingDispatchPlan = [];
+  (lists.schedules || []).forEach((schedule) => {
+    const order = orderById.get(String(schedule.orderId));
+    if (!order) return;
+    const open = n(schedule.qty) - n(schedule.canceledQty);
+    const date = isoDateText(schedule.scheduledDate);
+    const noJob = open - (jobQtyBySchedule.get(String(schedule.id)) || 0);
+    if (noJob > 0) missedScheduled.push(orderRecord(order, date, noJob));
+    const notPlanned = open - (plannedBySchedule.get(String(schedule.id)) || 0);
+    if (notPlanned > 0) pendingDispatchPlan.push(orderRecord(order, date, notPlanned));
+  });
+  const loadedByPlan = /* @__PURE__ */ new Map();
+  slips.forEach((slip) => (slip.lines || []).forEach((line) => {
+    const planId = String(line?.dispatchPlanId || "").trim();
+    if (planId) loadedByPlan.set(planId, (loadedByPlan.get(planId) || 0) + n(line?.loadedQty));
+  }));
+  const pendingLoadingSlip = [];
+  plans.forEach((plan) => {
+    const order = orderById.get(String(plan.orderId || scheduleById.get(String(plan.scheduleId))?.orderId || ""));
+    if (!order) return;
+    const pending = Math.max(0, n(plan.plannedQty) - n(plan.canceledQty)) - (loadedByPlan.get(String(plan.id)) || 0);
+    if (pending > 0) pendingLoadingSlip.push(orderRecord(order, isoDateText(plan.date), pending));
+  });
+  const planById = new Map((lists.plans || []).map((plan) => [String(plan.id), plan]));
   const invoiceRows = (lists.invoices || []).filter((invoice) => !isCancelled(invoice));
   const invoiceIds = new Set(invoiceRows.map((invoice) => String(invoice.id)));
   const invoicedSlipIds = new Set((lists.invoiceLines || []).filter((line) => invoiceIds.has(String(line.invoiceId))).map((line) => String(line.loadingSlipId || "")));
+  const pendingInvoicing = slips.filter((slip) => !(slip.invoiceId && invoiceIds.has(String(slip.invoiceId)) || invoicedSlipIds.has(String(slip.id)))).map((slip) => {
+    const value = (slip.lines || []).reduce((sum, line) => {
+      const plan = planById.get(String(line?.dispatchPlanId || "").trim());
+      const order = orderById.get(String(line?.orderId || plan?.orderId || scheduleById.get(String(plan?.scheduleId || ""))?.orderId || ""));
+      return sum + n(line?.loadedQty) * n(line?.rate || order?.rate);
+    }, 0);
+    return [isoDateText(slip.date), firmName.get(String(slip.firmId)) || "", s(slip.companyName) || companyName.get(String(slip.companyId)) || "", "", "", round(value)];
+  });
   const loadingSlips = slips.map((slip) => {
     const invoiced = slip.invoiceId && invoiceIds.has(String(slip.invoiceId)) || invoicedSlipIds.has(String(slip.id));
     return [isoDateText(slip.date), firmName.get(String(slip.firmId)) || "", s(slip.companyName) || companyName.get(String(slip.companyId)) || "", "", "", invoiced ? 1 : 0];
@@ -1965,7 +2022,7 @@ function computeSummarySheetExtras(lists, npdItems) {
   addUsage(lists.reelIssues, lists.reelIssueLines, "materialIssueId", 1);
   addUsage(lists.reelReturns, lists.reelReturnLines, "materialReturnId", -1);
   const netSales = invoiceRows.filter((invoice) => !isInterFirm(invoice)).map((invoice) => [isoDateText(invoice.date), firmName.get(String(invoice.firmId || invoice.orderFirmId)) || "", s(invoice.companyName) || companyName.get(String(invoice.companyId)) || "", "", "", round(n(invoice.totalBeforeGst))]);
-  return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
+  return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, pendingPo, missedScheduled, pendingDispatchPlan, pendingLoadingSlip, pendingInvoicing, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
 }
 
 // src/lib/reports/conversionCostDetails.ts
@@ -4351,6 +4408,7 @@ REPORT_DEFINITIONS["summary-sheet-tiles"] = {
     { key: "issueLines", entity: "material_issue_lines", scope: "all" },
     { key: "phpJobs", entity: "php_job_master", scope: "all" },
     { key: "plateJobs", entity: "plate_job_master", scope: "all" },
+    { key: "productions", entity: "productions", scope: "all" },
     { key: "reelIssues", entity: "material_issues", scope: "all" },
     { key: "reelIssueLines", entity: "material_issue_reel_lines", scope: "all" },
     { key: "reelReturns", entity: "material_returns", scope: "all" },
