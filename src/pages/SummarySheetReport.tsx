@@ -755,15 +755,16 @@ export function SummarySheetReport() {
   }, [hasMoreRows, visibleCount]);
   const pagedRows = useMemo(() => showAllRows ? sortedRows.slice(0, visibleCount) : sortedRows.slice((page - 1) * pageSize, page * pageSize), [page, pageSize, showAllRows, sortedRows, visibleCount]);
   const rowOffset = showAllRows ? 0 : (page - 1) * pageSize;
-  // Downloads: every filtered / searched / sorted row (not only the ones drawn), shown columns only.
+  // Downloads (owner's rule, 5-Dec-2026): only what is on screen — the shown columns and the rows
+  // on the current page (or the rows loaded so far in "show all"), in the screen's sort order.
   const [exporting, setExporting] = useState<"" | "excel" | "pdf">("");
   const buildExport = (): SummaryExportInput => {
     const exportColumns = selectedColumns.filter((index) => index > 0).map((index) => COLUMNS[index] as string);
-    const exportRows = sortedRows;
+    const exportRows = pagedRows;
     const shown = (row: SummaryRow, column: string, rowIndex: number): string => {
       if (column === "Job Closed") return s(row["Job Closed"]) === "Yes" ? `Yes${s(row["Close Date"]) ? ` (${displayDate(row["Close Date"])})` : ""}` : "";
       if (column === "COA") return coaIdByProduction.has(s(row.__productionId)) ? "Yes" : "";
-      return s(valueForColumn(row, COLUMNS.indexOf(column as (typeof COLUMNS)[number]), rowIndex));
+      return s(valueForColumn(row, COLUMNS.indexOf(column as (typeof COLUMNS)[number]), rowOffset + rowIndex));
     };
     const label = (value: string) => value || "All";
     const range = from || to ? `${from ? displayDate(from) : "start"} to ${to ? displayDate(to) : "today"}` : "All dates";
@@ -775,7 +776,7 @@ export function SummarySheetReport() {
         `Firm: ${label(firmFilter)}`, `Status: ${label(statusFilter)}`, `Jobs: ${closedFilter || "All"}`,
         `Party: ${label(partyFilter)}`, `Item: ${label(itemFilter)}`, `ERP: ${label(erpFilter)}`,
         ...(search.trim() ? [`Search: ${search.trim()}`] : []),
-        `${exportRows.length.toLocaleString("en-IN")} jobs`, `Downloaded ${new Date().toLocaleString("en-IN")}`,
+        exportRows.length ? `Rows ${(rowOffset + 1).toLocaleString("en-IN")}–${(rowOffset + exportRows.length).toLocaleString("en-IN")} of ${sortedRows.length.toLocaleString("en-IN")} jobs` : "0 jobs", `Downloaded ${new Date().toLocaleString("en-IN")}`,
       ],
       columns: exportColumns,
       sections: selectedSections.map((section) => ({ label: section.label, columns: section.columns.filter((index) => index > 0).map((index) => COLUMNS[index] as string) })),
@@ -797,7 +798,7 @@ export function SummarySheetReport() {
     };
   };
   const runExport = async (kind: "excel" | "pdf") => {
-    if (exporting || !sortedRows.length) return;
+    if (exporting || !pagedRows.length) return;
     setExporting(kind);
     try {
       // Let the button show "Preparing…" before the work starts.
@@ -928,8 +929,8 @@ export function SummarySheetReport() {
         <label className="min-w-0 text-[10px] font-black uppercase tracking-wide text-slate-600">From Date<input type="date" value={from} max={to || undefined} onChange={(event) => setFrom(event.target.value)} className="mt-0.5 block h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold text-black" /></label>
         <label className="min-w-0 text-[10px] font-black uppercase tracking-wide text-slate-600">To Date<input type="date" value={to} min={from || undefined} onChange={(event) => setTo(event.target.value)} className="mt-0.5 block h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold text-black" /></label>
         {(from || to) ? <button type="button" onClick={() => { setFrom(""); setTo(""); }} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold hover:bg-slate-100">Clear Dates</button> : null}
-        <button type="button" data-export="excel" onClick={() => void runExport("excel")} disabled={Boolean(exporting) || !sortedRows.length} title="Download Excel (all rows matching the filters, shown columns)" className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded border-2 border-emerald-700 bg-white px-3 text-xs font-bold uppercase text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><Download size={15} />{exporting === "excel" ? "Preparing…" : "Excel"}</button>
-        <button type="button" data-export="pdf" onClick={() => void runExport("pdf")} disabled={Boolean(exporting) || !sortedRows.length} title="Download PDF (all rows matching the filters, shown columns)" className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded border-2 border-red-700 bg-white px-3 text-xs font-bold uppercase text-red-700 hover:bg-red-50 disabled:opacity-40"><FileText size={15} />{exporting === "pdf" ? "Preparing…" : "PDF"}</button>
+        <button type="button" data-export="excel" onClick={() => void runExport("excel")} disabled={Boolean(exporting) || !sortedRows.length} title="Download Excel (rows and columns shown on screen)" className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded border-2 border-emerald-700 bg-white px-3 text-xs font-bold uppercase text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"><Download size={15} />{exporting === "excel" ? "Preparing…" : "Excel"}</button>
+        <button type="button" data-export="pdf" onClick={() => void runExport("pdf")} disabled={Boolean(exporting) || !sortedRows.length} title="Download PDF (rows and columns shown on screen)" className="inline-flex h-[34px] items-center justify-center gap-1.5 rounded border-2 border-red-700 bg-white px-3 text-xs font-bold uppercase text-red-700 hover:bg-red-50 disabled:opacity-40"><FileText size={15} />{exporting === "pdf" ? "Preparing…" : "PDF"}</button>
       </div>
     </div>
     {canSeeTiles && headerSlot ? createPortal(
