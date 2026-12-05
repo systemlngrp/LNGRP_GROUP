@@ -90,6 +90,8 @@ export function OrderForm() {
     if (!key) return undefined;
     return orders.find((order) => order.id !== ignoreOrderId && order.status !== "Cancelled" && poKey(order.poNumber) === key);
   };
+  // Live duplicate warning under PO Number (owner, 5-Dec-2026).
+  const livePoOwner = useMemo(() => (poNumber.trim() ? activePoOwner(poNumber, editingId) : undefined), [poNumber, editingId, orders]);
   const poOwnerText = (order: Order) => `${order.orderNo || "another order"} (${companies.find((company) => company.id === order.companyId)?.name || "company"})`;
 
   const normalizeOrderDate = (value: unknown) => {
@@ -823,7 +825,8 @@ export function OrderForm() {
 
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-1">PO Number</label>
-              <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} className={`w-full border rounded-md p-3 ${poType === "Verbal" ? "bg-slate-100 border-slate-200 text-slate-600" : "border-slate-300 text-slate-900"}`} disabled={poType === "Verbal"} />
+              <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} aria-invalid={Boolean(livePoOwner)} className={`w-full border rounded-md p-3 ${livePoOwner ? "border-2 border-red-600 bg-red-50 text-red-800" : poType === "Verbal" ? "bg-slate-100 border-slate-200 text-slate-600" : "border-slate-300 text-slate-900"}`} disabled={poType === "Verbal"} />
+              {livePoOwner ? <p role="alert" className="mt-1 text-sm font-bold text-red-600">⚠ PO Number {poNumber.trim()} is already used on {poOwnerText(livePoOwner)}.</p> : null}
             </div>
 
             <div>
