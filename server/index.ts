@@ -1449,6 +1449,61 @@ app.get("/api/schedule-cancel-logs", requireAuth, async (req, res) => {
 // COA Edit Rights (COA menu, Admin only): which users may edit the COA Form's fetched values.
 // Stored as the special permission "permission:coa-edit-fetched" in each user's menuAccess.
 const COA_EDIT_PERMISSION = "permission:coa-edit-fetched";
+// CS Based Company master (QC → BoardLine QC Check, 5-Dec-2026): companies tagged by QC.
+const CS_COMPANY_PATH = "/quality/boardline-qc/cs-companies";
+let csCompanyTableReady = false;
+async function csCompanyDb(req: express.Request, res: express.Response) {
+  const db = await getPool();
+  if (!db) { res.status(503).json({ error: "Database unavailable." }); return null; }
+  const user = await getRequestUser(req);
+  if (!user || !(user.role === "Admin" || hasPermission(user, CS_COMPANY_PATH))) { res.status(403).json({ error: "Not allowed." }); return null; }
+  if (!csCompanyTableReady) {
+    await db.query("CREATE TABLE IF NOT EXISTS `qc_cs_based_companies` (id VARCHAR(64) NOT NULL PRIMARY KEY, companyId VARCHAR(64) NOT NULL, companyName VARCHAR(255) NULL, active VARCHAR(5) NOT NULL DEFAULT 'Yes', remarks VARCHAR(500) NULL, taggedBy VARCHAR(255) NULL, taggedAt VARCHAR(40) NULL, updatedBy VARCHAR(255) NULL, updatedAt VARCHAR(40) NULL, UNIQUE KEY uq_cs_company (companyId))");
+    csCompanyTableReady = true;
+  }
+  return { db, user };
+}
+const csActor = (user: any) => String(user?.name || user?.userId || "User");
+app.get("/api/cs-based-companies", requireAuth, async (req, res) => {
+  try {
+    const ctx = await csCompanyDb(req, res); if (!ctx) return;
+    const [rows] = await ctx.db.query("SELECT * FROM `qc_cs_based_companies` ORDER BY companyName");
+    res.setHeader("Cache-Control", "no-store");
+    res.json(rows);
+  } catch (error) { res.status(500).json({ error: (error as Error).message }); }
+});
+app.post("/api/cs-based-companies", requireAuth, async (req, res) => {
+  try {
+    const ctx = await csCompanyDb(req, res); if (!ctx) return;
+    const companyId = String(req.body?.companyId || "").trim();
+    if (!companyId) return res.status(400).json({ error: "Select a company." });
+    const [companies] = await ctx.db.query("SELECT id, name FROM `companies` WHERE id = ? LIMIT 1", [companyId]);
+    const company = (companies as any[])[0];
+    if (!company) return res.status(400).json({ error: "Company not found in Companies Master." });
+    const [existing] = await ctx.db.query("SELECT id FROM `qc_cs_based_companies` WHERE companyId = ? LIMIT 1", [companyId]);
+    if ((existing as any[]).length) return res.status(400).json({ error: `${company.name} is already tagged.` });
+    const now = new Date().toISOString();
+    const id = `CSC-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    await ctx.db.query("INSERT INTO `qc_cs_based_companies` (id, companyId, companyName, active, remarks, taggedBy, taggedAt, updatedBy, updatedAt) VALUES (?, ?, ?, 'Yes', ?, ?, ?, ?, ?)", [id, companyId, String(company.name || ""), String(req.body?.remarks || "").trim().slice(0, 500), csActor(ctx.user), now, csActor(ctx.user), now]);
+    res.json({ ok: true, id });
+  } catch (error) { res.status(500).json({ error: (error as Error).message }); }
+});
+app.put("/api/cs-based-companies/:id", requireAuth, async (req, res) => {
+  try {
+    const ctx = await csCompanyDb(req, res); if (!ctx) return;
+    const active = String(req.body?.active || "Yes") === "No" ? "No" : "Yes";
+    await ctx.db.query("UPDATE `qc_cs_based_companies` SET active = ?, remarks = ?, updatedBy = ?, updatedAt = ? WHERE id = ?", [active, String(req.body?.remarks || "").trim().slice(0, 500), csActor(ctx.user), new Date().toISOString(), req.params.id]);
+    res.json({ ok: true });
+  } catch (error) { res.status(500).json({ error: (error as Error).message }); }
+});
+app.delete("/api/cs-based-companies/:id", requireAuth, async (req, res) => {
+  try {
+    const ctx = await csCompanyDb(req, res); if (!ctx) return;
+    await ctx.db.query("DELETE FROM `qc_cs_based_companies` WHERE id = ?", [req.params.id]);
+    res.json({ ok: true });
+  } catch (error) { res.status(500).json({ error: (error as Error).message }); }
+});
+
 // Vendor -> Tally ledger sync status, written by TallyCodes/sundrycreditor/sundry_creditor_sync.py
 // (one row per vendor per Tally port 9001-9004). No row = Pending.
 let supplierTallySyncTableReady = false;

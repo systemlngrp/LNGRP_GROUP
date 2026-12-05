@@ -181,6 +181,7 @@ const qualityItems: NavEntry[] = [
     items: [
       { name: "Board Line QC Form", href: "/quality/boardline-qc/form", icon: ClipboardList },
       { name: "Board Line QC Master", href: "/quality/boardline-qc/master", icon: Database },
+      { name: "CS Based Company", href: "/quality/boardline-qc/cs-companies", icon: Database },
     ],
   },
   {

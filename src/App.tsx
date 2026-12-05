@@ -90,6 +90,7 @@ const CoaMaster = lazy(() => import("./pages/CoaMaster").then((module) => ({ def
 const CoaTemplateMaster = lazy(() => import("./pages/CoaTemplateMaster").then((module) => ({ default: module.CoaTemplateMaster })));
 const CoaParameterMaster = lazy(() => import("./pages/CoaParameterMaster").then((module) => ({ default: module.CoaParameterMaster })));
 const CoaEditRights = lazy(() => import("./pages/CoaEditRights").then((module) => ({ default: module.CoaEditRights })));
+const CsBasedCompanyMaster = lazy(() => import("./pages/CsBasedCompanyMaster").then((module) => ({ default: module.CsBasedCompanyMaster })));
 const MaterialInForm = lazy(() => import("./pages/MaterialInForm").then((module) => ({ default: module.MaterialInForm })));
 const MrrApprovals = lazy(() => import("./pages/MrrApprovals").then((module) => ({ default: module.MrrApprovals })));
 const MaterialInMaster = lazy(() => import("./pages/MaterialInMaster").then((module) => ({ default: module.MaterialInMaster })));
@@ -447,6 +448,7 @@ export default function App() {
           {/* Quality */}
           <Route path="quality/boardline-qc/form" element={<BoardLineQcForm />} />
           <Route path="quality/boardline-qc/master" element={<BoardLineQcMaster />} />
+          <Route path="quality/boardline-qc/cs-companies" element={<CsBasedCompanyMaster />} />
           <Route path="quality/printing-qc/form" element={<PrintingQcForm />} />
           <Route path="quality/printing-qc/master" element={<PrintingQcMaster />} />
           <Route path="quality/printing-wastage/form" element={<QcPrintingWastageForm />} />
