@@ -102,17 +102,20 @@ export function computeSummarySheetSections(
     {
       id: "plan",
       title: "Production Plan",
-      // Two rows of four: Today / Tom (tomorrow) x Plan (paper kg), Liner (linear meter), Plan Value, Jobs.
-      columns: 4,
+      // Two rows of five (owner, 5-Dec-2026): Today / Tom x Plan (paper kg), Liner Meter, Total Jobs,
+      // Total Box Qty (planned boxes), Plan Value.
+      columns: 5,
       tiles: [
         { id: "todayPlan", label: "Today Plan", value: sum(todayRows, (row) => n(row["PPR Rqd."])), format: "qty", tone: "bg-[#660000] text-white", note: "Total paper weight (kg) of jobs dated today" },
-        { id: "todayMeter", label: "Today Liner", value: sum(todayRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#8e7cc3] text-white", note: "Linear meter of jobs dated today" },
+        { id: "todayMeter", label: "Today Liner Meter", value: sum(todayRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#8e7cc3] text-white", note: "Linear meter of jobs dated today" },
+        { id: "todayJobs", label: "Today Total Jobs", value: todayRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
+        { id: "todayBoxQty", label: "Today Total Box Qty", value: sum(todayRows, (row) => n(row["Planned Qty"])), format: "count", tone: "bg-[#6aa84f] text-white", note: "Planned qty (boxes) of jobs dated today" },
         { id: "todayPlanValue", label: "Today Plan Value", value: planValue(todayRows), format: "money", tone: "bg-[#45818e] text-white", note: "Planned qty x rate" },
-        { id: "todayJobs", label: "Today Jobs", value: todayRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
         { id: "tomorrowPlan", label: "Tom Plan", value: sum(tomorrowRows, (row) => n(row["PPR Rqd."])), format: "qty", tone: "bg-[#ffe599] text-slate-950", note: "Total paper weight (kg) of jobs dated tomorrow" },
-        { id: "tomorrowMeter", label: "Tom Liner", value: sum(tomorrowRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#d9d2e9] text-slate-950", note: "Linear meter of jobs dated tomorrow" },
+        { id: "tomorrowMeter", label: "Tom Liner Meter", value: sum(tomorrowRows, (row) => n(row.Meter)), format: "qty", tone: "bg-[#d9d2e9] text-slate-950", note: "Linear meter of jobs dated tomorrow" },
+        { id: "tomorrowJobs", label: "Tom Total Jobs", value: tomorrowRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
+        { id: "tomorrowBoxQty", label: "Tom Total Box Qty", value: sum(tomorrowRows, (row) => n(row["Planned Qty"])), format: "count", tone: "bg-[#d9ead3] text-slate-950", note: "Planned qty (boxes) of jobs dated tomorrow" },
         { id: "tomorrowPlanValue", label: "Tom Plan Value", value: planValue(tomorrowRows), format: "money", tone: "bg-[#b4a7d6] text-slate-950", note: "Planned qty x rate" },
-        { id: "tomorrowJobs", label: "Tom Jobs", value: tomorrowRows.length, format: "count", tone: "bg-[#00ffff] text-[#ff0000]" },
       ],
     },
     {
