@@ -85,13 +85,13 @@ export function OrderForm() {
     return yyyy && mm && dd && String(erp || "").trim() ? `VERBAL-${dd}/${mm}/${yyyy.slice(-2)}-${String(erp).trim()}` : "";
   };
   const poKey = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toUpperCase();
-  const activePoOwner = (value: string, ignoreOrderId?: string | null) => {
+  // Duplicate = same PO Number + same Company + same Item on another active order (owner, 5-Dec-2026).
+  const activePoOwner = (value: string, company: string, item: string, ignoreOrderId?: string | null) => {
     const key = poKey(value);
-    if (!key) return undefined;
-    return orders.find((order) => order.id !== ignoreOrderId && order.status !== "Cancelled" && poKey(order.poNumber) === key);
+    if (!key || !company || !item) return undefined;
+    return orders.find((order) => order.id !== ignoreOrderId && order.status !== "Cancelled" && poKey(order.poNumber) === key && String(order.companyId) === String(company) && String(order.itemId) === String(item));
   };
-  // Live duplicate warning under PO Number (owner, 5-Dec-2026).
-  const livePoOwner = useMemo(() => (poNumber.trim() ? activePoOwner(poNumber, editingId) : undefined), [poNumber, editingId, orders]);
+  const livePoOwner = useMemo(() => (poNumber.trim() ? activePoOwner(poNumber, companyId, itemId, editingId) : undefined), [poNumber, companyId, itemId, editingId, orders]);
   const poOwnerText = (order: Order) => `${order.orderNo || "another order"} (${companies.find((company) => company.id === order.companyId)?.name || "company"})`;
 
   const normalizeOrderDate = (value: unknown) => {
@@ -434,10 +434,10 @@ export function OrderForm() {
 
           const resolvedPoNumber = poType === "Verbal" ? verbalPoNumber(orderDateValue, matchedItem?.erp || "") : poNumberValue;
           if (resolvedPoNumber) {
-            const owner = activePoOwner(resolvedPoNumber);
-            const key = poKey(resolvedPoNumber);
-            if (owner) validationErrors.push(`Row ${rowNumber}: PO Number ${resolvedPoNumber} is already used on ${poOwnerText(owner)}`);
-            else if (filePoKeys.has(key)) validationErrors.push(`Row ${rowNumber}: PO Number ${resolvedPoNumber} is repeated in this file (row ${filePoKeys.get(key)})`);
+            const owner = activePoOwner(resolvedPoNumber, companyId, matchedItem?.id || "");
+            const key = `${poKey(resolvedPoNumber)}|${companyId}|${matchedItem?.id || ""}`;
+            if (owner) validationErrors.push(`Row ${rowNumber}: PO Number ${resolvedPoNumber} with this item is already on ${poOwnerText(owner)}`);
+            else if (filePoKeys.has(key)) validationErrors.push(`Row ${rowNumber}: same PO Number, company and item as row ${filePoKeys.get(key)} in this file`);
             else filePoKeys.set(key, rowNumber);
           }
 
@@ -600,9 +600,9 @@ export function OrderForm() {
       alert("Select the Order Date and Item first: the Verbal PO Number is made from them.");
       return;
     }
-    const poOwner = activePoOwner(finalPoNumber, editingId);
+    const poOwner = activePoOwner(finalPoNumber, companyId, itemId, editingId);
     if (poOwner) {
-      alert(`PO Number ${finalPoNumber} is already used on ${poOwnerText(poOwner)}.${poType === "Verbal" ? " A Verbal order for this item on this date already exists." : ""}`);
+      alert(`PO Number ${finalPoNumber} with this item is already on ${poOwnerText(poOwner)} for this company.${poType === "Verbal" ? " A Verbal order for this item on this date already exists." : ""}`);
       return;
     }
 
@@ -826,7 +826,7 @@ export function OrderForm() {
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-1">PO Number</label>
               <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} aria-invalid={Boolean(livePoOwner)} className={`w-full border rounded-md p-3 ${livePoOwner ? "border-2 border-red-600 bg-red-50 text-red-800" : poType === "Verbal" ? "bg-slate-100 border-slate-200 text-slate-600" : "border-slate-300 text-slate-900"}`} disabled={poType === "Verbal"} />
-              {livePoOwner ? <p role="alert" className="mt-1 text-sm font-bold text-red-600">⚠ PO Number {poNumber.trim()} is already used on {poOwnerText(livePoOwner)}.</p> : null}
+              {livePoOwner ? <p role="alert" className="mt-1 text-sm font-bold text-red-600">⚠ PO {poNumber.trim()} with this item is already on {poOwnerText(livePoOwner)} for this company.</p> : null}
             </div>
 
             <div>

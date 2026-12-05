@@ -15060,13 +15060,14 @@ const createHandlers = (tableName: string) => {
         if (tableName === "orders" && data && !Array.isArray(data) && String(data.status || "") !== "Cancelled" && String(data.poNumber || "").trim()) {
           const recordId = String(data.id || "").trim();
           const poKey = String(data.poNumber).replace(/\s+/g, "").toUpperCase();
-          const [storedRows] = recordId ? await db.query("SELECT poNumber FROM `orders` WHERE id = ? LIMIT 1", [recordId]) : [[]];
+          const [storedRows] = recordId ? await db.query("SELECT poNumber, companyId, itemId FROM `orders` WHERE id = ? LIMIT 1", [recordId]) : [[]];
           const stored = (storedRows as any[])[0];
-          const changed = !stored || String(stored.poNumber || "").replace(/\s+/g, "").toUpperCase() !== poKey;
-          if (changed) {
-            const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? LIMIT 1", [recordId, poKey]);
+          const changed = !stored || String(stored.poNumber || "").replace(/\s+/g, "").toUpperCase() !== poKey || String(stored.companyId || "") !== String(data.companyId || "") || String(stored.itemId || "") !== String(data.itemId || "");
+          if (changed && String(data.companyId || "").trim() && String(data.itemId || "").trim()) {
+            // Duplicate = same PO + same company + same item on another active order.
+            const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [recordId, poKey, String(data.companyId), String(data.itemId)]);
             const dup = (dupRows as any[])[0];
-            if (dup) return res.status(400).json({ error: `PO Number ${String(data.poNumber).trim()} is already used on ${dup.orderNo || "another order"}.` });
+            if (dup) return res.status(400).json({ error: `PO Number ${String(data.poNumber).trim()} with this item is already on ${dup.orderNo || "another order"} for this company.` });
           }
         }
         // Orders: a Ref No. order needs its PO Number. Old orders that already have a blank one
@@ -22242,11 +22243,12 @@ app.post("/api/orders/bulk-upload", requireAuth, async (req, res) => {
     for (const row of normalized as any[]) {
       if (!String(row.poNumber || "").trim()) continue;
       const poKey = String(row.poNumber).replace(/\s+/g, "").toUpperCase();
-      if (filePo.has(poKey)) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: PO Number ${String(row.poNumber).trim()} is repeated in this file (row ${filePo.get(poKey)}).` }); }
-      filePo.set(poKey, row.rowNo);
-      const [dupRows] = await conn.query("SELECT orderNo FROM `orders` WHERE COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? LIMIT 1", [poKey]);
+      const fileKey = `${poKey}|${String(row.companyId).trim()}|${String(row.itemId).trim()}`;
+      if (filePo.has(fileKey)) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: same PO Number, company and item as row ${filePo.get(fileKey)}.` }); }
+      filePo.set(fileKey, row.rowNo);
+      const [dupRows] = await conn.query("SELECT orderNo FROM `orders` WHERE COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [poKey, String(row.companyId).trim(), String(row.itemId).trim()]);
       const dup = (dupRows as any[])[0];
-      if (dup) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: PO Number ${String(row.poNumber).trim()} is already used on ${dup.orderNo || "another order"}.` }); }
+      if (dup) { await conn.rollback(); return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: PO Number ${String(row.poNumber).trim()} with this item is already on ${dup.orderNo || "another order"} for this company.` }); }
     }
 
     for (const companyId of [...new Set(normalized.map((row: any) => String(row.companyId).trim()))]) {
