@@ -327,6 +327,8 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "pdi.csAchieved": sourceValue(pdi?.csAchieved),
     "pdi.gsmAchieved": sourceValue(pdi?.gsmAchieved),
     "pdi.boxWeightGrams": sourceValue(pdi?.boxWeightGrams),
+    // Same PDI box weight in kg (grams ÷ 1000), e.g. 218 g -> 0.218 (Anmol COA, 6-Dec-2026).
+    "pdi.boxWeightKg": Number(pdi?.boxWeightGrams) > 0 ? String(Number((Number(pdi?.boxWeightGrams) / 1000).toFixed(3))) : "",
     "pdi.remarks": sourceValue(pdi?.remarks),
     "pdi.qcPerson": sourceValue((pdi as AnyRecord)?.qcPerson || (pdi as AnyRecord)?.inspectedBy),
     "boardline.boardThickness": sourceValue(boardline?.boardThickness),
