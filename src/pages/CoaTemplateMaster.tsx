@@ -22,6 +22,18 @@ const cloneLayout = (template: CoaTemplate) => {
   return layout;
 };
 
+// Renumber the Sl. No. column only where the first cell really is a serial number. Templates without a
+// Sl. No. column (e.g. Anmol: Parameters | Units | …) keep their parameter names (fix, 6-Dec-2026).
+const renumberSerials = (rows: CoaTemplateRow[]) => {
+  let serial = 0;
+  return rows.map((row) => {
+    const first = row.cells[0];
+    if (!first || first.kind !== "static" || !/^\d+\.?$/.test(String(first.label || "").trim())) return row;
+    serial += 1;
+    return { ...row, cells: row.cells.map((cell, index) => (index === 0 ? { ...cell, label: String(serial) } : cell)) };
+  });
+};
+
 export function CoaTemplateMaster() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
@@ -201,7 +213,7 @@ export function CoaTemplateMaster() {
     const now = new Date().toISOString();
     const existing = selected || latestTemplates.find((template) => template.companyId === company.id);
     if (!selectedId && existing) return setMessage("This customer already has a template. Use Edit in the table to update it.");
-    const payload: CoaTemplate = { id: existing?.id || crypto.randomUUID(), templateKey: existing?.templateKey || company.id, companyId: company.id, companyName: company.name, templateName: templateName.trim(), version: existing?.version || 1, status: "Active", effectiveFrom: effectiveFrom, layout: { ...layout, title: "CERTIFICATE OF ANALYSIS (COA)", subtitle: "", logoEnabled: true, parameterRows: layout.parameterRows.map((row, index) => ({ ...row, cells: row.cells.map((cell, cellIndex) => cellIndex === 0 ? { ...cell, label: String(index + 1) } : cell) })) }, createdBy: existing?.createdBy || actor(user), createdTimestamp: existing?.createdTimestamp || now, updatedBy: actor(user), updateTimestamp: now };
+    const payload: CoaTemplate = { id: existing?.id || crypto.randomUUID(), templateKey: existing?.templateKey || company.id, companyId: company.id, companyName: company.name, templateName: templateName.trim(), version: existing?.version || 1, status: "Active", effectiveFrom: effectiveFrom, layout: { ...layout, title: "CERTIFICATE OF ANALYSIS (COA)", subtitle: "", logoEnabled: true, parameterRows: renumberSerials(layout.parameterRows) }, createdBy: existing?.createdBy || actor(user), createdTimestamp: existing?.createdTimestamp || now, updatedBy: actor(user), updateTimestamp: now };
     try {
       // The COA API interprets a supplied id as an UPDATE. A new template must
       // be posted without an id so the server can create its own record.
