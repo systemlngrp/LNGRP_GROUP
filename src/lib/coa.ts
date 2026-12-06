@@ -307,6 +307,12 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     // Owner's rule (2-Dec-2026): the Tally invoice number once posted, else the app's number.
     invoiceNo: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map(coaInvoiceNumber).filter(Boolean).join(", "),
     invoiceQty: jobInvoiceQty ? String(Number(jobInvoiceQty.toFixed(2))) : "",
+    // Header fields chosen in COA Template Master (6-Dec-2026).
+    invoiceDate: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map((entry: AnyRecord) => text(entry?.invoiceDate || entry?.date).slice(0, 10)).filter(Boolean).filter((value, index, list) => list.indexOf(value) === index).join(", "),
+    poNumber: text((order as AnyRecord)?.poNumber),
+    orderNo: text((order as AnyRecord)?.orderNo),
+    mfgDate: text(job.date).slice(0, 10),
+    boxSize: [job.length, job.breadth, job.height].map(wholeNumber).filter(Boolean).join(" X "),
     // Owner's rule (1-Dec-2026): the COA Batch No. is the job number.
     batchNo: text(production.transactionNo || production.jobCardNo || (production as AnyRecord).batchNo || (production as AnyRecord).lotNo),
     "pdi.lengthId": sourceValue(pdi?.lengthId),

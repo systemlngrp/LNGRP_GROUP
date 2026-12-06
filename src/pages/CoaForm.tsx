@@ -9,6 +9,7 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { activeTemplateForCompany, applyCoaParameterMarks, coaNotNeededObservationIds, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
+import { COA_FETCHED_HEADER_BINDINGS } from "../lib/coaHeaderFields";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { resolveCsStandard } from "../lib/pdiResult";
@@ -285,9 +286,10 @@ export function CoaForm() {
   const renderCell = (cell: any) => {
     const value = cell.kind === "static" ? cell.label || "" : getCoaCellValue(cell, cellValues, sourceMap, headerData);
     // Fetched values (locked readings, item name, invoice no./qty) are editable by an Admin only.
-    const headerBound = ["invoiceNo", "invoiceQty", "itemName", "erpCode", "companyName", "batchNo"].includes(cell.binding);
+    // Header fields from the template: locked unless the template marks the row editable.
+    const headerBound = COA_FETCHED_HEADER_BINDINGS.includes(cell.binding);
     const invoiceField = headerBound;
-    const locked = !canEditFetched && (Boolean(cell.locked) || headerBound);
+    const locked = !canEditFetched && (Boolean(cell.locked) || (headerBound && !cell.editable));
     const redCell = missingIds.includes(cell.id) && !String(value ?? "").trim();
     const red = redCell ? " border-red-950! bg-red-700! text-white! placeholder:text-red-100!" : "";
     const styles = { backgroundColor: redCell ? undefined : cell.background || "transparent", color: cell.color || "#111", fontWeight: cell.bold ? 700 : 400, fontStyle: cell.italic ? "italic" : "normal", textAlign: cell.align || "center" } as const;

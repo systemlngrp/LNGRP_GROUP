@@ -1,3 +1,4 @@
+import { COA_HEADER_FIELDS } from "../lib/coaHeaderFields";
 import { useMemo, useState } from "react";
 import { Download, Pencil, Plus, RotateCcw, Search } from "lucide-react";
 import * as XLSX from "xlsx";
@@ -207,6 +208,19 @@ export function CoaParameterMaster() {
           </div></td> : null}
         </tr>)}</tbody>
       </table>
+    </div>
+    {/* Header (data) fields a template can place at the top of the COA, with their source (6-Dec-2026). */}
+    <div className="rounded border border-black bg-white">
+      <div className="border-b border-black px-3 py-2 text-sm font-black uppercase">Header Fields (top part of the COA) — where each value comes from</div>
+      <div className="overflow-x-auto"><table className="w-full min-w-[640px] border-collapse text-xs">
+        <thead className="bg-slate-800 text-white"><tr>{["Code", "Field", "Comes from", "On the COA Form"].map((head) => <th key={head} className="border border-slate-700 px-2 py-2 text-left">{head}</th>)}</tr></thead>
+        <tbody>{COA_HEADER_FIELDS.map((field) => <tr key={field.code} className="even:bg-slate-50">
+          <td className="border border-slate-300 px-2 py-1.5 font-mono">{field.code}</td>
+          <td className="border border-slate-300 px-2 py-1.5 font-bold">{field.label.replace(/:$/, "")}</td>
+          <td className="border border-slate-300 px-2 py-1.5">{field.source}</td>
+          <td className="border border-slate-300 px-2 py-1.5">{!field.binding ? "Typed by QC" : field.binding === "coaDate" ? "Picked by QC" : "Filled by the app; locked unless the template row is marked Editable"}</td>
+        </tr>)}</tbody>
+      </table></div>
     </div>
   </div>;
 }

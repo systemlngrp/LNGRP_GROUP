@@ -1474,6 +1474,8 @@ export interface CoaTemplateCell {
   auto?: CoaAutoRule;
   /** Filled by the app and not typed on the COA Form (e.g. printing colours from NPD). */
   locked?: boolean;
+  /** Header field the template allows QC to type over on the COA Form (6-Dec-2026). */
+  editable?: boolean;
 }
 
 /**

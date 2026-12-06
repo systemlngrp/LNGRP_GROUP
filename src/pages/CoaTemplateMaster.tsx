@@ -7,6 +7,7 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { COMMON_COA_KEY, COMMON_COA_NAME, coaParameterRowParts, defaultCoaLayout } from "../lib/coa";
 import { COA_CHECK_OPTIONS, COA_READING_OPTIONS, coaParameterForLabel, coaParameterToRecord, describeObservationSource, mergeCoaParameters, observationSourceFromText, plainRuleFromText, type CoaParameter, type CoaParameterRecord } from "../lib/coaParameters";
 import { buildCoaParameterRow, coaParameterCodeFromName } from "../lib/coaTemplateRows";
+import { COA_HEADER_FIELDS, buildCoaHeaderRow, readCoaHeaderRow } from "../lib/coaHeaderFields";
 import type { Company, CoaTemplate, CoaTemplateCell, CoaTemplateRow, Firm } from "../types";
 
 const input = "w-full rounded border-2 border-black bg-white px-2 py-2 text-sm";
@@ -101,6 +102,20 @@ export function CoaTemplateMaster() {
   });
   const moveRow = (index: number, direction: -1 | 1) => setLayout((current) => { const rows = [...current.parameterRows]; const target = index + direction; if (target < 0 || target >= rows.length) return current; [rows[index], rows[target]] = [rows[target], rows[index]]; return { ...current, parameterRows: rows }; });
   const addRow = () => setLayout((current) => { const stamp = Date.now(); return { ...current, parameterRows: [...current.parameterRows, { id: `row-${stamp}`, cells: [{ id: `sl-${stamp}`, label: String(current.parameterRows.length), kind: "static", align: "center", bold: true }, { id: `label-${stamp}`, label: "", kind: "static", colSpan: 2, bold: true }, { id: `standard-${stamp}`, label: "", kind: "input", inputType: "text", colSpan: 2, background: "#f4d7e5" }, { id: `observation-${stamp}`, label: "", kind: "input", inputType: "text", background: "#f4d7e5" }] }] }; });
+  // Header Rows (top data part of the COA), 6-Dec-2026: pick fields, edit labels, editable tick,
+  // one or two fields per row, reorder, remove.
+  type HeaderEntry = ReturnType<typeof readCoaHeaderRow>[number];
+  const headerFieldOptions = COA_HEADER_FIELDS.map((field) => ({ value: field.code, label: `${field.label.replace(/:$/, "")} — ${field.source}` }));
+  const setHeaderRow = (rowIndex: number, entries: HeaderEntry[]) => setLayout((current) => ({ ...current, metadataRows: current.metadataRows.map((row, index) => index === rowIndex ? { ...buildCoaHeaderRow(entries), id: row.id } : row) }));
+  const updateHeaderEntry = (rowIndex: number, entryIndex: number, patch: Partial<HeaderEntry>) => {
+    const entries = readCoaHeaderRow(layout.metadataRows[rowIndex]);
+    entries[entryIndex] = { ...entries[entryIndex], ...patch };
+    setHeaderRow(rowIndex, entries);
+  };
+  const addHeaderRow = () => setLayout((current) => ({ ...current, metadataRows: [...current.metadataRows, buildCoaHeaderRow([{ field: COA_HEADER_FIELDS[0] }])] }));
+  const moveHeaderRow = (index: number, direction: -1 | 1) => setLayout((current) => { const rows = [...current.metadataRows]; const target = index + direction; if (target < 0 || target >= rows.length) return current; [rows[index], rows[target]] = [rows[target], rows[index]]; return { ...current, metadataRows: rows }; });
+  const removeHeaderRow = (index: number) => setLayout((current) => ({ ...current, metadataRows: current.metadataRows.filter((_, rowIndex) => rowIndex !== index) }));
+
   const usedParameterCodes = new Set(coaParameterRowParts(layout).map((parts) => coaParameterForLabel(parts.label, parameters)?.code).filter(Boolean) as string[]);
   const parameterOptions = [...parameters]
     .sort((a, b) => a.name.localeCompare(b.name))
@@ -268,6 +283,33 @@ export function CoaTemplateMaster() {
           {creationMode === "copy" && <label className="mt-3 block space-y-1"><span className="text-sm font-semibold">Select Existing Template *</span><Select value={copyTemplateId} onChange={copyFrom} options={latestTemplates.map((template) => ({ value: template.id, label: `${template.companyName} — ${template.templateName}` }))} placeholder="Select template to copy" /></label>}
         </div>}
         <div className="grid gap-3 md:grid-cols-2"><label className="space-y-1"><span className="font-bold">Customer Company *</span><Select value={companyId} onChange={setCompanyId} options={companyOptions} placeholder="Select company" /></label><label className="space-y-1"><span className="font-bold">Template Name *</span><input className={input} value={templateName} onChange={(event) => setTemplateName(event.target.value)} /></label><label className="space-y-1"><span className="font-bold">Firm Name (on COA)</span><Select value={layout.pdfFirmId || ""} onChange={(value) => { const firm = firms.find((row) => row.id === value); setLayout((current) => ({ ...current, pdfFirmId: value || "", pdfFirmName: firm?.firmName || "" })); }} options={[{ value: "", label: "Default (job firm)" }, ...[...firms].sort((a, b) => String(a.firmName).localeCompare(String(b.firmName))).map((firm) => ({ value: firm.id, label: firm.firmName }))]} placeholder="Default (job firm)" /></label><label className="space-y-1"><span className="font-bold">Effective From *</span><input type="date" className={input} value={effectiveFrom} required onChange={(event) => setEffectiveFrom(event.target.value)} /></label>{companyId && companyId !== COMMON_COA_KEY ? <div className="space-y-1 md:col-span-2"><span className="font-bold">Also applies to (other customers / units)</span><input className={input} value={alsoFilter} onChange={(event) => setAlsoFilter(event.target.value)} placeholder="Search companies" /><div className="max-h-40 overflow-auto rounded border-2 border-slate-300 p-2">{activeCompanies.filter((company) => company.id !== companyId && (alsoApplyTo.includes(company.id) || (alsoFilter.trim() && company.name.toLowerCase().includes(alsoFilter.trim().toLowerCase())))).map((company) => <label key={company.id} className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={alsoApplyTo.includes(company.id)} onChange={() => toggleAlsoApply(company.id)} /> {company.name}</label>)}{alsoApplyTo.length === 0 && !alsoFilter.trim() ? <p className="text-xs font-semibold text-slate-500">Search to add other company records that should use this COA.</p> : null}</div></div> : null}<div className="md:col-span-2 rounded-md bg-slate-800 px-4 py-3 text-center text-sm font-bold uppercase tracking-wider text-white">Certificate of Analysis (COA)</div></div>
+        <div className="mt-5 flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">Header Rows (top of the COA)</h3><button type="button" onClick={addHeaderRow} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-1.5 text-sm font-bold"><Plus size={14} /> Add Header Row</button></div>
+        <div className="mt-3 overflow-x-auto rounded-md border border-slate-800 bg-white shadow-sm">
+          <table className="w-full min-w-[900px] border-collapse text-sm">
+            <thead className="bg-slate-800 text-white"><tr>
+              <th className="w-10 border border-slate-800 px-2 py-2">#</th>
+              <th className="border border-slate-800 px-2 py-2 text-left">Field (comes from)</th>
+              <th className="border border-slate-800 px-2 py-2 text-left">Label on the COA</th>
+              <th className="w-24 border border-slate-800 px-2 py-2">Editable</th>
+              <th className="w-40 border border-slate-800 px-2 py-2">Actions</th>
+            </tr></thead>
+            <tbody>{layout.metadataRows.map((row, rowIndex) => {
+              const entries = readCoaHeaderRow(row);
+              return <tr key={row.id} className="align-top even:bg-slate-50/70">
+                <td className="border border-slate-700 px-2 py-1 text-center font-semibold">{rowIndex + 1}</td>
+                <td className="border border-slate-700 px-1 py-1">{entries.map((entry, entryIndex) => <div key={entryIndex} className={entryIndex ? "mt-1 border-t border-dashed border-slate-300 pt-1" : ""}><Select compact minimal wrapLabels value={entry.field.code} options={headerFieldOptions} onChange={(code) => { const field = COA_HEADER_FIELDS.find((value) => value.code === code); if (field) updateHeaderEntry(rowIndex, entryIndex, { field, label: field.label }); }} /></div>)}</td>
+                <td className="border border-slate-700 px-1 py-1">{entries.map((entry, entryIndex) => <input key={entryIndex} value={entry.label} onChange={(event) => updateHeaderEntry(rowIndex, entryIndex, { label: event.target.value })} className={`${input} ${entryIndex ? "mt-1" : ""}`} />)}</td>
+                <td className="border border-slate-700 px-1 py-1 text-center">{entries.map((entry, entryIndex) => <div key={entryIndex} className={`flex h-[38px] items-center justify-center ${entryIndex ? "mt-1" : ""}`}>{entry.field.binding && entry.field.binding !== "coaDate" ? <input type="checkbox" className="h-4 w-4" checked={entry.editable} onChange={(event) => updateHeaderEntry(rowIndex, entryIndex, { editable: event.target.checked })} title="QC can type over the fetched value" /> : <span className="text-xs text-slate-500">Always</span>}</div>)}</td>
+                <td className="border border-slate-700 px-1 py-1"><div className="flex flex-wrap items-center justify-center gap-1">
+                  {entries.length < 2 ? <button type="button" onClick={() => setHeaderRow(rowIndex, [...entries, { field: COA_HEADER_FIELDS[0], label: COA_HEADER_FIELDS[0].label, editable: false }])} className="rounded border border-black px-1.5 py-0.5 text-xs font-bold" title="Put a second field next to this one">+ 2nd field</button> : <button type="button" onClick={() => setHeaderRow(rowIndex, entries.slice(0, 1))} className="rounded border border-black px-1.5 py-0.5 text-xs font-bold" title="Keep only the first field">− 2nd field</button>}
+                  <button type="button" onClick={() => moveHeaderRow(rowIndex, -1)} className="rounded p-1 hover:bg-slate-200" title="Move up"><ArrowUp size={16} /></button>
+                  <button type="button" onClick={() => moveHeaderRow(rowIndex, 1)} className="rounded p-1 hover:bg-slate-200" title="Move down"><ArrowDown size={16} /></button>
+                  <button type="button" onClick={() => removeHeaderRow(rowIndex)} className="rounded p-1 hover:bg-red-50 hover:text-red-700" title="Remove header row"><X size={16} /></button>
+                </div></td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>
         <div className="mt-5 flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">Parameter Rows</h3><div className="flex flex-wrap items-center gap-2"><div className="w-72"><Select compact value={pickParameter} options={parameterOptions} placeholder="Add parameter from master…" onChange={(code) => { const parameter = parameters.find((value) => value.code === code); if (parameter) addParameterRow(parameter); setPickParameter(""); }} /></div><button type="button" title="New parameter (adds it to COA Parameter Master)" onClick={() => setNewParameter({ name: "", standard: "", source: "manual", rule: "none", ruleNumber: "" })} className="inline-flex h-9 w-9 items-center justify-center rounded border-2 border-emerald-700 bg-emerald-50 font-bold text-emerald-800 hover:bg-emerald-100"><Plus size={16} /></button><button type="button" onClick={addRow} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-2 text-sm font-bold"><Plus size={15} /> Blank Row</button></div></div>
         <div className="mt-3 overflow-x-auto rounded-md border border-slate-800 bg-white shadow-sm">
           <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
