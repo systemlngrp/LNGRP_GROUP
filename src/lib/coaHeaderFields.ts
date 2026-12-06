@@ -27,6 +27,13 @@ export const COA_HEADER_FIELDS: CoaHeaderField[] = [
   { code: "ORDER_NO", label: "ORDER NO.", binding: "orderNo", inputType: "text", source: "Order No. of the job" },
   { code: "MFG_DATE", label: "MFG. DATE", binding: "mfgDate", inputType: "date", source: "Job (production) date" },
   { code: "BOX_SIZE", label: "BOX SIZE (L X B X H)", binding: "boxSize", inputType: "text", source: "Box size of the job" },
+  { code: "SUPPLIER", label: "SUPPLIER NAME & ADDRESS", binding: "supplierNameAddress", inputType: "text", source: "Firm name + address (Firm master)" },
+  { code: "CUSTOMER_ADDRESS", label: "CUSTOMER NAME & ADDRESS", binding: "customerNameAddress", inputType: "text", source: "Company name + address + PIN (Companies master)" },
+  { code: "VEHICLE_NO", label: "VEHICLE NO.", binding: "vehicleNo", inputType: "text", source: "Truck No. on the loading slip of the job's invoice" },
+  { code: "PAPER_STRUCTURE", label: "PAPER STRUCTURE & NO. OF PLY", binding: "paperStructure", inputType: "text", source: "Layer GSMs + ply of the job, e.g. 140 / 120 / 120 & 3 PLY" },
+  { code: "PO_DATE", label: "P.O. DATE", binding: "poDate", inputType: "date", source: "PO Date on the job's order (Order Date when not filled)" },
+  { code: "EXP_DATE", label: "EXP DATE", binding: "expDate", inputType: "date", source: "Mfg. Date + shelf life (months) set on the template" },
+  { code: "MATERIAL_CODE", label: "MATERIAL CODE", binding: "", inputType: "text", source: "Typed by QC (customer's material code)" },
   { code: "FREE_TEXT", label: "REMARK", binding: "", inputType: "text", source: "Typed by QC on the COA Form" },
 ];
 
@@ -48,6 +55,7 @@ const valueCell = (id: string, field: CoaHeaderField, colSpan: number, editable:
   bold: true,
   align: "center",
   editable,
+  headerField: field.code,
 });
 
 /** One header row: one field (label 2 + value 4 columns) or two side by side (1 + 2 each). */
@@ -65,7 +73,7 @@ export function readCoaHeaderRow(row: CoaTemplateRow) {
   const entries: Array<{ field: CoaHeaderField; label: string; editable: boolean }> = [];
   row.cells.forEach((cell, index) => {
     if (cell.kind === "static") return;
-    const field = coaHeaderFieldForBinding(cell.binding) || COA_HEADER_FIELDS[COA_HEADER_FIELDS.length - 1];
+    const field = coaHeaderFieldForBinding(cell.binding) || COA_HEADER_FIELDS.find((value) => !value.binding && value.code === cell.headerField) || COA_HEADER_FIELDS[COA_HEADER_FIELDS.length - 1];
     const label = row.cells[index - 1]?.kind === "static" ? String(row.cells[index - 1].label || "") : field.label;
     entries.push({ field, label, editable: Boolean(cell.editable) });
   });

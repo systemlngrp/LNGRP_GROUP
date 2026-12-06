@@ -56,6 +56,7 @@ export function OrderForm() {
   const [companyId, setCompanyId] = useState("");
   const [poType, setPoType] = useState<"Verbal" | "Ref No.">("Verbal");
   const [poNumber, setPoNumber] = useState("");
+  const [poDate, setPoDate] = useState("");
   const [itemSource, setItemSource] = useState<OrderItemSource>("FG");
   const [itemId, setItemId] = useState("");
   const [erpCode, setErpCode] = useState<string>("");
@@ -523,6 +524,7 @@ export function OrderForm() {
     setCompanyId(order.companyId || "");
     setPoType(order.poType || "Verbal");
     setPoNumber(order.poNumber || "");
+    setPoDate(String(order.poDate || "").slice(0, 10));
     setItemSource(normalizedOrder.itemSource);
     setItemId(order.itemId || "");
     setErpCode((order.erpCode || "").toString());
@@ -545,6 +547,7 @@ export function OrderForm() {
     setCompanyId("");
     setPoType("Verbal");
     setPoNumber("");
+    setPoDate("");
     setItemSource("FG");
     setItemId("");
     setErpCode("");
@@ -628,6 +631,7 @@ export function OrderForm() {
         orderDate,
         companyId,
         poNumber: finalPoNumber,
+        poDate: poDate || undefined,
         erpCode,
         itemId,
         itemSource,
@@ -827,6 +831,11 @@ export function OrderForm() {
               <label className="block text-sm font-semibold text-slate-700 mb-1">PO Number</label>
               <input value={poNumber} onChange={(e) => setPoNumber(e.target.value)} aria-invalid={Boolean(livePoOwner)} className={`w-full border rounded-md p-3 ${livePoOwner ? "border-2 border-red-600 bg-red-50 text-red-800" : poType === "Verbal" ? "bg-slate-100 border-slate-200 text-slate-600" : "border-slate-300 text-slate-900"}`} disabled={poType === "Verbal"} />
               {livePoOwner ? <p role="alert" className="mt-1 text-sm font-bold text-red-600">⚠ PO {poNumber.trim()} with this item is already on {poOwnerText(livePoOwner)} for this company.</p> : null}
+            </div>
+
+            <div>
+              <label className="block text-sm font-semibold text-slate-700 mb-1">PO Date <span className="font-normal text-slate-500">(optional; COA P.O. Date uses the Order Date when empty)</span></label>
+              <input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} className="w-full border border-slate-300 rounded-md p-3 text-slate-900" />
             </div>
 
             <div>

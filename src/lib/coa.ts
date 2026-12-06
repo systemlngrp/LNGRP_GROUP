@@ -308,6 +308,10 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     invoiceNo: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map(coaInvoiceNumber).filter(Boolean).join(", "),
     invoiceQty: jobInvoiceQty ? String(Number(jobInvoiceQty.toFixed(2))) : "",
     // Header fields chosen in COA Template Master (6-Dec-2026).
+    supplierNameAddress: [text(firm?.firmName || production.firmName), text(firm?.address)].filter(Boolean).join(", "),
+    customerNameAddress: [text(company?.name || (production as AnyRecord).companyName), text((company as AnyRecord)?.address), text((company as AnyRecord)?.state), text((company as AnyRecord)?.pin) ? `PIN ${text((company as AnyRecord)?.pin)}` : ""].filter(Boolean).join(", "),
+    paperStructure: [layerGsm, ply ? `${ply} PLY` : ""].filter(Boolean).join(" & "),
+    poDate: text((order as AnyRecord)?.poDate || order?.orderDate).slice(0, 10),
     invoiceDate: (jobInvoices?.length ? jobInvoices : invoice ? [invoice] : []).map((entry: AnyRecord) => text(entry?.invoiceDate || entry?.date).slice(0, 10)).filter(Boolean).filter((value, index, list) => list.indexOf(value) === index).join(", "),
     poNumber: text((order as AnyRecord)?.poNumber),
     orderNo: text((order as AnyRecord)?.orderNo),

@@ -87,7 +87,19 @@ export function CoaForm() {
   const context = useMemo<CoaSourceContext | undefined>(() => production ? contextFor(production) : undefined,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [boardlineRows, companies, firms, invoiceLines, invoices, npdItems, orders, pdis, printingRows, production, schedules, jobLoading, latestPdi, phpItems, plateItemRows]);
-  const sourceMap = useMemo(() => context ? buildCoaSourceMap(context, headerData.coaDate || new Date().toISOString().slice(0, 10)) : {}, [context, headerData.coaDate]);
+  // Vehicle No. = truck of the loading slip(s) of the job's invoice(s); EXP Date = Mfg + template shelf life (6-Dec-2026).
+  const withFormSources = (map: Record<string, string>, ctx: any, months?: number) => {
+    const invoiceIds = new Set([...(ctx?.jobInvoices || []), ...(ctx?.invoice ? [ctx.invoice] : [])].map((entry: any) => String(entry?.id || "")).filter(Boolean));
+    map.vehicleNo = [...new Set(loadingSlips.filter((slip: any) => invoiceIds.has(String(slip.invoiceId || "")) && slip.status !== "Cancelled").map((slip: any) => String(slip.truckNo || "").trim()).filter(Boolean))].join(", ");
+    const mfg = String(map.mfgDate || "");
+    if (Number(months || 0) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(mfg)) {
+      const date = new Date(`${mfg}T00:00:00`);
+      date.setMonth(date.getMonth() + Number(months));
+      map.expDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    } else map.expDate = "";
+    return map;
+  };
+  const sourceMap = useMemo(() => context ? withFormSources(buildCoaSourceMap(context, headerData.coaDate || new Date().toISOString().slice(0, 10)), context, layout.expiryMonths) : {}, [context, headerData.coaDate, loadingSlips, layout.expiryMonths]);
   const activeTemplate = context?.company ? activeTemplateForCompany(templates, context.company.id) : undefined;
   const pdiTag = (status?: JobPdiStatus) => status === "PASS" ? "✅ PDI PASS" : status === "FAIL" ? "❌ PDI FAIL" : status === "PENDING" ? "⚠️ PDI not PASS" : "⚠️ PDI not recorded";
   const jobOptions = productions.filter((value) => value.status !== "Cancelled").map((value) => ({ value: value.id, label: `${displayJobNo(text(value.transactionNo || value.jobCardNo))} – ${pdiTag(pdiStatus.get(value.id))}`, searchText: `${value.transactionNo || value.jobCardNo} ${displayJobNo(value.transactionNo || value.jobCardNo)} ${value.companyName || ""} ${value.erpCode || value.masterErp || ""}` }));
@@ -133,7 +145,7 @@ export function CoaForm() {
     // One COA per job + invoice: a single free invoice is picked by itself; with several the user picks one.
     const free = coaInvoiceChoices(nextContext).filter((choice) => !usedKeys.has(`${nextProductionId}|${choice.invoiceId}`) && !usedKeys.has(`${nextProductionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) && !usedKeys.has(`${nextProductionId}|${choice.appInvoiceNo.toUpperCase().replace(/\s+/g, "")}`));
     const picked = free.length === 1 ? free[0] : undefined;
-    const nextSource = { ...buildCoaSourceMap(nextContext), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
+    const nextSource = { ...withFormSources(buildCoaSourceMap(nextContext), nextContext, nextTemplate?.layout?.expiryMonths), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
     const nextValues = nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {};
     setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? dropRowsWithoutSource(lockFluteFixedCells(lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters), nextSource["production.flute"] || "", coaParameters), nextSource, coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
   };

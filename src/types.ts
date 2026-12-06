@@ -766,6 +766,8 @@ export type InvoiceCurrency = "INR" | "USD";
 export type OrderItemSource = "FG" | "PHP" | "PLATE" | "MATERIAL";
 
 export interface Order {
+  /** Customer PO date (6-Dec-2026); COA P.O. Date falls back to the Order Date. */
+  poDate?: string;
   id: string;
   firmId?: string;
   firmName?: string;
@@ -1476,6 +1478,8 @@ export interface CoaTemplateCell {
   locked?: boolean;
   /** Header field the template allows QC to type over on the COA Form (6-Dec-2026). */
   editable?: boolean;
+  /** COA header field code (COA Template Master header rows). */
+  headerField?: string;
 }
 
 /**
@@ -1505,6 +1509,8 @@ export interface CoaTemplateRow {
 
 export interface CoaTemplateLayout {
   title: string;
+  /** Shelf life in months for the EXP DATE header field (Mfg. Date + months). */
+  expiryMonths?: number;
   subtitle?: string;
   logoEnabled?: boolean;
   columns: number;

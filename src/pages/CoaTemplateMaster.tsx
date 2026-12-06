@@ -310,6 +310,9 @@ export function CoaTemplateMaster() {
             })}</tbody>
           </table>
         </div>
+        {layout.metadataRows.some((row) => readCoaHeaderRow(row).some((entry) => entry.field.code === "EXP_DATE")) ? <label className="mt-2 flex max-w-sm items-center gap-2 text-sm font-bold">Shelf life for EXP DATE (months)
+          <input type="number" min={1} value={layout.expiryMonths ?? ""} onChange={(event) => setLayout((current) => ({ ...current, expiryMonths: event.target.value ? Math.max(1, Math.round(Number(event.target.value))) : undefined }))} className="w-24 rounded border-2 border-black px-2 py-1" placeholder="12" />
+        </label> : null}
         <div className="mt-5 flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">Parameter Rows</h3><div className="flex flex-wrap items-center gap-2"><div className="w-72"><Select compact value={pickParameter} options={parameterOptions} placeholder="Add parameter from master…" onChange={(code) => { const parameter = parameters.find((value) => value.code === code); if (parameter) addParameterRow(parameter); setPickParameter(""); }} /></div><button type="button" title="New parameter (adds it to COA Parameter Master)" onClick={() => setNewParameter({ name: "", standard: "", source: "manual", rule: "none", ruleNumber: "" })} className="inline-flex h-9 w-9 items-center justify-center rounded border-2 border-emerald-700 bg-emerald-50 font-bold text-emerald-800 hover:bg-emerald-100"><Plus size={16} /></button><button type="button" onClick={addRow} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-2 text-sm font-bold"><Plus size={15} /> Blank Row</button></div></div>
         <div className="mt-3 overflow-x-auto rounded-md border border-slate-800 bg-white shadow-sm">
           <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
