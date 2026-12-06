@@ -11132,6 +11132,7 @@ async function initDb(retries = 5) {
                 { table: "orders", column: "rate", type: "DECIMAL(15,2)" },
                 { table: "orders", column: "orderAmount", type: "DECIMAL(15,2) DEFAULT 0" },
                 { table: "orders", column: "poType", type: "VARCHAR(50)" },
+                { table: "orders", column: "poDate", type: "VARCHAR(20) NULL" },
                 { table: "orders_schedule", column: "orderId", type: "VARCHAR(36) NOT NULL" },
                 { table: "orders_schedule", column: "scheduleNo", type: "VARCHAR(50)" },
                 { table: "orders_schedule", column: "scheduledDate", type: "VARCHAR(50) NOT NULL" },
@@ -18582,7 +18583,7 @@ app.post("/api/orders/:id/po", async (req, res) => {
         let poNumber = String(req.body?.poNumber || "").trim();
         if (poType !== "Verbal" && poType !== "Ref No.")
             return res.status(400).json({ error: "PO Type must be Verbal or Ref No." });
-        const [orderRows] = await db.query("SELECT id, orderDate, poType, poNumber FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+        const [orderRows] = await db.query("SELECT id, orderDate, poType, poNumber, erpCode, companyId, itemId FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
         const order = orderRows[0];
         if (!order)
             return res.status(404).json({ error: "Order not found." });
@@ -18594,17 +18595,17 @@ app.post("/api/orders/:id/po", async (req, res) => {
                 return res.status(400).json({ error: "PO Number is too long (max 100 characters)." });
         }
         if (poType === "Verbal") {
-            // Keep the order's own Verbal number; otherwise the next Verbal number of its financial year.
-            if (order.poType === "Verbal" && String(order.poNumber || "").trim())
-                poNumber = String(order.poNumber).trim();
-            else {
-                const dateKey = String(order.orderDate || "").slice(0, 10);
-                const fy = /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? financialYearLabel(dateKey) : financialYearLabel(new Date().toISOString().slice(0, 10));
-                const [verbalRows] = await db.query("SELECT poNumber FROM `orders` WHERE poType = 'Verbal' AND poNumber LIKE ? AND id <> ?", [`${fy}/%`, orderId]);
-                const max = verbalRows.reduce((top, row) => { const value = parseInt(String(row.poNumber || "").split("/")[1] || "0", 10); return Number.isFinite(value) && value > top ? value : top; }, 0);
-                poNumber = `${fy}/${max + 1}`;
-            }
+            // Verbal PO = VERBAL-DD/MM/YY-ERP (owner, 5-Dec-2026).
+            const [yyyy, mm, dd] = String(order.orderDate || "").slice(0, 10).split("-");
+            if (!yyyy || !mm || !dd || !String(order.erpCode || "").trim())
+                return res.status(400).json({ error: "The order needs an Order Date and ERP to make its Verbal PO Number." });
+            poNumber = `VERBAL-${dd}/${mm}/${yyyy.slice(-2)}-${String(order.erpCode).trim()}`;
         }
+        // Same PO + same company + same item on another active order is not allowed.
+        const poKey = poNumber.replace(/\s+/g, "").toUpperCase();
+        const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [orderId, poKey, String(order.companyId || ""), String(order.itemId || "")]);
+        if (dupRows[0])
+            return res.status(400).json({ error: `PO Number ${poNumber} with this item is already on ${dupRows[0].orderNo || "another order"} for this company.` });
         const who = String(user.name || user.email || "User");
         await db.query("UPDATE `orders` SET poType = ?, poNumber = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [poType, poNumber, who, new Date().toISOString(), orderId]);
         return res.json({ ok: true, poType, poNumber });
