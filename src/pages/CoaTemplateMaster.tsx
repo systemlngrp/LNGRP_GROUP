@@ -7,14 +7,14 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { COMMON_COA_KEY, COMMON_COA_NAME, coaParameterRowParts, defaultCoaLayout } from "../lib/coa";
 import { COA_CHECK_OPTIONS, COA_READING_OPTIONS, coaParameterForLabel, coaParameterToRecord, describeObservationSource, mergeCoaParameters, observationSourceFromText, plainRuleFromText, type CoaParameter, type CoaParameterRecord } from "../lib/coaParameters";
 import { buildCoaParameterRow, coaParameterCodeFromName } from "../lib/coaTemplateRows";
-import { COA_HEADER_FIELDS, buildCoaHeaderRow, readCoaHeaderRow } from "../lib/coaHeaderFields";
+import { COA_HEADER_FIELDS, bindCoaHeaderByLabel, buildCoaHeaderRow, readCoaHeaderRow } from "../lib/coaHeaderFields";
 import type { Company, CoaTemplate, CoaTemplateCell, CoaTemplateRow, Firm } from "../types";
 
 const input = "w-full rounded border-2 border-black bg-white px-2 py-2 text-sm";
 const actor = (user: any) => String(user?.userId || user?.name || "System User");
 const cleanParameterName = (name: string) => String(name || "").replace(/\\s*\\(already in template\\)\\s*/gi, "").trim();
 const cloneLayout = (template: CoaTemplate) => {
-  const layout = JSON.parse(JSON.stringify(template.layout));
+  const layout = bindCoaHeaderByLabel(JSON.parse(JSON.stringify(template.layout)));
   layout.parameterRows = (layout.parameterRows || []).map((row: CoaTemplateRow) => ({
     ...row,
     cells: row.cells.map((cell, index) => index === 1 ? { ...cell, label: cleanParameterName(cell.label || "") } : cell),

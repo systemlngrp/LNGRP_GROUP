@@ -9,7 +9,7 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { activeTemplateForCompany, applyCoaParameterMarks, coaNotNeededObservationIds, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
-import { COA_FETCHED_HEADER_BINDINGS } from "../lib/coaHeaderFields";
+import { COA_FETCHED_HEADER_BINDINGS, bindCoaHeaderByLabel } from "../lib/coaHeaderFields";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
 import { resolveCsStandard } from "../lib/pdiResult";
@@ -38,7 +38,7 @@ export function CoaForm() {
   const canEditFetched = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_COA_EDIT_FETCHED);
   const [productions, , productionsLoading] = useData<Production>("productions", [], { firmScope: "all" });
   const [companies, , companiesLoading] = useData<Company>("companies", [], { firmScope: "all" });
-  const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
+  const [firms, , firmsLoading] = useData<Firm>("firms", [], { firmScope: "all" });
   const [orders, , ordersLoading] = useData<Order>("orders", [], { firmScope: "all" });
   const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
   const [invoices, , invoicesLoading] = useData<Invoice>("invoices", [], { firmScope: "all" });
@@ -54,12 +54,14 @@ export function CoaForm() {
   const [dispatchPlans, , dispatchPlansLoading] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all" });
   const [boardlineRows] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all" });
   const [printingRows] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all" });
-  const [templates, , templatesLoading] = useData<CoaTemplate>("coa-templates", []);
+  const [rawTemplates, , templatesLoading] = useData<CoaTemplate>("coa-templates", []);
+  // Header boxes of sheet-made templates are bound by their label (Supplier, P.O. No./Date, Vehicle …).
+  const templates = useMemo(() => rawTemplates.map((template) => ({ ...template, layout: bindCoaHeaderByLabel(template.layout) })), [rawTemplates]);
   const [settings] = useData<Setting>("settings", []);
   const { items: npdItems, loading: npdLoading } = useNpdItemsWithoutStockState();
   // Everything a job's COA is filled from (6-Dec-2026): the job is not filled in before all of it has
   // loaded, so Item Name / Invoice No. / Qty are not saved blank on a slow load.
-  const dataReady = ![productionsLoading, companiesLoading, ordersLoading, schedulesLoading, invoicesLoading, invoiceLinesLoading, pdisLoading, loadingSlipsLoading, dispatchPlansLoading, templatesLoading, npdLoading].some(Boolean);
+  const dataReady = ![productionsLoading, firmsLoading, companiesLoading, ordersLoading, schedulesLoading, invoicesLoading, invoiceLinesLoading, pdisLoading, loadingSlipsLoading, dispatchPlansLoading, templatesLoading, npdLoading].some(Boolean);
   const [records, , , api] = useData<CoaRecord>("coa-records", []);
   const [productionId, setProductionId] = useState("");
   const [templateId, setTemplateId] = useState("");

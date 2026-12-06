@@ -151,7 +151,9 @@ export function resolveCoaSourceContext(production: Production, companies: Compa
   const order = orders.find((value) => id(value.id) === id(schedule?.orderId) || (id(value.companyId) === id((production as AnyRecord).companyId) && id(value.itemId) === id(production.itemId)));
   const companyId = id((production as AnyRecord).companyId || order?.companyId);
   const company = companies.find((value) => id(value.id) === companyId) || companies.find((value) => text(value.name).toLowerCase() === text((production as AnyRecord).companyName).toLowerCase());
-  const firm = firms.find((value) => id(value.id) === id(production.firmId));
+  // The job's own firm; inter-firm jobs may carry only the order / destination firm (6-Dec-2026).
+  const firmKey = id(production.firmId) || id((production as AnyRecord).orderFirmId) || id((production as AnyRecord).destinationFirmId) || id((production as AnyRecord).sourceFirmId);
+  const firm = firms.find((value) => id(value.id) === firmKey);
   // Invoices of this job only: the invoice lines raised against this job's loading slips
   // (same rule as the Summary Sheet). No invoice yet -> Invoice No. / Qty stay blank.
   const slipItems = new Map((loadingRecords || []).map((record) => [id(record.slip.id), record.itemIds.map((value) => id(value).toLowerCase())]));

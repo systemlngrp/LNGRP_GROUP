@@ -79,3 +79,49 @@ export function readCoaHeaderRow(row: CoaTemplateRow) {
   });
   return entries;
 }
+
+// Templates made from the old COA sheets name their header boxes in words ("Supplier Name & Address",
+// "P.O. Date", "Vehicle No." …) but some boxes were typed-in or bound to a narrower value. Each box is
+// matched to its Header Field by its label so the app fills it (owner, 6-Dec-2026).
+const HEADER_LABEL_RULES: Array<{ test: RegExp; code: string }> = [
+  { test: /supplier/i, code: "SUPPLIER" },
+  { test: /customer.*address|consignee.*address/i, code: "CUSTOMER_ADDRESS" },
+  { test: /^(job name|item name|pack reference|item)\b/i, code: "ITEM_NAME" },
+  { test: /paper\s*structure/i, code: "PAPER_STRUCTURE" },
+  { test: /vehicle|truck/i, code: "VEHICLE_NO" },
+  { test: /^p\.?\s*o\.?\s*(no|number)/i, code: "PO_NUMBER" },
+  { test: /^p\.?\s*o\.?\s*date/i, code: "PO_DATE" },
+  { test: /^inv(oice)?\.?\s*date/i, code: "INVOICE_DATE" },
+  { test: /^inv(oice)?\.?\s*(no|number)/i, code: "INVOICE_NO" },
+  { test: /^(invoice\s*)?(qty|quantity)|^pcs\b/i, code: "INVOICE_QTY" },
+  { test: /^(mfg|date of (mfg|manufactur))/i, code: "MFG_DATE" },
+  { test: /^exp(iry)?\.?\s*date/i, code: "EXP_DATE" },
+  { test: /^batch/i, code: "BATCH_NO" },
+  { test: /^erp/i, code: "ERP" },
+  { test: /^material\s*code/i, code: "MATERIAL_CODE" },
+];
+
+export function coaHeaderFieldForLabel(label: string) {
+  const clean = String(label || "").replace(/[:\s]+$/, "").trim();
+  const rule = HEADER_LABEL_RULES.find((entry) => entry.test.test(clean));
+  return rule ? COA_HEADER_FIELDS.find((field) => field.code === rule.code) : undefined;
+}
+
+/** Header boxes bound by their label (only boxes not already set up through Header Rows). */
+export function bindCoaHeaderByLabel<T extends { metadataRows?: CoaTemplateRow[] }>(layout: T): T {
+  if (!layout?.metadataRows?.length) return layout;
+  let changed = false;
+  const metadataRows = layout.metadataRows.map((row) => ({
+    ...row,
+    cells: row.cells.map((cell, index) => {
+      if (cell.kind === "static" || cell.headerField) return cell;
+      const previous = row.cells[index - 1];
+      if (!previous || previous.kind !== "static") return cell;
+      const field = coaHeaderFieldForLabel(String(previous.label || ""));
+      if (!field || !field.binding || cell.binding === field.binding) return cell;
+      changed = true;
+      return { ...cell, kind: "binding" as const, binding: field.binding, inputType: field.inputType, headerField: field.code };
+    }),
+  }));
+  return changed ? { ...layout, metadataRows } : layout;
+}
