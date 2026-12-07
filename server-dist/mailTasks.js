@@ -472,8 +472,15 @@ export function registerMailTasks(app, deps) {
                 where.push("NOT EXISTS (SELECT 1 FROM `task_routing` r WHERE r.`taskId` = t.`id`)");
             }
             else {
-                join = "JOIN `task_people` me ON me.`taskId` = t.`id` AND me.`userId` = ? AND me.`role` = ?";
-                params.push(user.id, view === "tracking" ? "tracker" : "assignee");
+                if (view !== "tracking" && String(req.query.any || "") === "1") {
+                    // My Tasks tiles: every task I am on, as assignee or tracker (the same people as in Tracking, plus me).
+                    join = "JOIN `task_people` me ON me.`taskId` = t.`id` AND me.`userId` = ?";
+                    params.push(user.id);
+                }
+                else {
+                    join = "JOIN `task_people` me ON me.`taskId` = t.`id` AND me.`userId` = ? AND me.`role` = ?";
+                    params.push(user.id, view === "tracking" ? "tracker" : "assignee");
+                }
             }
             // Mails the AI (or a person) marked as needing no action stay out of Open and have a list of their own.
             if (status === "open")
