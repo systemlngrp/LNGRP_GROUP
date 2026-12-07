@@ -18741,6 +18741,67 @@ app.post("/api/invoices/:id/release-tally", async (req, res) => {
 });
 // Orders Master: change an order's PO Type at any stage. Admin, and the
 // users ticked in Settings (orderPoUpdateUsers), only.
+// QC auto-correction tolerances (owner, 7-Dec-2026): one JSON row, read by the QC forms,
+// changed only by Admin on Boardline QC Settings / Printing QC Settings.
+let qcToleranceTableReady = false;
+async function ensureQcToleranceTable(db) {
+    if (qcToleranceTableReady)
+        return;
+    await db.query("CREATE TABLE IF NOT EXISTS `qc_tolerance_settings` (id VARCHAR(32) NOT NULL PRIMARY KEY, data TEXT NULL, updatedBy VARCHAR(255) NULL, updatedAt VARCHAR(40) NULL)");
+    qcToleranceTableReady = true;
+}
+app.get("/api/qc-tolerances", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        await ensureQcToleranceTable(db);
+        const [rows] = await db.query("SELECT data, updatedBy, updatedAt FROM `qc_tolerance_settings` WHERE id = 'default' LIMIT 1");
+        const row = rows[0];
+        let data = null;
+        try {
+            data = row?.data ? JSON.parse(String(row.data)) : null;
+        }
+        catch {
+            data = null;
+        }
+        return res.json({ data, updatedBy: row?.updatedBy || "", updatedAt: row?.updatedAt || "" });
+    }
+    catch (error) {
+        console.error("[qc-tolerances] load failed", error.message);
+        return res.status(500).json({ error: "Unable to load the QC settings." });
+    }
+});
+app.post("/api/qc-tolerances", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can change the QC settings." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        await ensureQcToleranceTable(db);
+        const data = req.body?.data;
+        if (!data || typeof data !== "object")
+            return res.status(400).json({ error: "Nothing to save." });
+        const text = JSON.stringify(data);
+        if (text.length > 20000)
+            return res.status(400).json({ error: "QC settings are too large." });
+        const who = String(user.name || user.email || "Admin");
+        const now = new Date().toISOString();
+        await db.query("INSERT INTO `qc_tolerance_settings` (id, data, updatedBy, updatedAt) VALUES ('default', ?, ?, ?) ON DUPLICATE KEY UPDATE data = VALUES(data), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)", [text, who, now]);
+        return res.json({ ok: true, data, updatedBy: who, updatedAt: now });
+    }
+    catch (error) {
+        console.error("[qc-tolerances] save failed", error.message);
+        return res.status(500).json({ error: "Unable to save the QC settings." });
+    }
+});
 // Admin Order Qty edit: replaced by Additional Qty with Admin approval (owner, 7-Dec-2026).
 app.post("/api/orders/:id/qty", (_req, res) => res.status(410).json({ error: "Order Qty edit is replaced by Add Qty (Admin approval) in Orders Master." }));
 // Additional Order Qty (owner, 7-Dec-2026): anyone can ask for extra qty on an open order;
