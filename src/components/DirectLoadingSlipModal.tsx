@@ -76,6 +76,8 @@ export function DirectLoadingSlipModal({
   const isPage = variant === "page";
   const [draft, setDraft] = useState<Draft>(makeDraft());
   const [isSaving, setIsSaving] = useState(false);
+  // After a Save with missing details, empty required fields get a red border.
+  const [tried, setTried] = useState(false);
   const company = useMemo(() => companies.find((row) => row.id === draft.companyId), [companies, draft.companyId]);
   const firm = useMemo(() => firms.find((row) => row.id === draft.firmId), [firms, draft.firmId]);
   // Scrap sale to Megha Trading: Firm 1 (Unit-I), scrap items only, no packing.
@@ -238,6 +240,7 @@ export function DirectLoadingSlipModal({
 
   const handleSave = async () => {
     if (!previewSlip) {
+      setTried(true);
       alert("Please select firm, company, item, truck number, and loaded qty.");
       return;
     }
@@ -245,7 +248,7 @@ export function DirectLoadingSlipModal({
     try {
       // onSave returns false when nothing was saved (e.g. a stock alert): keep the entries.
       const saved = await onSave({ slip: previewSlip, phpDetails, plateDetails });
-      if (saved !== false) setDraft(makeDraft());
+      if (saved !== false) { setDraft(makeDraft()); setTried(false); }
     } finally {
       setIsSaving(false);
     }
@@ -256,7 +259,7 @@ export function DirectLoadingSlipModal({
   return (
     <div className={isPage ? "w-full" : "fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"}>
       <div className={isPage ? "flex w-full flex-col overflow-hidden rounded border-2 border-black bg-white" : "flex max-h-[95vh] w-full max-w-5xl flex-col overflow-hidden rounded border-2 border-black bg-white shadow-[10px_10px_0px_0px_rgba(0,0,0,1)]"}>
-        <div className={isPage ? "hidden" : "flex items-center justify-between border-b-2 border-black bg-slate-900 px-6 py-4 text-white"}>
+        <div className={isPage ? "hidden" : "flex items-center justify-between border-b-2 border-black bg-blue-900 px-6 py-4 text-white"}>
           <div>
             <h3 className="text-lg font-black uppercase">Direct Loading Slip</h3>
           </div>
@@ -266,8 +269,9 @@ export function DirectLoadingSlipModal({
         </div>
 
         <div className={isPage ? "space-y-6 p-3 sm:p-6" : "space-y-6 overflow-y-auto p-6"}>
-          <div className="space-y-4 rounded border border-black p-2 sm:p-4">
-            <table data-form-grid="true" className="w-full border-collapse border border-black">
+          <div className="space-y-4 overflow-hidden rounded border-2 border-blue-700 bg-blue-50 p-2 sm:p-4">
+            <div className="-mx-2 -mt-2 mb-1 bg-blue-700 px-3 py-1.5 text-xs font-black uppercase tracking-wide text-white sm:-mx-4 sm:-mt-4">Slip Details</div>
+            <table data-form-grid="true" className="w-full border-collapse border border-blue-700 bg-white">
               <tbody>
                 <tr className="border-b border-black">
                   <td colSpan={2} className="p-3 align-top">
@@ -280,7 +284,8 @@ export function DirectLoadingSlipModal({
                         placeholder="Select Firm"
                         disabled={scrapSale && Boolean(firmOne)}
                       />,
-                      true
+                      true,
+                      tried && !draft.firmId
                     )}
                   </td>
                 </tr>
@@ -305,7 +310,8 @@ export function DirectLoadingSlipModal({
                         onChange={selectCompany}
                         placeholder="Select Company"
                       />,
-                      true
+                      true,
+                      tried && !draft.companyId
                     )}
                   </td>
                 </tr>
@@ -321,7 +327,7 @@ export function DirectLoadingSlipModal({
                             type="button"
                             disabled={scrapSale && value !== "MATERIAL"}
                             onClick={() => chooseItemType(value)}
-                            className={`rounded border-2 px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40 ${effectiveItemType === value ? "border-indigo-700 bg-indigo-700 text-white" : "border-black bg-white text-black"}`}
+                            className={`rounded border-2 px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40 ${effectiveItemType === value ? ({ FG: "border-indigo-700 bg-indigo-700", PHP: "border-teal-700 bg-teal-600", PLATE: "border-purple-700 bg-purple-600", MATERIAL: "border-amber-600 bg-amber-500" } as const)[value] + " text-white" : "border-black bg-white text-black"}`}
                           >
                             {label}
                           </button>
@@ -342,7 +348,8 @@ export function DirectLoadingSlipModal({
                         disabled={false}
                       />
                       </>,
-                      true
+                      true,
+                      tried && !draft.itemId
                     )}
                   </td>
                   <td className="w-1/2 p-3 align-top">
@@ -365,14 +372,15 @@ export function DirectLoadingSlipModal({
                           ))}
                         </datalist>
                       </>,
-                      true
+                      true,
+                      tried && !String(draft.manualTruckNo || "").trim() && !draft.truckId
                     )}
                   </td>
                 </tr>
               </tbody>
             </table>
 
-            <div className="grid max-w-2xl grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 rounded border-2 border-emerald-600 bg-emerald-50 p-3 md:grid-cols-2">
               <div>
                 {field(
                   "Loaded Qty",
@@ -381,9 +389,10 @@ export function DirectLoadingSlipModal({
                     min={0}
                     value={draft.loadedQty}
                     onChange={(e) => setDraft((prev) => ({ ...prev, loadedQty: e.target.value === "" ? "" : Number(e.target.value) }))}
-                    className="w-full rounded border border-black px-3 py-2 text-sm"
+                    className="w-full rounded border-2 border-black bg-yellow-100 px-3 py-2 text-sm font-bold"
                   />,
-                  true
+                  true,
+                  tried && !(Number(draft.loadedQty) > 0)
                 )}
               </div>
               <div>
@@ -395,7 +404,7 @@ export function DirectLoadingSlipModal({
                     step="0.00001"
                     value={draft.rate}
                     onChange={(e) => setDraft((prev) => ({ ...prev, rate: e.target.value === "" ? "" : Number(e.target.value) }))}
-                    className="w-full rounded border border-black px-3 py-2 text-sm"
+                    className="w-full rounded border-2 border-black bg-white px-3 py-2 text-sm"
                   />
                 )}
               </div>
@@ -403,19 +412,19 @@ export function DirectLoadingSlipModal({
           </div>
 
           {scrapSale ? <div className="rounded border border-black bg-amber-50 p-3 text-xs font-bold">Scrap sale to Megha Trading: Firm 1 only, Loaded Qty in kg, no packing details.</div> : null}
-          <div className={scrapSale ? "hidden" : "rounded border border-black p-4"}>
+          <div className={scrapSale ? "hidden" : "rounded border-2 border-orange-500 bg-orange-50 p-4"}>
             <div className="mb-3 flex items-center justify-between">
-              <h4 className="text-sm font-black uppercase">Packing Details</h4>
+              <h4 className="text-sm font-black uppercase text-orange-800">Packing Details</h4>
               <button
                 type="button"
                 onClick={() => setDraft((prev) => ({ ...prev, packingDetails: [...prev.packingDetails, makePacking()] }))}
-                className="rounded border border-black bg-white px-3 py-1 text-[10px] font-black uppercase"
+                className="rounded border border-blue-800 bg-blue-600 px-3 py-1 text-[10px] font-black uppercase text-white hover:bg-blue-700"
               >
                 <Plus size={12} className="inline" /> Add Row
               </button>
             </div>
-            <table className="min-w-full border-collapse border border-black">
-              <thead className="sticky top-0 z-30 bg-slate-100">
+            <table className="min-w-full border-collapse border border-black bg-white">
+              <thead className="sticky top-0 z-30 bg-blue-700 text-white">
                 <tr className="divide-x divide-black">
                   <th className="px-3 py-2 text-left text-[10px] font-black uppercase">Bundles</th>
                   <th className="px-3 py-2 text-left text-[10px] font-black uppercase">Pack Size</th>
@@ -444,7 +453,7 @@ export function DirectLoadingSlipModal({
                         className="w-full rounded border border-black px-2 py-1 text-sm"
                       />
                     </td>
-                    <td className="px-3 py-2 text-sm font-bold text-indigo-700">
+                    <td className="px-3 py-2 text-sm font-bold text-emerald-700">
                       {(Number(row.bundles || 0) * Number(row.packSize || 0)).toLocaleString()}
                     </td>
                     <td className="px-3 py-2 text-center">
@@ -503,14 +512,14 @@ export function DirectLoadingSlipModal({
   );
 }
 
-function field(label: string, control: React.ReactNode, required = false) {
+function field(label: string, control: React.ReactNode, required = false, invalid = false) {
   return (
     <div className="space-y-1">
-      <label className="text-[10px] font-black uppercase text-slate-500">
+      <label className={`text-[10px] font-black uppercase ${invalid ? "text-red-700" : "text-blue-900"}`}>
         {label}
         {required ? <span className="text-red-600"> *</span> : null}
       </label>
-      {control}
+      <div className={invalid ? "rounded ring-2 ring-red-600" : undefined}>{control}</div>
     </div>
   );
 }
