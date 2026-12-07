@@ -1,0 +1,1 @@
+const t=s=>String(s??"").trim(),e=s=>/megha\s*trading/i.test(t(s)),a=s=>/unit\s*[-–]?\s*(?:i|1)(?![iv\d])/i.test(t(s?.firmName))||/unit\s*[-–]?\s*(?:i|1)(?![iv\d])/i.test(t(s?.shortName)),i=new Set(["99010001","99010004"]),n=s=>i.has(t(s?.erp))||/scrap/i.test(t(s?.name));export{a,e as b,n as i};
