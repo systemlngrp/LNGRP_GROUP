@@ -962,7 +962,7 @@ export function OrderForm() {
                 Total (saved + new rows) cannot be more than the Order Qty. Phones: cards; wider: table. */}
             <div className="rounded-md border border-slate-300 p-3">
               <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <span className="text-sm font-semibold text-slate-700">Delivery Schedule <span className="font-normal text-slate-500">(optional; the balance stays in Pending Scheduling)</span></span>
+                <span className="text-sm font-semibold text-slate-700">Delivery Schedule</span>
                 <button
                   type="button"
                   disabled={scheduleBalance <= 0}
@@ -995,7 +995,6 @@ export function OrderForm() {
                     </div>
                   </div>
                 ))}
-                {!existingSchedules.length && !scheduleRows.length ? <div className="rounded border border-dashed border-slate-300 p-2 text-center text-sm text-slate-500">No schedule rows. The order goes to Pending Scheduling as usual.</div> : null}
               </div>
               {/* Wider screens: table */}
               <div className="hidden sm:block">
@@ -1009,7 +1008,6 @@ export function OrderForm() {
                       <td className="border px-1 py-1"><input type="number" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className={`w-full rounded border p-1.5 ${scheduleOver > 0 ? "border-red-500 bg-red-50" : "border-slate-300"}`} /></td>
                       <td className="border px-1 py-1 text-center"><button type="button" title="Remove row" onClick={() => setScheduleRows((rows) => rows.filter((entry) => entry.key !== row.key))} className="rounded p-1 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></td>
                     </tr>)}
-                    {!existingSchedules.length && !scheduleRows.length ? <tr><td colSpan={4} className="border px-2 py-2 text-center text-slate-500">No schedule rows. The order goes to Pending Scheduling as usual.</td></tr> : null}
                   </tbody>
                 </table>
               </div>
