@@ -75,7 +75,11 @@ export function OrderForm() {
     return Number.isFinite(qtyNumber) && Number.isFinite(rateNumber) ? qtyNumber * rateNumber : 0;
   })();
   // Order By is always the logged-in user (an edited order keeps its original Order By).
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, canOpenPage } = useAuth();
+  // Owner, 7-Dec-2026: after Save the user stays here (no jump to Orders Master, which some
+  // users cannot open). Editing an order opened from Orders Master returns there if allowed.
+  const canOpenOrdersMaster = canOpenPage("/orders/master");
+  const [savedMessage, setSavedMessage] = useState("");
   const [orderBy, setOrderBy] = useState("");
   useEffect(() => {
     if (!editingId && currentUser?.id) setOrderBy(String(currentUser.id));
@@ -696,10 +700,19 @@ export function OrderForm() {
         } as any))]);
       }
 
+      const wasEditing = Boolean(editingId);
+      const savedCompany = companies.find((company) => company.id === companyId)?.name || "";
+      const savedItem = otherMode ? itemDescription.trim() : (itemOptions.find((option) => option.value === itemId)?.label || erpCode);
       resetForm();
-      setIsFormOpen(false);
       setIsSubmitting(false);
-      navigate("/orders/master");
+      if (wasEditing && canOpenOrdersMaster) {
+        setIsFormOpen(false);
+        navigate("/orders/master");
+        return;
+      }
+      setIsFormOpen(true);
+      setSavedMessage(`Order ${wasEditing ? "updated" : "saved"}: ${savedCompany}${savedItem ? ` – ${savedItem}` : ""}, Qty ${Number(payload.qty || 0).toLocaleString("en-IN")}${filledScheduleRows.length ? ` · Delivery Schedule saved (${filledScheduleRows.length} row${filledScheduleRows.length > 1 ? "s" : ""})` : ""}.`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     }, 500);
   };
 
@@ -782,7 +795,7 @@ export function OrderForm() {
   // Save / Cancel, shown at the top and the bottom of the form.
   const formActions = (
     <div className="grid grid-cols-2 gap-3 sm:flex sm:justify-end">
-      <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-3 sm:py-2.5 rounded-md font-semibold">Cancel</button>
+      <button type="button" onClick={() => { const wasEditing = Boolean(editingId); resetForm(); setSavedMessage(""); if (wasEditing && canOpenOrdersMaster) { setIsFormOpen(false); navigate("/orders/master"); } else { setIsFormOpen(true); } }} className="bg-white text-black border border-slate-300 px-6 py-3 sm:py-2.5 rounded-md font-semibold">Cancel</button>
       <button type="submit" disabled={isSubmitting || scheduleOver > 0} title={scheduleOver > 0 ? "Delivery Schedule total is more than the Order Qty" : undefined} className="bg-emerald-600 text-white px-6 py-3 sm:py-2.5 rounded-md font-semibold shadow disabled:opacity-50">{isSubmitting ? <Spinner /> : "Save"}</button>
     </div>
   );
@@ -845,6 +858,12 @@ export function OrderForm() {
 
       {isFormOpen && (
         <form onSubmit={handleSubmit} className="bg-white p-3 sm:p-6 rounded shadow-lg border border-slate-200 space-y-6 max-w-4xl mx-auto">
+          {savedMessage ? (
+            <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded border-2 border-emerald-700 bg-emerald-100 px-4 py-3 text-sm font-bold text-emerald-900">
+              <span>{savedMessage}</span>
+              {canOpenOrdersMaster ? <button type="button" onClick={() => navigate("/orders/master")} className="rounded border border-emerald-700 bg-white px-3 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50">Go to Orders Master</button> : null}
+            </div>
+          ) : null}
           {formActions}
           <div className="space-y-4">
             <div>
