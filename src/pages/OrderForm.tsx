@@ -1037,20 +1037,30 @@ export function OrderForm() {
                   </div>
                 ))}
               </div>
-              {/* Wider screens: table */}
-              <div className="hidden lg:block">
-                <table className="w-full table-fixed border-collapse text-sm">
-                  <thead><tr className="bg-slate-100 text-left"><th className="border px-2 py-1 w-10">#</th><th className="border px-2 py-1">Schedule Date</th><th className="border px-2 py-1">Qty</th><th className="border px-2 py-1 w-12"></th></tr></thead>
-                  <tbody>
-                    {existingSchedules.map((row, index) => <tr key={row.id} className="bg-slate-50 text-slate-600"><td className="border px-2 py-1">{index + 1}</td><td className="border px-2 py-1">{formatDate(row.scheduledDate)} <span className="text-xs">({(row as any).scheduleNo || "saved"})</span></td><td className="border px-2 py-1">{Number(row.qty || 0).toLocaleString("en-IN")}</td><td className="border px-2 py-1 text-xs" title="Change saved schedules in Pending Scheduling">saved</td></tr>)}
-                    {scheduleRows.map((row, index) => <tr key={row.key}>
-                      <td className="border px-2 py-1">{existingSchedules.length + index + 1}</td>
-                      <td className="border px-1 py-1"><input type="date" min={orderDate} value={row.scheduledDate} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, scheduledDate: e.target.value } : entry))} className="w-full rounded border border-slate-300 p-1.5" /></td>
-                      <td className="border px-1 py-1"><input type="number" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className={`w-full rounded border p-1.5 ${scheduleOver > 0 ? "border-red-500 bg-red-50" : "border-slate-300"}`} /></td>
-                      <td className="border px-1 py-1 text-center"><button type="button" title="Remove row" onClick={() => setScheduleRows((rows) => rows.filter((entry) => entry.key !== row.key))} className="rounded p-1 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></td>
-                    </tr>)}
-                  </tbody>
-                </table>
+              {/* Wider screens: simple grid (not a <table>, so the app's table tools leave it alone) */}
+              <div className="hidden overflow-hidden rounded border border-slate-300 text-sm lg:block">
+                <div className="grid grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_3rem] bg-slate-100 font-semibold text-slate-700">
+                  <div className="border-r border-slate-300 px-2 py-1.5">#</div>
+                  <div className="border-r border-slate-300 px-2 py-1.5">Schedule Date</div>
+                  <div className="border-r border-slate-300 px-2 py-1.5">Qty</div>
+                  <div className="px-2 py-1.5"></div>
+                </div>
+                {existingSchedules.map((row, index) => (
+                  <div key={row.id} className="grid grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_3rem] border-t border-slate-300 bg-slate-50 text-slate-600">
+                    <div className="border-r border-slate-300 px-2 py-1.5">{index + 1}</div>
+                    <div className="border-r border-slate-300 px-2 py-1.5">{formatDate(row.scheduledDate)} <span className="text-xs">({(row as any).scheduleNo || "saved"})</span></div>
+                    <div className="border-r border-slate-300 px-2 py-1.5">{Number(row.qty || 0).toLocaleString("en-IN")}</div>
+                    <div className="px-2 py-1.5 text-xs" title="Change saved schedules in Pending Scheduling">saved</div>
+                  </div>
+                ))}
+                {scheduleRows.map((row, index) => (
+                  <div key={row.key} className="grid grid-cols-[3rem_minmax(0,1fr)_minmax(0,1fr)_3rem] border-t border-slate-300">
+                    <div className="border-r border-slate-300 px-2 py-1.5">{existingSchedules.length + index + 1}</div>
+                    <div className="border-r border-slate-300 px-1 py-1"><input type="date" min={orderDate} value={row.scheduledDate} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, scheduledDate: e.target.value } : entry))} className="w-full rounded border border-slate-300 p-1.5" /></div>
+                    <div className="border-r border-slate-300 px-1 py-1"><input type="number" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className={`w-full rounded border p-1.5 ${scheduleOver > 0 ? "border-red-500 bg-red-50" : "border-slate-300"}`} /></div>
+                    <div className="flex items-center justify-center px-1 py-1"><button type="button" title="Remove row" onClick={() => setScheduleRows((rows) => rows.filter((entry) => entry.key !== row.key))} className="rounded p-1 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></div>
+                  </div>
+                ))}
               </div>
               <div className={`mt-2 flex flex-wrap gap-x-2 text-sm font-semibold ${scheduleOver > 0 ? "text-red-600" : "text-slate-700"}`}>
                 <span>Scheduled Total: {scheduleTotal.toLocaleString("en-IN")}</span>
