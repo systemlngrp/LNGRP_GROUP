@@ -192,20 +192,21 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
                 <td className={TD}>
                   <div className="flex flex-wrap justify-center gap-1">
                     {(row.tags || []).map((entry) => (
-                      <button
+                      // A span, not a button: the app's table handling treats a column of buttons as
+                      // a narrow, unwrapped "action" column, and the tags then spill over "From".
+                      <span
                         key={entry.id}
-                        type="button"
                         title="Show only tasks with this tag"
                         onClick={(event) => { event.stopPropagation(); setTag(entry.id); }}
-                        className="rounded border border-slate-500 bg-slate-100 px-1.5 text-[11px] font-bold hover:bg-indigo-100"
+                        className="max-w-full cursor-pointer whitespace-normal break-words rounded border border-slate-500 bg-slate-100 px-1.5 text-center text-[11px] font-bold hover:bg-indigo-100"
                       >
                         {entry.name}
-                      </button>
+                      </span>
                     ))}
                     {row.noAction ? <span className="rounded border border-slate-400 bg-white px-1.5 text-[11px] font-bold text-black">No action</span> : null}
                   </div>
                 </td>
-                <td className={TD} title={row.sender}>{senderName(row.sender)}</td>
+                <td className={TD} title={row.sender} style={{ overflowWrap: "anywhere" }}>{senderName(row.sender)}</td>
                 <td className={TD}>{row.assignees.join(", ") || <span className="text-black">Nobody matched</span>}</td>
                 {view === "all" ? <td className={TD}>{row.trackers.join(", ")}</td> : null}
                 <td className={TD}>
