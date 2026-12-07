@@ -18635,6 +18635,79 @@ app.post("/api/invoices/:id/release-tally", async (req, res) => {
 });
 // Orders Master: change an order's PO Type at any stage. Admin, and the
 // users ticked in Settings (orderPoUpdateUsers), only.
+// Order Qty edit (owner, 7-Dec-2026): Admin only. Not below the qty already scheduled
+// (schedule qty − cancelled) or invoiced; amount = qty × rate; status follows the
+// unscheduled balance; every change is logged in order_qty_changes.
+app.post("/api/orders/:id/qty", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can change the Order Qty." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const orderId = String(req.params.id || "").trim();
+        const newQty = Number(req.body?.qty);
+        const reason = String(req.body?.reason || "").trim().slice(0, 500);
+        if (!Number.isFinite(newQty) || newQty <= 0)
+            return res.status(400).json({ error: "Enter a valid Order Qty above 0." });
+        if (!reason)
+            return res.status(400).json({ error: "Enter the reason." });
+        const [orderRows] = await db.query("SELECT id, orderNo, qty, rate, status FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+        const order = orderRows[0];
+        if (!order)
+            return res.status(404).json({ error: "Order not found." });
+        if (String(order.status || "") === "Cancelled")
+            return res.status(400).json({ error: "A cancelled order cannot be edited." });
+        const oldQty = Number(order.qty || 0);
+        if (newQty === oldQty)
+            return res.status(400).json({ error: "The new qty is the same as the current qty." });
+        const [schRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS gross, COALESCE(SUM(COALESCE(qty, 0) - COALESCE(canceledQty, 0)), 0) AS net FROM `orders_schedule` WHERE orderId = ?", [orderId]);
+        const grossScheduled = Number(schRows[0]?.gross || 0);
+        const netScheduled = Number(schRows[0]?.net || 0);
+        if (newQty < netScheduled)
+            return res.status(400).json({ error: `Cannot be less than ${netScheduled} already scheduled. Cancel the schedule qty first.` });
+        // Invoiced = qty on invoiced loading slips of this order's dispatch plans (as Orders Master shows).
+        const [planRows] = await db.query("SELECT id FROM `dispatch_plans` WHERE orderId = ?", [orderId]);
+        const planIds = new Set(planRows.map((row) => String(row.id)));
+        let invoicedQty = 0;
+        if (planIds.size) {
+            const likes = [...planIds].map(() => "`lines` LIKE ?").join(" OR ");
+            const [slipRows] = await db.query(`SELECT \`lines\` FROM \`loading_slips\` WHERE COALESCE(invoiceId, '') <> '' AND COALESCE(status, '') <> 'Cancelled' AND (${likes})`, [...planIds].map((id) => `%${id}%`));
+            for (const slip of slipRows) {
+                let lines = [];
+                try {
+                    const parsed = typeof slip.lines === "string" ? JSON.parse(slip.lines) : slip.lines;
+                    lines = Array.isArray(parsed) ? parsed : [];
+                }
+                catch {
+                    lines = [];
+                }
+                lines.forEach((line) => { if (planIds.has(String(line?.dispatchPlanId || "")))
+                    invoicedQty += Number(line?.loadedQty || 0); });
+            }
+        }
+        if (newQty < invoicedQty)
+            return res.status(400).json({ error: `Cannot be less than ${invoicedQty} already invoiced.` });
+        const rate = Number(order.rate || 0);
+        const orderAmount = Math.round(newQty * rate * 100) / 100;
+        let status = String(order.status || "");
+        if (status === "Scheduled" || status === "Pending Scheduling")
+            status = newQty > grossScheduled ? "Pending Scheduling" : "Scheduled";
+        const who = String(user.name || user.email || "Admin");
+        const now = new Date().toISOString();
+        await db.query("CREATE TABLE IF NOT EXISTS `order_qty_changes` (id VARCHAR(64) NOT NULL PRIMARY KEY, orderId VARCHAR(64) NOT NULL, orderNo VARCHAR(100) NULL, oldQty DECIMAL(15,2) NULL, newQty DECIMAL(15,2) NULL, reason VARCHAR(500) NULL, changedBy VARCHAR(255) NULL, changedAt VARCHAR(40) NULL, KEY idx_oqc_order (orderId))");
+        await db.query("UPDATE `orders` SET qty = ?, orderAmount = ?, status = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newQty, orderAmount, status, who, now, orderId]);
+        await db.query("INSERT INTO `order_qty_changes` (id, orderId, orderNo, oldQty, newQty, reason, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), orderId, String(order.orderNo || ""), oldQty, newQty, reason, who, now]);
+        return res.json({ ok: true, qty: newQty, orderAmount, status });
+    }
+    catch (error) {
+        console.error("[order-qty] failed", error.message);
+        return res.status(500).json({ error: "Unable to update the Order Qty." });
+    }
+});
 app.post("/api/orders/:id/po", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
