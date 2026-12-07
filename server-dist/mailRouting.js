@@ -120,64 +120,184 @@ export async function forgetTagPeople(db, tagId) {
     await db.query("DELETE FROM `task_tag_people` WHERE `tagId` = ?", [tagId]);
     await db.query("DELETE FROM `task_tag_mapping` WHERE `tagId` = ?", [tagId]);
 }
+const CHUNK = 200;
 /**
- * Puts the people of the task's tags on the task. Only adds people, never removes them,
- * and leaves a task alone once a person has reassigned it by hand.
+ * Sets the people of tasks exactly as their tags say: the tags' assignees and trackers go
+ * on, everybody else comes off. The Task Tags Master is the one rule.
+ *  - A task a person reassigned by hand is left alone.
+ *  - A Done task is left alone (a held one still gets its people, nobody is removed).
+ *  - A task whose tags have no assignee is held back (Untagged Tasks / Unmapped Tags).
+ *  - An older task, whose people came from the mail's recipients, is taken over only when
+ *    `adopt` is set.
+ * `released` counts the tasks that were waiting and now have their people.
  */
-export async function routeTaskByTags(db, taskId) {
-    const state = await routingState(db, taskId);
-    if (!state)
-        return "skipped";
-    const [taskRows] = await db.query("SELECT `reassigned` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
-    const task = taskRows[0];
-    if (!task || Number(task.reassigned || 0) === 1)
-        return "skipped";
+export async function syncTasksByTags(db, taskIds, opts = {}) {
+    const outcomes = new Map();
+    let released = 0;
+    let changed = 0;
+    const ids = [...new Set(taskIds.map((id) => String(id || "")).filter(Boolean))];
+    if (!ids.length)
+        return { outcomes, released, changed };
     const names = await activeUserNames(db);
-    const [peopleRows] = await db.query("SELECT p.`userId`, p.`role`, g.`name` AS tagName FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` JOIN `task_tag_people` p ON p.`tagId` = l.`tagId` WHERE l.`taskId` = ?", [taskId]);
-    const rows = peopleRows
-        .filter((row) => names.has(String(row.userId)))
-        .map((row) => ({ ...row, name: names.get(String(row.userId)) || "" }))
-        .sort((a, b) => a.name.localeCompare(b.name));
-    const wanted = new Map();
-    const tagNames = new Set();
-    for (const row of rows) {
+    const [tagPeopleRows] = await db.query("SELECT `tagId`, `userId`, `role` FROM `task_tag_people`");
+    const peopleOfTag = new Map();
+    for (const row of tagPeopleRows) {
         const userId = String(row.userId);
-        const role = row.role === "assignee" ? "assignee" : "tracker";
-        if (role === "assignee")
-            tagNames.add(String(row.tagName));
-        if (role === "assignee" || !wanted.has(userId))
-            wanted.set(userId, { name: String(row.name || ""), role });
+        if (!names.has(userId))
+            continue;
+        const list = peopleOfTag.get(String(row.tagId)) || [];
+        list.push({ userId, role: row.role === "assignee" ? "assignee" : "tracker" });
+        peopleOfTag.set(String(row.tagId), list);
     }
-    const assigneeNames = [...wanted.values()].filter((person) => person.role === "assignee").map((person) => person.name);
-    if (!assigneeNames.length)
-        return state === "Held" ? "held" : "skipped";
-    const [presentRows] = await db.query("SELECT `userId`, `role` FROM `task_people` WHERE `taskId` = ?", [taskId]);
-    const present = new Map(presentRows.map((row) => [String(row.userId), String(row.role)]));
-    const now = nowIso();
-    for (const [userId, person] of wanted) {
-        if (!present.has(userId)) {
-            await db.query("INSERT IGNORE INTO `task_people` (`id`, `taskId`, `userId`, `userName`, `role`, `addedAt`) VALUES (?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), taskId, userId, person.name, person.role, now]);
+    for (let start = 0; start < ids.length; start += CHUNK) {
+        const chunk = ids.slice(start, start + CHUNK);
+        const [taskRows] = await db.query("SELECT `id`, `status`, `reassigned` FROM `tasks` WHERE `id` IN (?)", [chunk]);
+        const taskById = new Map(taskRows.map((row) => [String(row.id), row]));
+        const [routingRows] = await db.query("SELECT `taskId`, `state` FROM `task_routing` WHERE `taskId` IN (?)", [chunk]);
+        const stateById = new Map(routingRows.map((row) => [String(row.taskId), String(row.state)]));
+        const [linkRows] = await db.query("SELECT l.`taskId`, l.`tagId`, g.`name` FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE l.`taskId` IN (?)", [chunk]);
+        const linksById = new Map();
+        for (const row of linkRows) {
+            const list = linksById.get(String(row.taskId)) || [];
+            list.push({ tagId: String(row.tagId), name: String(row.name || "") });
+            linksById.set(String(row.taskId), list);
         }
-        else if (person.role === "assignee" && present.get(userId) !== "assignee") {
-            await db.query("UPDATE `task_people` SET `role` = 'assignee' WHERE `taskId` = ? AND `userId` = ?", [taskId, userId]);
+        const [presentRows] = await db.query("SELECT `taskId`, `userId`, `role` FROM `task_people` WHERE `taskId` IN (?)", [chunk]);
+        const presentById = new Map();
+        for (const row of presentRows) {
+            const map = presentById.get(String(row.taskId)) || new Map();
+            map.set(String(row.userId), String(row.role));
+            presentById.set(String(row.taskId), map);
+        }
+        const [aiRows] = await db.query("SELECT `taskId`, `noAction` FROM `task_ai` WHERE `taskId` IN (?)", [chunk]);
+        const noActionById = new Map(aiRows.map((row) => [String(row.taskId), Number(row.noAction || 0) === 1]));
+        for (const taskId of chunk) {
+            const task = taskById.get(taskId);
+            if (!task || Number(task.reassigned || 0) === 1) {
+                outcomes.set(taskId, "skipped");
+                continue;
+            }
+            const rawState = stateById.get(taskId) || "";
+            const state = rawState === "Held" || rawState === "Routed" ? rawState : null;
+            const done = String(task.status) === "Done";
+            if (!state && (!opts.adopt || done)) {
+                outcomes.set(taskId, "skipped");
+                continue;
+            }
+            const wanted = new Map();
+            const tagNames = [];
+            for (const link of linksById.get(taskId) || []) {
+                const people = peopleOfTag.get(link.tagId) || [];
+                if (people.some((person) => person.role === "assignee") && !tagNames.includes(link.name))
+                    tagNames.push(link.name);
+                // A person who is an assignee on one tag and a tracker on another is an assignee.
+                for (const person of people)
+                    if (person.role === "assignee" || !wanted.has(person.userId))
+                        wanted.set(person.userId, person.role);
+            }
+            const byName = (a, b) => (names.get(a) || "").localeCompare(names.get(b) || "");
+            const assigneeIds = [...wanted].filter(([, role]) => role === "assignee").map(([userId]) => userId).sort(byName);
+            const present = presentById.get(taskId) || new Map();
+            const now = nowIso();
+            if (!assigneeIds.length) {
+                if (state === "Held") {
+                    outcomes.set(taskId, "held");
+                    continue;
+                }
+                // Nothing to do for a task that is finished or needs no action.
+                if (done || noActionById.get(taskId)) {
+                    outcomes.set(taskId, "skipped");
+                    continue;
+                }
+                // It had people, but no tag of it has an assignee: back to waiting.
+                await db.query("DELETE FROM `task_people` WHERE `taskId` = ?", [taskId]);
+                await db.query("INSERT IGNORE INTO `task_routing` (`taskId`, `state`, `updatedAt`) VALUES (?, 'Held', ?)", [taskId, now]);
+                await db.query("UPDATE `task_routing` SET `state` = 'Held', `updatedAt` = ? WHERE `taskId` = ?", [now, taskId]);
+                await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'System', 'system', ?, ?)", [crypto.randomUUID(), taskId, "Waiting for a tag with assignees (Task Tags Master).", now]);
+                changed += 1;
+                outcomes.set(taskId, "held");
+                continue;
+            }
+            if (done && state !== "Held") {
+                outcomes.set(taskId, "skipped");
+                continue;
+            }
+            let touched = false;
+            for (const [userId, role] of wanted) {
+                const has = present.get(userId);
+                if (!has) {
+                    await db.query("INSERT IGNORE INTO `task_people` (`id`, `taskId`, `userId`, `userName`, `role`, `addedAt`) VALUES (?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), taskId, userId, names.get(userId) || "", role, now]);
+                    touched = true;
+                }
+                else if (has !== role && (role === "assignee" || !done)) {
+                    await db.query("UPDATE `task_people` SET `role` = ? WHERE `taskId` = ? AND `userId` = ?", [role, taskId, userId]);
+                    touched = true;
+                }
+            }
+            if (!done) {
+                const extra = [...present.keys()].filter((userId) => !wanted.has(userId));
+                if (extra.length) {
+                    await db.query("DELETE FROM `task_people` WHERE `taskId` = ? AND `userId` IN (?)", [taskId, extra]);
+                    touched = true;
+                }
+            }
+            const remark = `Assigned by tag (${tagNames.join(", ")}) to ${assigneeIds.map((userId) => names.get(userId) || "").join(", ")}.`.slice(0, 2000);
+            if (state === "Held") {
+                await markRouted(db, taskId);
+                await db.query("UPDATE `tasks` SET `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?", [now, taskId]);
+                released += 1;
+            }
+            else if (!state) {
+                await db.query("INSERT IGNORE INTO `task_routing` (`taskId`, `state`, `updatedAt`) VALUES (?, 'Routed', ?)", [taskId, now]);
+            }
+            if (state === "Held" || touched) {
+                await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'System', 'system', ?, ?)", [crypto.randomUUID(), taskId, remark, now]);
+                changed += 1;
+            }
+            outcomes.set(taskId, "routed");
         }
     }
-    if (state === "Held") {
-        await markRouted(db, taskId);
-        await db.query("UPDATE `tasks` SET `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?", [now, taskId]);
-        await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'System', 'system', ?, ?)", [crypto.randomUUID(), taskId, `Assigned by tag (${[...tagNames].join(", ")}) to ${assigneeNames.join(", ")}.`.slice(0, 2000), now]);
-    }
-    return "routed";
+    return { outcomes, released, changed };
 }
-/** After a tag gets its people: every task that was waiting on it goes to them. */
+/** One task: its people become those of its tags (see syncTasksByTags). */
+export async function routeTaskByTags(db, taskId) {
+    const { outcomes } = await syncTasksByTags(db, [taskId], { adopt: MAIL_TAG_ROUTING });
+    return outcomes.get(String(taskId)) || "skipped";
+}
+/**
+ * After a tag's people change: every open task carrying the tag follows the new mapping.
+ * Returns how many waiting tasks went to their people.
+ */
 export async function routeHeldTasksOfTag(db, tagId) {
-    const [rows] = await db.query("SELECT r.`taskId` FROM `task_routing` r JOIN `task_tag_links` l ON l.`taskId` = r.`taskId` WHERE r.`state` = 'Held' AND l.`tagId` = ? LIMIT 2000", [tagId]);
-    let routed = 0;
-    for (const row of rows) {
-        if ((await routeTaskByTags(db, String(row.taskId))) === "routed")
-            routed += 1;
+    const [rows] = await db.query("SELECT l.`taskId` FROM `task_tag_links` l JOIN `tasks` t ON t.`id` = l.`taskId` WHERE l.`tagId` = ? AND t.`reassigned` = 0 AND (t.`status` <> 'Done' OR EXISTS (SELECT 1 FROM `task_routing` r WHERE r.`taskId` = t.`id` AND r.`state` = 'Held')) LIMIT 5000", [tagId]);
+    const { released } = await syncTasksByTags(db, rows.map((row) => String(row.taskId)), { adopt: MAIL_TAG_ROUTING });
+    return released;
+}
+const REROUTE_KEY = "reroute-by-tags-v1";
+let rerouting = false;
+/**
+ * One time: open tasks made before tag routing (people from the mail's recipients), and
+ * tasks that kept earlier people, get exactly the people of their tags. Only tasks the AI
+ * has finished reading; reassigned and Done tasks are left alone.
+ */
+export async function rerouteOpenTasksOnce(db) {
+    if (!MAIL_TAG_ROUTING || rerouting)
+        return 0;
+    rerouting = true;
+    try {
+        const [done] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [REROUTE_KEY]);
+        if (done.length)
+            return 0;
+        const [rows] = await db.query(`SELECT t.\`id\` FROM \`tasks\` t JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\` WHERE t.\`status\` <> 'Done' AND t.\`reassigned\` = 0 AND ${AI_FINISHED}`);
+        const { changed } = await syncTasksByTags(db, rows.map((row) => String(row.id)), { adopt: true });
+        await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [REROUTE_KEY, nowIso()]);
+        if (changed)
+            console.log(`${LOG} Open tasks set to the people of their tags: ${changed}`);
+        return changed;
     }
-    return routed;
+    finally {
+        rerouting = false;
+    }
 }
 // A held task counts as waiting only while it is open and needs action.
 const WAITING = "r.`state` = 'Held' AND t.`status` <> 'Done' AND (ai.`noAction` IS NULL OR ai.`noAction` = 0)";
