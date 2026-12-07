@@ -1,3 +1,4 @@
+import { orderPlanningBlocks, poApplicableCompanyIds } from "../lib/pendingPo";
 import React, { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -157,6 +158,10 @@ export function PendingProduction() {
       });
   }, [companies, consumptionByScheduleId, cutoffDate, firmNameById, orders, productions, resolveOrderItem, schedules]);
 
+  // Owner, 7-Dec-2026: rows whose PO or ERP is pending show, but cannot be planned.
+  const poApplicable = useMemo(() => poApplicableCompanyIds(companies), [companies]);
+  const blocksOf = (order?: Order) => orderPlanningBlocks(order, poApplicable);
+
   const pendingRows = useMemo(() => {
     const words = searchWords(searchTerm);
     return baseRows
@@ -268,6 +273,7 @@ export function PendingProduction() {
     const canPlanFgJob = normalizeOrderItemSource(order?.itemSource) === "FG";
     const boxType = canPlanFgJob ? String((item as any)?.boxType || "").trim() : "";
     if (!boxType) return;
+    if (blocksOf(order).length) return;
 
     if (makeConfirmId !== schedule.id) {
       setMakeConfirmId(schedule.id);
@@ -357,7 +363,7 @@ export function PendingProduction() {
                   <td className="w-[220px] max-w-[220px] px-3 py-2 align-top border border-black" title={company?.name || "-"}><div className="line-clamp-2 break-words leading-5">{company?.name || "-"}</div></td>
                   <td className="px-3 py-2 border border-black">{firm}</td>
                   <td className="px-3 py-2 border border-black whitespace-nowrap">{erpCode}</td>
-                  <td className="w-[240px] max-w-[240px] px-3 py-2 align-top border border-black" title={item?.name || "-"}><div className="line-clamp-2 break-words leading-5">{item?.name || "-"}</div></td>
+                  <td className="w-[240px] max-w-[240px] px-3 py-2 align-top border border-black" title={item?.name || order?.itemDescription || "-"}><div className={`line-clamp-2 break-words leading-5 ${!item && order?.itemDescription ? "italic font-semibold text-red-700" : ""}`}>{item?.name || order?.itemDescription || "-"}</div></td>
                   <td className={`px-3 py-2 border border-black font-bold ${hasBoxType ? "text-black" : "bg-red-100 text-red-700"}`}>{boxType || "Missing"}</td>
                   <td className="px-3 py-2 border border-black">{schedule.qty || 0}</td>
                   <td className="px-3 py-2 border border-black">{plannedQty}</td>
@@ -394,13 +400,16 @@ export function PendingProduction() {
                       >
                         {savingId === schedule.id ? <Spinner size={14} className="text-white" /> : "Cancel Qty"}
                       </button>
+                      {blocksOf(order).map((block) => (
+                        <a key={block} href="#/production/pending-po" title={`Fill the ${block} in Pending PO & ERP Selection`} className="self-center whitespace-nowrap rounded bg-red-100 px-2 py-1 text-[11px] font-black uppercase text-red-700 hover:bg-red-200">{block} pending</a>
+                      ))}
                       <button
                         onClick={() => void handleMakeJob(schedule)}
-                        disabled={pendingQty <= 0 || !hasBoxType}
+                        disabled={pendingQty <= 0 || !hasBoxType || blocksOf(order).length > 0}
                         className={`px-3 py-1 rounded font-bold disabled:opacity-50 ${
                           makeConfirmId === schedule.id ? "bg-amber-500 text-black" : "bg-yellow-400 text-black"
                         }`}
-                        title={canPlanFgJob ? (hasBoxType ? "Plan job" : "Box Type is missing in NPD. Planning is disabled.") : "Only FG orders can create production jobs."}
+                        title={blocksOf(order).length ? `Fill the ${blocksOf(order).join(" / ")} in Pending PO & ERP Selection first.` : canPlanFgJob ? (hasBoxType ? "Plan job" : "Box Type is missing in NPD. Planning is disabled.") : "Only FG orders can create production jobs."}
                       >
                         {makeConfirmId === schedule.id ? "Confirm?" : "Plan Job"}
                       </button>

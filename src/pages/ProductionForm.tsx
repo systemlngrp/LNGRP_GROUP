@@ -1,3 +1,4 @@
+import { orderPlanningBlocks, poApplicableCompanyIds } from "../lib/pendingPo";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../lib/utils";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -298,6 +299,9 @@ export function ProductionForm() {
 
   const selectedSchedule = pendingSchedules.find((schedule) => schedule.id === selectedScheduleId);
   const selectedOrder = orders.find((order) => order.id === selectedSchedule?.orderId);
+  // Owner, 7-Dec-2026: no planning while the PO (Verbal for a PO Applicable company / blank)
+  // or the ERP (OTHER item) is pending; fill them in Pending PO & ERP Selection first.
+  const planningBlocks = useMemo(() => orderPlanningBlocks(selectedOrder, poApplicableCompanyIds(companies)), [selectedOrder, companies]);
   const selectedCatalogItem = resolveOrderItem(selectedOrder);
   const selectedItem = findNpdItemForOrder(selectedOrder, selectedCatalogItem, npdItems);
   const selectedInternalUps = calculateInternalUps((selectedItem as any)?.rapcForSingleBox);
@@ -666,6 +670,10 @@ export function ProductionForm() {
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (planningBlocks.length) {
+      alert(`Fill the ${planningBlocks.join(" and ")} in Pending PO & ERP Selection first.`);
+      return;
+    }
     if (!selectedSchedule || !selectedOrder || !selectedItem || !formData.date) return;
     if (formData.date < todayStr) {
       alert("Production Date cannot be earlier than today.");
@@ -949,11 +957,11 @@ export function ProductionForm() {
                       qty: e.target.value === "" ? "" : parseFloat(e.target.value),
                     })
                   }
-                  readOnly={isSampleItem}
+                  readOnly={isSampleItem || planningBlocks.length > 0}
                   required
                   className={cn(
                     "w-full border-2 border-black rounded p-2 text-[15px] text-black shadow-sm",
-                    isSampleItem
+                    isSampleItem || planningBlocks.length > 0
                       ? "bg-gray-300 cursor-not-allowed focus:outline-none"
                       : quantityDeviationError || maximumAllowedProductionError
                         ? "border-red-600 bg-red-50 focus:outline-none focus:border-red-600 focus:ring-1 focus:ring-red-600"
@@ -962,6 +970,11 @@ export function ProductionForm() {
                 />
                 {selectedItem && <span className="absolute right-3 top-2.5 text-black font-bold opacity-60">{selectedItem.uom}</span>}
               </div>
+              {planningBlocks.length > 0 && (
+                <span className="text-red-600 text-[15px] font-bold">
+                  Fill the {planningBlocks.join(" / ")} in Pending PO &amp; ERP Selection first.
+                </span>
+              )}
               {maximumAllowedProductionError && (
                 <span className="text-red-600 text-[15px] font-bold">
                   Planned Quantity cannot be greater than Maximum Allowed Production.

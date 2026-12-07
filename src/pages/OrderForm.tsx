@@ -668,7 +668,7 @@ export function OrderForm() {
         poDate: poDate || undefined,
         erpCode: otherMode ? "" : erpCode,
         itemId: otherMode ? "" : itemId,
-        itemSource,
+        itemSource: otherMode ? "FG" : itemSource,
         npdId: !otherMode && itemSource === "FG" ? itemId : undefined,
         itemDescription: otherMode ? itemDescription.trim() : (editingId ? orders.find((order) => order.id === editingId)?.itemDescription : undefined),
         qty: parseInt(qty, 10),

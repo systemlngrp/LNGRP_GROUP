@@ -15156,6 +15156,31 @@ const createHandlers = (tableName: string) => {
             if (!erpUsers.includes(String(requestUser?.id || ""))) return res.status(403).json({ error: "You are not allowed to select the ERP for OTHER orders." });
           }
         }
+        // Planning blocks (owner, 7-Dec-2026): a NEW job cannot be made for a schedule whose
+        // order still waits for its PO (blank, or Verbal for a PO Applicable company) or its
+        // ERP (OTHER item); a NEW dispatch plan cannot be made while the ERP is pending.
+        if (["productions", "php_job_master", "plate_job_master", "dispatch_plans"].includes(tableName) && data && !Array.isArray(data)) {
+          const recordId = String(data.id || "").trim();
+          const [existingRows] = recordId ? await db.query(`SELECT id FROM \`${tableName}\` WHERE id = ? LIMIT 1`, [recordId]) : [[]];
+          if (!(existingRows as any[]).length) {
+            let orderId = String(data.orderId || "").trim();
+            const scheduleId = String(data.scheduleId || "").trim();
+            if (!orderId && scheduleId) {
+              const [schRows] = await db.query("SELECT orderId FROM `orders_schedule` WHERE id = ? LIMIT 1", [scheduleId]);
+              orderId = String((schRows as any[])[0]?.orderId || "").trim();
+            }
+            if (orderId) {
+              const [blockRows] = await db.query("SELECT o.orderNo, o.status, o.poType, o.poNumber, o.itemId, o.itemDescription, c.poApplicable FROM `orders` o LEFT JOIN `companies` c ON c.id = o.companyId WHERE o.id = ? LIMIT 1", [orderId]);
+              const blockOrder = (blockRows as any[])[0];
+              if (blockOrder && !/cancel|reject|close/i.test(String(blockOrder.status || ""))) {
+                const erpPending = !String(blockOrder.itemId || "").trim() && Boolean(String(blockOrder.itemDescription || "").trim());
+                const poPending = !String(blockOrder.poNumber || "").trim() || (String(blockOrder.poType || "") === "Verbal" && String(blockOrder.poApplicable || "") === "Yes");
+                const blocks = [...(poPending && tableName !== "dispatch_plans" ? ["PO"] : []), ...(erpPending ? ["ERP"] : [])];
+                if (blocks.length) return res.status(400).json({ error: `${blockOrder.orderNo || "This order"}: fill the ${blocks.join(" and ")} in Pending PO & ERP Selection first.` });
+              }
+            }
+          }
+        }
         // Schedules: total scheduled qty of an order cannot go above its Order Qty
         // (owner, 7-Dec-2026). Checked on a new schedule or a qty increase only.
         if (tableName === "orders_schedule" && data && !Array.isArray(data) && String(data.orderId || "").trim()) {
