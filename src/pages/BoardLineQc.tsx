@@ -295,6 +295,10 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
   const tol = (key: string) => boardlineTolerance(tolerances, key, ply);
   const outside = (value: number, target: number, tolerance: number | null) => tolerance !== null && (value < target - tolerance || value > target + tolerance);
   const flapTarget = isNumber(flap) ? flap : 0;
+  // Message wording (owner, 7-Dec-2026): "<QC person> - Flap High on Operator Side"; cutting size
+  // "<QC person> - Cutting Size Higher by 7 mm (Required 1200 - Actual 1207)".
+  const highLow = (value: number, target: number) => (value > target ? "High" : "Low");
+  const mm = (value: number) => Number(Math.abs(value).toFixed(2)).toString();
 
   return {
     ...form,
@@ -314,23 +318,23 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
     systemAutoCorrection1:
       !hasOsFlapInputs || !outside(flapAchievedOs as number, flapTarget, tol("flapOs"))
         ? ""
-        : `${qcPerson} - Wrong FLAP Size Achieved on Operator Side`,
+        : `${qcPerson} - Flap ${highLow(flapAchievedOs as number, flapTarget)} on Operator Side`,
     systemAutoCorrection2:
       !hasOsHeightInputs || !outside(heightAchievedOs as number, heightOd as number, tol("heightOs"))
         ? ""
-        : `${qcPerson} - Wrong HEIGHT Achieved on Operator Side`,
+        : `${qcPerson} - Height ${highLow(heightAchievedOs as number, heightOd as number)} on Operator Side`,
     systemAutoCorrection3:
       !hasDsFlapInputs || !outside(flapAchievedDs as number, flapTarget, tol("flapDs"))
         ? ""
-        : `${qcPerson} - Wrong FLAP Size Achieved on Drive Side`,
+        : `${qcPerson} - Flap ${highLow(flapAchievedDs as number, flapTarget)} on Drive Side`,
     systemAutoCorrection4:
       !hasDsHeightInputs || !outside(heightAchievedDs as number, heightOd as number, tol("heightDs"))
         ? ""
-        : `${qcPerson} - Wrong HEIGHT Achieved on Drive Side`,
+        : `${qcPerson} - Height ${highLow(heightAchievedDs as number, heightOd as number)} on Drive Side`,
     systemAutoCorrection5:
       !hasCuttingSizeInputs || !outside(cuttingSizeMm as number, cuttingSizeRequired as number, tol("cuttingSize"))
         ? ""
-        : `${qcPerson} - Wrong Cutting Size. Please Check`,
+        : `${qcPerson} - Cutting Size ${(cuttingSizeMm as number) > (cuttingSizeRequired as number) ? "Higher" : "Lower"} by ${mm((cuttingSizeMm as number) - (cuttingSizeRequired as number))} mm (Required ${mm(cuttingSizeRequired as number)} - Actual ${mm(cuttingSizeMm as number)})`,
   };
 }
 
