@@ -80,27 +80,29 @@ export function DirectLoadingSlipModal({
   const [tried, setTried] = useState(false);
   const company = useMemo(() => companies.find((row) => row.id === draft.companyId), [companies, draft.companyId]);
   const firm = useMemo(() => firms.find((row) => row.id === draft.firmId), [firms, draft.firmId]);
-  // Scrap sale to Megha Trading: Firm 1 (Unit-I), scrap items only, no packing.
-  const scrapSale = isMeghaTrading(company?.name);
   const firmOne = useMemo(() => firms.find((row) => isFirmOne(row)), [firms]);
   // Item Type (owner, 7-Dec-2026): FG | PHP | PLATE | Material; the Item list shows that type only.
-  // Megha Trading (scrap sale) is always Material.
   const [itemType, setItemType] = useState<"FG" | "PHP" | "PLATE" | "MATERIAL">("FG");
-  const effectiveItemType = scrapSale ? "MATERIAL" : itemType;
+  const effectiveItemType = itemType;
+  // Megha Trading (owner, 7-Dec-2026): any type can be loaded. Scrap-sale rules (Firm 1,
+  // scrap items only, Loaded Qty in kg, no packing) apply only when Material is chosen.
+  const scrapSale = isMeghaTrading(company?.name) && itemType === "MATERIAL";
   const chooseItemType = (value: "FG" | "PHP" | "PLATE" | "MATERIAL") => {
     if (value === effectiveItemType) return;
     setItemType(value);
-    setDraft((prev) => ({ ...prev, itemId: "", rate: "" }));
+    const toScrap = value === "MATERIAL" && isMeghaTrading(company?.name);
+    setDraft((prev) => ({ ...prev, itemId: "", rate: "", ...(toScrap ? { firmId: firmOne?.id || prev.firmId, packingDetails: [makePacking()] } : {}) }));
   };
   const selectCompany = (value: string) => {
     const next = companies.find((row) => row.id === value);
     setDraft((prev) => {
-      if (!isMeghaTrading(next?.name)) {
-        // Leaving Megha Trading: a scrap Material item stays only if Material is the chosen type.
+      if (!isMeghaTrading(next?.name) || itemType !== "MATERIAL") {
+        // Type stays as chosen; an item of another type is cleared.
         const keep = allItems.find((row) => row.id === prev.itemId);
         if (keep && keep.source !== itemType) return { ...prev, companyId: value, itemId: "", rate: "" };
         return { ...prev, companyId: value };
       }
+      // Megha Trading with Material: scrap sale (Firm 1, scrap items only, no packing).
       const keepItem = allItems.find((row) => row.id === prev.itemId && isScrapItem(row));
       return { ...prev, companyId: value, firmId: firmOne?.id || prev.firmId, itemId: keepItem ? prev.itemId : "", rate: keepItem ? prev.rate : "", packingDetails: [makePacking()] };
     });
@@ -345,7 +347,7 @@ export function DirectLoadingSlipModal({
                           <button
                             key={value}
                             type="button"
-                            disabled={scrapSale && value !== "MATERIAL"}
+                            disabled={false}
                             onClick={() => chooseItemType(value)}
                             className={`rounded border-2 px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40 ${effectiveItemType === value ? ({ FG: "border-indigo-700 bg-indigo-700", PHP: "border-teal-700 bg-teal-600", PLATE: "border-purple-700 bg-purple-600", MATERIAL: "border-amber-600 bg-amber-500" } as const)[value] + " text-white" : "border-black bg-white text-black"}`}
                           >
