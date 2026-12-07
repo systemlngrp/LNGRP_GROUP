@@ -766,6 +766,14 @@ export function OrderForm() {
   const scheduleBalance = scheduleOrderQty - scheduleTotal;
   const scheduleOver = Math.max(0, -scheduleBalance);
 
+  // Save / Cancel, shown at the top and the bottom of the form.
+  const formActions = (
+    <div className="grid grid-cols-2 gap-3 sm:flex sm:justify-end">
+      <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-3 sm:py-2.5 rounded-md font-semibold">Cancel</button>
+      <button type="submit" disabled={isSubmitting || scheduleOver > 0} title={scheduleOver > 0 ? "Delivery Schedule total is more than the Order Qty" : undefined} className="bg-emerald-600 text-white px-6 py-3 sm:py-2.5 rounded-md font-semibold shadow disabled:opacity-50">{isSubmitting ? <Spinner /> : "Save"}</button>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       <div>
@@ -824,10 +832,7 @@ export function OrderForm() {
 
       {isFormOpen && (
         <form onSubmit={handleSubmit} className="bg-white p-3 sm:p-6 rounded shadow-lg border border-slate-200 space-y-6 max-w-4xl mx-auto">
-          <div className="grid grid-cols-2 gap-3 sm:flex sm:justify-end">
-            <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-2.5 rounded-md font-semibold">Cancel</button>
-            <button type="submit" disabled={isSubmitting || scheduleOver > 0} title={scheduleOver > 0 ? "Delivery Schedule total is more than the Order Qty" : undefined} className="bg-emerald-600 text-white px-6 py-2.5 rounded-md font-semibold shadow disabled:opacity-50">{isSubmitting ? <Spinner /> : "Save"}</button>
-          </div>
+          {formActions}
           <div className="space-y-4">
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-1">Firm <span className="text-red-500">*</span></label>
@@ -961,18 +966,18 @@ export function OrderForm() {
             {/* Delivery Schedule (optional): each row becomes a schedule when the order is saved.
                 Total (saved + new rows) cannot be more than the Order Qty. Phones: cards; wider: table. */}
             <div className="rounded-md border border-slate-300 p-3">
-              <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="mb-2 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
                 <span className="text-sm font-semibold text-slate-700">Delivery Schedule</span>
                 <button
                   type="button"
                   disabled={scheduleBalance <= 0}
                   title={scheduleBalance <= 0 ? (scheduleOrderQty > 0 ? "Nothing left to schedule" : "Enter the Qty first") : undefined}
                   onClick={() => setScheduleRows((rows) => [...rows, { key: crypto.randomUUID(), scheduledDate: orderDate, qty: scheduleBalance > 0 ? String(scheduleBalance) : "" }])}
-                  className="inline-flex w-full items-center justify-center gap-1 rounded border border-slate-400 px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:py-1.5"
+                  className="inline-flex w-full items-center justify-center gap-1 rounded border border-slate-400 px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto lg:py-1.5"
                 ><Plus size={14} /> Add Schedule Row</button>
               </div>
               {/* Phones: one card per row */}
-              <div className="space-y-2 sm:hidden">
+              <div className="space-y-2 lg:hidden">
                 {existingSchedules.map((row, index) => (
                   <div key={row.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-sm text-slate-600">
                     <div className="flex items-center justify-between font-semibold"><span>#{index + 1} · {(row as any).scheduleNo || "saved"}</span><span>{Number(row.qty || 0).toLocaleString("en-IN")}</span></div>
@@ -997,7 +1002,7 @@ export function OrderForm() {
                 ))}
               </div>
               {/* Wider screens: table */}
-              <div className="hidden sm:block">
+              <div className="hidden lg:block">
                 <table className="w-full table-fixed border-collapse text-sm">
                   <thead><tr className="bg-slate-100 text-left"><th className="border px-2 py-1 w-10">#</th><th className="border px-2 py-1">Schedule Date</th><th className="border px-2 py-1">Qty</th><th className="border px-2 py-1 w-12"></th></tr></thead>
                   <tbody>
@@ -1019,6 +1024,7 @@ export function OrderForm() {
             </div>
           </div>
 
+          {formActions}
         </form>
       )}
 
