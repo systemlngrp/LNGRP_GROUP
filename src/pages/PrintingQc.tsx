@@ -1,4 +1,4 @@
-import { getQcTolerances, useQcTolerances } from "../lib/qcTolerances";
+import { getQcTolerances, printingTolerance, useQcTolerances } from "../lib/qcTolerances";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Edit, Search } from "lucide-react";
 import { Select } from "../components/Select";
@@ -75,6 +75,7 @@ const sections: FieldSection[] = [
     title: "Box Size",
     fields: [
       { key: "standardBoxSize", label: "Standard Box Size (L x W x H)", readOnly: true },
+      { key: "ply", label: "Ply", readOnly: true },
       { key: "boxSizeAchieved", label: "Box Size Achieved (L x W x H)" },
       { key: "lengthId", label: "LENGTH (ID)", type: "number" },
       { key: "widthId", label: "WIDTH (ID)", type: "number" },
@@ -305,7 +306,9 @@ function calculatePrintingQcForm(form: Partial<PrintingQcCheck>, settings?: Sett
     isNumber(heightSpec);
   const hasStrengthInputs = qcPerson !== "" && isNumber(csAchieved) && isNumber(bsAchieved) && isNumber(csStandard) && isNumber(bsStandard);
   // Tolerances from Printing QC Settings (blank = no warning).
-  const ptol = getQcTolerances().printing;
+  const tolerances = getQcTolerances();
+  const ptolOf = (key: string) => printingTolerance(tolerances, key, form.ply);
+  const ptol = { length: ptolOf("length"), width: ptolOf("width"), height: ptolOf("height"), cs: ptolOf("cs"), bs: ptolOf("bs") };
   const outside = (value: number, target: number, tolerance: number | null) => tolerance !== null && (value < target - tolerance || value > target + tolerance);
   const colourWarnings = [
     qcPerson !== "" && colour1Expected !== "" && colour1Actual !== "" && colour1Expected !== colour1Actual ? `${qcPerson} - Wrong Printing Colour 1` : "",
@@ -581,6 +584,7 @@ export function PrintingQcForm() {
         widthSpec,
         heightSpec,
         standardBoxSize: buildBoxSize(lengthSpec, widthSpec, heightSpec),
+        ply: toOptionalNumber(production.ply, rawItem.ply, rawItem.noOfPly),
         csStandard: csSpec,
         bsStandard: bsSpec,
         qcMasterCsSpec: csSpec,
@@ -950,7 +954,7 @@ export function PrintingQcMaster() {
     const erp = firstText(production.erpCode, production.masterErp, item?.erp, rawItem.erp, rawItem.erpCode);
     const color1 = firstText(production.color1, rawItem.printingColour1, rawItem.color1);
     const color2 = firstText(production.color2, rawItem.printingColour2, rawItem.color2);
-    setEditForm((prev) => calculatePrintingQcForm({ ...prev, jobNo, partyName, itemName, erp, lengthSpec, widthSpec, heightSpec, standardBoxSize: buildBoxSize(lengthSpec, widthSpec, heightSpec), csStandard: csSpec, bsStandard: bsSpec, qcMasterCsSpec: csSpec, npdSheetCsSpec: csSpec, qcMasterBsSpec: bsSpec, npdSheetBsSpec: bsSpec, boxWeightGrams: toOptionalNumber(production.weightPerPcSetReq, production.sheetWeight, rawItem.boxWeightGrams), printingColor1Standard: color1, printingColour2Standard: color2, standardArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, rawItem.standardArtwork), planQty: toOptionalNumber(production.plannedQty, production.qty) }, settings[0]));
+    setEditForm((prev) => calculatePrintingQcForm({ ...prev, jobNo, partyName, itemName, erp, lengthSpec, widthSpec, heightSpec, standardBoxSize: buildBoxSize(lengthSpec, widthSpec, heightSpec), ply: toOptionalNumber(production.ply, rawItem.ply, rawItem.noOfPly), csStandard: csSpec, bsStandard: bsSpec, qcMasterCsSpec: csSpec, npdSheetCsSpec: csSpec, qcMasterBsSpec: bsSpec, npdSheetBsSpec: bsSpec, boxWeightGrams: toOptionalNumber(production.weightPerPcSetReq, production.sheetWeight, rawItem.boxWeightGrams), printingColor1Standard: color1, printingColour2Standard: color2, standardArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, rawItem.standardArtwork), planQty: toOptionalNumber(production.plannedQty, production.qty) }, settings[0]));
   };
 
   const updateEditField = (key: keyof PrintingQcCheck, value: string | number | "") => {

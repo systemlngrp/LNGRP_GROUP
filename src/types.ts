@@ -1270,6 +1270,8 @@ export interface PrintingQcCheck {
   whatsappSendError?: string;
   whatsappSentAt?: string;
   whatsappSendStartedAt?: string;
+  /** Item ply (for Printing QC Settings tolerances). */
+  ply?: number | string;
 }
 
 export interface QualityComplaint {

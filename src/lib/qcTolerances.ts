@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 // QC auto-correction tolerances (owner, 7-Dec-2026). Edited by Admin on Boardline QC Settings /
 // Printing QC Settings; the QC forms read them. A blank tolerance = no warning for that case.
-// Boardline values are per ply (3 / 5 / 7 and above); Printing values apply to every item.
+// Values are per ply (3 / 5 / 7 and above) for Boardline and Printing.
 
 export type PlyGroup = "3" | "5" | "7+";
 export const PLY_GROUPS: PlyGroup[] = ["3", "5", "7+"];
@@ -29,7 +29,7 @@ export const PRINTING_PARAMS: QcToleranceParam[] = [
 
 export type QcTolerances = {
   boardline: Record<string, PlyTolerance>;
-  printing: Record<string, ToleranceValue>;
+  printing: Record<string, PlyTolerance>;
 };
 
 const all = (value: ToleranceValue): PlyTolerance => ({ "3": value, "5": value, "7+": value });
@@ -43,7 +43,7 @@ export const DEFAULT_QC_TOLERANCES: QcTolerances = {
     heightDs: { "3": 2, "5": 4, "7+": 2 },
     cuttingSize: all(5),
   },
-  printing: { length: 2, width: 2, height: 2, cs: 5, bs: 5 },
+  printing: { length: all(2), width: all(2), height: all(2), cs: all(5), bs: all(5) },
 };
 
 const toValue = (value: unknown): ToleranceValue => {
@@ -62,10 +62,19 @@ export function normalizeQcTolerances(raw: unknown): QcTolerances {
       ? { "3": "3" in saved ? toValue(saved["3"]) : base["3"], "5": "5" in saved ? toValue(saved["5"]) : base["5"], "7+": "7+" in saved ? toValue(saved["7+"]) : base["7+"] }
       : { ...base };
   });
-  const printing: Record<string, ToleranceValue> = {};
+  const printing: Record<string, PlyTolerance> = {};
   PRINTING_PARAMS.forEach(({ key }) => {
-    const saved = source.printing || {};
-    printing[key] = key in saved ? toValue((saved as any)[key]) : DEFAULT_QC_TOLERANCES.printing[key];
+    const saved = (source.printing || {}) as Record<string, unknown>;
+    const base = DEFAULT_QC_TOLERANCES.printing[key];
+    const value = saved[key];
+    if (value && typeof value === "object") {
+      const ply = value as Partial<Record<PlyGroup, unknown>>;
+      printing[key] = { "3": "3" in ply ? toValue(ply["3"]) : base["3"], "5": "5" in ply ? toValue(ply["5"]) : base["5"], "7+": "7+" in ply ? toValue(ply["7+"]) : base["7+"] };
+    } else if (key in saved) {
+      printing[key] = all(toValue(value)); // older single value: same for every ply
+    } else {
+      printing[key] = { ...base };
+    }
   });
   return { boardline, printing };
 }
@@ -82,6 +91,12 @@ export function plyGroupOf(ply: unknown): PlyGroup | null {
 export function boardlineTolerance(tolerances: QcTolerances, key: string, ply: unknown): ToleranceValue {
   const group = plyGroupOf(ply) || "3";
   return tolerances.boardline[key]?.[group] ?? null;
+}
+
+/** Printing tolerance for a parameter and ply; null = no warning. Unknown ply uses the 3-ply value. */
+export function printingTolerance(tolerances: QcTolerances, key: string, ply: unknown): ToleranceValue {
+  const group = plyGroupOf(ply) || "3";
+  return tolerances.printing[key]?.[group] ?? null;
 }
 
 // Loaded once per page; the QC form calculations read the latest values.

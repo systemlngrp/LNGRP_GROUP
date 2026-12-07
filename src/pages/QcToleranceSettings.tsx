@@ -78,63 +78,38 @@ function QcToleranceSettings({ kind }: { kind: Kind }) {
 
       {loading ? <div className="flex h-24 items-center justify-center"><Spinner size={22} /></div> : (
         <div className="overflow-x-auto rounded border border-black bg-white">
-          {kind === "boardline" ? (
-            <table className="min-w-full border-collapse">
-              <thead className="bg-blue-700 text-white">
-                <tr>
-                  <th className={th}>Parameter</th>
-                  <th className={th}>Checks</th>
-                  {PLY_GROUPS.map((group) => <th key={group} className={th}>{PLY_LABEL[group]}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {BOARDLINE_PARAMS.map((param) => (
-                  <tr key={param.key} className="odd:bg-white even:bg-slate-50">
-                    <td className={`${td} font-bold`}>{param.label}{param.unit ? <span className="font-normal text-slate-500"> ({param.unit})</span> : null}</td>
-                    <td className={`${td} text-slate-600`}>{param.note}</td>
-                    {PLY_GROUPS.map((group) => (
-                      <td key={group} className={td}>
-                        <ToleranceInput
-                          value={values.boardline[param.key]?.[group] ?? null}
-                          disabled={!isAdmin || saving}
-                          onChange={(value) => setValues((prev) => ({ ...prev, boardline: { ...prev.boardline, [param.key]: { ...prev.boardline[param.key], [group]: value } } }))}
-                        />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <table className="min-w-full border-collapse">
-              <thead className="bg-blue-700 text-white">
-                <tr>
-                  <th className={th}>Parameter</th>
-                  <th className={th}>Checks</th>
-                  <th className={th}>Tolerance (all items)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {PRINTING_PARAMS.map((param) => (
-                  <tr key={param.key} className="odd:bg-white even:bg-slate-50">
-                    <td className={`${td} font-bold`}>{param.label}{param.unit ? <span className="font-normal text-slate-500"> ({param.unit})</span> : null}</td>
-                    <td className={`${td} text-slate-600`}>{param.note}</td>
-                    <td className={td}>
+          <table className="min-w-full border-collapse">
+            <thead className="bg-blue-700 text-white">
+              <tr>
+                <th className={th}>Parameter</th>
+                <th className={th}>Checks</th>
+                {PLY_GROUPS.map((group) => <th key={group} className={th}>{PLY_LABEL[group]}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {(kind === "boardline" ? BOARDLINE_PARAMS : PRINTING_PARAMS).map((param) => (
+                <tr key={param.key} className="odd:bg-white even:bg-slate-50">
+                  <td className={`${td} font-bold`}>{param.label}{param.unit ? <span className="font-normal text-slate-500"> ({param.unit})</span> : null}</td>
+                  <td className={`${td} text-slate-600`}>{param.note}</td>
+                  {PLY_GROUPS.map((group) => (
+                    <td key={group} className={td}>
                       <ToleranceInput
-                        value={values.printing[param.key] ?? null}
+                        value={values[kind][param.key]?.[group] ?? null}
                         disabled={!isAdmin || saving}
-                        onChange={(value) => setValues((prev) => ({ ...prev, printing: { ...prev.printing, [param.key]: value } }))}
+                        onChange={(value) => setValues((prev) => ({ ...prev, [kind]: { ...prev[kind], [param.key]: { ...prev[kind][param.key], [group]: value } } }))}
                       />
                     </td>
-                  </tr>
-                ))}
+                  ))}
+                </tr>
+              ))}
+              {kind === "printing" ? (
                 <tr className="bg-slate-50">
                   <td className={`${td} font-bold`}>Printing Colour 1 / 2</td>
-                  <td className={`${td} text-slate-600`} colSpan={2}>Exact match with the standard colour (no tolerance).</td>
+                  <td className={`${td} text-slate-600`} colSpan={1 + PLY_GROUPS.length}>Exact match with the standard colour (no tolerance).</td>
                 </tr>
-              </tbody>
-            </table>
-          )}
+              ) : null}
+            </tbody>
+          </table>
         </div>
       )}
 
