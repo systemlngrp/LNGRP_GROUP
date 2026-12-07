@@ -40,7 +40,7 @@ export const DEFAULT_QC_TOLERANCES: QcTolerances = {
     flapOs: all(1),
     flapDs: { "3": 1.5, "5": 2, "7+": null },
     heightOs: all(2),
-    heightDs: all(2),
+    heightDs: { "3": 2, "5": 4, "7+": 2 },
     cuttingSize: all(5),
   },
   printing: { length: 2, width: 2, height: 2, cs: 5, bs: 5 },
