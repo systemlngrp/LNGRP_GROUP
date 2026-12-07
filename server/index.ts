@@ -13051,6 +13051,24 @@ async function writeSharedLoadingSlipPdf(db: mysql.Pool, rawSlip: any, pdfPath: 
 
 async function processLoadingSlipWhatsappDelivery(db: mysql.Pool, tableName: LoadingTableName, slipId: string): Promise<WhatsappComplaintDelivery> {
   const nowIso = new Date().toISOString();
+  // Owner, 7-Dec-2026: only the main FG loading slip goes to WhatsApp (its PDF already
+  // has the PHP / Plate loading details). PHP and Plate slips are never sent on their own.
+  if (tableName !== "loading_slips") {
+    try {
+      const [rows] = await db.query(`SELECT fgLoadingId, whatsappSentAt FROM \`${tableName}\` WHERE id = ? LIMIT 1`, [slipId]);
+      const row = (rows as any[])[0];
+      if (row && !String(row.whatsappSentAt || "").trim()) {
+        const fgId = String(row.fgLoadingId || "").trim();
+        const [fgRows] = fgId ? await db.query("SELECT slipNo FROM `loading_slips` WHERE id = ? LIMIT 1", [fgId]) : [[]];
+        const fgSlipNo = String((fgRows as any[])[0]?.slipNo || "").trim();
+        const label = fgId ? `Included in FG slip${fgSlipNo ? ` ${fgSlipNo}` : ""}` : "Not Sent";
+        await db.query(`UPDATE \`${tableName}\` SET whatsappSendStatus = ?, whatsappSendError = NULL, whatsappSendStartedAt = NULL WHERE id = ?`, [label.slice(0, 50), slipId]);
+      }
+    } catch (error) {
+      console.warn(`[WHATSAPP] ${tableName} status update failed:`, (error as Error).message);
+    }
+    return { status: "Disabled" };
+  }
   const staleBeforeIso = new Date(Date.now() - 60_000).toISOString();
   try {
     const [claimResult] = await db.query(
@@ -13490,7 +13508,8 @@ async function retryPendingWhatsappComplaints() {
         console.warn(`[WHATSAPP] Automatic Printing QC retry pending for check ${String(row.id || "")}: ${result.status}`);
       }
     }
-    for (const tableName of ["loading_slips", "php_loading_slips", "plate_loading_slips"] as LoadingTableName[]) {
+    // Only the main FG loading slip is sent (PHP / Plate slips are inside its PDF).
+    for (const tableName of ["loading_slips"] as LoadingTableName[]) {
       // Only slips saved in the last 30 minutes are retried, so older unsent slips are
       // never pushed to the WhatsApp group in a burst.
       const loadingSince = new Date(Date.now() - 30 * 60_000).toISOString();
@@ -14190,7 +14209,8 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
       }
     } else if (menu === WHATSAPP_LOADING_MENU) {
       const loadingCandidates: Array<{ tableName: LoadingTableName; row: any }> = [];
-      for (const tableName of ["loading_slips", "php_loading_slips", "plate_loading_slips"] as LoadingTableName[]) {
+      // Only the main FG loading slip is sent (PHP / Plate slips are inside its PDF).
+      for (const tableName of ["loading_slips"] as LoadingTableName[]) {
         // Loading slip tables have no `timestamp` column (that made this query fail with a 500).
         const [rows] = await db.query(`SELECT * FROM \`${tableName}\` ORDER BY COALESCE(NULLIF(updateTimestamp, ''), date) DESC LIMIT 1`);
         const row = (rows as any[])[0];
