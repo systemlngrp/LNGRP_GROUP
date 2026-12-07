@@ -187,13 +187,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
   return (
     <div className="space-y-4">
       <MasterHeader title={dashboardFilter?.title || TITLES[view]}>
-        <span className="hidden whitespace-nowrap text-xs font-bold text-black sm:inline">{total.toLocaleString("en-IN")} task{total === 1 ? "" : "s"}</span>
-        <input
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search subject or sender"
-          className="h-8 w-64 max-w-[45vw] rounded border-2 border-black bg-yellow-50 px-2 text-sm"
-        />
+        <span className="whitespace-nowrap text-xs font-bold text-black">{total.toLocaleString("en-IN")} task{total === 1 ? "" : "s"}</span>
       </MasterHeader>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -213,11 +207,17 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
             {tagOptions.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
           </select>
         ) : null}
+        {/* Search sits in the same line as the filters. */}
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search subject or sender"
+          className="h-8 w-64 min-w-0 max-w-full flex-1 rounded border-2 border-black bg-yellow-50 px-2 text-sm sm:flex-none"
+        />
       </div>
 
       {showTiles && tiles.length ? (
         <div className="flex flex-wrap items-center gap-1">
-          <span className="mr-1 text-[11px] font-black uppercase text-black">With</span>
           <button type="button" onClick={() => setWho("")} className={`rounded border border-black px-2 py-0.5 text-[11px] font-bold ${who ? "bg-white text-black hover:bg-slate-100" : "bg-indigo-600 text-white"}`}>{view === "my" ? "Mine" : "All"}</button>
           {tiles.map((tile) => (
             <button
