@@ -119,6 +119,21 @@ export const WHATSAPP_LOADING_MENU = "/loading/master";
 export const WHATSAPP_MRR_MENU = "/material-in/master";
 export const WHATSAPP_REEL_RETURN_MENU = "/material-movement/reel-return";
 export const WHATSAPP_GATE_ENTRY_MENU = "/gate-entry/master";
+export const WHATSAPP_NEW_ORDER_MENU = "/orders/form";
+/** New Order message (owner, 7-Dec-2026): sent once when a new order is saved in the Order Form. */
+export const DEFAULT_NEW_ORDER_MESSAGE = `🧾 *NEW ORDER*
+
+*Order No.:* {{orderNo}}
+*Date:* {{orderDate}}
+*Firm:* {{firm}}
+*Customer:* {{customer}}
+*Item:* {{itemName}}
+*ERP:* {{erpCode}}
+*PO No.:* {{poNumber}}
+*Qty:* {{qty}}   *Rate:* ₹{{rate}}   *Value:* ₹{{value}}
+*Order By:* {{orderBy}}
+*Schedules:*
+{{scheduleLines}}`;
 export const MESSAGE_AUTO_SENDER_URL = "https://app.messageautosender.com/api/v1/message/create";
 export const DEFAULT_LOADING_SLIP_MESSAGE = `🚚 *LOADING SLIP*
 

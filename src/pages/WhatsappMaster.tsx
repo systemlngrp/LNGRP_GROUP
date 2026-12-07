@@ -192,11 +192,28 @@ function normalizeSendTimes(value: string) {
   return Array.from(new Set(times)).sort().join(", ");
 }
 
+const NEW_ORDER_MENU = "/orders/form";
+/** Sent once when a new order is saved in the Order Form (7-Dec-2026). */
+const DEFAULT_NEW_ORDER_MESSAGE = `🧾 *NEW ORDER*
+
+*Order No.:* {{orderNo}}
+*Date:* {{orderDate}}
+*Firm:* {{firm}}
+*Customer:* {{customer}}
+*Item:* {{itemName}}
+*ERP:* {{erpCode}}
+*PO No.:* {{poNumber}}
+*Qty:* {{qty}}   *Rate:* ₹{{rate}}   *Value:* ₹{{value}}
+*Order By:* {{orderBy}}
+*Schedules:*
+{{scheduleLines}}`;
+
 function defaultMessageForMenu(menu: string) {
   const reportKey = whatsappReportKeyForMenu(menu);
   if (reportKey) return DEFAULT_WHATSAPP_REPORT_MESSAGES[reportKey];
   if (menu === QC_SCORE_MENU) return DEFAULT_QC_SCORE_MESSAGE;
   if (menu === PRINTING_SHIFT_MENU) return DEFAULT_PRINTING_SHIFT_MESSAGE;
+  if (menu === NEW_ORDER_MENU) return DEFAULT_NEW_ORDER_MESSAGE;
   if (menu === LOADING_SLIP_MENU) return DEFAULT_LOADING_SLIP_MESSAGE;
   if (menu === MRR_MENU) return DEFAULT_MRR_MESSAGE;
   if (menu === REEL_RETURN_MENU) return DEFAULT_REEL_RETURN_MESSAGE;

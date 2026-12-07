@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useData } from "../hooks/useData";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { Plus, Edit, Trash2, Upload, Download } from "lucide-react";
-import { Order, Company, Firm, OrderItemSource } from "../types";
+import { Order, Company, Firm, OrderItemSource, OrderSchedule } from "../types";
 import { Spinner } from "../components/Spinner";
 import { formatDate } from "../lib/utils";
 import { Select } from "../components/Select";
@@ -40,6 +40,9 @@ export function OrderForm() {
   const [orders, setOrders] = useData<Order>("orders", []);
   const [companies] = useData<Company>("companies", []);
   const [firms] = useData<Firm>("firms", []);
+  // Delivery schedule rows entered with the order (owner, 7-Dec-2026): saved as normal schedules.
+  const [schedules, setSchedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
+  const [scheduleRows, setScheduleRows] = useState<Array<{ key: string; scheduledDate: string; qty: string }>>([]);
   const [users] = useData<User>("users", []);
   const { itemsBySource, fgItems, resolveOrderItem } = useOrderItemCatalog();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -525,6 +528,7 @@ export function OrderForm() {
     setPoType(order.poType || "Verbal");
     setPoNumber(order.poNumber || "");
     setPoDate(String(order.poDate || "").slice(0, 10));
+    setScheduleRows([]);
     setItemSource(normalizedOrder.itemSource);
     setItemId(order.itemId || "");
     setErpCode((order.erpCode || "").toString());
@@ -548,6 +552,7 @@ export function OrderForm() {
     setPoType("Verbal");
     setPoNumber("");
     setPoDate("");
+    setScheduleRows([]);
     setItemSource("FG");
     setItemId("");
     setErpCode("");
@@ -620,6 +625,23 @@ export function OrderForm() {
       return;
     }
 
+    // Delivery schedule rows: date not before the Order Date, qty > 0, total within the order qty.
+    const filledScheduleRows = scheduleRows.filter((row) => row.scheduledDate || row.qty);
+    if (filledScheduleRows.some((row) => !row.scheduledDate || !(Number(row.qty) > 0))) {
+      alert("Each Delivery Schedule row needs a date and a qty greater than 0 (or remove the row).");
+      return;
+    }
+    if (filledScheduleRows.some((row) => row.scheduledDate < orderDate)) {
+      alert("A Delivery Schedule date cannot be before the Order Date.");
+      return;
+    }
+    const alreadyScheduled = editingId ? schedules.filter((row) => row.orderId === editingId).reduce((sum, row) => sum + Number(row.qty || 0), 0) : 0;
+    const newScheduleTotal = filledScheduleRows.reduce((sum, row) => sum + Number(row.qty || 0), 0);
+    if (alreadyScheduled + newScheduleTotal > parseInt(qty, 10)) {
+      alert(`Scheduled qty (${(alreadyScheduled + newScheduleTotal).toLocaleString("en-IN")}) cannot be more than the Order Qty (${parseInt(qty, 10).toLocaleString("en-IN")}).`);
+      return;
+    }
+
     setIsSubmitting(true);
     setTimeout(() => {
       const audit = { updatedBy: "System User", updateTimestamp: new Date().toISOString() } as const;
@@ -643,13 +665,22 @@ export function OrderForm() {
         poType,
         remarks,
         status: editingId ? orders.find((order) => order.id === editingId)?.status || "Pending PH" : "Pending PH",
+        // New order: the server sends the New Order WhatsApp once (WhatsApp Master → Order Form).
+        ...(editingId ? {} : { whatsappSendStatus: "Pending" }),
         ...audit,
-      };
+      } as Order;
 
       if (editingId) {
         setOrders(orders.map((order) => (order.id === editingId ? { ...order, ...payload } : order)));
       } else {
         setOrders([...orders, payload]);
+      }
+      if (filledScheduleRows.length) {
+        const firmNameForSchedule = getFirmName(firmId);
+        setSchedules((prev) => [...prev, ...filledScheduleRows.map((row) => ({
+          id: crypto.randomUUID(), orderId: payload.id, firmId, firmName: firmNameForSchedule, scheduledDate: row.scheduledDate,
+          qty: Number(row.qty), producedQty: 0, canceledQty: 0, updatedBy: "System User", updateTimestamp: new Date().toISOString(),
+        } as any))]);
       }
 
       resetForm();
@@ -918,6 +949,35 @@ export function OrderForm() {
               <label className="block text-sm font-semibold text-slate-700 mb-1">Remarks</label>
               <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="w-full border border-slate-300 rounded-md p-3" />
             </div>
+
+            {/* Delivery Schedule (optional): each row becomes a schedule when the order is saved. */}
+            {(() => {
+              const existing = editingId ? schedules.filter((row) => row.orderId === editingId) : [];
+              const existingTotal = existing.reduce((sum, row) => sum + Number(row.qty || 0), 0);
+              const newTotal = scheduleRows.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
+              const orderQty = parseInt(qty || "0", 10) || 0;
+              const balance = orderQty - existingTotal - newTotal;
+              return <div className="rounded-md border border-slate-300 p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-slate-700">Delivery Schedule <span className="font-normal text-slate-500">(optional; the balance stays in Pending Scheduling)</span></span>
+                  <button type="button" onClick={() => setScheduleRows((rows) => [...rows, { key: crypto.randomUUID(), scheduledDate: orderDate, qty: "" }])} className="inline-flex items-center gap-1 rounded border border-slate-400 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50"><Plus size={14} /> Add Schedule Row</button>
+                </div>
+                <table className="w-full border-collapse text-sm">
+                  <thead><tr className="bg-slate-100 text-left"><th className="border px-2 py-1 w-10">#</th><th className="border px-2 py-1">Schedule Date</th><th className="border px-2 py-1">Qty</th><th className="border px-2 py-1 w-12"></th></tr></thead>
+                  <tbody>
+                    {existing.map((row, index) => <tr key={row.id} className="bg-slate-50 text-slate-600"><td className="border px-2 py-1">{index + 1}</td><td className="border px-2 py-1">{formatDate(row.scheduledDate)} <span className="text-xs">({(row as any).scheduleNo || "saved"})</span></td><td className="border px-2 py-1">{Number(row.qty || 0).toLocaleString("en-IN")}</td><td className="border px-2 py-1 text-xs" title="Change saved schedules in Pending Scheduling">saved</td></tr>)}
+                    {scheduleRows.map((row, index) => <tr key={row.key}>
+                      <td className="border px-2 py-1">{existing.length + index + 1}</td>
+                      <td className="border px-1 py-1"><input type="date" min={orderDate} value={row.scheduledDate} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, scheduledDate: e.target.value } : entry))} className="w-full rounded border border-slate-300 p-1.5" /></td>
+                      <td className="border px-1 py-1"><input type="number" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className="w-full rounded border border-slate-300 p-1.5" /></td>
+                      <td className="border px-1 py-1 text-center"><button type="button" title="Remove row" onClick={() => setScheduleRows((rows) => rows.filter((entry) => entry.key !== row.key))} className="rounded p-1 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></td>
+                    </tr>)}
+                    {!existing.length && !scheduleRows.length ? <tr><td colSpan={4} className="border px-2 py-2 text-center text-slate-500">No schedule rows. The order goes to Pending Scheduling as usual.</td></tr> : null}
+                  </tbody>
+                </table>
+                <div className={`mt-2 text-sm font-semibold ${balance < 0 ? "text-red-600" : "text-slate-700"}`}>Scheduled Total: {(existingTotal + newTotal).toLocaleString("en-IN")} · Balance: {balance.toLocaleString("en-IN")}{balance < 0 ? " (more than Order Qty)" : ""}</div>
+              </div>;
+            })()}
           </div>
 
         </form>

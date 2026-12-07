@@ -5,7 +5,7 @@ import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { Invoice, InvoiceLineItem, Production, User } from "../types";
 import { useData } from "../hooks/useData";
-import { Order } from "../types";
+import { Order, OrderSchedule } from "../types";
 import { formatDate } from "../lib/utils";
 import { useNavigate } from "react-router-dom";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
@@ -29,6 +29,7 @@ export function OrdersPendingPH() {
   const [dateTo, setDateTo] = useState('');
 
   const [orders, setOrders] = useData<Order>("orders", [], { firmScope: "all" });
+  const [orderSchedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all", fields: ["orderId", "qty"] });
   const [companies] = useData("companies", []);
   const [users] = useData<User>("users", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
@@ -236,7 +237,8 @@ export function OrdersPendingPH() {
         o.id === id
           ? {
               ...o,
-              status: "Pending Scheduling",
+              // Fully scheduled in the Order Form already (7-Dec-2026) -> Scheduled.
+              status: orderSchedules.filter((row) => row.orderId === id).reduce((sum, row) => sum + Number(row.qty || 0), 0) >= Number(o.qty || 0) && Number(o.qty || 0) > 0 ? "Scheduled" : "Pending Scheduling",
               approvedTimestamp: o.approvedTimestamp || now,
               approvedEmail: o.approvedEmail || actor,
               updatedBy: actor,
