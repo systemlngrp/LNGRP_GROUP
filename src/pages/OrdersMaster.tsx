@@ -197,7 +197,8 @@ export function OrdersMaster() {
       const pendingQty = Math.max(0, toNumber(order.qty) - canceledQty - invoicedQty);
 
       const item = itemMap.get(order.id);
-      const itemName = String(item?.name || "").trim();
+      // OTHER order: the typed description until the ERP is selected.
+      const itemName = String(item?.name || (order.itemId ? "" : order.itemDescription) || "").trim();
       const itemErp = String(order.erpCode || item?.erp || "").trim();
       const itemKey = itemName || itemErp ? `${itemName}::${itemErp}` : "";
 

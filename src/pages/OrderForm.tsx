@@ -61,6 +61,10 @@ export function OrderForm() {
   const [poNumber, setPoNumber] = useState("");
   const [poDate, setPoDate] = useState("");
   const [itemSource, setItemSource] = useState<OrderItemSource>("FG");
+  // OTHER (owner, 7-Dec-2026): the actual item is not known yet; a typed description is saved
+  // and the ERP is selected later in Pending PO & ERP Selection.
+  const [otherMode, setOtherMode] = useState(false);
+  const [itemDescription, setItemDescription] = useState("");
   const [itemId, setItemId] = useState("");
   const [erpCode, setErpCode] = useState<string>("");
   const [qty, setQty] = useState<string>("");
@@ -532,6 +536,8 @@ export function OrderForm() {
     setItemSource(normalizedOrder.itemSource);
     setItemId(order.itemId || "");
     setErpCode((order.erpCode || "").toString());
+    setOtherMode(!String(order.itemId || "").trim() && Boolean(String(order.itemDescription || "").trim()));
+    setItemDescription(String(order.itemDescription || ""));
     setQty(order.qty?.toString() || "");
     setRate(order.rate?.toString() || "");
     setOrderBy(order.orderBy || "");
@@ -556,6 +562,8 @@ export function OrderForm() {
     setItemSource("FG");
     setItemId("");
     setErpCode("");
+    setOtherMode(false);
+    setItemDescription("");
     setQty("");
     setRate("");
     setOrderBy(currentUser?.id ? String(currentUser.id) : "");
@@ -564,14 +572,14 @@ export function OrderForm() {
 
   useEffect(() => {
     if (poType === "Verbal") {
-      setPoNumber(verbalPoNumber(orderDate, erpCode));
+      setPoNumber(verbalPoNumber(orderDate, otherMode ? "OTHER" : erpCode));
     } else if (editingId) {
       const editingOrder = orders.find((order) => order.id === editingId);
       setPoNumber(editingOrder?.poType === "Ref No." ? editingOrder.poNumber || "" : "");
     } else {
       setPoNumber("");
     }
-  }, [poType, orderDate, erpCode, editingId, orders]);
+  }, [poType, orderDate, erpCode, otherMode, editingId, orders]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -583,7 +591,11 @@ export function OrderForm() {
       alert("Order Date cannot be a future date.");
       return;
     }
-    if (!companyId || !itemId || !qty) return;
+    if (!companyId || !qty) return;
+    if (otherMode ? !itemDescription.trim() : !itemId) {
+      alert(otherMode ? "Type the Item Description for OTHER." : "Select the Item.");
+      return;
+    }
     const lockedFirmId = String(companies.find((company) => company.id === companyId)?.orderFirmId || "");
     const editingOrder = editingId ? orders.find((order) => order.id === editingId) : undefined;
     const unchangedOrder = editingOrder && editingOrder.firmId === firmId && editingOrder.companyId === companyId;
@@ -603,7 +615,7 @@ export function OrderForm() {
       alert("PO Number is required for Ref No.");
       return;
     }
-    const finalPoNumber = poType === "Verbal" ? verbalPoNumber(orderDate, erpCode) : poNumber.trim();
+    const finalPoNumber = poType === "Verbal" ? verbalPoNumber(orderDate, otherMode ? "OTHER" : erpCode) : poNumber.trim();
     if (!finalPoNumber) {
       alert("Select the Order Date and Item first: the Verbal PO Number is made from them.");
       return;
@@ -654,10 +666,11 @@ export function OrderForm() {
         companyId,
         poNumber: finalPoNumber,
         poDate: poDate || undefined,
-        erpCode,
-        itemId,
+        erpCode: otherMode ? "" : erpCode,
+        itemId: otherMode ? "" : itemId,
         itemSource,
-        npdId: itemSource === "FG" ? itemId : undefined,
+        npdId: !otherMode && itemSource === "FG" ? itemId : undefined,
+        itemDescription: otherMode ? itemDescription.trim() : (editingId ? orders.find((order) => order.id === editingId)?.itemDescription : undefined),
         qty: parseInt(qty, 10),
         rate: rateNumber,
         orderAmount,
@@ -903,20 +916,43 @@ export function OrderForm() {
                     {option.value}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtherMode((current) => {
+                      const next = !current;
+                      if (next) { setItemId(""); setErpCode(""); }
+                      return next;
+                    });
+                  }}
+                  className={`rounded-md border-2 px-3 py-2 text-sm font-bold ${otherMode ? "border-amber-600 bg-amber-500 text-white" : "border-black bg-white text-black"}`}
+                >
+                  OTHER
+                </button>
               </div>
             </div>
 
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1">Item Name (ERP)</label>
-              <div className="app-select-wrap w-full">
-                <Select value={itemId} onChange={handleItemChange} options={itemOptions} placeholder="Select Item Name / ERP..." />
+            {otherMode ? (
+              <div>
+                <label className="block text-sm font-semibold text-slate-700 mb-1">Item Description <span className="text-red-500">*</span></label>
+                <textarea value={itemDescription} onChange={(e) => setItemDescription(e.target.value)} maxLength={500} rows={2} placeholder="Type the item name / details" className="w-full border border-amber-400 rounded-md p-3 bg-amber-50" />
+                <p className="mt-1 text-xs font-semibold text-amber-700">The ERP is selected later in Pending PO &amp; ERP Selection. Production planning waits until then.</p>
               </div>
-            </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">Item Name (ERP)</label>
+                  <div className="app-select-wrap w-full">
+                    <Select value={itemId} onChange={handleItemChange} options={itemOptions} placeholder="Select Item Name / ERP..." />
+                  </div>
+                </div>
 
-            <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1">ERP Code</label>
-              <input value={erpCode} onChange={(e) => setErpCode(e.target.value)} className="w-full border border-slate-300 rounded-md p-3 bg-slate-50 text-slate-700" readOnly />
-            </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">ERP Code</label>
+                  <input value={erpCode} onChange={(e) => setErpCode(e.target.value)} className="w-full border border-slate-300 rounded-md p-3 bg-slate-50 text-slate-700" readOnly />
+                </div>
+              </>
+            )}
 
             <div>
               <label className="block text-sm font-semibold text-slate-700 mb-1">Qty</label>

@@ -1,22 +1,31 @@
 import type { Company, Order, OrderSchedule } from "../types";
 
-// Pending PO (owner, 7-Dec-2026): open orders whose customer PO is not in yet.
-//  a) PO Number blank, or
-//  b) PO Type Verbal for a company marked PO Applicable = Yes.
+// Pending PO & ERP Selection (owner, 7-Dec-2026): open orders that are missing
+//  - the PO: PO Number blank, or a Verbal PO for a company marked PO Applicable = Yes, and/or
+//  - the ERP: an OTHER order (typed Item Description, no item selected yet).
 // One row per open schedule (qty − cancelled > 0); an order with no open
 // schedule shows as one row without a schedule.
 
 export type PendingPoReason = "PO missing" | "Verbal PO";
+export type PendingFor = "PO" | "ERP" | "PO + ERP";
 
 export type PendingPoRow = {
   key: string;
   order: Order;
   schedule?: OrderSchedule;
   company?: Company;
-  reason: PendingPoReason;
+  /** Why the PO is pending (null when only the ERP is pending). */
+  reason: PendingPoReason | null;
+  erpPending: boolean;
+  pendingFor: PendingFor;
 };
 
 const isClosedOrder = (order: Order) => /cancel|reject|close/i.test(String(order.status || ""));
+
+/** OTHER order whose actual item is not selected yet. */
+export function isErpPending(order?: Order | null) {
+  return Boolean(order) && !String(order?.itemId || "").trim() && Boolean(String(order?.itemDescription || "").trim());
+}
 
 export function pendingPoReason(order: Order, poApplicableCompanyIds: Set<string>): PendingPoReason | null {
   if (isClosedOrder(order)) return null;
@@ -25,9 +34,22 @@ export function pendingPoReason(order: Order, poApplicableCompanyIds: Set<string
   return null;
 }
 
+export function poApplicableCompanyIds(companies: Company[]) {
+  return new Set(companies.filter((company) => company.poApplicable === "Yes").map((company) => String(company.id)));
+}
+
+/** What still blocks production planning for an order: [] when nothing. */
+export function orderPlanningBlocks(order: Order | undefined | null, poApplicable: Set<string>): Array<"PO" | "ERP"> {
+  if (!order || isClosedOrder(order)) return [];
+  const blocks: Array<"PO" | "ERP"> = [];
+  if (pendingPoReason(order, poApplicable)) blocks.push("PO");
+  if (isErpPending(order)) blocks.push("ERP");
+  return blocks;
+}
+
 export function computePendingPoRows(args: { orders: Order[]; schedules: OrderSchedule[]; companies: Company[] }): PendingPoRow[] {
   const companyById = new Map(args.companies.map((company) => [String(company.id), company]));
-  const poApplicable = new Set(args.companies.filter((company) => company.poApplicable === "Yes").map((company) => String(company.id)));
+  const poApplicable = poApplicableCompanyIds(args.companies);
   const openSchedulesByOrder = new Map<string, OrderSchedule[]>();
   args.schedules.forEach((schedule) => {
     if (Number(schedule.qty || 0) - Number(schedule.canceledQty || 0) <= 0) return;
@@ -38,15 +60,18 @@ export function computePendingPoRows(args: { orders: Order[]; schedules: OrderSc
   });
   const rows: PendingPoRow[] = [];
   args.orders.forEach((order) => {
+    if (isClosedOrder(order)) return;
     const reason = pendingPoReason(order, poApplicable);
-    if (!reason) return;
+    const erpPending = isErpPending(order);
+    if (!reason && !erpPending) return;
+    const pendingFor: PendingFor = reason && erpPending ? "PO + ERP" : reason ? "PO" : "ERP";
     const company = companyById.get(String(order.companyId || ""));
     const schedules = openSchedulesByOrder.get(String(order.id)) || [];
     if (!schedules.length) {
-      rows.push({ key: `order-${order.id}`, order, company, reason });
+      rows.push({ key: `order-${order.id}`, order, company, reason, erpPending, pendingFor });
       return;
     }
-    schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason }));
+    schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason, erpPending, pendingFor }));
   });
   return rows;
 }

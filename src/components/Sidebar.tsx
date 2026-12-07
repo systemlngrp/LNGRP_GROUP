@@ -128,7 +128,7 @@ const orderItems: NavItem[] = [
 ];
 
 const fgProductionItems: NavItem[] = [
-  { name: "Pending PO", href: "/production/pending-po", icon: FileText, countKey: "/production/pending-po" },
+  { name: "Pending PO & ERP Selection", href: "/production/pending-po", icon: FileText, countKey: "/production/pending-po" },
   { name: "Pending Production Plan", href: "/production/pending", icon: Activity, countKey: "/production/pending" },
   { name: "Pending NPD", href: "/production/pending-npd", icon: Activity, countKey: "/production/pending-npd" },
   { name: "Upcoming Scheduled Orders", href: "/production/upcoming", icon: Activity, countKey: "/orders/upcoming" },

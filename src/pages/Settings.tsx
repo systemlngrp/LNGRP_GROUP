@@ -477,6 +477,14 @@ export function SettingsPage() {
       return [] as string[];
     }
   }, [currentSetting?.orderPoUpdateUsers]);
+  const allowedErpSelectUsers = useMemo(() => {
+    try {
+      const parsed = JSON.parse(currentSetting?.orderErpSelectUsers || "[]");
+      return Array.isArray(parsed) ? Array.from(new Set(parsed.map((value) => String(value || "").trim()).filter(Boolean))) : [];
+    } catch {
+      return [] as string[];
+    }
+  }, [currentSetting?.orderErpSelectUsers]);
   const selectableTableResizeUsers = useMemo(() => users
     .filter((row) => String(row.status || "Active") !== "Inactive")
     .sort((a, b) => String(a.name || a.userId || "").localeCompare(String(b.name || b.userId || ""))), [users]);
@@ -1164,6 +1172,42 @@ export function SettingsPage() {
             })}
           </div>
           <p className="text-xs text-slate-600">Selected users: {allowedPoUpdateUsers.length}</p>
+        </div>
+      )}
+
+      {user?.role === "Admin" && (
+        <div className="max-w-3xl space-y-4 rounded border-2 border-amber-600 bg-amber-50 p-6">
+          <div>
+            <h3 className="text-sm font-black uppercase text-amber-900">Order ERP Selection Access</h3>
+            <p className="mt-1 text-sm leading-6 text-black">
+              Selected users (and Admins) can <span className="font-bold">Select ERP</span> for OTHER orders (typed item description) in Pending PO &amp; ERP Selection.
+            </p>
+          </div>
+          <div className="max-h-64 space-y-2 overflow-y-auto rounded border border-black bg-white p-3">
+            {selectableTableResizeUsers.length === 0 ? (
+              <div className="text-sm text-slate-500">No active users found.</div>
+            ) : selectableTableResizeUsers.map((row) => {
+              const checked = allowedErpSelectUsers.includes(String(row.id));
+              return (
+                <label key={row.id} className="flex items-center gap-3 text-sm text-black">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={loading || saving}
+                    onChange={(event) => {
+                      const id = String(row.id);
+                      const next = event.target.checked ? Array.from(new Set([...allowedErpSelectUsers, id])) : allowedErpSelectUsers.filter((value) => value !== id);
+                      void handleChange({ orderErpSelectUsers: JSON.stringify(next) });
+                    }}
+                    className="h-4 w-4 border-black"
+                  />
+                  <span className="font-semibold">{row.name || row.userId}</span>
+                  <span className="text-slate-500">({row.userId})</span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="text-xs text-slate-600">Selected users: {allowedErpSelectUsers.length}</p>
         </div>
       )}
 

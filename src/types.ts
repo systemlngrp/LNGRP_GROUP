@@ -800,6 +800,8 @@ export interface Order {
   approvalReason?: string | null;
   updatedBy?: string;
   updateTimestamp?: string;
+  /** OTHER item: typed description while the actual item (ERP) is not selected yet. */
+  itemDescription?: string;
 }
 
 export interface OrderSchedule {
@@ -2088,6 +2090,8 @@ export interface Setting {
   pdiPlyTolerance?: string | null;
   /** JSON array of user ids who may change an order's PO Type / PO Number in Orders Master. */
   orderPoUpdateUsers?: string | null;
+  /** JSON list of user ids who can select the ERP for OTHER orders. */
+  orderErpSelectUsers?: string | null;
   realizationPerKgTargets?: string;
   invoiceNumberSeries?: string;
   mandatoryMachinesByType?: string;

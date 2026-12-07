@@ -90,7 +90,7 @@ export const PENDING_TASK_DEFINITIONS = [
   { section: "Jobs", name: "Pending Consumption Tally Posting", countKey: "/material-movement/pending-consumption-tally" },
   { section: "Orders", name: "Pending Salesman Approval", countKey: "/orders/pending-ph" },
   { section: "Orders", name: "Pending Scheduling", countKey: "/orders/pending-scheduling" },
-  { section: "Orders", name: "Pending PO", countKey: "/production/pending-po" },
+  { section: "Orders", name: "Pending PO & ERP Selection", countKey: "/production/pending-po" },
   { section: "Jobs", name: "Pending Production Plan", countKey: "/production/pending" },
   { section: "Jobs", name: "Pending NPD", countKey: "/production/pending-npd" },
   { section: "Jobs", name: "Pending Material Issue", countKey: "/production/pending-consumption" },

@@ -343,7 +343,7 @@ export function OrdersPendingPH() {
                 <td className="px-4 py-2 border border-black">{formatDate(o.orderDate)}</td>
                 <td className="px-4 py-2 border border-black font-semibold">{firmName}</td>
                 <td className="px-4 py-2 border border-black">{companyName || "-"}</td>
-                <td className="px-4 py-2 border border-black">{item?.name || "-"}</td>
+                <td className="px-4 py-2 border border-black">{item?.name || (o.itemDescription ? <span className="italic font-semibold text-red-700" title="OTHER: ERP to be selected">{o.itemDescription}</span> : "-")}</td>
                 <td className="px-4 py-2 border border-black">{item?.erp || "-"}</td>
                 <td className="px-4 py-2 border border-black whitespace-nowrap">{orderByLabel || '-'}</td>
                 <td className="px-4 py-2 border border-black">{o.qty}</td>

@@ -572,7 +572,7 @@ export function OrdersPendingScheduling() {
                     <td className="whitespace-nowrap px-2 py-1.5 border border-black">{o.orderDate ? formatDate(o.orderDate) : "-"}</td>
                     <td className="px-2 py-1.5 border border-black font-semibold">{firmName}</td>
                     <td className="px-2 py-1.5 border border-black">{companyName || "-"}</td>
-                    <td className="px-2 py-1.5 border border-black">{item?.name || "-"}</td>
+                    <td className="px-2 py-1.5 border border-black">{item?.name || (o.itemDescription ? <span className="italic font-semibold text-red-700" title="OTHER: ERP to be selected">{o.itemDescription}</span> : "-")}</td>
                     <td className="whitespace-nowrap px-2 py-1.5 border border-black">{String((item as any)?.erp || o.erpCode || "") || "-"}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums">{formatQty(o.qty)}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums">{formatQty(sched)}</td>
