@@ -79,7 +79,7 @@ function getWrappedLines(doc: jsPDF, text: string, width: number) {
   return doc.splitTextToSize(String(text || "-"), Math.max(4, width - 3));
 }
 
-function drawTopMeta(doc: jsPDF, startY: number, meta: { slipNo: string; date: string; truckNo: string; erpCode: string; company: string; itemName: string }) {
+function drawTopMeta(doc: jsPDF, startY: number, meta: { slipNo: string; date: string; truckNo: string; erpCode: string; company: string; itemName: string; itemType?: string }) {
   const leftX = TABLE_MARGIN_X;
   const totalW = CONTENT_W;
   const labelW = 26;
@@ -90,6 +90,7 @@ function drawTopMeta(doc: jsPDF, startY: number, meta: { slipNo: string; date: s
     { label: "Customer", value: meta.company, align: "left" as const },
     { label: "ERP Code", value: meta.erpCode, align: "left" as const },
     { label: "Item Name", value: meta.itemName, align: "left" as const },
+    ...(meta.itemType ? [{ label: "Item Type", value: meta.itemType, align: "left" as const }] : []),
     { label: "Truck No", value: meta.truckNo, align: "left" as const },
   ];
 
@@ -272,7 +273,14 @@ function drawLoadingSlipBody(doc: jsPDF, startY: number, { slip, trucks, plans, 
   const firstContext = summary.lineContexts[0];
   const companyName = summary.companyNames[0] || firstContext?.companyName || slip.companyName || "-";
   const erpCode = summary.erpCodes[0] || firstContext?.erpCode || "-";
-  const itemName = summary.itemNames[0] || firstContext?.itemName || slip.lines[0]?.itemName || "-";
+  const firstLine: any = slip.lines[0] || {};
+  const itemName = summary.itemNames[0] || firstContext?.itemName || firstLine.itemName || "-";
+  // Owner, 7-Dec-2026: a slip of a PHP / Plate / Material item (order-based or direct)
+  // gets its own section title, and the linked PHP / Plate tables show only when used.
+  const sources = Array.from(new Set(slip.lines.map((line: any) => String(line?.itemSource || "FG").toUpperCase())));
+  const mainSource = sources.length === 1 ? sources[0] : "FG";
+  const itemType = mainSource === "PHP" ? "PHP" : mainSource === "PLATE" ? "Plate" : mainSource === "MATERIAL" ? "Material" : "";
+  const mainTitle = mainSource === "PHP" ? "PHP Loading Details" : mainSource === "PLATE" ? "Plate Loading Details" : mainSource === "MATERIAL" ? "Material Loading Details" : "Box Loading Details";
   const truckNo = String(slip.truckNo || trucks.find((row) => row.id === slip.truckId)?.truckNo || "-").trim() || "-";
   const totalQty = slip.lines.reduce((sum, line) => sum + Number(line.loadedQty || 0), 0);
   const boxExtraQty = Number(slip.extraItemsQty || 0) || 0;
@@ -286,24 +294,30 @@ function drawLoadingSlipBody(doc: jsPDF, startY: number, { slip, trucks, plans, 
     date: formatDate(slip.date),
     truckNo,
     erpCode,
-    company: companyName,
+    company: companyName === "-" ? String(firstLine.companyName || "-") : companyName,
     itemName,
+    itemType,
   });
 
-  currentY = renderSamplePackingTable(doc, currentY, "Box Loading Details", slip.packingDetails, totalQty, boxExtraQty);
+  currentY = renderSamplePackingTable(doc, currentY, mainTitle, slip.packingDetails, totalQty, boxExtraQty);
 
   const phpPacking = slip.phpDetails?.flatMap((detail) => detail.packingDetails || []) || [];
-  currentY = renderSamplePackingTable(doc, currentY, "PHP Loading Details", phpPacking, phpRequiredQty || undefined, phpExtraQty);
-
   const platePacking = slip.plateDetails?.flatMap((detail) => detail.packingDetails || []) || [];
-  currentY = renderSamplePackingTable(doc, currentY, "Plate Loading Details", platePacking, plateRequiredQty || undefined, plateExtraQty);
+  // FG slips keep the PHP / Plate tables as before; other slips show them only when used.
+  const keepEmpty = mainSource === "FG";
+  const hasPhp = keepEmpty || phpPacking.length > 0 || phpRequiredQty > 0 || phpExtraQty > 0;
+  const hasPlate = keepEmpty || platePacking.length > 0 || plateRequiredQty > 0 || plateExtraQty > 0;
+  if (hasPhp) currentY = renderSamplePackingTable(doc, currentY, "PHP Loading Details", phpPacking, phpRequiredQty || undefined, phpExtraQty);
+  if (hasPlate) currentY = renderSamplePackingTable(doc, currentY, "Plate Loading Details", platePacking, plateRequiredQty || undefined, plateExtraQty);
 
-  const totalPhpPlate =
-    phpPacking.reduce((sum, row) => sum + Number(row.quantity || 0), 0) +
-    platePacking.reduce((sum, row) => sum + Number(row.quantity || 0), 0) +
-    phpExtraQty +
-    plateExtraQty;
-  currentY = drawTotalPhpPlate(doc, currentY, totalPhpPlate);
+  if (hasPhp || hasPlate) {
+    const totalPhpPlate =
+      phpPacking.reduce((sum, row) => sum + Number(row.quantity || 0), 0) +
+      platePacking.reduce((sum, row) => sum + Number(row.quantity || 0), 0) +
+      phpExtraQty +
+      plateExtraQty;
+    currentY = drawTotalPhpPlate(doc, currentY, totalPhpPlate);
+  }
 
   drawSignatures(doc);
 }
