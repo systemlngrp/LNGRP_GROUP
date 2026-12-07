@@ -486,11 +486,6 @@ export function registerMailTasks(app: Express, deps: Deps) {
       } else if (view === "dashboard") {
         // The list behind a Dashboard number: every task, narrowed by tag, assignee and status.
         if (!canDash(user)) return res.status(403).json({ error: "Forbidden" });
-        const assignee = String(req.query.assignee || "").trim();
-        if (assignee) {
-          where.push("EXISTS (SELECT 1 FROM `task_people` da WHERE da.`taskId` = t.`id` AND da.`role` = 'assignee' AND da.`userId` = ?)");
-          params.push(assignee);
-        }
         const taskStatus = String(req.query.taskStatus || "").trim();
         if (TASK_STATUSES.includes(taskStatus as TaskStatus)) { where.push("t.`status` = ?"); params.push(taskStatus); }
       } else if (view === "untagged" || view === "held") {
@@ -518,6 +513,24 @@ export function registerMailTasks(app: Express, deps: Deps) {
       if (search) {
         where.push("(t.`title` LIKE ? OR t.`sender` LIKE ?)");
         params.push(`%${search}%`, `%${search}%`);
+      }
+      // The small tiles above a list: how many of these tasks are with each assignee. The
+      // assignee filter itself is left out, so every tile keeps its number while one is chosen.
+      if (String(req.query.counts || "") === "assignees") {
+        const [countRows] = await db.query(
+          `SELECT p.\`userId\` AS userId, MAX(p.\`userName\`) AS name, COUNT(*) AS n
+           FROM \`tasks\` t ${join} LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
+           JOIN \`task_people\` p ON p.\`taskId\` = t.\`id\` AND p.\`role\` = 'assignee'
+           ${where.length ? "WHERE " + where.join(" AND ") : ""}
+           GROUP BY p.\`userId\` ORDER BY n DESC, name LIMIT 300`,
+          params,
+        );
+        return res.json((countRows as any[]).map((row) => ({ userId: String(row.userId), name: String(row.name || ""), count: Number(row.n || 0) })));
+      }
+      const assignee = String(req.query.assignee || "").trim().slice(0, 64);
+      if (assignee) {
+        where.push("EXISTS (SELECT 1 FROM `task_people` da WHERE da.`taskId` = t.`id` AND da.`role` = 'assignee' AND da.`userId` = ?)");
+        params.push(assignee);
       }
       const [rows] = await db.query(
         `SELECT t.\`id\`, t.\`title\`, t.\`status\`, t.\`statusByName\`, t.\`sender\`, t.\`lastMailAt\`, t.\`createdAt\`, t.\`lastUpdateAt\`, t.\`lastUpdateBy\`, m.\`attachmentCount\`, m.\`primaryMailbox\`, ai.\`summary\`, ai.\`noAction\`,
@@ -719,6 +732,35 @@ export function registerMailTasks(app: Express, deps: Deps) {
       await db.query("UPDATE `tasks` SET `status` = ?, `statusByName` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [status, user.name, now, user.name, taskId]);
       await addSystemRemark(db, taskId, `Status changed to ${status}.`, user);
       return res.json({ ok: true });
+    } catch (error) { return fail(res, "Changing the status", error); }
+  });
+
+  // Several tasks at once to In Progress or Done. The same rule as one task: only an assignee
+  // (or the System Admin) may change a status; tasks the user may not change are skipped.
+  app.post("/api/tasks/bulk-status", async (req, res) => {
+    try {
+      const ctx = await guard(req, res);
+      if (!ctx) return;
+      const { db, user } = ctx;
+      const status = String(req.body?.status || "") as TaskStatus;
+      if (status !== "In Progress" && status !== "Done") return res.status(400).json({ error: "Status must be In Progress or Done." });
+      const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map((id: unknown) => String(id || "").trim()).filter(Boolean))].slice(0, 200) as string[];
+      if (!ids.length) return res.status(400).json({ error: "Tick at least one task." });
+      const remark = String(req.body?.remark || "").trim().slice(0, 1000);
+      const [taskRows] = await db.query("SELECT `id`, `status` FROM `tasks` WHERE `id` IN (?)", [ids]);
+      const current = new Map((taskRows as any[]).map((row) => [String(row.id), String(row.status)]));
+      let changed = 0;
+      let skipped = 0;
+      for (const taskId of ids) {
+        if (!current.has(taskId)) { skipped += 1; continue; }
+        if (current.get(taskId) === status) continue;
+        if (!(await manages(db, user, taskId)) && (await myRole(db, taskId, user.id)) !== "assignee") { skipped += 1; continue; }
+        const now = nowIso();
+        await db.query("UPDATE `tasks` SET `status` = ?, `statusByName` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [status, user.name, now, user.name, taskId]);
+        await addSystemRemark(db, taskId, `Status changed to ${status}.${remark ? " " + remark : ""}`, user);
+        changed += 1;
+      }
+      return res.json({ ok: true, changed, skipped });
     } catch (error) { return fail(res, "Changing the status", error); }
   });
 

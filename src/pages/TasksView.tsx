@@ -82,6 +82,16 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
   const [pageSize, setPageSize] = useState(25);
   const [total, setTotal] = useState(0);
   const pages = Math.max(1, Math.ceil(total / pageSize));
+  // Small tiles on top of My Tasks and Tracking: how many of these tasks are with each assignee.
+  const showTiles = view === "my" || view === "tracking";
+  const [tiles, setTiles] = useState<{ userId: string; name: string; count: number }[]>([]);
+  const [who, setWho] = useState("");
+  // Bulk status: only where the user may change a status (own tasks; all tasks for the System Admin).
+  const canBulk = view === "my" || view === "all";
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [bulkRemark, setBulkRemark] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [notice, setNotice] = useState("");
 
   const requestNo = useRef(0);
   const load = useCallback(async (quiet = false) => {
@@ -89,7 +99,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
     const mine = ++requestNo.current;
     try {
       const query = new URLSearchParams({ view, status, search: search.trim(), tag });
-      if (dashboardFilter?.assignee) query.set("assignee", dashboardFilter.assignee);
+      if (dashboardFilter?.assignee || who) query.set("assignee", dashboardFilter?.assignee || who);
       if (dashboardFilter?.taskStatus) query.set("taskStatus", dashboardFilter.taskStatus);
       query.set("page", String(page));
       query.set("pageSize", String(pageSize));
@@ -111,10 +121,45 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
     } finally {
       setLoading(false);
     }
-  }, [view, status, search, tag, page, pageSize, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
+  }, [view, status, search, tag, who, page, pageSize, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
 
-  // A different list (status, tag, search): start again from its first page.
-  useEffect(() => { setPage(1); }, [view, status, search, tag, pageSize, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
+  // A different list (status, tag, search, assignee): start again from its first page.
+  useEffect(() => { setPage(1); }, [view, status, search, tag, who, pageSize, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
+  // Ticks belong to the rows on screen.
+  useEffect(() => { setPicked(new Set()); }, [view, status, search, tag, who, page, pageSize]);
+
+  const loadTiles = useCallback(async () => {
+    if (!showTiles) return;
+    try {
+      const query = new URLSearchParams({ view, status, search: search.trim(), tag, counts: "assignees" });
+      const list = await api<{ userId: string; name: string; count: number }[]>(`/api/tasks?${query.toString()}`);
+      setTiles(Array.isArray(list) ? list : []);
+    } catch { /* the list itself shows the error */ }
+  }, [showTiles, view, status, search, tag]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadTiles(); }, search ? 350 : 0);
+    return () => window.clearTimeout(timer);
+  }, [loadTiles, search]);
+  // The chosen assignee has no tasks left in this list: back to everybody.
+  useEffect(() => { if (who && tiles.length && !tiles.some((tile) => tile.userId === who)) setWho(""); }, [tiles, who]);
+
+  const bulk = async (next: "In Progress" | "Done") => {
+    if (!picked.size || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const result = await api<{ changed: number; skipped: number }>("/api/tasks/bulk-status", { ids: [...picked], status: next, remark: bulkRemark.trim() });
+      setNotice(`${result.changed} task${result.changed === 1 ? "" : "s"} set to ${next}.${result.skipped ? ` ${result.skipped} left as they were (not yours to change).` : ""}`);
+      setPicked(new Set());
+      setBulkRemark("");
+      setError("");
+      await load(true);
+      void loadTiles();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
 
   const loadTags = useCallback(() => {
     api<{ tags: TagMaster[] }>("/api/task-tags").then((data) => setTagOptions(data.tags || [])).catch(() => undefined);
@@ -128,14 +173,20 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
 
   // New mails arrive all day: refresh quietly every minute while the list is open.
   useEffect(() => {
-    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 60_000);
+    const timer = window.setInterval(() => { if (!document.hidden) { void load(true); void loadTiles(); } }, 60_000);
     return () => window.clearInterval(timer);
-  }, [load]);
+  }, [load, loadTiles]);
 
   return (
     <div className="space-y-4">
       <MasterHeader title={dashboardFilter?.title || TITLES[view]}>
-        <span className="text-xs font-bold text-black">{total.toLocaleString("en-IN")} task{total === 1 ? "" : "s"}</span>
+        <span className="hidden whitespace-nowrap text-xs font-bold text-black sm:inline">{total.toLocaleString("en-IN")} task{total === 1 ? "" : "s"}</span>
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search subject or sender"
+          className="h-8 w-64 max-w-[45vw] rounded border-2 border-black bg-yellow-50 px-2 text-sm"
+        />
       </MasterHeader>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -149,12 +200,6 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
             {key === "open" ? "Open" : key === "done" ? "Done" : key === "noaction" ? "No action" : "All"}
           </button>
         ))}
-        <input
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search subject or sender"
-          className="h-8 w-64 max-w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm"
-        />
         {tagOptions.length ? (
           <select value={tag} onChange={(event) => setTag(event.target.value)} className="h-8 rounded border-2 border-black bg-yellow-50 px-2 text-sm">
             <option value="">All tags</option>
@@ -162,6 +207,36 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
           </select>
         ) : null}
       </div>
+
+      {showTiles && tiles.length ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-1 text-[11px] font-black uppercase text-black">With</span>
+          <button type="button" onClick={() => setWho("")} className={`rounded border border-black px-2 py-0.5 text-[11px] font-bold ${who ? "bg-white text-black hover:bg-slate-100" : "bg-indigo-600 text-white"}`}>All</button>
+          {tiles.map((tile) => (
+            <button
+              key={tile.userId}
+              type="button"
+              onClick={() => setWho(who === tile.userId ? "" : tile.userId)}
+              title={who === tile.userId ? "Show everybody" : `Show only tasks with ${tile.name}`}
+              className={`flex items-center gap-1 rounded border border-black px-2 py-0.5 text-[11px] font-bold ${who === tile.userId ? "bg-indigo-600 text-white" : "bg-white text-black hover:bg-indigo-50"}`}
+            >
+              <span>{tile.name}</span>
+              <span className={`rounded px-1 font-black ${who === tile.userId ? "bg-white text-indigo-800" : "bg-slate-200 text-black"}`}>{tile.count.toLocaleString("en-IN")}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {canBulk && picked.size ? (
+        <div className="flex flex-wrap items-center gap-2 rounded border-2 border-black bg-indigo-50 p-2">
+          <span className="text-xs font-black text-black">{picked.size} ticked</span>
+          <input value={bulkRemark} onChange={(event) => setBulkRemark(event.target.value)} placeholder="Remark for all (optional)" className="h-8 w-64 max-w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
+          <button type="button" disabled={bulkBusy} onClick={() => void bulk("In Progress")} className="h-8 rounded border-2 border-black bg-amber-200 px-3 text-xs font-black uppercase text-black disabled:opacity-50">In Progress</button>
+          <button type="button" disabled={bulkBusy} onClick={() => void bulk("Done")} className="h-8 rounded border-2 border-black bg-emerald-600 px-3 text-xs font-black uppercase text-white disabled:opacity-50">Done</button>
+          <button type="button" disabled={bulkBusy} onClick={() => setPicked(new Set())} className="h-8 rounded border-2 border-black bg-white px-3 text-xs font-black uppercase text-black">Clear</button>
+        </div>
+      ) : null}
+      {notice ? <div className="flex items-center justify-between gap-2 rounded border-2 border-emerald-700 bg-emerald-50 p-2 text-sm font-bold text-emerald-900"><span>{notice}</span><button type="button" onClick={() => setNotice("")} className="font-black" title="Close">×</button></div> : null}
 
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
 
@@ -171,6 +246,17 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
         <table className="min-w-full border-collapse text-sm">
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
+              {canBulk ? (
+                <th className={TH}>
+                  <input
+                    type="checkbox"
+                    title="Tick all on this page"
+                    checked={rows.length > 0 && rows.every((row) => picked.has(row.id))}
+                    onChange={(event) => setPicked(event.target.checked ? new Set(rows.map((row) => row.id)) : new Set())}
+                    className="h-4 w-4 cursor-pointer"
+                  />
+                </th>
+              ) : null}
               <th className={TH}>Received</th>
               <th className={TH}>Subject</th>
               <th className={TH}>AI Summary</th>
@@ -186,6 +272,20 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
           <tbody>
             {rows.map((row) => (
               <tr key={row.id} onClick={() => setOpenId(row.id)} className="cursor-pointer hover:bg-indigo-50">
+                {canBulk ? (
+                  <td className={TD} onClick={(event) => event.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      checked={picked.has(row.id)}
+                      onChange={(event) => {
+                        const next = new Set(picked);
+                        if (event.target.checked) next.add(row.id); else next.delete(row.id);
+                        setPicked(next);
+                      }}
+                      className="h-4 w-4 cursor-pointer"
+                    />
+                  </td>
+                ) : null}
                 <td className={TD}>{fmtDateTime(row.lastMailAt)}</td>
                 <td className={TD} style={LONG_TEXT}>{row.channel === "whatsapp" ? <span className="mr-2 whitespace-nowrap rounded border border-emerald-800 bg-emerald-100 px-1 text-[11px] font-black text-emerald-900">WhatsApp</span> : null}{row.title}{Number(row.mailCount || 0) > 1 ? <span className="ml-2 whitespace-nowrap rounded border border-black px-1 text-[11px] font-black">{row.mailCount} mails</span> : null}</td>
                 <td className={TD} style={{ ...LONG_TEXT, fontWeight: 400 }}>{row.summary || ""}</td>
@@ -221,7 +321,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
               </tr>
             ))}
             {!rows.length ? (
-              <tr><td colSpan={view === "all" ? 10 : 9} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{loading ? "Loading…" : "No tasks here."}</td></tr>
+              <tr><td colSpan={(view === "all" ? 10 : 9) + (canBulk ? 1 : 0)} className="border border-slate-400 px-3 py-8 text-center text-sm font-bold text-black">{loading ? "Loading…" : "No tasks here."}</td></tr>
             ) : null}
           </tbody>
         </table>
@@ -244,7 +344,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
         </div>
       ) : null}
 
-      {openId ? <TaskPanel id={openId} tagOptions={tagOptions} onClose={() => setOpenId("")} onChanged={() => { void load(true); loadTags(); }} /> : null}
+      {openId ? <TaskPanel id={openId} tagOptions={tagOptions} onClose={() => setOpenId("")} onChanged={() => { void load(true); void loadTiles(); loadTags(); }} /> : null}
     </div>
   );
 }

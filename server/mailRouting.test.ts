@@ -281,6 +281,28 @@ describe("tasks go to the people of their tags", () => {
     assert.deepEqual([...first.body, ...second.body].map((row: any) => row.id), whole.body.slice(0, 6).map((row: any) => row.id));
     assert.equal((await paged({ view: "all", status: "all", page: "99", pageSize: "3" })).body.length, 0);
 
+    // Tiles: how many open tasks are with each assignee; the assignee filter narrows the list.
+    const tiles = (await paged({ view: "all", status: "open", counts: "assignees" })).body;
+    assert.ok(tiles.length >= 2 && tiles.every((tile: any, index: number) => index === 0 || tiles[index - 1].count >= tile.count));
+    const deb = tiles.find((tile: any) => tile.name === "Deborishi");
+    const withDeb = await paged({ view: "all", status: "open", assignee: "u2", page: "1", pageSize: "50" });
+    assert.deepEqual([withDeb.body.length, withDeb.headers["X-Total-Count"]], [deb.count, String(deb.count)]);
+    assert.ok(withDeb.body.every((row: any) => row.assignees.includes("Deborishi")));
+    // A tracker sees the tiles of the tasks he tracks.
+    current.user = { id: "u4", name: "Atwar", role: "Employee", status: "Active", menus: ["/tasks/my"] };
+    assert.deepEqual((await call("GET /api/tasks", { query: { view: "tracking", status: "open", counts: "assignees" } })).body.map((tile: any) => tile.name), ["Deborishi"]);
+
+    // Bulk status: only one's own tasks change; a tracker's ticks are skipped.
+    const debTasks = withDeb.body.map((row: any) => row.id);
+    assert.deepEqual((await call("POST /api/tasks/bulk-status", { body: { ids: debTasks, status: "Done" } })).body, { ok: true, changed: 0, skipped: debTasks.length });
+    assert.equal((await call("POST /api/tasks/bulk-status", { body: { ids: debTasks, status: "Assigned" } })).statusCode, 400);
+    current.user = npd;
+    assert.deepEqual((await call("POST /api/tasks/bulk-status", { body: { ids: debTasks, status: "In Progress", remark: "Started" } })).body, { ok: true, changed: debTasks.length, skipped: 0 });
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status = 'In Progress' AND statusByName = 'Deborishi'").get()!.n, debTasks.length);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_remarks WHERE remark = 'Status changed to In Progress. Started'").get()!.n, debTasks.length);
+    // Already in that status: nothing to do.
+    assert.deepEqual((await call("POST /api/tasks/bulk-status", { body: { ids: debTasks, status: "In Progress" } })).body, { ok: true, changed: 0, skipped: 0 });
+
     // It runs once.
     makeOld("Purchase order 1", [["u1", "Abhijit", "assignee"]]);
     assert.equal(await routing.rerouteOpenTasksOnce(db), 0);

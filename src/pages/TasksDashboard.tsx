@@ -52,6 +52,9 @@ export function TasksDashboard() {
   const [params, setParams] = useSearchParams();
   const [data, setData] = useState<{ tags: Row[]; assignees: Row[]; ai?: { waiting: number; stopped: string; usage?: { day: string; calls: number; promptTokens: number; outputTokens: number; thoughtTokens: number }[] } | null } | null>(null);
   const [error, setError] = useState("");
+  // Search on top narrows both tables by name.
+  const [search, setSearch] = useState("");
+  const hit = (row: Row) => !search.trim() || row.name.toLowerCase().includes(search.trim().toLowerCase());
   const tag = params.get("tag") || "";
   const assignee = params.get("assignee") || "";
   const taskStatus = params.get("status") || "";
@@ -93,7 +96,9 @@ export function TasksDashboard() {
   }
   return (
     <div className="space-y-3">
-      <MasterHeader title="Tasks Dashboard" />
+      <MasterHeader title="Tasks Dashboard">
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search tag or assignee" className="h-8 w-64 max-w-[45vw] rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
+      </MasterHeader>
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
       {data?.ai?.stopped ? (
         <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">
@@ -114,8 +119,8 @@ export function TasksDashboard() {
         </div>
       ) : null}
       <div className="flex flex-col gap-4 lg:flex-row">
-        <CountTable title="Tag wise" first="Tag" rows={data?.tags || []} open={(row, status) => setParams({ tag: row.id, status, name: row.name })} />
-        <CountTable title="Assignee wise" first="Assignee" rows={data?.assignees || []} open={(row, status) => setParams({ assignee: row.id, status, name: row.name })} />
+        <CountTable title="Tag wise" first="Tag" rows={(data?.tags || []).filter(hit)} open={(row, status) => setParams({ tag: row.id, status, name: row.name })} />
+        <CountTable title="Assignee wise" first="Assignee" rows={(data?.assignees || []).filter(hit)} open={(row, status) => setParams({ assignee: row.id, status, name: row.name })} />
       </div>
     </div>
   );

@@ -174,9 +174,13 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
     setOrder([...allTags].sort((a, b) => Number(b.waiting || 0) - Number(a.waiting || 0) || a.name.localeCompare(b.name)).map((tag) => tag.id));
   }, [unmappedOnly, order.length, allTags]);
   const place = (id: string) => { const index = order.indexOf(id); return index < 0 ? order.length : index; };
-  const tags = unmappedOnly
+  // Search on top: tag, description, assignee or tracker name.
+  const [search, setSearch] = useState("");
+  const wantedText = search.trim().toLowerCase();
+  const hit = (tag: Tag) => !wantedText || [tag.name, tag.description || "", ...(tag.assignees || []).map((person) => person.name), ...(tag.trackers || []).map((person) => person.name)].join(" ").toLowerCase().includes(wantedText);
+  const tags = (unmappedOnly
     ? allTags.filter((tag) => !(tag.assignees || []).length || touched.includes(tag.id)).sort((a, b) => place(a.id) - place(b.id) || a.name.localeCompare(b.name))
-    : allTags;
+    : allTags).filter(hit);
   // Cards with large buttons on any touch screen (a phone also when it asks for the
   // "desktop site") and on narrow windows; the table elsewhere.
   const [cards, setCards] = useState(() => typeof window !== "undefined" && (window.innerWidth < 768 || window.matchMedia?.("(pointer: coarse)").matches));
@@ -255,8 +259,10 @@ export function TaskTagsMaster({ unmappedOnly = false }: { unmappedOnly?: boolea
   return (
     <div className="space-y-3">
       <MasterHeader title={unmappedOnly ? "Unmapped Tags" : "Task Tags Master"}>
-        {unmappedOnly && untagged ? <a href="#/tasks/untagged" className="text-xs font-black text-indigo-700 underline">{untagged} untagged task{untagged === 1 ? "" : "s"}</a> : null}
+        {unmappedOnly && untagged ? <a href="#/tasks/untagged" className="hidden whitespace-nowrap text-xs font-black text-indigo-700 underline sm:inline">{untagged} untagged task{untagged === 1 ? "" : "s"}</a> : null}
+        <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search tag or person" className="h-8 w-64 max-w-[45vw] rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
       </MasterHeader>
+      {unmappedOnly && untagged ? <a href="#/tasks/untagged" className="text-xs font-black text-indigo-700 underline sm:hidden">{untagged} untagged task{untagged === 1 ? "" : "s"}</a> : null}
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
       {unmappedOnly && !tagRouting && !loading ? <div className="rounded border-2 border-black bg-amber-100 p-2 text-xs font-bold text-black">Assigning by tag is switched off on the server.</div> : null}
 
