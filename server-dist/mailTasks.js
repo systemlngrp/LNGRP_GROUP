@@ -436,6 +436,10 @@ export function registerMailTasks(app, deps) {
             const view = String(req.query.view || "my");
             const status = String(req.query.status || "open");
             const search = String(req.query.search || "").trim().slice(0, 100);
+            // Paged lists: page=1.. with pageSize (at most 200). Without page, the newest 300.
+            const paged = req.query.page !== undefined;
+            const pageSize = paged ? Math.min(200, Math.max(1, Math.floor(Number(req.query.pageSize) || 25))) : 300;
+            const page = paged ? Math.max(1, Math.floor(Number(req.query.page) || 1)) : 1;
             const where = [];
             const params = [];
             let join = "";
@@ -496,7 +500,11 @@ export function registerMailTasks(app, deps) {
            (SELECT COUNT(*) FROM \`task_mails\` c WHERE c.\`taskId\` = t.\`id\`) AS mailCount
          FROM \`tasks\` t ${join} LEFT JOIN \`mail_messages\` m ON m.\`id\` = t.\`firstMailId\` LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\`
          ${where.length ? "WHERE " + where.join(" AND ") : ""}
-         ORDER BY (t.\`status\` = 'Done'), t.\`lastMailAt\` DESC LIMIT 300`, params);
+         ORDER BY (t.\`status\` = 'Done'), t.\`lastMailAt\` DESC, t.\`id\` LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
+            // The true number of tasks in this list, whatever page is shown.
+            const [countRows] = await db.query(`SELECT COUNT(*) AS n FROM \`tasks\` t ${join} LEFT JOIN \`task_ai\` ai ON ai.\`taskId\` = t.\`id\` ${where.length ? "WHERE " + where.join(" AND ") : ""}`, params);
+            if (typeof res.setHeader === "function")
+                res.setHeader("X-Total-Count", String(Number(countRows[0]?.n || 0)));
             const tasks = rows;
             const people = new Map();
             if (tasks.length) {
