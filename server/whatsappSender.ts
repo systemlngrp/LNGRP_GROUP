@@ -367,7 +367,18 @@ export function resolveWhatsappPrintingTemplate(template: string, record: Whatsa
   values.samplingCheckNo = text(record.samplingCheckNo) || text(record.checkNo);
   values.samplingPlanQty = formatSamplingPlanQty(record.samplingPlanQty);
   values.standardArtwork = formatArtworkLink(record.standardArtwork);
-  return text(template).replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
+  // Owner, 7-Dec-2026: auto-correction warnings at the end, under QC Person / Operator Name.
+  const raw = record as Record<string, unknown>;
+  const warnings = [1, 2, 3].map((index) => text(raw[`systemAutoCorrection${index}`])).filter(Boolean);
+  const complaint = text(raw.previousCustomerComplaintWarning);
+  if (complaint) warnings.push(complaint);
+  values.warnings = warnings.map((line) => `⚠️ ${line}`).join("\n");
+  let body = text(template);
+  if (warnings.length && !/\{\{\s*warnings\s*\}\}/.test(body)) {
+    const block = `*WARNINGS*\n{{warnings}}`;
+    body = `${body}\n\n${block}`;
+  }
+  return body.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
 }
 
 export function buildWhatsappPrintingPayload(config: WhatsappSenderConfig, record: WhatsappPrintingRecord) {

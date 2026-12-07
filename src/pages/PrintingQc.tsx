@@ -324,17 +324,23 @@ function calculatePrintingQcForm(form: Partial<PrintingQcCheck>, settings?: Sett
     boxSizeAchieved: buildBoxSize(lengthId, widthId, heightId),
     samplingPlanQty,
     samplingCheckNo,
-    systemAutoCorrection1:
-      !hasBoxInputs ||
-      (!outside(lengthId as number, lengthSpec as number, ptol.length) &&
-        !outside(widthId as number, widthSpec as number, ptol.width) &&
-        !outside(heightId as number, heightSpec as number, ptol.height))
-        ? ""
-        : `${qcPerson} - Wrong Box Size Achieved. Please Check`,
-    systemAutoCorrection2:
-      !hasStrengthInputs || (!outside(csAchieved as number, csStandard as number, ptol.cs) && !outside(bsAchieved as number, bsStandard as number, ptol.bs))
-        ? ""
-        : `${qcPerson} - Wrong CS/BS Achieved. Please Check`,
+    // Owner, 7-Dec-2026: same wording as Boardline QC — "<QC person> - Length High, Height Low";
+    // "<QC person> - CS Lower by 12 (Required 200 - Actual 188)".
+    systemAutoCorrection1: (() => {
+      if (!hasBoxInputs) return "";
+      const parts = ([["Length", lengthId, lengthSpec, ptol.length], ["Width", widthId, widthSpec, ptol.width], ["Height", heightId, heightSpec, ptol.height]] as const)
+        .filter(([, actual, target, tolerance]) => outside(actual as number, target as number, tolerance))
+        .map(([label, actual, target]) => `${label} ${(actual as number) > (target as number) ? "High" : "Low"}`);
+      return parts.length ? `${qcPerson} - ${parts.join(", ")}` : "";
+    })(),
+    systemAutoCorrection2: (() => {
+      if (!hasStrengthInputs) return "";
+      const fmt = (value: number) => Number(Math.abs(value).toFixed(2)).toString();
+      const parts = ([["CS", csAchieved, csStandard, ptol.cs], ["BS", bsAchieved, bsStandard, ptol.bs]] as const)
+        .filter(([, actual, target, tolerance]) => outside(actual as number, target as number, tolerance))
+        .map(([label, actual, target]) => `${label} ${(actual as number) > (target as number) ? "Higher" : "Lower"} by ${fmt((actual as number) - (target as number))} (Required ${fmt(target as number)} - Actual ${fmt(actual as number)})`);
+      return parts.length ? `${qcPerson} - ${parts.join(" | ")}` : "";
+    })(),
     systemAutoCorrection3: colourWarnings.join(" | "),
   };
 }
