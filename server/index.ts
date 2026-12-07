@@ -15136,6 +15136,25 @@ const createHandlers = (tableName: string) => {
           const partyError = await partyMismatchError(db, tableName, data);
           if (partyError) return res.status(409).json({ error: partyError });
         }
+        // Schedules: total scheduled qty of an order cannot go above its Order Qty
+        // (owner, 7-Dec-2026). Checked on a new schedule or a qty increase only.
+        if (tableName === "orders_schedule" && data && !Array.isArray(data) && String(data.orderId || "").trim()) {
+          const recordId = String(data.id || "").trim();
+          const orderId = String(data.orderId).trim();
+          const newQty = Number(data.qty || 0);
+          const [storedSchRows] = recordId ? await db.query("SELECT qty FROM `orders_schedule` WHERE id = ? LIMIT 1", [recordId]) : [[]];
+          const storedSch = (storedSchRows as any[])[0];
+          if (!storedSch || newQty > Number(storedSch.qty || 0) + 1e-9) {
+            const [orderQtyRows] = await db.query("SELECT orderNo, qty FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+            const orderRow = (orderQtyRows as any[])[0];
+            if (orderRow) {
+              const [otherRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS total FROM `orders_schedule` WHERE orderId = ? AND id <> ?", [orderId, recordId]);
+              const total = Number((otherRows as any[])[0]?.total || 0) + newQty;
+              const orderQty = Number(orderRow.qty || 0);
+              if (total > orderQty + 1e-9) return res.status(400).json({ error: `Scheduled qty (${total}) cannot be more than the Order Qty (${orderQty}) of ${orderRow.orderNo || "the order"}.` });
+            }
+          }
+        }
         // Orders: a customer locked to one firm (Company master) takes new orders only
         // from that firm. An existing order that keeps its firm and customer is allowed.
         // Orders: no PO Number (Ref No. or VERBAL-DD/MM/YY-ERP) on two active orders anywhere

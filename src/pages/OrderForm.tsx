@@ -758,6 +758,14 @@ export function OrderForm() {
     if (order) loadOrderIntoForm(order);
   }, [location.search, orders]);
 
+  // Delivery Schedule totals (saved schedules of this order + new rows) vs Order Qty.
+  const existingSchedules = editingId ? schedules.filter((row) => row.orderId === editingId) : [];
+  const scheduleOrderQty = parseInt(qty || "0", 10) || 0;
+  const scheduleTotal = existingSchedules.reduce((sum, row) => sum + Number(row.qty || 0), 0)
+    + scheduleRows.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
+  const scheduleBalance = scheduleOrderQty - scheduleTotal;
+  const scheduleOver = Math.max(0, -scheduleBalance);
+
   return (
     <div className="space-y-6">
       <div>
@@ -815,10 +823,10 @@ export function OrderForm() {
       </div>
 
       {isFormOpen && (
-        <form onSubmit={handleSubmit} className="bg-white p-6 rounded shadow-lg border border-slate-200 space-y-6 max-w-4xl mx-auto">
-          <div className="flex justify-end gap-3">
-            <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-2 rounded-md font-semibold">Cancel</button>
-            <button type="submit" disabled={isSubmitting} className="bg-emerald-600 text-white px-6 py-2 rounded-md font-semibold shadow">{isSubmitting ? <Spinner /> : "Save"}</button>
+        <form onSubmit={handleSubmit} className="bg-white p-3 sm:p-6 rounded shadow-lg border border-slate-200 space-y-6 max-w-4xl mx-auto">
+          <div className="grid grid-cols-2 gap-3 sm:flex sm:justify-end">
+            <button type="button" onClick={() => { setIsFormOpen(false); resetForm(); navigate("/orders/master"); }} className="bg-white text-black border border-slate-300 px-6 py-2.5 rounded-md font-semibold">Cancel</button>
+            <button type="submit" disabled={isSubmitting || scheduleOver > 0} title={scheduleOver > 0 ? "Delivery Schedule total is more than the Order Qty" : undefined} className="bg-emerald-600 text-white px-6 py-2.5 rounded-md font-semibold shadow disabled:opacity-50">{isSubmitting ? <Spinner /> : "Save"}</button>
           </div>
           <div className="space-y-4">
             <div>
@@ -950,34 +958,67 @@ export function OrderForm() {
               <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="w-full border border-slate-300 rounded-md p-3" />
             </div>
 
-            {/* Delivery Schedule (optional): each row becomes a schedule when the order is saved. */}
-            {(() => {
-              const existing = editingId ? schedules.filter((row) => row.orderId === editingId) : [];
-              const existingTotal = existing.reduce((sum, row) => sum + Number(row.qty || 0), 0);
-              const newTotal = scheduleRows.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
-              const orderQty = parseInt(qty || "0", 10) || 0;
-              const balance = orderQty - existingTotal - newTotal;
-              return <div className="rounded-md border border-slate-300 p-3">
-                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-slate-700">Delivery Schedule <span className="font-normal text-slate-500">(optional; the balance stays in Pending Scheduling)</span></span>
-                  <button type="button" onClick={() => setScheduleRows((rows) => [...rows, { key: crypto.randomUUID(), scheduledDate: orderDate, qty: "" }])} className="inline-flex items-center gap-1 rounded border border-slate-400 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50"><Plus size={14} /> Add Schedule Row</button>
-                </div>
-                <table className="w-full border-collapse text-sm">
+            {/* Delivery Schedule (optional): each row becomes a schedule when the order is saved.
+                Total (saved + new rows) cannot be more than the Order Qty. Phones: cards; wider: table. */}
+            <div className="rounded-md border border-slate-300 p-3">
+              <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <span className="text-sm font-semibold text-slate-700">Delivery Schedule <span className="font-normal text-slate-500">(optional; the balance stays in Pending Scheduling)</span></span>
+                <button
+                  type="button"
+                  disabled={scheduleBalance <= 0}
+                  title={scheduleBalance <= 0 ? (scheduleOrderQty > 0 ? "Nothing left to schedule" : "Enter the Qty first") : undefined}
+                  onClick={() => setScheduleRows((rows) => [...rows, { key: crypto.randomUUID(), scheduledDate: orderDate, qty: scheduleBalance > 0 ? String(scheduleBalance) : "" }])}
+                  className="inline-flex w-full items-center justify-center gap-1 rounded border border-slate-400 px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto sm:py-1.5"
+                ><Plus size={14} /> Add Schedule Row</button>
+              </div>
+              {/* Phones: one card per row */}
+              <div className="space-y-2 sm:hidden">
+                {existingSchedules.map((row, index) => (
+                  <div key={row.id} className="rounded border border-slate-200 bg-slate-50 p-2 text-sm text-slate-600">
+                    <div className="flex items-center justify-between font-semibold"><span>#{index + 1} · {(row as any).scheduleNo || "saved"}</span><span>{Number(row.qty || 0).toLocaleString("en-IN")}</span></div>
+                    <div className="text-xs">{formatDate(row.scheduledDate)} · saved (change in Pending Scheduling)</div>
+                  </div>
+                ))}
+                {scheduleRows.map((row, index) => (
+                  <div key={row.key} className={`rounded border p-2 ${scheduleOver > 0 ? "border-red-500 bg-red-50" : "border-slate-300"}`}>
+                    <div className="mb-1 flex items-center justify-between text-sm font-semibold text-slate-700">
+                      <span>#{existingSchedules.length + index + 1}</span>
+                      <button type="button" title="Remove row" aria-label="Remove row" onClick={() => setScheduleRows((rows) => rows.filter((entry) => entry.key !== row.key))} className="rounded p-1.5 text-red-600 hover:bg-red-50"><Trash2 size={16} /></button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="min-w-0 text-xs font-semibold text-slate-600">Schedule Date
+                        <input type="date" min={orderDate} value={row.scheduledDate} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, scheduledDate: e.target.value } : entry))} className="mt-0.5 w-full min-w-0 rounded border border-slate-300 p-2 text-sm" />
+                      </label>
+                      <label className="min-w-0 text-xs font-semibold text-slate-600">Qty
+                        <input type="number" inputMode="numeric" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className={`mt-0.5 w-full min-w-0 rounded border p-2 text-sm ${scheduleOver > 0 ? "border-red-500" : "border-slate-300"}`} />
+                      </label>
+                    </div>
+                  </div>
+                ))}
+                {!existingSchedules.length && !scheduleRows.length ? <div className="rounded border border-dashed border-slate-300 p-2 text-center text-sm text-slate-500">No schedule rows. The order goes to Pending Scheduling as usual.</div> : null}
+              </div>
+              {/* Wider screens: table */}
+              <div className="hidden sm:block">
+                <table className="w-full table-fixed border-collapse text-sm">
                   <thead><tr className="bg-slate-100 text-left"><th className="border px-2 py-1 w-10">#</th><th className="border px-2 py-1">Schedule Date</th><th className="border px-2 py-1">Qty</th><th className="border px-2 py-1 w-12"></th></tr></thead>
                   <tbody>
-                    {existing.map((row, index) => <tr key={row.id} className="bg-slate-50 text-slate-600"><td className="border px-2 py-1">{index + 1}</td><td className="border px-2 py-1">{formatDate(row.scheduledDate)} <span className="text-xs">({(row as any).scheduleNo || "saved"})</span></td><td className="border px-2 py-1">{Number(row.qty || 0).toLocaleString("en-IN")}</td><td className="border px-2 py-1 text-xs" title="Change saved schedules in Pending Scheduling">saved</td></tr>)}
+                    {existingSchedules.map((row, index) => <tr key={row.id} className="bg-slate-50 text-slate-600"><td className="border px-2 py-1">{index + 1}</td><td className="border px-2 py-1">{formatDate(row.scheduledDate)} <span className="text-xs">({(row as any).scheduleNo || "saved"})</span></td><td className="border px-2 py-1">{Number(row.qty || 0).toLocaleString("en-IN")}</td><td className="border px-2 py-1 text-xs" title="Change saved schedules in Pending Scheduling">saved</td></tr>)}
                     {scheduleRows.map((row, index) => <tr key={row.key}>
-                      <td className="border px-2 py-1">{existing.length + index + 1}</td>
+                      <td className="border px-2 py-1">{existingSchedules.length + index + 1}</td>
                       <td className="border px-1 py-1"><input type="date" min={orderDate} value={row.scheduledDate} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, scheduledDate: e.target.value } : entry))} className="w-full rounded border border-slate-300 p-1.5" /></td>
-                      <td className="border px-1 py-1"><input type="number" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className="w-full rounded border border-slate-300 p-1.5" /></td>
+                      <td className="border px-1 py-1"><input type="number" min={1} value={row.qty} onChange={(e) => setScheduleRows((rows) => rows.map((entry) => entry.key === row.key ? { ...entry, qty: e.target.value } : entry))} className={`w-full rounded border p-1.5 ${scheduleOver > 0 ? "border-red-500 bg-red-50" : "border-slate-300"}`} /></td>
                       <td className="border px-1 py-1 text-center"><button type="button" title="Remove row" onClick={() => setScheduleRows((rows) => rows.filter((entry) => entry.key !== row.key))} className="rounded p-1 text-red-600 hover:bg-red-50"><Trash2 size={14} /></button></td>
                     </tr>)}
-                    {!existing.length && !scheduleRows.length ? <tr><td colSpan={4} className="border px-2 py-2 text-center text-slate-500">No schedule rows. The order goes to Pending Scheduling as usual.</td></tr> : null}
+                    {!existingSchedules.length && !scheduleRows.length ? <tr><td colSpan={4} className="border px-2 py-2 text-center text-slate-500">No schedule rows. The order goes to Pending Scheduling as usual.</td></tr> : null}
                   </tbody>
                 </table>
-                <div className={`mt-2 text-sm font-semibold ${balance < 0 ? "text-red-600" : "text-slate-700"}`}>Scheduled Total: {(existingTotal + newTotal).toLocaleString("en-IN")} · Balance: {balance.toLocaleString("en-IN")}{balance < 0 ? " (more than Order Qty)" : ""}</div>
-              </div>;
-            })()}
+              </div>
+              <div className={`mt-2 flex flex-wrap gap-x-2 text-sm font-semibold ${scheduleOver > 0 ? "text-red-600" : "text-slate-700"}`}>
+                <span>Scheduled Total: {scheduleTotal.toLocaleString("en-IN")}</span>
+                <span>· Balance: {scheduleBalance.toLocaleString("en-IN")}</span>
+                {scheduleOver > 0 ? <span className="w-full">More than Order Qty by {scheduleOver.toLocaleString("en-IN")}. Reduce the schedule qty to save.</span> : null}
+              </div>
+            </div>
           </div>
 
         </form>
