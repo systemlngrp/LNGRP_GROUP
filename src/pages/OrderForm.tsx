@@ -873,7 +873,7 @@ export function OrderForm() {
             </div>
 
             <div>
-              <label className="block text-sm font-semibold text-slate-700 mb-1">PO Date <span className="font-normal text-slate-500">(optional; COA P.O. Date uses the Order Date when empty)</span></label>
+              <label className="block text-sm font-semibold text-slate-700 mb-1">PO Date</label>
               <input type="date" value={poDate} onChange={(e) => setPoDate(e.target.value)} className="w-full border border-slate-300 rounded-md p-3 text-slate-900" />
             </div>
 
