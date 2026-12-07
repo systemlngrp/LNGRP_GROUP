@@ -116,6 +116,7 @@ const materialReturnItems: NavItem[] = [
 const orderItems: NavItem[] = [
   { name: "Order Form", href: "/orders/form", icon: ClipboardList },
   { name: "Pending Salesman Approval", href: "/orders/pending-ph", icon: UserCheck, countKey: "/orders/pending-ph" },
+  { name: "Pending Qty Approval", href: "/orders/pending-qty-approval", icon: UserCheck },
   { name: "Pending Scheduling", href: "/orders/pending-scheduling", icon: Activity, countKey: "/orders/pending-scheduling" },
   { name: "Orders Master", href: "/orders/master", icon: FileText },
   { name: "Scheduled Orders Master", href: "/orders/scheduled", icon: Database },

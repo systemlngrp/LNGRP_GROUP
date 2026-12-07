@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Pencil, Plus, Search } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -65,28 +65,47 @@ export function OrdersMaster() {
   const [poSaving, setPoSaving] = useState(false);
   const [poError, setPoError] = useState("");
   const [poOverrides, setPoOverrides] = useState<Record<string, { poType: string; poNumber: string }>>({});
-  // Order Qty edit: Admin only (server checks too).
+  // Additional Qty (owner, 7-Dec-2026): request extra qty on an open order; Admin approves
+  // in Pending Qty Approval (a request by Admin is approved at once).
   const isAdmin = user?.role === "Admin";
-  const [qtyEdit, setQtyEdit] = useState<{ order: Order; qty: string; reason: string } | null>(null);
+  const [qtyEdit, setQtyEdit] = useState<{ order: Order; qty: string; reason: string; poNumber: string; poDate: string } | null>(null);
   const [qtySaving, setQtySaving] = useState(false);
   const [qtyError, setQtyError] = useState("");
   const [qtyOverrides, setQtyOverrides] = useState<Record<string, { qty: number; orderAmount: number; status: string }>>({});
+  const [pendingQtyByOrder, setPendingQtyByOrder] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const token = localStorage.getItem("authToken") || "";
+    fetch("/api/order-qty-requests?status=Pending", { headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => (response.ok ? response.json() : []))
+      .then((rows) => {
+        const map: Record<string, number> = {};
+        (Array.isArray(rows) ? rows : []).forEach((row: any) => { map[String(row.orderId)] = Number(row.additionalQty || 0); });
+        setPendingQtyByOrder(map);
+      })
+      .catch(() => undefined);
+  }, []);
   const saveQty = async () => {
     if (!qtyEdit) return;
-    const qty = Number(qtyEdit.qty);
-    if (!Number.isFinite(qty) || qty <= 0) { setQtyError("Enter a valid Order Qty above 0."); return; }
+    const additionalQty = Number(qtyEdit.qty);
+    if (!Number.isInteger(additionalQty) || additionalQty <= 0) { setQtyError("Enter the Additional Qty as a whole number above 0."); return; }
     if (!qtyEdit.reason.trim()) { setQtyError("Enter the reason."); return; }
     setQtySaving(true); setQtyError("");
     try {
       const token = localStorage.getItem("authToken") || "";
-      const response = await fetch(`/api/orders/${encodeURIComponent(qtyEdit.order.id)}/qty`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ qty, reason: qtyEdit.reason.trim() }) });
+      const response = await fetch("/api/order-qty-requests", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ orderId: qtyEdit.order.id, additionalQty, reason: qtyEdit.reason.trim(), poNumber: qtyEdit.poNumber.trim(), poDate: qtyEdit.poDate }) });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload?.error || "Unable to update the Order Qty.");
-      setQtyOverrides((current) => ({ ...current, [qtyEdit.order.id]: { qty: Number(payload.qty), orderAmount: Number(payload.orderAmount), status: String(payload.status || "") } }));
+      if (!response.ok) throw new Error(payload?.error || "Unable to save the qty request.");
+      const orderId = qtyEdit.order.id;
+      if (payload.status === "Approved") {
+        const newQty = Number(payload.newQty || 0);
+        setQtyOverrides((current) => ({ ...current, [orderId]: { qty: newQty, orderAmount: Math.round(newQty * toNumber(qtyEdit.order.rate) * 100) / 100, status: "" } }));
+        window.dispatchEvent(new Event("sync-data-orders"));
+      } else {
+        setPendingQtyByOrder((current) => ({ ...current, [orderId]: additionalQty }));
+      }
       setQtyEdit(null);
-      window.dispatchEvent(new Event("sync-data-orders"));
     } catch (error) {
-      setQtyError((error as Error).message || "Unable to update the Order Qty.");
+      setQtyError((error as Error).message || "Unable to save the qty request.");
     } finally {
       setQtySaving(false);
     }
@@ -543,8 +562,9 @@ export function OrdersMaster() {
                   <td className="border border-black px-3 py-2 text-right">
                     <div className="flex items-center justify-end gap-1">
                       <span>{formatAmount(toNumber(row.order.qty))}</span>
-                      {isAdmin && row.order.status !== "Cancelled" ? <button type="button" title="Edit Order Qty" aria-label="Edit Order Qty" onClick={() => { setQtyError(""); setQtyEdit({ order: row.order, qty: String(toNumber(row.order.qty)), reason: "" }); }} className="rounded border border-slate-400 p-1 text-slate-600 hover:bg-slate-100"><Pencil size={13} /></button> : null}
+                      {row.order.status !== "Cancelled" && row.order.status !== "Pending PH" && !pendingQtyByOrder[row.order.id] ? <button type="button" title="Add Qty (Admin approval)" aria-label="Add Qty" onClick={() => { setQtyError(""); setQtyEdit({ order: row.order, qty: "", reason: "", poNumber: "", poDate: "" }); }} className="rounded border border-slate-400 p-1 text-slate-600 hover:bg-slate-100"><Plus size={13} /></button> : null}
                     </div>
+                    {pendingQtyByOrder[row.order.id] ? <div className="mt-0.5 whitespace-nowrap rounded bg-yellow-100 px-1 text-[11px] font-bold text-yellow-800">+{formatAmount(pendingQtyByOrder[row.order.id])} pending approval</div> : null}
                   </td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(toNumber(row.order.rate))}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.orderAmount)}</td>
@@ -564,21 +584,30 @@ export function OrdersMaster() {
       {qtyEdit ? (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" onClick={() => { if (!qtySaving) setQtyEdit(null); }}>
           <div className="w-full max-w-md rounded border-2 border-black bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
-            <h3 className="text-lg font-black uppercase">Edit Order Qty</h3>
+            <h3 className="text-lg font-black uppercase">Add Qty</h3>
             <p className="mt-1 text-sm text-slate-600">Order <span className="font-bold text-black">{qtyEdit.order.orderNo}</span> · Current qty <span className="font-bold text-black">{formatAmount(toNumber(qtyEdit.order.qty))}</span></p>
             <label className="mt-4 block text-sm font-bold">
-              New Order Qty *
-              <input type="number" min={0} step="any" autoFocus value={qtyEdit.qty} onChange={(event) => setQtyEdit((current) => current ? { ...current, qty: event.target.value } : current)} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+              Additional Qty *
+              <input type="number" inputMode="numeric" min={1} step={1} autoFocus value={qtyEdit.qty} onChange={(event) => setQtyEdit((current) => current ? { ...current, qty: event.target.value.replace(/[^0-9]/g, "") } : current)} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
             </label>
+            {Number(qtyEdit.qty) > 0 ? <p className="mt-1 text-xs font-semibold text-slate-700">New total after approval: {formatAmount(toNumber(qtyEdit.order.qty) + Number(qtyEdit.qty))}</p> : null}
             <label className="mt-3 block text-sm font-bold">
               Reason *
-              <input type="text" value={qtyEdit.reason} onChange={(event) => setQtyEdit((current) => current ? { ...current, reason: event.target.value } : current)} maxLength={500} placeholder="Why the qty is changed" className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+              <input type="text" value={qtyEdit.reason} onChange={(event) => setQtyEdit((current) => current ? { ...current, reason: event.target.value } : current)} maxLength={500} placeholder="e.g. Client revised PO" className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
             </label>
-            <p className="mt-3 text-xs text-slate-600">Not below the qty already scheduled or invoiced. Order Amount becomes new qty × rate; extra qty goes back to Pending Scheduling.</p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <label className="block text-sm font-bold">Revised PO No. <span className="font-normal text-slate-500">(optional)</span>
+                <input type="text" value={qtyEdit.poNumber} onChange={(event) => setQtyEdit((current) => current ? { ...current, poNumber: event.target.value } : current)} maxLength={100} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+              </label>
+              <label className="block text-sm font-bold">PO Date
+                <input type="date" value={qtyEdit.poDate} onChange={(event) => setQtyEdit((current) => current ? { ...current, poDate: event.target.value } : current)} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+              </label>
+            </div>
+            <p className="mt-3 text-xs text-slate-600">{isAdmin ? "You are Admin: the qty is added at once." : "The qty is added only after Admin approves it in Pending Qty Approval."} The extra qty goes back to Pending Scheduling.</p>
             {qtyError ? <div className="mt-3 rounded border border-red-600 bg-red-50 p-2 text-sm font-bold text-red-700">{qtyError}</div> : null}
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" disabled={qtySaving} onClick={() => setQtyEdit(null)} className="rounded border-2 border-black px-4 py-2 text-sm font-bold disabled:opacity-50">Cancel</button>
-              <button type="button" disabled={qtySaving} onClick={() => void saveQty()} className="rounded bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50">{qtySaving ? "Saving…" : "Save"}</button>
+              <button type="button" disabled={qtySaving} onClick={() => void saveQty()} className="rounded bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50">{qtySaving ? "Saving…" : isAdmin ? "Add Qty" : "Send for Approval"}</button>
             </div>
           </div>
         </div>

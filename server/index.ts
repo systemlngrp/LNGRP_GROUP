@@ -19216,58 +19216,144 @@ app.post("/api/invoices/:id/release-tally", async (req, res) => {
 
 // Orders Master: change an order's PO Type at any stage. Admin, and the
 // users ticked in Settings (orderPoUpdateUsers), only.
-// Order Qty edit (owner, 7-Dec-2026): Admin only. Not below the qty already scheduled
-// (schedule qty − cancelled) or invoiced; amount = qty × rate; status follows the
-// unscheduled balance; every change is logged in order_qty_changes.
-app.post("/api/orders/:id/qty", async (req, res) => {
+// Admin Order Qty edit: replaced by Additional Qty with Admin approval (owner, 7-Dec-2026).
+app.post("/api/orders/:id/qty", (_req, res) => res.status(410).json({ error: "Order Qty edit is replaced by Add Qty (Admin approval) in Orders Master." }));
+
+// Additional Order Qty (owner, 7-Dec-2026): anyone can ask for extra qty on an open order;
+// Admin approves or rejects. Approval raises Order Qty / Amount, saves a revised PO if
+// given, and sends the extra qty back to Pending Scheduling. A request by Admin is
+// approved at once. Every step is kept in order_qty_requests (+ order_qty_changes).
+let orderQtyTablesReady = false;
+async function ensureOrderQtyTables(db: mysql.Pool) {
+  if (orderQtyTablesReady) return;
+  await db.query("CREATE TABLE IF NOT EXISTS `order_qty_requests` (id VARCHAR(64) NOT NULL PRIMARY KEY, orderId VARCHAR(64) NOT NULL, orderNo VARCHAR(100) NULL, currentQty DECIMAL(15,2) NULL, additionalQty DECIMAL(15,2) NOT NULL, poNumber VARCHAR(100) NULL, poDate VARCHAR(20) NULL, reason VARCHAR(500) NULL, status VARCHAR(20) NOT NULL DEFAULT 'Pending', requestedBy VARCHAR(255) NULL, requestedAt VARCHAR(40) NULL, decidedBy VARCHAR(255) NULL, decidedAt VARCHAR(40) NULL, decisionRemark VARCHAR(500) NULL, oldQty DECIMAL(15,2) NULL, newQty DECIMAL(15,2) NULL, KEY idx_oqr_order (orderId), KEY idx_oqr_status (status))");
+  await db.query("CREATE TABLE IF NOT EXISTS `order_qty_changes` (id VARCHAR(64) NOT NULL PRIMARY KEY, orderId VARCHAR(64) NOT NULL, orderNo VARCHAR(100) NULL, oldQty DECIMAL(15,2) NULL, newQty DECIMAL(15,2) NULL, reason VARCHAR(500) NULL, changedBy VARCHAR(255) NULL, changedAt VARCHAR(40) NULL, KEY idx_oqc_order (orderId))");
+  orderQtyTablesReady = true;
+}
+
+/** Applies an approved request to its order. Returns an error text, or "" when done. */
+async function applyOrderQtyRequest(db: mysql.Pool, request: any, who: string, remark: string): Promise<string> {
+  const [orderRows] = await db.query("SELECT id, orderNo, qty, rate, status, companyId, itemId FROM `orders` WHERE id = ? LIMIT 1", [request.orderId]);
+  const order = (orderRows as any[])[0];
+  if (!order) return "Order not found.";
+  if (String(order.status || "") === "Cancelled") return "The order is cancelled.";
+  const oldQty = Number(order.qty || 0);
+  const newQty = oldQty + Number(request.additionalQty || 0);
+  const orderAmount = Math.round(newQty * Number(order.rate || 0) * 100) / 100;
+  const [schRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS gross FROM `orders_schedule` WHERE orderId = ?", [request.orderId]);
+  const grossScheduled = Number((schRows as any[])[0]?.gross || 0);
+  let status = String(order.status || "");
+  if (status === "Scheduled" || status === "Pending Scheduling") status = newQty > grossScheduled ? "Pending Scheduling" : "Scheduled";
+  const poNumber = String(request.poNumber || "").trim();
+  if (poNumber) {
+    const poKey = poNumber.replace(/\s+/g, "").toUpperCase();
+    const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [order.id, poKey, String(order.companyId || ""), String(order.itemId || "")]);
+    if ((dupRows as any[])[0] && String(order.itemId || "").trim()) return `PO Number ${poNumber} with this item is already on ${(dupRows as any[])[0].orderNo || "another order"} for this company.`;
+  }
+  const now = new Date().toISOString();
+  if (poNumber) {
+    await db.query("UPDATE `orders` SET qty = ?, orderAmount = ?, status = ?, poType = 'Ref No.', poNumber = ?, poDate = COALESCE(NULLIF(?, ''), poDate), updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newQty, orderAmount, status, poNumber, String(request.poDate || ""), who, now, order.id]);
+  } else {
+    await db.query("UPDATE `orders` SET qty = ?, orderAmount = ?, status = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newQty, orderAmount, status, who, now, order.id]);
+  }
+  await db.query("UPDATE `order_qty_requests` SET status = 'Approved', decidedBy = ?, decidedAt = ?, decisionRemark = ?, oldQty = ?, newQty = ? WHERE id = ?", [who, now, remark.slice(0, 500), oldQty, newQty, request.id]);
+  await db.query("INSERT INTO `order_qty_changes` (id, orderId, orderNo, oldQty, newQty, reason, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), order.id, String(order.orderNo || ""), oldQty, newQty, `Additional Qty approved: ${String(request.reason || "")}`.slice(0, 500), who, now]);
+  return "";
+}
+
+app.get("/api/order-qty-requests", async (req, res) => {
   const user = await getRequestUser(req).catch(() => null);
   if (!user) return res.status(401).json({ error: "Unauthorized" });
-  if (user.role !== "Admin") return res.status(403).json({ error: "Only Admin can change the Order Qty." });
   try {
     const db = await getPool();
     if (!db) return res.status(503).json({ error: "DB connection not available" });
-    const orderId = String(req.params.id || "").trim();
-    const newQty = Number(req.body?.qty);
+    await ensureOrderQtyTables(db);
+    const status = String(req.query.status || "").trim();
+    const [rows] = await db.query(
+      `SELECT r.*, o.qty AS orderQty, o.rate, o.status AS orderStatus, o.orderDate, o.poNumber AS orderPoNumber, o.erpCode, o.itemDescription, c.name AS companyName, n.itemName AS npdItemName
+         FROM \`order_qty_requests\` r
+         LEFT JOIN \`orders\` o ON o.id = r.orderId
+         LEFT JOIN \`companies\` c ON c.id = o.companyId
+         LEFT JOIN \`npd\` n ON n.id = o.itemId
+        ${status ? "WHERE r.status = ?" : ""}
+        ORDER BY r.requestedAt DESC LIMIT 500`,
+      status ? [status] : []
+    );
+    return res.json(rows);
+  } catch (error) {
+    console.error("[order-qty-requests] list failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to load the qty requests." });
+  }
+});
+
+app.post("/api/order-qty-requests", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureOrderQtyTables(db);
+    const orderId = String(req.body?.orderId || "").trim();
+    const additionalQty = Number(req.body?.additionalQty);
     const reason = String(req.body?.reason || "").trim().slice(0, 500);
-    if (!Number.isFinite(newQty) || newQty <= 0) return res.status(400).json({ error: "Enter a valid Order Qty above 0." });
+    const poNumber = String(req.body?.poNumber || "").trim().slice(0, 100);
+    const poDate = String(req.body?.poDate || "").trim();
+    if (!Number.isFinite(additionalQty) || additionalQty <= 0 || !Number.isInteger(additionalQty)) return res.status(400).json({ error: "Enter the Additional Qty as a whole number above 0." });
     if (!reason) return res.status(400).json({ error: "Enter the reason." });
-    const [orderRows] = await db.query("SELECT id, orderNo, qty, rate, status FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+    if (poDate && !/^\d{4}-\d{2}-\d{2}$/.test(poDate)) return res.status(400).json({ error: "PO Date must be a valid date." });
+    const [orderRows] = await db.query("SELECT id, orderNo, qty, status FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
     const order = (orderRows as any[])[0];
     if (!order) return res.status(404).json({ error: "Order not found." });
-    if (String(order.status || "") === "Cancelled") return res.status(400).json({ error: "A cancelled order cannot be edited." });
-    const oldQty = Number(order.qty || 0);
-    if (newQty === oldQty) return res.status(400).json({ error: "The new qty is the same as the current qty." });
-    const [schRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS gross, COALESCE(SUM(COALESCE(qty, 0) - COALESCE(canceledQty, 0)), 0) AS net FROM `orders_schedule` WHERE orderId = ?", [orderId]);
-    const grossScheduled = Number((schRows as any[])[0]?.gross || 0);
-    const netScheduled = Number((schRows as any[])[0]?.net || 0);
-    if (newQty < netScheduled) return res.status(400).json({ error: `Cannot be less than ${netScheduled} already scheduled. Cancel the schedule qty first.` });
-    // Invoiced = qty on invoiced loading slips of this order's dispatch plans (as Orders Master shows).
-    const [planRows] = await db.query("SELECT id FROM `dispatch_plans` WHERE orderId = ?", [orderId]);
-    const planIds = new Set((planRows as any[]).map((row) => String(row.id)));
-    let invoicedQty = 0;
-    if (planIds.size) {
-      const likes = [...planIds].map(() => "`lines` LIKE ?").join(" OR ");
-      const [slipRows] = await db.query(`SELECT \`lines\` FROM \`loading_slips\` WHERE COALESCE(invoiceId, '') <> '' AND COALESCE(status, '') <> 'Cancelled' AND (${likes})`, [...planIds].map((id) => `%${id}%`));
-      for (const slip of slipRows as any[]) {
-        let lines: any[] = [];
-        try { const parsed = typeof slip.lines === "string" ? JSON.parse(slip.lines) : slip.lines; lines = Array.isArray(parsed) ? parsed : []; } catch { lines = []; }
-        lines.forEach((line) => { if (planIds.has(String(line?.dispatchPlanId || ""))) invoicedQty += Number(line?.loadedQty || 0); });
-      }
-    }
-    if (newQty < invoicedQty) return res.status(400).json({ error: `Cannot be less than ${invoicedQty} already invoiced.` });
-    const rate = Number(order.rate || 0);
-    const orderAmount = Math.round(newQty * rate * 100) / 100;
-    let status = String(order.status || "");
-    if (status === "Scheduled" || status === "Pending Scheduling") status = newQty > grossScheduled ? "Pending Scheduling" : "Scheduled";
-    const who = String(user.name || user.email || "Admin");
+    if (String(order.status || "") === "Cancelled") return res.status(400).json({ error: "A cancelled order cannot get more qty." });
+    if (String(order.status || "") === "Pending PH") return res.status(400).json({ error: "The order is still in Pending Salesman Approval." });
+    const [pendingRows] = await db.query("SELECT id FROM `order_qty_requests` WHERE orderId = ? AND status = 'Pending' LIMIT 1", [orderId]);
+    if ((pendingRows as any[]).length) return res.status(400).json({ error: "This order already has a qty request waiting for Admin approval." });
+    const who = String(user.name || user.email || "User");
     const now = new Date().toISOString();
-    await db.query("CREATE TABLE IF NOT EXISTS `order_qty_changes` (id VARCHAR(64) NOT NULL PRIMARY KEY, orderId VARCHAR(64) NOT NULL, orderNo VARCHAR(100) NULL, oldQty DECIMAL(15,2) NULL, newQty DECIMAL(15,2) NULL, reason VARCHAR(500) NULL, changedBy VARCHAR(255) NULL, changedAt VARCHAR(40) NULL, KEY idx_oqc_order (orderId))");
-    await db.query("UPDATE `orders` SET qty = ?, orderAmount = ?, status = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newQty, orderAmount, status, who, now, orderId]);
-    await db.query("INSERT INTO `order_qty_changes` (id, orderId, orderNo, oldQty, newQty, reason, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), orderId, String(order.orderNo || ""), oldQty, newQty, reason, who, now]);
-    return res.json({ ok: true, qty: newQty, orderAmount, status });
+    const request = { id: crypto.randomUUID(), orderId, orderNo: String(order.orderNo || ""), currentQty: Number(order.qty || 0), additionalQty, poNumber: poNumber || null, poDate: poDate || null, reason };
+    await db.query("INSERT INTO `order_qty_requests` (id, orderId, orderNo, currentQty, additionalQty, poNumber, poDate, reason, status, requestedBy, requestedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)", [request.id, orderId, request.orderNo, request.currentQty, additionalQty, request.poNumber, request.poDate, reason, who, now]);
+    if (user.role === "Admin") {
+      const error = await applyOrderQtyRequest(db, request, who, "Approved by Admin while requesting");
+      if (error) {
+        await db.query("DELETE FROM `order_qty_requests` WHERE id = ? AND status = 'Pending'", [request.id]);
+        return res.status(400).json({ error });
+      }
+      return res.json({ ok: true, status: "Approved", newQty: request.currentQty + additionalQty });
+    }
+    return res.json({ ok: true, status: "Pending" });
   } catch (error) {
-    console.error("[order-qty] failed", (error as Error).message);
-    return res.status(500).json({ error: "Unable to update the Order Qty." });
+    console.error("[order-qty-requests] create failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to save the qty request." });
+  }
+});
+
+app.post("/api/order-qty-requests/:id/decision", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (user.role !== "Admin") return res.status(403).json({ error: "Only Admin can approve or reject qty requests." });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureOrderQtyTables(db);
+    const decision = String(req.body?.decision || "").trim();
+    const remark = String(req.body?.remark || "").trim();
+    if (decision !== "Approve" && decision !== "Reject") return res.status(400).json({ error: "Decision must be Approve or Reject." });
+    if (decision === "Reject" && !remark) return res.status(400).json({ error: "Enter the reject remark." });
+    const [rows] = await db.query("SELECT * FROM `order_qty_requests` WHERE id = ? LIMIT 1", [String(req.params.id || "")]);
+    const request = (rows as any[])[0];
+    if (!request) return res.status(404).json({ error: "Request not found." });
+    if (String(request.status) !== "Pending") return res.status(400).json({ error: `This request is already ${request.status}.` });
+    const who = String(user.name || user.email || "Admin");
+    if (decision === "Reject") {
+      await db.query("UPDATE `order_qty_requests` SET status = 'Rejected', decidedBy = ?, decidedAt = ?, decisionRemark = ? WHERE id = ? AND status = 'Pending'", [who, new Date().toISOString(), remark.slice(0, 500), request.id]);
+      return res.json({ ok: true, status: "Rejected" });
+    }
+    const error = await applyOrderQtyRequest(db, request, who, remark);
+    if (error) return res.status(400).json({ error });
+    return res.json({ ok: true, status: "Approved" });
+  } catch (error) {
+    console.error("[order-qty-requests] decision failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to save the decision." });
   }
 });
 

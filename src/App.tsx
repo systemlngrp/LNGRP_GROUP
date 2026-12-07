@@ -97,6 +97,7 @@ const MaterialInMaster = lazy(() => import("./pages/MaterialInMaster").then((mod
 const MaterialInItemMaster = lazy(() => import("./pages/MaterialInItemMaster").then((module) => ({ default: module.MaterialInItemMaster })));
 const ProductionForm = lazy(() => import("./pages/ProductionForm").then((module) => ({ default: module.ProductionForm })));
 const PendingProduction = lazy(() => import("./pages/PendingProduction").then((module) => ({ default: module.PendingProduction })));
+const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
 const PendingPo = lazy(() => import("./pages/PendingPo").then((module) => ({ default: module.PendingPo })));
 const ProductionPendingTally = lazy(() => import("./pages/ProductionPendingTally").then((module) => ({ default: module.ProductionPendingTally })));
 const ProductionMaster = lazy(() => import("./pages/ProductionMaster").then((module) => ({ default: module.ProductionMaster })));
@@ -387,6 +388,7 @@ export default function App() {
           {/* Orders */}
           <Route path="orders/form" element={<OrderForm />} />
           <Route path="orders/pending-ph" element={<OrdersPendingPH />} />
+          <Route path="orders/pending-qty-approval" element={<PendingQtyApproval />} />
           <Route path="orders/pending-scheduling" element={<OrdersPendingScheduling />} />
           <Route path="orders/master" element={<OrdersMaster />} />
           <Route path="orders/scheduled" element={<ScheduledOrdersMaster />} />
