@@ -775,7 +775,21 @@ export function Companies() {
                     onClick={canManage ? () => handleEdit(c) : undefined}
                     className={`${canManage ? "cursor-pointer" : ""} hover:bg-slate-50 transition-colors divide-x divide-black`}
                   >
-                    <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-black text-right border border-black">{(page - 1) * pageSize + index + 1}</td>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-black text-right border border-black">
+                      <span className="inline-flex items-center justify-end gap-2">
+                        {canManage ? <button
+                          type="button"
+                          title="Edit"
+                          aria-label="Edit"
+                          onClick={(event) => { event.stopPropagation(); handleEdit(c); }}
+                          disabled={isSubmitting}
+                          className="text-indigo-600 hover:text-indigo-900 disabled:opacity-50"
+                        >
+                          <Edit size={16} />
+                        </button> : null}
+                        {(page - 1) * pageSize + index + 1}
+                      </span>
+                    </td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.name}</td>
                     <td className={`px-4 py-3 whitespace-nowrap text-sm border border-black ${c.orderFirmId ? "font-bold text-indigo-800" : "text-slate-500"}`}>{allowedFirmOf(c)}</td>
                     <td className={`px-4 py-3 whitespace-nowrap text-sm border border-black ${poApplicableOf(c) === "Yes" ? "font-bold text-green-700" : "text-slate-500"}`}>{poApplicableOf(c)}</td>
@@ -804,18 +818,6 @@ export function Companies() {
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black text-right border border-black">{c.toleranceAllowed ?? "-"}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-black border border-black">{c.active === "No" ? "No" : "Yes"}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-right text-sm font-medium border border-black">
-                        {canManage ? <button
-                        title="Edit"
-                        aria-label="Edit"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          handleEdit(c);
-                        }}
-                        disabled={isSubmitting}
-                        className="text-indigo-600 hover:text-indigo-900 mr-4 disabled:opacity-50"
-                      >
-                        <Edit size={16} />
-                        </button> : null}
                         {canManage ? <button
                         title={deletingId === c.id ? "Confirm delete" : "Delete"}
                         aria-label={deletingId === c.id ? "Confirm delete" : "Delete"}
