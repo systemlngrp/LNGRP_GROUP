@@ -184,6 +184,7 @@ const qualityItems: NavEntry[] = [
       { name: "Board Line QC Form", href: "/quality/boardline-qc/form", icon: ClipboardList },
       { name: "Board Line QC Master", href: "/quality/boardline-qc/master", icon: Database },
       { name: "CS Based Company", href: "/quality/boardline-qc/cs-companies", icon: Database },
+      { name: "Boardline QC Settings", href: "/quality/boardline-qc/settings", icon: Database },
     ],
   },
   {
@@ -191,6 +192,7 @@ const qualityItems: NavEntry[] = [
     items: [
       { name: "Printing QC Form", href: "/quality/printing-qc/form", icon: ClipboardList },
       { name: "Printing QC Master", href: "/quality/printing-qc/master", icon: Database },
+      { name: "Printing QC Settings", href: "/quality/printing-qc/settings", icon: Database },
     ],
   },
   {

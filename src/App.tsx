@@ -98,6 +98,8 @@ const MaterialInItemMaster = lazy(() => import("./pages/MaterialInItemMaster").t
 const ProductionForm = lazy(() => import("./pages/ProductionForm").then((module) => ({ default: module.ProductionForm })));
 const PendingProduction = lazy(() => import("./pages/PendingProduction").then((module) => ({ default: module.PendingProduction })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
+const BoardlineQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.BoardlineQcSettings })));
+const PrintingQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.PrintingQcSettings })));
 const PendingPo = lazy(() => import("./pages/PendingPo").then((module) => ({ default: module.PendingPo })));
 const ProductionPendingTally = lazy(() => import("./pages/ProductionPendingTally").then((module) => ({ default: module.ProductionPendingTally })));
 const ProductionMaster = lazy(() => import("./pages/ProductionMaster").then((module) => ({ default: module.ProductionMaster })));
@@ -453,8 +455,10 @@ export default function App() {
           <Route path="quality/boardline-qc/form" element={<BoardLineQcForm />} />
           <Route path="quality/boardline-qc/master" element={<BoardLineQcMaster />} />
           <Route path="quality/boardline-qc/cs-companies" element={<CsBasedCompanyMaster />} />
+          <Route path="quality/boardline-qc/settings" element={<BoardlineQcSettings />} />
           <Route path="quality/printing-qc/form" element={<PrintingQcForm />} />
           <Route path="quality/printing-qc/master" element={<PrintingQcMaster />} />
+          <Route path="quality/printing-qc/settings" element={<PrintingQcSettings />} />
           <Route path="quality/printing-wastage/form" element={<QcPrintingWastageForm />} />
           <Route path="quality/printing-wastage/master" element={<QcPrintingWastageMaster />} />
           <Route path="quality/php-plate/in-out/form" element={<QcPhpPlateInOutForm />} />

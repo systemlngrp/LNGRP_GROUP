@@ -1,3 +1,4 @@
+import { boardlineTolerance, getQcTolerances, useQcTolerances } from "../lib/qcTolerances";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Edit, Search } from "lucide-react";
 import { Select } from "../components/Select";
@@ -275,18 +276,25 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
   const [flapAchievedOs, heightAchievedOs, flapLAchievedOs] = parseFlapHeightFlap(form.flapHeightFlapOperatorSide);
   const [flapAchievedDs, heightAchievedDs, flapLAchievedDs] = parseFlapHeightFlap(form.flapHeightFlapDriveSide);
   const flap = isNumber(ply) && isNumber(width) ? (ply === 3 ? width / 2 : width / 2 + 1) : "";
-  const flapMinDs = flap === "" ? "" : flap - 1;
-  const flapMaxDs = flap === "" ? "" : flap + 1;
+  // Flap MIN / MAX (DS) shown on the form follow the Drive Side tolerance in Boardline QC Settings.
+  const dsFlapTolerance = boardlineTolerance(getQcTolerances(), "flapDs", ply);
+  const flapMinDs = flap === "" || dsFlapTolerance === null ? "" : flap - dsFlapTolerance;
+  const flapMaxDs = flap === "" || dsFlapTolerance === null ? "" : flap + dsFlapTolerance;
   const cuttingSizeRequired =
     isNumber(part) && isNumber(width) && isNumber(length) ? (part === 1 ? (length + width) * 2 + 30 : length + width + 30) : "";
   const standard = blankIfMissing(heightOd, flap) ? "" : `${flap} - ${heightOd} - ${flap}`;
   const samplingPlanQty = calculateSamplingPlanQty(planQty, settings);
   const samplingCheckNo = String(form.checkNo || "").trim() && samplingPlanQty !== "" ? `${String(form.checkNo).trim()} / ${samplingPlanQty}` : "";
-  const hasOsFlapInputs = isNumber(flapAchievedOs) && isNumber(flapMinDs) && isNumber(flapMaxDs) && qcPerson !== "";
+  const hasOsFlapInputs = isNumber(flapAchievedOs) && isNumber(flap) && qcPerson !== "";
   const hasOsHeightInputs = isNumber(heightAchievedOs) && isNumber(heightOd) && qcPerson !== "";
-  const hasDsFlapInputs = isNumber(flapAchievedDs) && isNumber(flapMinDs) && isNumber(flapMaxDs) && qcPerson !== "";
+  const hasDsFlapInputs = isNumber(flapAchievedDs) && isNumber(flap) && qcPerson !== "";
   const hasDsHeightInputs = isNumber(heightAchievedDs) && isNumber(heightOd) && qcPerson !== "";
   const hasCuttingSizeInputs = isNumber(cuttingSizeMm) && isNumber(cuttingSizeRequired) && qcPerson !== "";
+  // Tolerances from Boardline QC Settings (per ply; blank = no warning).
+  const tolerances = getQcTolerances();
+  const tol = (key: string) => boardlineTolerance(tolerances, key, ply);
+  const outside = (value: number, target: number, tolerance: number | null) => tolerance !== null && (value < target - tolerance || value > target + tolerance);
+  const flapTarget = isNumber(flap) ? flap : 0;
 
   return {
     ...form,
@@ -304,23 +312,23 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
     samplingPlanQty,
     samplingCheckNo,
     systemAutoCorrection1:
-      !hasOsFlapInputs || (flapAchievedOs >= flapMinDs && flapAchievedOs <= flapMaxDs)
+      !hasOsFlapInputs || !outside(flapAchievedOs as number, flapTarget, tol("flapOs"))
         ? ""
         : `${qcPerson} - Wrong FLAP Size Achieved on Operator Side`,
     systemAutoCorrection2:
-      !hasOsHeightInputs || (heightAchievedOs >= heightOd - 2 && heightAchievedOs <= heightOd + 2)
+      !hasOsHeightInputs || !outside(heightAchievedOs as number, heightOd as number, tol("heightOs"))
         ? ""
         : `${qcPerson} - Wrong HEIGHT Achieved on Operator Side`,
     systemAutoCorrection3:
-      !hasDsFlapInputs || (flapAchievedDs >= flapMinDs && flapAchievedDs <= flapMaxDs)
+      !hasDsFlapInputs || !outside(flapAchievedDs as number, flapTarget, tol("flapDs"))
         ? ""
         : `${qcPerson} - Wrong FLAP Size Achieved on Drive Side`,
     systemAutoCorrection4:
-      !hasDsHeightInputs || (heightAchievedDs >= heightOd - 2 && heightAchievedDs <= heightOd + 2)
+      !hasDsHeightInputs || !outside(heightAchievedDs as number, heightOd as number, tol("heightDs"))
         ? ""
         : `${qcPerson} - Wrong HEIGHT Achieved on Drive Side`,
     systemAutoCorrection5:
-      !hasCuttingSizeInputs || (cuttingSizeMm >= cuttingSizeRequired - 5 && cuttingSizeMm <= cuttingSizeRequired + 5)
+      !hasCuttingSizeInputs || !outside(cuttingSizeMm as number, cuttingSizeRequired as number, tol("cuttingSize"))
         ? ""
         : `${qcPerson} - Wrong Cutting Size. Please Check`,
   };
@@ -418,6 +426,7 @@ function FieldInput({
 }
 
 export function BoardLineQcForm() {
+  useQcTolerances(); // saved QC auto-correction tolerances for the calculations
   const [checks, , , checksApi] = useData<BoardLineQcCheck>("boardline_qc_checks", []);
   const [settings] = useData<Setting>("settings", []);
   const [productions] = useData<Production>("productions", []);
@@ -827,6 +836,7 @@ function masterCellClass(key: keyof BoardLineQcCheck) {
 }
 
 export function BoardLineQcMaster() {
+  useQcTolerances(); // saved QC auto-correction tolerances for the calculations
   const [checks, setChecks, loading] = useData<BoardLineQcCheck>("boardline_qc_checks", []);
   const [settings] = useData<Setting>("settings", []);
   const [users] = useData<User>("users", []);

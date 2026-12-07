@@ -1,3 +1,4 @@
+import { getQcTolerances, useQcTolerances } from "../lib/qcTolerances";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Edit, Search } from "lucide-react";
 import { Select } from "../components/Select";
@@ -303,6 +304,9 @@ function calculatePrintingQcForm(form: Partial<PrintingQcCheck>, settings?: Sett
     isNumber(widthSpec) &&
     isNumber(heightSpec);
   const hasStrengthInputs = qcPerson !== "" && isNumber(csAchieved) && isNumber(bsAchieved) && isNumber(csStandard) && isNumber(bsStandard);
+  // Tolerances from Printing QC Settings (blank = no warning).
+  const ptol = getQcTolerances().printing;
+  const outside = (value: number, target: number, tolerance: number | null) => tolerance !== null && (value < target - tolerance || value > target + tolerance);
   const colourWarnings = [
     qcPerson !== "" && colour1Expected !== "" && colour1Actual !== "" && colour1Expected !== colour1Actual ? `${qcPerson} - Wrong Printing Colour 1` : "",
     qcPerson !== "" && colour2Expected !== "" && colour2Actual !== "" && colour2Expected !== colour2Actual ? `${qcPerson} - Wrong Printing Colour 2` : "",
@@ -319,16 +323,13 @@ function calculatePrintingQcForm(form: Partial<PrintingQcCheck>, settings?: Sett
     samplingCheckNo,
     systemAutoCorrection1:
       !hasBoxInputs ||
-      (lengthId >= lengthSpec - 2 &&
-        lengthId <= lengthSpec + 2 &&
-        widthId >= widthSpec - 2 &&
-        widthId <= widthSpec + 2 &&
-        heightId >= heightSpec - 2 &&
-        heightId <= heightSpec + 2)
+      (!outside(lengthId as number, lengthSpec as number, ptol.length) &&
+        !outside(widthId as number, widthSpec as number, ptol.width) &&
+        !outside(heightId as number, heightSpec as number, ptol.height))
         ? ""
         : `${qcPerson} - Wrong Box Size Achieved. Please Check`,
     systemAutoCorrection2:
-      !hasStrengthInputs || (csAchieved >= csStandard - 5 && csAchieved <= csStandard + 5 && bsAchieved >= bsStandard - 5 && bsAchieved <= bsStandard + 5)
+      !hasStrengthInputs || (!outside(csAchieved as number, csStandard as number, ptol.cs) && !outside(bsAchieved as number, bsStandard as number, ptol.bs))
         ? ""
         : `${qcPerson} - Wrong CS/BS Achieved. Please Check`,
     systemAutoCorrection3: colourWarnings.join(" | "),
@@ -417,6 +418,7 @@ function FieldInput({
 }
 
 export function PrintingQcForm() {
+  useQcTolerances(); // saved QC auto-correction tolerances for the calculations
   const [checks, , , checksApi] = useData<PrintingQcCheck>("printing_qc_checks", []);
   const [settings] = useData<Setting>("settings", []);
   const [productions] = useData<Production>("productions", []);
@@ -866,6 +868,7 @@ function masterCellClass(key: keyof PrintingQcCheck) {
 }
 
 export function PrintingQcMaster() {
+  useQcTolerances(); // saved QC auto-correction tolerances for the calculations
   const [checks, setChecks, loading] = useData<PrintingQcCheck>("printing_qc_checks", []);
   const [settings] = useData<Setting>("settings", []);
   const [productions] = useData<Production>("productions", []);
