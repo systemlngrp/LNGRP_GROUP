@@ -740,6 +740,8 @@ export interface Company {
   tcsRate?: number | null;
   /** When set, new orders for this customer can be taken only by this firm. */
   orderFirmId?: string | null;
+  /** Yes = orders for this company carry a customer PO (marker only). */
+  poApplicable?: string;
   deviationAllowed?: number;
   toleranceAllowed?: number;
   pin?: string;
