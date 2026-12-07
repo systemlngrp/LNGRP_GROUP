@@ -292,6 +292,11 @@ describe("tasks go to the people of their tags", () => {
     current.user = { id: "u4", name: "Atwar", role: "Employee", status: "Active", menus: ["/tasks/my"] };
     assert.deepEqual((await call("GET /api/tasks", { query: { view: "tracking", status: "open", counts: "assignees" } })).body.map((tile: any) => tile.name), ["Deborishi"]);
 
+    // My Tasks shows the same tiles though he has no task of his own, and a tile lists that person's tasks.
+    assert.equal((await call("GET /api/tasks", { query: { view: "my", status: "open" } })).body.length, 0);
+    assert.deepEqual((await call("GET /api/tasks", { query: { view: "my", any: "1", status: "open", counts: "assignees" } })).body.map((tile: any) => tile.name), ["Deborishi"]);
+    assert.equal((await call("GET /api/tasks", { query: { view: "my", any: "1", status: "open", assignee: "u2" } })).body.length, deb.count);
+
     // Bulk status: only one's own tasks change; a tracker's ticks are skipped.
     const debTasks = withDeb.body.map((row: any) => row.id);
     assert.deepEqual((await call("POST /api/tasks/bulk-status", { body: { ids: debTasks, status: "Done" } })).body, { ok: true, changed: 0, skipped: debTasks.length });

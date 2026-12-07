@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { MasterHeader } from "../components/MasterHeader";
+import { useAuth } from "../auth/AuthContext";
 
 // Tasks View: every mail collected from the staff mailboxes is a task here.
 // "my" = I am an assignee (I was in To), "tracking" = I am a tracker (CC, BCC, or I reassigned it),
@@ -87,7 +88,9 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
   const [tiles, setTiles] = useState<{ userId: string; name: string; count: number }[]>([]);
   const [who, setWho] = useState("");
   // Bulk status: only where the user may change a status (own tasks; all tasks for the System Admin).
-  const canBulk = view === "my" || view === "all";
+  // In My Tasks a tile can show another person's tasks (ones I track): no ticks on those.
+  const { user: me } = useAuth();
+  const canBulk = view === "all" || (view === "my" && (!who || who === String(me?.id || "")));
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [bulkRemark, setBulkRemark] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -100,6 +103,8 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
     try {
       const query = new URLSearchParams({ view, status, search: search.trim(), tag });
       if (dashboardFilter?.assignee || who) query.set("assignee", dashboardFilter?.assignee || who);
+      // My Tasks with a tile chosen: that person's tasks among everything I am on (mine or tracked).
+      if (view === "my" && who) query.set("any", "1");
       if (dashboardFilter?.taskStatus) query.set("taskStatus", dashboardFilter.taskStatus);
       query.set("page", String(page));
       query.set("pageSize", String(pageSize));
@@ -132,6 +137,8 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
     if (!showTiles) return;
     try {
       const query = new URLSearchParams({ view, status, search: search.trim(), tag, counts: "assignees" });
+      // My Tasks shows the same tiles as Tracking (plus my own), even when I have no task of my own.
+      if (view === "my") query.set("any", "1");
       const list = await api<{ userId: string; name: string; count: number }[]>(`/api/tasks?${query.toString()}`);
       setTiles(Array.isArray(list) ? list : []);
     } catch { /* the list itself shows the error */ }
@@ -211,7 +218,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
       {showTiles && tiles.length ? (
         <div className="flex flex-wrap items-center gap-1">
           <span className="mr-1 text-[11px] font-black uppercase text-black">With</span>
-          <button type="button" onClick={() => setWho("")} className={`rounded border border-black px-2 py-0.5 text-[11px] font-bold ${who ? "bg-white text-black hover:bg-slate-100" : "bg-indigo-600 text-white"}`}>All</button>
+          <button type="button" onClick={() => setWho("")} className={`rounded border border-black px-2 py-0.5 text-[11px] font-bold ${who ? "bg-white text-black hover:bg-slate-100" : "bg-indigo-600 text-white"}`}>{view === "my" ? "Mine" : "All"}</button>
           {tiles.map((tile) => (
             <button
               key={tile.userId}
