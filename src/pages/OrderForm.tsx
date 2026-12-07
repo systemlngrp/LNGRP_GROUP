@@ -1027,7 +1027,7 @@ export function OrderForm() {
                   type="button"
                   disabled={scheduleBalance <= 0}
                   title={scheduleBalance <= 0 ? (scheduleOrderQty > 0 ? "Nothing left to schedule" : "Enter the Qty first") : undefined}
-                  onClick={() => setScheduleRows((rows) => [...rows, { key: crypto.randomUUID(), scheduledDate: orderDate, qty: scheduleBalance > 0 ? String(scheduleBalance) : "" }])}
+                  onClick={() => setScheduleRows((rows) => [...rows, { key: crypto.randomUUID(), scheduledDate: "", qty: "" }])}
                   className="inline-flex w-full items-center justify-center gap-1 rounded border border-slate-400 px-3 py-2 text-sm font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto lg:py-1.5"
                 ><Plus size={14} /> Add Schedule Row</button>
               </div>
