@@ -101,11 +101,18 @@ export function OrdersPendingScheduling() {
         formatQty(pendingQty),
         item?.uom,
       ], words))
+      // Latest on top (owner, 7-Dec-2026): the order that came into Pending Scheduling
+      // last (approved / auto-approved time), then Order Date, then Order No — newest first.
       .sort((a, b) => {
-        const aNo = a.order.orderNo || "";
-        const bNo = b.order.orderNo || "";
-        const cmp = aNo.localeCompare(bNo, undefined, { numeric: true, sensitivity: "base" });
-        return -cmp;
+        const receivedAt = (order: typeof a.order) => {
+          const time = Date.parse(String(order.approvedTimestamp || order.updateTimestamp || order.orderDate || ""));
+          return Number.isFinite(time) ? time : 0;
+        };
+        const byReceived = receivedAt(b.order) - receivedAt(a.order);
+        if (byReceived) return byReceived;
+        const byDate = String(b.order.orderDate || "").localeCompare(String(a.order.orderDate || ""));
+        if (byDate) return byDate;
+        return String(b.order.orderNo || "").localeCompare(String(a.order.orderNo || ""), undefined, { numeric: true, sensitivity: "base" });
       });
   }, [companyFilter, firmFilter, itemFilter, pendingBase, scheduledFilter, searchTerm]);
 
@@ -126,7 +133,7 @@ export function OrdersPendingScheduling() {
       case "uom": return row.item?.uom;
       default: return "";
     }
-  }, [], { key: "orderDate", direction: "desc" });
+  }, []);
 
   // Group by Company: companies A-Z, rows inside each company keep the chosen sort.
   const displayRows = useMemo(() => {
