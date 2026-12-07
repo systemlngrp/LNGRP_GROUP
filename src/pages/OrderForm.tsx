@@ -574,16 +574,20 @@ export function OrderForm() {
     setRemarks("");
   };
 
+  // Verbal: the PO Number is always VERBAL-DD/MM/YY-ERP (or -OTHER), rebuilt when they change.
   useEffect(() => {
-    if (poType === "Verbal") {
-      setPoNumber(verbalPoNumber(orderDate, otherMode ? "OTHER" : erpCode));
-    } else if (editingId) {
-      const editingOrder = orders.find((order) => order.id === editingId);
-      setPoNumber(editingOrder?.poType === "Ref No." ? editingOrder.poNumber || "" : "");
-    } else {
-      setPoNumber("");
-    }
-  }, [poType, orderDate, erpCode, otherMode, editingId, orders]);
+    if (poType === "Verbal") setPoNumber(verbalPoNumber(orderDate, otherMode ? "OTHER" : erpCode));
+  }, [poType, orderDate, erpCode, otherMode]);
+  // Ref No.: the typed PO Number stays when Item / Date / OTHER change (owner, 7-Dec-2026). It is
+  // set only when the PO Type switches to Ref No. (blank, or the saved one when editing).
+  const previousPoTypeRef = useRef(poType);
+  useEffect(() => {
+    const previous = previousPoTypeRef.current;
+    previousPoTypeRef.current = poType;
+    if (poType !== "Ref No." || previous === "Ref No.") return;
+    const editingOrder = editingId ? orders.find((order) => order.id === editingId) : undefined;
+    setPoNumber(editingOrder?.poType === "Ref No." ? editingOrder.poNumber || "" : "");
+  }, [poType, editingId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
