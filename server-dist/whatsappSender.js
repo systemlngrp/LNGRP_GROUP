@@ -197,12 +197,36 @@ export function formatArtworkLink(value, appPublicUrl = process.env.APP_PUBLIC_U
         return raw;
     return buildPhotoUrl(raw, appPublicUrl);
 }
+/** Owner, 7-Dec-2026: auto-correction warnings, CS check, last complaint and special remarks. */
+export function boardlineWarningLines(record) {
+    const lines = [1, 2, 3, 4, 5].map((index) => text(record[`systemAutoCorrection${index}`])).filter(Boolean);
+    const cs = text(record.csCheckWarning);
+    if (cs)
+        lines.push(cs);
+    const complaint = text(record.previousCustomerComplaintWarning);
+    if (complaint)
+        lines.push(complaint);
+    const remarks = text(record.specialRemarks);
+    if (remarks)
+        lines.push(`Special Remarks: ${remarks}`);
+    return lines;
+}
 export function resolveWhatsappBoardlineTemplate(template, record) {
     const values = Object.fromEntries(Object.entries(record).map(([key, value]) => [key, text(value)]));
     values.samplingCheckNo = text(record.samplingCheckNo) || text(record.checkNo);
     values.samplingPlanQty = formatSamplingPlanQty(record.samplingPlanQty);
     values.printingArtwork = formatArtworkLink(record.printingArtwork);
-    return text(template).replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key) => values[key] ?? "");
+    const warnings = boardlineWarningLines(record);
+    values.warnings = warnings.map((line) => `⚠️ ${line}`).join("\n");
+    let body = text(template);
+    // A template without {{warnings}} gets the WARNINGS block under the QC Person line
+    // (before PRINTING ARTWORK), only when there is a warning.
+    if (warnings.length && !/\{\{\s*warnings\s*\}\}/.test(body)) {
+        const block = `*WARNINGS*\n{{warnings}}`;
+        const artworkAt = body.search(/\*PRINTING ARTWORK\*/);
+        body = artworkAt >= 0 ? `${body.slice(0, artworkAt)}${block}\n\n${body.slice(artworkAt)}` : `${body}\n\n${block}`;
+    }
+    return body.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key) => values[key] ?? "");
 }
 export function buildWhatsappBoardlinePayload(config, record) {
     return {
