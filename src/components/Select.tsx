@@ -22,9 +22,11 @@ interface SelectProps {
   wrapLabels?: boolean;
   minimal?: boolean;
   noOptionsMessage?: string;
+  /** Called with the typed search text (e.g. to offer a "use what I typed" option). */
+  onInputChange?: (text: string) => void;
 }
 
-export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, minimal = false, noOptionsMessage = "No items found" }: SelectProps) {
+export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, minimal = false, noOptionsMessage = "No items found", onInputChange }: SelectProps) {
   const selectedOption = options.find(opt => opt.value === value) || null;
 
   const handleChange = (newValue: SingleValue<OptionType>, actionMeta: ActionMeta<OptionType>) => {
@@ -53,6 +55,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
           getOptionLabel={(option: OptionType) => option.label}
           getOptionValue={(option: OptionType) => option.value}
           noOptionsMessage={() => noOptionsMessage}
+          onInputChange={onInputChange ? (text, meta) => { if (meta.action === "input-change" || meta.action === "menu-close") onInputChange(meta.action === "menu-close" ? "" : text); } : undefined}
           isClearable
           isSearchable
           isDisabled={disabled}

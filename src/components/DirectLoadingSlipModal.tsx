@@ -151,6 +151,26 @@ export function DirectLoadingSlipModal({
     [trucks]
   );
 
+  // Truck Number: searchable list of the available trucks, plus "Use <typed>" for a truck
+  // that is not in the Truck master (saved in capitals, as before).
+  const [truckSearch, setTruckSearch] = useState("");
+  const truckOptions = useMemo(() => {
+    const options = availableTrucks.map((truck) => ({
+      value: truck.id,
+      label: [truck.truckNo, truck.truckType, truck.driverName].map((part) => String(part || "").trim()).filter(Boolean).join(" · "),
+      searchText: `${truck.truckNo} ${String(truck.truckNo || "").replace(/\s+/g, "")} ${truck.driverName || ""} ${truck.truckType || ""}`,
+    }));
+    const typed = truckSearch.trim().toUpperCase().replace(/\s+/g, "");
+    if (typed && !availableTrucks.some((truck) => String(truck.truckNo || "").replace(/\s+/g, "").toUpperCase() === typed)) {
+      options.push({ value: `typed:${typed}`, label: `Use ${typed} (not in Truck master)`, searchText: truckSearch });
+    }
+    const manual = String(draft.manualTruckNo || "").trim().toUpperCase();
+    if (manual && !draft.truckId && !options.some((option) => option.value === `typed:${manual}`)) {
+      options.push({ value: `typed:${manual}`, label: `${manual} (not in Truck master)`, searchText: manual });
+    }
+    return options;
+  }, [availableTrucks, truckSearch, draft.manualTruckNo, draft.truckId]);
+
   const normalizedPacking = useMemo(
     () =>
       draft.packingDetails
@@ -355,23 +375,19 @@ export function DirectLoadingSlipModal({
                   <td className="w-1/2 p-3 align-top">
                     {field(
                       "Truck Number",
-                      <>
-                        <input
-                          list="direct-loading-truck-options"
-                          value={draft.manualTruckNo}
-                          onChange={(e) => {
-                            const value = e.target.value.toUpperCase();
-                            const match = availableTrucks.find((truck) => truck.truckNo.trim().toUpperCase() === value.trim().toUpperCase());
-                            setDraft((prev) => ({ ...prev, manualTruckNo: value, truckId: match?.id || "" }));
-                          }}
-                          className="w-full rounded border border-black px-3 py-2 text-sm uppercase"
-                        />
-                        <datalist id="direct-loading-truck-options">
-                          {availableTrucks.map((row) => (
-                            <option key={row.id} value={row.truckNo} />
-                          ))}
-                        </datalist>
-                      </>,
+                      <Select
+                        options={truckOptions}
+                        value={draft.truckId || (draft.manualTruckNo ? `typed:${draft.manualTruckNo}` : "")}
+                        onChange={(value) => {
+                          if (!value) { setDraft((prev) => ({ ...prev, truckId: "", manualTruckNo: "" })); return; }
+                          if (value.startsWith("typed:")) { setDraft((prev) => ({ ...prev, truckId: "", manualTruckNo: value.slice(6) })); return; }
+                          const truck = availableTrucks.find((row) => row.id === value);
+                          setDraft((prev) => ({ ...prev, truckId: value, manualTruckNo: truck?.truckNo || "" }));
+                        }}
+                        onInputChange={setTruckSearch}
+                        placeholder="Search / type Truck Number"
+                        noOptionsMessage="Type the truck number"
+                      />,
                       true,
                       tried && !String(draft.manualTruckNo || "").trim() && !draft.truckId
                     )}
