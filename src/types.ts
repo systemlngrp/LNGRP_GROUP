@@ -1995,6 +1995,8 @@ export interface WhatsappConfig {
   reportDay?: "Yesterday" | "Today" | "Tomorrow" | string;
   updatedBy?: string;
   updateTimestamp?: string;
+  /** New Order menu: JSON list of user ids whose order punches send no message. */
+  skipUsers?: string;
 }
 
 export interface Firm {

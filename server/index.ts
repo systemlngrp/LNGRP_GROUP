@@ -11234,6 +11234,7 @@ await db.query(`
         { table: "whatsapp_configs", column: "updatedBy", type: "VARCHAR(255)" },
         { table: "whatsapp_configs", column: "updateTimestamp", type: "VARCHAR(255)" },
         { table: "whatsapp_configs", column: "sendTimes", type: "VARCHAR(255)" },
+        { table: "whatsapp_configs", column: "skipUsers", type: "TEXT" },
         { table: "whatsapp_configs", column: "reportFirmId", type: "VARCHAR(64)" },
         { table: "whatsapp_configs", column: "reportDay", type: "VARCHAR(20)" },
         { table: "whatsapp_report_sends", column: "valuesJson", type: "TEXT" },
@@ -13095,6 +13096,16 @@ async function processLoadingSlipWhatsappDelivery(db: mysql.Pool, tableName: Loa
 
     const [slipRows] = await db.query(`SELECT * FROM \`${tableName}\` WHERE id = ? LIMIT 1`, [slipId]);
     const slip = (slipRows as any[])[0] || {};
+    {
+      // Owner, 7-Dec-2026: a slip of Material Master items only (scrap / other material)
+      // is not sent to WhatsApp at all (no PDF, no text).
+      let slipLines: any[] = [];
+      try { const parsed = typeof slip.lines === "string" ? JSON.parse(slip.lines || "[]") : slip.lines; slipLines = Array.isArray(parsed) ? parsed : []; } catch { slipLines = []; }
+      if (slipLines.length && slipLines.every((line: any) => String(line?.itemSource || "").toUpperCase() === "MATERIAL")) {
+        await db.query(`UPDATE \`${tableName}\` SET whatsappSendStatus = 'Not Sent (Material)', whatsappSendError = NULL, whatsappSendStartedAt = NULL WHERE id = ? AND whatsappSendStartedAt = ?`, [slipId, nowIso]);
+        return { status: "Disabled" };
+      }
+    }
     const parseRows = (value: unknown): any[] => {
       if (Array.isArray(value)) return value;
       try { const parsed = JSON.parse(String(value || "[]")); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
@@ -13255,7 +13266,7 @@ async function processNewOrderWhatsappDelivery(db: mysql.Pool, orderId: string):
       [nowIso, orderId, staleBeforeIso]
     );
     if (!(claim as mysql.ResultSetHeader).affectedRows) return { status: "In Progress" } as WhatsappComplaintDelivery;
-    const [configRows] = await db.query("SELECT loginId, pass, groupId, message FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_NEW_ORDER_MENU]);
+    const [configRows] = await db.query("SELECT loginId, pass, groupId, message, skipUsers FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_NEW_ORDER_MENU]);
     const config = (configRows as any[])[0];
     if (!config || !config.loginId || !config.pass || config.pass === "********" || !config.groupId) {
       const error = "No active New Order WhatsApp configuration with valid credentials was found.";
@@ -13267,6 +13278,14 @@ async function processNewOrderWhatsappDelivery(db: mysql.Pool, orderId: string):
       [orderId]
     );
     const order = (rows as any[])[0] || {};
+    // Owner, 7-Dec-2026: no New Order message when a user ticked in WhatsApp Master
+    // (skipUsers) punches the order (Order By).
+    let skipUsers: string[] = [];
+    try { const parsed = JSON.parse(String(config.skipUsers || "[]")); if (Array.isArray(parsed)) skipUsers = parsed.map(String); } catch { skipUsers = []; }
+    if (String(order.orderBy || "").trim() && skipUsers.includes(String(order.orderBy).trim())) {
+      await db.query("UPDATE `orders` SET whatsappSendStatus = 'Skipped', whatsappSendError = ?, whatsappSendStartedAt = NULL WHERE id = ?", [`Not sent: punched by ${order.orderByName || "a skipped user"} (WhatsApp Master setting).`, orderId]);
+      return { status: "Disabled" };
+    }
     const [scheduleRows] = await db.query("SELECT scheduledDate, qty, scheduleNo FROM `orders_schedule` WHERE orderId = ? AND COALESCE(canceledQty, 0) < COALESCE(qty, 0) ORDER BY scheduledDate", [orderId]);
     const dmy = (value: unknown) => { const [y, m, d] = String(value || "").slice(0, 10).split("-"); return y && m && d ? `${d}-${m}-${y}` : String(value || ""); };
     const qty = Number(order.qty || 0);
@@ -13515,7 +13534,7 @@ async function retryPendingWhatsappComplaints() {
       // Only slips saved in the last 30 minutes are retried, so older unsent slips are
       // never pushed to the WhatsApp group in a burst.
       const loadingSince = new Date(Date.now() - 30 * 60_000).toISOString();
-      const [loadingRows] = await db.query(`SELECT id FROM \`${tableName}\` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(updateTimestamp, '') >= ? ORDER BY updateTimestamp ASC LIMIT 50`, [loadingSince]);
+      const [loadingRows] = await db.query(`SELECT id FROM \`${tableName}\` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(whatsappSendStatus, '') <> 'Not Sent (Material)' AND COALESCE(updateTimestamp, '') >= ? ORDER BY updateTimestamp ASC LIMIT 50`, [loadingSince]);
       for (const row of loadingRows as any[]) {
         const result = await processLoadingSlipWhatsappDelivery(db, tableName, String(row.id || "").trim());
         if (result.status === "Failed" || result.status === "Not Configured") console.warn(`[WHATSAPP] Automatic ${tableName} retry pending for loading slip ${String(row.id || "")}: ${result.status}`);

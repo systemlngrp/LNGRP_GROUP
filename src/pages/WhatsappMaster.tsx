@@ -261,6 +261,10 @@ export function WhatsappMaster() {
   const [sendTimes, setSendTimes] = useState("");
   const [reportFirmId, setReportFirmId] = useState("");
   const [reportDay, setReportDay] = useState("Tomorrow");
+  // New Order message: users whose order punches send no message (owner, 7-Dec-2026).
+  const [skipUsers, setSkipUsers] = useState<string[]>([]);
+  const [users] = useData<any>("users", []);
+  const activeUsers = useMemo(() => users.filter((row: any) => String(row.status || "Active") !== "Inactive").sort((a: any, b: any) => String(a.name || a.userId || "").localeCompare(String(b.name || b.userId || ""))), [users]);
   const [firms] = useData<any>("firms", [], { firmScope: "all", storageKey: "firms-all" });
   const firmOptions = useMemo(() => getFirmOptions(firms), [firms]);
   const formReportKey = whatsappReportKeyForMenu(menu);
@@ -311,6 +315,7 @@ export function WhatsappMaster() {
     setSendTimes("");
     setReportFirmId("");
     setReportDay("Tomorrow");
+    setSkipUsers([]);
     setIsFormOpen(false);
   };
 
@@ -327,6 +332,7 @@ export function WhatsappMaster() {
     setSendTimes("");
     setReportFirmId("");
     setReportDay("Tomorrow");
+    setSkipUsers([]);
     setIsFormOpen(true);
   };
 
@@ -343,6 +349,7 @@ export function WhatsappMaster() {
     setSendTimes(config.sendTimes || "");
     setReportFirmId(config.reportFirmId || "");
     setReportDay(config.reportDay || "Tomorrow");
+    try { const parsed = JSON.parse(String(config.skipUsers || "[]")); setSkipUsers(Array.isArray(parsed) ? parsed.map(String) : []); } catch { setSkipUsers([]); }
     setIsFormOpen(true);
   };
 
@@ -395,6 +402,7 @@ export function WhatsappMaster() {
         sendTimes: normalizedTimes || "",
         reportFirmId: formReportPerFirm ? reportFirmId : "",
         reportDay: formReportDated ? reportDay : "",
+        skipUsers: normalized.menu === NEW_ORDER_MENU ? JSON.stringify(skipUsers) : "",
         updatedBy: user?.name || user?.email || "System User",
         updateTimestamp: timestamp,
       };
@@ -476,6 +484,24 @@ export function WhatsappMaster() {
             <label className="space-y-2"><span className="text-blue-700 font-bold">Menu <span className="text-red-500">*</span></span><select value={menu} onChange={(e) => { const nextMenu = e.target.value; setMenu(nextMenu); if (!editingId) setMessage(defaultMessageForMenu(nextMenu)); }} required className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"><option value="">Select menu</option>{menuOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
             <label className="space-y-2 md:col-span-2"><span className="text-blue-700 font-bold">Auto-message template <span className="text-red-500">*</span></span><textarea value={message} onChange={(e) => setMessage(e.target.value)} required rows={5} className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500" /></label>
             <label className="space-y-2"><span className="text-blue-700 font-bold">Status</span><select value={active} onChange={(e) => setActive(e.target.value === "No" ? "No" : "Yes")} className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"><option value="Yes">Active</option><option value="No">Inactive</option></select></label>
+            {menu === NEW_ORDER_MENU ? (
+              <div className="md:col-span-2 space-y-2 rounded-2xl border border-amber-300 bg-amber-50 p-4">
+                <div className="font-bold text-amber-900">Don't send the New Order message when these users punch an order</div>
+                <div className="grid max-h-64 grid-cols-1 gap-1 overflow-y-auto rounded-xl border border-slate-300 bg-white p-3 sm:grid-cols-2">
+                  {activeUsers.length === 0 ? <div className="text-sm text-slate-500">No active users found.</div> : activeUsers.map((row: any) => {
+                    const id = String(row.id);
+                    return (
+                      <label key={id} className="flex items-center gap-2 text-sm text-black">
+                        <input type="checkbox" checked={skipUsers.includes(id)} onChange={(e) => setSkipUsers((current) => e.target.checked ? Array.from(new Set([...current, id])) : current.filter((value) => value !== id))} className="h-4 w-4" />
+                        <span className="font-semibold">{row.name || row.userId}</span>
+                        <span className="text-slate-500">({row.userId})</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="text-xs font-semibold text-slate-600">Ticked: {skipUsers.length}. Orders punched (Order By) by anyone else still send the message.</div>
+              </div>
+            ) : null}
             {menu === PRINTING_SHIFT_MENU ? (
               <div className="md:col-span-2 text-xs font-semibold text-slate-500">Sent only for today: last night's shift at 7:30 AM and today's Day shift at 7:30 PM (older shifts are never sent). Message fields: {"{{sendDate}} (today) {{shift}} (Day / Night) {{shiftPeriod}} (hours, with dates for Night) {{date}} (shift date) {{shiftHours}} {{machineLines}} (jobs grouped by Bobst / Big / Small Printer) {{bobstQty}} {{bigQty}} {{smallQty}} {{totalQty}} {{boxesPerHour}} {{jobLines}} (all jobs in one list)"}</div>
             ) : null}
