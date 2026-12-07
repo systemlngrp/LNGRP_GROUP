@@ -204,7 +204,6 @@ describe("tasks go to the people of their tags", () => {
     assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: insurance.id }, body: { assigneeIds: ["u4"] } })).body.released, 0);
     assert.deepEqual(people("Vehicle insurance renewal"), ["Abhijit:assignee"]);
 
-    // Older tasks (made before tag routing) are not touched and stay out of these views.
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM task_routing WHERE state = 'Held'").get()!.n, 0);
 
     // One time: a task read under the old instruction and left untagged is read again.
@@ -220,5 +219,51 @@ describe("tasks go to the people of their tags", () => {
     replies.push(reply([]));
     assert.equal(await ai.runMailAi(db, "m"), 1);
     assert.equal(await ai.runMailAi(db, "m"), 0);
+
+    // 10. The Task Tags Master is the one rule: changing a tag's people moves its open tasks.
+    const state = (subject: string) => String((sqlite.prepare("SELECT r.state FROM task_routing r JOIN tasks t ON t.id = r.taskId WHERE t.title = ?").get(subject) as any)?.state || "");
+    sqlite.prepare("UPDATE tasks SET status = 'Done' WHERE title = 'Purchase order 2'").run();
+    current.user = mapper;
+    assert.deepEqual((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: ["u1"], trackerIds: ["u2"] } })).body, { ok: true, released: 0 });
+    assert.deepEqual(people("Purchase order 1"), ["Abhijit:assignee", "Deborishi:tracker"]);
+    assert.deepEqual(people("Please see"), ["Abhijit:assignee", "Deborishi:tracker"]);
+    // A Done task keeps the people it had.
+    assert.deepEqual(people("Purchase order 2"), ["Atwar:tracker", "Deborishi:assignee"]);
+    // A tag left with no assignee sends its open tasks back to waiting; mapping it again releases them.
+    assert.deepEqual((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: [], trackerIds: ["u2"] } })).body, { ok: true, released: 0 });
+    assert.deepEqual([people("Purchase order 1"), state("Purchase order 1")], [[], "Held"]);
+    assert.deepEqual(people("Purchase order 2"), ["Atwar:tracker", "Deborishi:assignee"]);
+    assert.equal((await call("POST /api/task-tags/:id/people", { params: { id: poId }, body: { assigneeIds: ["u2"], trackerIds: ["u4"] } })).body.released, 2);
+    assert.deepEqual([people("Purchase order 1"), state("Purchase order 1")], [["Atwar:tracker", "Deborishi:assignee"], "Routed"]);
+
+    // 11. One time: open tasks made before tag routing (people from the mail's recipients)
+    // get exactly the people of their tags.
+    const makeOld = (subject: string, rows: [string, string, string][]) => {
+      const id = String((sqlite.prepare("SELECT id FROM tasks WHERE title = ?").get(subject) as any).id);
+      sqlite.prepare("DELETE FROM task_routing WHERE taskId = ?").run(id);
+      sqlite.prepare("DELETE FROM task_people WHERE taskId = ?").run(id);
+      rows.forEach(([userId, userName, role], index) => sqlite.prepare("INSERT INTO task_people (id, taskId, userId, userName, role, addedAt) VALUES (?, ?, ?, ?, ?, '2026-12-03')").run(`${id}-${index}`, id, userId, userName, role));
+      return id;
+    };
+    // Tagged Purchase Order (Deborishi assignee, Atwar tracker) but held by the recipients.
+    makeOld("Purchase order 1", [["u1", "Abhijit", "assignee"], ["u4", "Atwar", "assignee"], ["u3", "Hriday", "tracker"]]);
+    // No tag at all, with the recipients.
+    makeOld("Hmm", [["u1", "Abhijit", "assignee"]]);
+    // Done, and reassigned by hand: both stay as they are.
+    makeOld("Purchase order 2", [["u1", "Abhijit", "assignee"]]);
+    assert.equal(await routing.rerouteOpenTasksOnce(db), 2);
+    assert.deepEqual([people("Purchase order 1"), state("Purchase order 1")], [["Atwar:tracker", "Deborishi:assignee"], "Routed"]);
+    assert.deepEqual([people("Hmm"), state("Hmm")], [[], "Held"]);
+    assert.deepEqual([people("Purchase order 2"), state("Purchase order 2")], [["Abhijit:assignee"], ""]);
+    assert.deepEqual(people("Vehicle insurance renewal"), ["Abhijit:assignee"]);
+    current.user = mapper;
+    assert.ok((await call("GET /api/tasks", { query: { view: "untagged" } })).body.some((row: any) => row.title === "Hmm"));
+    current.user = npd;
+    const after = (await call("GET /api/tasks", { query: { view: "my" } })).body.find((row: any) => row.title === "Purchase order 1");
+    assert.ok((await call("GET /api/tasks/:id", { params: { id: after.id } })).body.remarks.some((remark: any) => remark.remark === "Assigned by tag (Purchase Order) to Deborishi."));
+    // It runs once.
+    makeOld("Purchase order 1", [["u1", "Abhijit", "assignee"]]);
+    assert.equal(await routing.rerouteOpenTasksOnce(db), 0);
+    assert.deepEqual(people("Purchase order 1"), ["Abhijit:assignee"]);
   });
 });
