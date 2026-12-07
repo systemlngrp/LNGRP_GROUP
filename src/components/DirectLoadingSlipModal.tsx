@@ -81,10 +81,24 @@ export function DirectLoadingSlipModal({
   // Scrap sale to Megha Trading: Firm 1 (Unit-I), scrap items only, no packing.
   const scrapSale = isMeghaTrading(company?.name);
   const firmOne = useMemo(() => firms.find((row) => isFirmOne(row)), [firms]);
+  // Item Type (owner, 7-Dec-2026): FG | PHP | PLATE | Material; the Item list shows that type only.
+  // Megha Trading (scrap sale) is always Material.
+  const [itemType, setItemType] = useState<"FG" | "PHP" | "PLATE" | "MATERIAL">("FG");
+  const effectiveItemType = scrapSale ? "MATERIAL" : itemType;
+  const chooseItemType = (value: "FG" | "PHP" | "PLATE" | "MATERIAL") => {
+    if (value === effectiveItemType) return;
+    setItemType(value);
+    setDraft((prev) => ({ ...prev, itemId: "", rate: "" }));
+  };
   const selectCompany = (value: string) => {
     const next = companies.find((row) => row.id === value);
     setDraft((prev) => {
-      if (!isMeghaTrading(next?.name)) return { ...prev, companyId: value };
+      if (!isMeghaTrading(next?.name)) {
+        // Leaving Megha Trading: a scrap Material item stays only if Material is the chosen type.
+        const keep = allItems.find((row) => row.id === prev.itemId);
+        if (keep && keep.source !== itemType) return { ...prev, companyId: value, itemId: "", rate: "" };
+        return { ...prev, companyId: value };
+      }
       const keepItem = allItems.find((row) => row.id === prev.itemId && isScrapItem(row));
       return { ...prev, companyId: value, firmId: firmOne?.id || prev.firmId, itemId: keepItem ? prev.itemId : "", rate: keepItem ? prev.rate : "", packingDetails: [makePacking()] };
     });
@@ -116,12 +130,12 @@ export function DirectLoadingSlipModal({
   );
   const itemOptions = useMemo(
     () =>
-      sortedItems.filter((row) => !scrapSale || isScrapItem(row)).map((row) => ({
+      sortedItems.filter((row) => row.source === effectiveItemType && (!scrapSale || isScrapItem(row))).map((row) => ({
         value: row.id,
-        label: `[${row.source}] ${row.name}${row.erp ? ` | ERP ${row.erp}` : ""}`,
+        label: `${row.name}${row.erp ? ` | ERP ${row.erp}` : ""}${row.source === "MATERIAL" && row.uom ? ` | ${row.uom}` : ""}`,
         searchText: `${row.name} ${row.erp} ${row.source} ${row.companyName}`,
       })),
-    [sortedItems, scrapSale]
+    [sortedItems, scrapSale, effectiveItemType]
   );
   const item = useMemo(() => allItems.find((row) => row.id === draft.itemId), [allItems, draft.itemId]);
   const availableTrucks = useMemo(
@@ -299,6 +313,20 @@ export function DirectLoadingSlipModal({
                   <td className="w-1/2 p-3 align-top">
                     {field(
                       "Item",
+                      <>
+                      <div className="mb-2 grid grid-cols-4 gap-1 sm:flex sm:flex-wrap">
+                        {([["FG", "FG"], ["PHP", "PHP"], ["PLATE", "PLATE"], ["MATERIAL", "Material"]] as const).map(([value, label]) => (
+                          <button
+                            key={value}
+                            type="button"
+                            disabled={scrapSale && value !== "MATERIAL"}
+                            onClick={() => chooseItemType(value)}
+                            className={`rounded border-2 px-3 py-1.5 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-40 ${effectiveItemType === value ? "border-indigo-700 bg-indigo-700 text-white" : "border-black bg-white text-black"}`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
                       <Select
                         options={itemOptions}
                         value={draft.itemId}
@@ -310,9 +338,10 @@ export function DirectLoadingSlipModal({
                             rate: (scrapSale && lastScrapRates[value]) || (selectedItem?.rate ?? ""),
                           }));
                         }}
-                        placeholder="Select Item"
+                        placeholder={`Select ${effectiveItemType === "MATERIAL" ? "Material" : effectiveItemType} Item`}
                         disabled={false}
-                      />,
+                      />
+                      </>,
                       true
                     )}
                   </td>
