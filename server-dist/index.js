@@ -28,7 +28,7 @@ import { cancelScheduleQty, listScheduleCancels, logScheduleCancels, ScheduleCan
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
-import { DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappReportMessage, sendWhatsappTextMessage, sendWhatsappGateEntryMessage, resolveWhatsappGateEntryTemplate, DEFAULT_GATE_ENTRY_MESSAGE, WHATSAPP_GATE_ENTRY_MENU } from "./whatsappSender.js";
+import { DEFAULT_NEW_ORDER_MESSAGE, WHATSAPP_NEW_ORDER_MENU, DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappReportMessage, sendWhatsappTextMessage, sendWhatsappGateEntryMessage, resolveWhatsappGateEntryTemplate, DEFAULT_GATE_ENTRY_MESSAGE, WHATSAPP_GATE_ENTRY_MENU } from "./whatsappSender.js";
 import { DEFAULT_PRINTING_SHIFT_MESSAGE, PREVIOUS_PRINTING_SHIFT_MESSAGE, PREVIOUS_MACHINE_PRINTING_SHIFT_MESSAGE, PRINTING_SHIFT_MENU, todaysDuePrintingShifts, latestFinishedPrintingShift, indiaNowParts, renderPrintingShiftMessage, shiftDueAt, shiftEndAt } from "./printingShiftReport.js";
 import { QC_SCORE_MENU, buildQcScoreForDate, renderQcScoreWhatsappTemplate, validQcScoreDate } from "./qcScoreWhatsapp.js";
 import { writeLoadingSlipPdf } from "./loadingSlipPdf.js";
@@ -10699,6 +10699,10 @@ async function initDb(retries = 5) {
                 { table: "gate_entries", column: "createdAt", type: "VARCHAR(255)" },
                 { table: "gate_entries", column: "whatsappSendError", type: "VARCHAR(255)" },
                 { table: "gate_entries", column: "whatsappSentAt", type: "VARCHAR(255)" },
+                { table: "orders", column: "whatsappSendStatus", type: "VARCHAR(50) NULL" },
+                { table: "orders", column: "whatsappSendError", type: "TEXT NULL" },
+                { table: "orders", column: "whatsappSentAt", type: "VARCHAR(255) NULL" },
+                { table: "orders", column: "whatsappSendStartedAt", type: "VARCHAR(255) NULL" },
                 { table: "gate_entries", column: "whatsappSendStartedAt", type: "VARCHAR(255)" },
                 { table: "gate_entries", column: "whatsappPdfFilename", type: "VARCHAR(255)" },
                 { table: "gate_entry_photos", column: "gateEntryId", type: "VARCHAR(36) NOT NULL" },
@@ -12760,6 +12764,49 @@ async function sendGateEntryWhatsapp(db, config, gateEntryId) {
     const result = await sendWhatsappGateEntryMessage(senderConfig, message, urls);
     return { result, fileName, notReady: false };
 }
+/** New Order WhatsApp (owner, 7-Dec-2026): once per new order saved in the Order Form (marked Pending). */
+async function processNewOrderWhatsappDelivery(db, orderId) {
+    const nowIso = new Date().toISOString();
+    const staleBeforeIso = new Date(Date.now() - 120_000).toISOString();
+    try {
+        const [claim] = await db.query("UPDATE `orders` SET whatsappSendStatus = 'Sending', whatsappSendError = NULL, whatsappSendStartedAt = ? WHERE id = ? AND COALESCE(TRIM(whatsappSentAt), '') = '' AND COALESCE(TRIM(orderNo), '') <> '' AND (whatsappSendStatus IN ('Pending', 'Failed') OR (whatsappSendStatus = 'Sending' AND COALESCE(whatsappSendStartedAt, '') < ?))", [nowIso, orderId, staleBeforeIso]);
+        if (!claim.affectedRows)
+            return { status: "In Progress" };
+        const [configRows] = await db.query("SELECT loginId, pass, groupId, message FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_NEW_ORDER_MENU]);
+        const config = configRows[0];
+        if (!config || !config.loginId || !config.pass || config.pass === "********" || !config.groupId) {
+            const error = "No active New Order WhatsApp configuration with valid credentials was found.";
+            await db.query("UPDATE `orders` SET whatsappSendStatus = 'Not Configured', whatsappSendError = ?, whatsappSendStartedAt = NULL WHERE id = ?", [error, orderId]);
+            return { status: "Not Configured", error };
+        }
+        const [rows] = await db.query("SELECT o.*, c.name AS companyName, f.firmName AS firmName, n.itemName AS npdItemName, n.erp AS npdErp, u.name AS orderByName FROM `orders` o LEFT JOIN `companies` c ON c.id = o.companyId LEFT JOIN `firms` f ON f.id = o.firmId LEFT JOIN `npd` n ON n.id = o.itemId LEFT JOIN `users` u ON u.id = o.orderBy WHERE o.id = ? LIMIT 1", [orderId]);
+        const order = rows[0] || {};
+        const [scheduleRows] = await db.query("SELECT scheduledDate, qty, scheduleNo FROM `orders_schedule` WHERE orderId = ? AND COALESCE(canceledQty, 0) < COALESCE(qty, 0) ORDER BY scheduledDate", [orderId]);
+        const dmy = (value) => { const [y, m, d] = String(value || "").slice(0, 10).split("-"); return y && m && d ? `${d}-${m}-${y}` : String(value || ""); };
+        const qty = Number(order.qty || 0);
+        const rate = Number(order.rate || 0);
+        const values = {
+            orderNo: order.orderNo, orderDate: dmy(order.orderDate), firm: order.firmName, customer: order.companyName,
+            itemName: order.itemName || order.npdItemName, erpCode: order.erpCode || order.npdErp, poNumber: order.poNumber,
+            qty: qty.toLocaleString("en-IN"), rate: rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }),
+            value: (qty * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+            orderBy: order.orderByName || order.updatedBy || order.createdBy,
+            scheduleLines: scheduleRows.length ? scheduleRows.map((row) => `• ${dmy(row.scheduledDate)} – ${Number(row.qty || 0).toLocaleString("en-IN")}`).join("\n") : "Not scheduled yet",
+        };
+        const message = resolveWhatsappGateEntryTemplate(String(config.message || DEFAULT_NEW_ORDER_MESSAGE), values).trim();
+        const result = await sendWhatsappGateEntryMessage({ loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message }, message, []);
+        if (result.status === "Sent") {
+            await db.query("UPDATE `orders` SET whatsappSendStatus = 'Sent', whatsappSendError = NULL, whatsappSentAt = ?, whatsappSendStartedAt = NULL WHERE id = ?", [new Date().toISOString(), orderId]);
+            return { status: "Sent" };
+        }
+        await db.query("UPDATE `orders` SET whatsappSendStatus = 'Failed', whatsappSendError = ?, whatsappSendStartedAt = NULL WHERE id = ?", [String(result.error || "Send failed").slice(0, 1000), orderId]);
+        return { status: "Failed", error: result.error };
+    }
+    catch (error) {
+        await db.query("UPDATE `orders` SET whatsappSendStatus = 'Failed', whatsappSendError = ?, whatsappSendStartedAt = NULL WHERE id = ?", [error.message.slice(0, 1000), orderId]).catch(() => undefined);
+        return { status: "Failed", error: error.message };
+    }
+}
 /** Send once per Gate Entry (saved entries only; claimed so two runs never both send). */
 async function processGateEntryWhatsappDelivery(db, gateEntryId) {
     const nowIso = new Date().toISOString();
@@ -12978,6 +13025,16 @@ async function retryPendingWhatsappComplaints() {
                 const result = await processLoadingSlipWhatsappDelivery(db, tableName, String(row.id || "").trim());
                 if (result.status === "Failed" || result.status === "Not Configured")
                     console.warn(`[WHATSAPP] Automatic ${tableName} retry pending for loading slip ${String(row.id || "")}: ${result.status}`);
+            }
+        }
+        {
+            // New orders marked Pending by the Order Form (last 2 days only).
+            const since = new Date(Date.now() - 2 * 86_400_000).toISOString();
+            const [orderRows] = await db.query("SELECT id FROM `orders` WHERE COALESCE(TRIM(whatsappSentAt), '') = '' AND whatsappSendStatus IN ('Pending', 'Failed', 'Sending') AND COALESCE(updateTimestamp, '') >= ? ORDER BY updateTimestamp ASC LIMIT 20", [since]);
+            for (const row of orderRows) {
+                const result = await processNewOrderWhatsappDelivery(db, String(row.id || "").trim());
+                if (result.status === "Failed")
+                    console.warn(`[WHATSAPP] Automatic New Order retry pending for ${String(row.id || "")}`);
             }
         }
         {
