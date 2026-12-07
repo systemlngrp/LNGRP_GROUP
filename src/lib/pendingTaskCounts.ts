@@ -1,3 +1,4 @@
+import { computePendingPoRows } from "./pendingPo";
 import type {
   Company,
   DispatchPlan,
@@ -89,6 +90,7 @@ export const PENDING_TASK_DEFINITIONS = [
   { section: "Jobs", name: "Pending Consumption Tally Posting", countKey: "/material-movement/pending-consumption-tally" },
   { section: "Orders", name: "Pending Salesman Approval", countKey: "/orders/pending-ph" },
   { section: "Orders", name: "Pending Scheduling", countKey: "/orders/pending-scheduling" },
+  { section: "Orders", name: "Pending PO", countKey: "/production/pending-po" },
   { section: "Jobs", name: "Pending Production Plan", countKey: "/production/pending" },
   { section: "Jobs", name: "Pending NPD", countKey: "/production/pending-npd" },
   { section: "Jobs", name: "Pending Material Issue", countKey: "/production/pending-consumption" },
@@ -436,6 +438,7 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     "/material-receipt/pending-accounts-approval": args.materialIn.filter((m) => m.status === "Pending Accounts").length,
     "/material-receipt/pending-md-approval": args.materialIn.filter((m) => m.status === "Pending MD").length,
     "/material-receipt/pending-tally": args.materialIn.filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in").length,
+    "/production/pending-po": computePendingPoRows({ orders: args.orders, schedules: args.schedules, companies: args.companies || [] }).length,
     "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips),
     // Same rows as the Pending NPD page: FG orders whose item is missing box
     // type or RAPC.

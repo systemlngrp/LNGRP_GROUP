@@ -97,6 +97,7 @@ const MaterialInMaster = lazy(() => import("./pages/MaterialInMaster").then((mod
 const MaterialInItemMaster = lazy(() => import("./pages/MaterialInItemMaster").then((module) => ({ default: module.MaterialInItemMaster })));
 const ProductionForm = lazy(() => import("./pages/ProductionForm").then((module) => ({ default: module.ProductionForm })));
 const PendingProduction = lazy(() => import("./pages/PendingProduction").then((module) => ({ default: module.PendingProduction })));
+const PendingPo = lazy(() => import("./pages/PendingPo").then((module) => ({ default: module.PendingPo })));
 const ProductionPendingTally = lazy(() => import("./pages/ProductionPendingTally").then((module) => ({ default: module.ProductionPendingTally })));
 const ProductionMaster = lazy(() => import("./pages/ProductionMaster").then((module) => ({ default: module.ProductionMaster })));
 const PhpProductionMaster = lazy(() => import("./pages/PhpProductionMaster").then((module) => ({ default: module.PhpProductionMaster })));
@@ -404,6 +405,7 @@ export default function App() {
           
           {/* Production */}
           <Route path="production/form" element={<ProductionForm />} />
+          <Route path="production/pending-po" element={<PendingPo />} />
           <Route path="production/pending" element={<PendingProduction />} />
           <Route path="production/pending-npd" element={<PendingNpd />} />
           <Route path="production/upcoming" element={<UpcomingScheduledOrders />} />
