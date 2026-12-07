@@ -11138,6 +11138,7 @@ async function initDb(retries = 5) {
                 { table: "orders", column: "orderAmount", type: "DECIMAL(15,2) DEFAULT 0" },
                 { table: "orders", column: "poType", type: "VARCHAR(50)" },
                 { table: "orders", column: "poDate", type: "VARCHAR(20) NULL" },
+                { table: "orders", column: "itemDescription", type: "VARCHAR(500) NULL" },
                 { table: "orders_schedule", column: "orderId", type: "VARCHAR(36) NOT NULL" },
                 { table: "orders_schedule", column: "scheduleNo", type: "VARCHAR(50)" },
                 { table: "orders_schedule", column: "scheduledDate", type: "VARCHAR(50) NOT NULL" },
@@ -11494,6 +11495,7 @@ async function initDb(retries = 5) {
                 { table: "settings", column: "minPrintedPercentOfCorrugated", type: "DECIMAL(6,2) DEFAULT 90" },
                 { table: "settings", column: "pdiPlyTolerance", type: "TEXT" },
                 { table: "settings", column: "orderPoUpdateUsers", type: "TEXT" },
+                { table: "settings", column: "orderErpSelectUsers", type: "TEXT" },
                 { table: "production_processing", column: "printingMachine", type: "VARCHAR(100)" },
                 { table: "production_processing", column: "lowYieldReason", type: "TEXT" },
                 { table: "production_processing", column: "lowYieldApprovedBy", type: "VARCHAR(255)" },
@@ -12807,7 +12809,7 @@ async function processNewOrderWhatsappDelivery(db, orderId) {
         const rate = Number(order.rate || 0);
         const values = {
             orderNo: order.orderNo, orderDate: dmy(order.orderDate), firm: order.firmName, customer: order.companyName,
-            itemName: order.itemName || order.npdItemName, erpCode: order.erpCode || order.npdErp, poNumber: order.poNumber,
+            itemName: order.itemName || order.npdItemName || order.itemDescription, erpCode: order.erpCode || order.npdErp, poNumber: order.poNumber,
             qty: qty.toLocaleString("en-IN"), rate: rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }),
             value: (qty * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
             orderBy: order.orderByName || order.updatedBy || order.createdBy,
@@ -14754,6 +14756,32 @@ const createHandlers = (tableName) => {
                     const partyError = await partyMismatchError(db, tableName, data);
                     if (partyError)
                         return res.status(409).json({ error: partyError });
+                }
+                // OTHER item (owner, 7-Dec-2026): an order without an item needs its Item Description;
+                // picking the actual item for such an order (ERP selection) is for Admin and the
+                // users ticked in Settings (orderErpSelectUsers).
+                if (tableName === "orders" && data && !Array.isArray(data) && String(data.status || "") !== "Cancelled") {
+                    const recordId = String(data.id || "").trim();
+                    const [storedItemRows] = recordId ? await db.query("SELECT itemId, itemDescription FROM `orders` WHERE id = ? LIMIT 1", [recordId]) : [[]];
+                    const storedItem = storedItemRows[0];
+                    const hasItem = Boolean(String(data.itemId || data.npdId || "").trim());
+                    if (!hasItem && !String(data.itemDescription || "").trim() && (!storedItem || String(storedItem.itemId || "").trim())) {
+                        return res.status(400).json({ error: "Select the item, or choose OTHER and type the Item Description." });
+                    }
+                    if (hasItem && storedItem && !String(storedItem.itemId || "").trim() && String(storedItem.itemDescription || "").trim() && requestUser?.role !== "Admin") {
+                        const [erpSettingRows] = await db.query("SELECT orderErpSelectUsers FROM `settings` LIMIT 1");
+                        let erpUsers = [];
+                        try {
+                            const parsed = JSON.parse(String(erpSettingRows[0]?.orderErpSelectUsers || "[]"));
+                            if (Array.isArray(parsed))
+                                erpUsers = parsed.map(String);
+                        }
+                        catch {
+                            erpUsers = [];
+                        }
+                        if (!erpUsers.includes(String(requestUser?.id || "")))
+                            return res.status(403).json({ error: "You are not allowed to select the ERP for OTHER orders." });
+                    }
                 }
                 // Schedules: total scheduled qty of an order cannot go above its Order Qty
                 // (owner, 7-Dec-2026). Checked on a new schedule or a qty increase only.

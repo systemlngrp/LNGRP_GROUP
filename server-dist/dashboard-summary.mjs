@@ -842,15 +842,21 @@ function buildOperationDashboardSummary(args) {
 
 // src/lib/pendingPo.ts
 var isClosedOrder = (order) => /cancel|reject|close/i.test(String(order.status || ""));
-function pendingPoReason(order, poApplicableCompanyIds) {
+function isErpPending(order) {
+  return Boolean(order) && !String(order?.itemId || "").trim() && Boolean(String(order?.itemDescription || "").trim());
+}
+function pendingPoReason(order, poApplicableCompanyIds2) {
   if (isClosedOrder(order)) return null;
   if (!String(order.poNumber || "").trim()) return "PO missing";
-  if (String(order.poType || "").trim() === "Verbal" && poApplicableCompanyIds.has(String(order.companyId || ""))) return "Verbal PO";
+  if (String(order.poType || "").trim() === "Verbal" && poApplicableCompanyIds2.has(String(order.companyId || ""))) return "Verbal PO";
   return null;
+}
+function poApplicableCompanyIds(companies) {
+  return new Set(companies.filter((company) => company.poApplicable === "Yes").map((company) => String(company.id)));
 }
 function computePendingPoRows(args) {
   const companyById = new Map(args.companies.map((company) => [String(company.id), company]));
-  const poApplicable = new Set(args.companies.filter((company) => company.poApplicable === "Yes").map((company) => String(company.id)));
+  const poApplicable = poApplicableCompanyIds(args.companies);
   const openSchedulesByOrder = /* @__PURE__ */ new Map();
   args.schedules.forEach((schedule) => {
     if (Number(schedule.qty || 0) - Number(schedule.canceledQty || 0) <= 0) return;
@@ -861,15 +867,18 @@ function computePendingPoRows(args) {
   });
   const rows = [];
   args.orders.forEach((order) => {
+    if (isClosedOrder(order)) return;
     const reason = pendingPoReason(order, poApplicable);
-    if (!reason) return;
+    const erpPending = isErpPending(order);
+    if (!reason && !erpPending) return;
+    const pendingFor = reason && erpPending ? "PO + ERP" : reason ? "PO" : "ERP";
     const company = companyById.get(String(order.companyId || ""));
     const schedules = openSchedulesByOrder.get(String(order.id)) || [];
     if (!schedules.length) {
-      rows.push({ key: `order-${order.id}`, order, company, reason });
+      rows.push({ key: `order-${order.id}`, order, company, reason, erpPending, pendingFor });
       return;
     }
-    schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason }));
+    schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason, erpPending, pendingFor }));
   });
   return rows;
 }
