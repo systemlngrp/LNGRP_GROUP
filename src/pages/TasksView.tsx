@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { MasterHeader } from "../components/MasterHeader";
@@ -77,21 +77,44 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
   const [tagOptions, setTagOptions] = useState<TagMaster[]>([]);
   const [search, setSearch] = useState("");
   const [openId, setOpenId] = useState("");
+  // The server sends one page at a time, with the true number of tasks in the list.
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const [total, setTotal] = useState(0);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
 
+  const requestNo = useRef(0);
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
+    const mine = ++requestNo.current;
     try {
       const query = new URLSearchParams({ view, status, search: search.trim(), tag });
       if (dashboardFilter?.assignee) query.set("assignee", dashboardFilter.assignee);
       if (dashboardFilter?.taskStatus) query.set("taskStatus", dashboardFilter.taskStatus);
-      setRows(await api<TaskRow[]>(`/api/tasks?${query.toString()}`));
+      query.set("page", String(page));
+      query.set("pageSize", String(pageSize));
+      const response = await fetch(`/api/tasks?${query.toString()}`, { headers: getDataAuthHeaders(false) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error((data as any)?.error || `Request failed (${response.status})`);
+      // A newer request has gone out since (page or filter changed): drop this answer.
+      if (mine !== requestNo.current) return;
+      const list = Array.isArray(data) ? (data as TaskRow[]) : [];
+      const count = Number(response.headers.get("X-Total-Count"));
+      const all = Number.isFinite(count) && response.headers.get("X-Total-Count") !== null ? count : list.length;
+      // The list got shorter (tasks done or moved): step back to the last page that exists.
+      if (!list.length && all > 0 && page > 1) { setPage(Math.max(1, Math.ceil(all / pageSize))); return; }
+      setRows(list);
+      setTotal(all);
       setError("");
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [view, status, search, tag, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
+  }, [view, status, search, tag, page, pageSize, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
+
+  // A different list (status, tag, search): start again from its first page.
+  useEffect(() => { setPage(1); }, [view, status, search, tag, pageSize, dashboardFilter?.assignee, dashboardFilter?.taskStatus]);
 
   const loadTags = useCallback(() => {
     api<{ tags: TagMaster[] }>("/api/task-tags").then((data) => setTagOptions(data.tags || [])).catch(() => undefined);
@@ -112,7 +135,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
   return (
     <div className="space-y-4">
       <MasterHeader title={dashboardFilter?.title || TITLES[view]}>
-        <span className="text-xs font-bold text-black">{rows.length} task{rows.length === 1 ? "" : "s"}</span>
+        <span className="text-xs font-bold text-black">{total.toLocaleString("en-IN")} task{total === 1 ? "" : "s"}</span>
       </MasterHeader>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -143,7 +166,8 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
 
       {/* Bordered cells, wrapped text; the app's table handling adds the sideways scroll and column resizing. */}
-      <div className="overflow-x-auto border-2 border-black bg-white">
+      {/* Pages come from the server, so the app's own table pager is switched off here. */}
+      <div data-disable-table-pagination className="overflow-x-auto border-2 border-black bg-white">
         <table className="min-w-full border-collapse text-sm">
           <thead className="bg-slate-100 text-xs font-black uppercase">
             <tr>
@@ -201,6 +225,23 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
           </tbody>
         </table>
       </div>
+
+      {total > 0 ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 text-xs font-bold text-black">
+          <span>{((page - 1) * pageSize + 1).toLocaleString("en-IN")}–{Math.min(total, page * pageSize).toLocaleString("en-IN")} of {total.toLocaleString("en-IN")}</span>
+          <label className="flex items-center gap-1">
+            Rows
+            <select value={pageSize} onChange={(event) => setPageSize(Number(event.target.value) || 25)} className="h-8 rounded border-2 border-black bg-yellow-50 px-1 text-xs font-bold">
+              {[25, 50, 100].map((size) => <option key={size} value={size}>{size}</option>)}
+            </select>
+          </label>
+          <button type="button" disabled={page <= 1} onClick={() => setPage(1)} className="h-8 rounded border-2 border-black bg-white px-2 font-black disabled:opacity-40" title="First page">«</button>
+          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)} className="h-8 rounded border-2 border-black bg-white px-3 font-black disabled:opacity-40">Previous</button>
+          <span>Page {page} of {pages}</span>
+          <button type="button" disabled={page >= pages} onClick={() => setPage(page + 1)} className="h-8 rounded border-2 border-black bg-white px-3 font-black disabled:opacity-40">Next</button>
+          <button type="button" disabled={page >= pages} onClick={() => setPage(pages)} className="h-8 rounded border-2 border-black bg-white px-2 font-black disabled:opacity-40" title="Last page">»</button>
+        </div>
+      ) : null}
 
       {openId ? <TaskPanel id={openId} tagOptions={tagOptions} onClose={() => setOpenId("")} onChanged={() => { void load(true); loadTags(); }} /> : null}
     </div>

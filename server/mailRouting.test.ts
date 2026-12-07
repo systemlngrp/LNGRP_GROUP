@@ -261,6 +261,26 @@ describe("tasks go to the people of their tags", () => {
     current.user = npd;
     const after = (await call("GET /api/tasks", { query: { view: "my" } })).body.find((row: any) => row.title === "Purchase order 1");
     assert.ok((await call("GET /api/tasks/:id", { params: { id: after.id } })).body.remarks.some((remark: any) => remark.remark === "Assigned by tag (Purchase Order) to Deborishi."));
+    // Lists come a page at a time, with the true total in a header.
+    current.user = { id: "super", name: "System Admin", role: "Admin", status: "Active", menus: ["/tasks/my"] };
+    const paged = async (query: Record<string, string>) => {
+      const res: any = { statusCode: 200, body: null, headers: {} as Record<string, string> };
+      res.status = (code: number) => { res.statusCode = code; return res; };
+      res.json = (body: any) => { res.body = body; return res; };
+      res.setHeader = (name: string, value: string) => { res.headers[name] = value; };
+      await routes["GET /api/tasks"]({ query, params: {}, body: {}, headers: {} }, res);
+      return res;
+    };
+    const whole = await paged({ view: "all", status: "all" });
+    const totalTasks = Number(whole.headers["X-Total-Count"]);
+    assert.equal(whole.body.length, totalTasks);
+    assert.ok(totalTasks >= 6);
+    const first = await paged({ view: "all", status: "all", page: "1", pageSize: "3" });
+    const second = await paged({ view: "all", status: "all", page: "2", pageSize: "3" });
+    assert.deepEqual([first.body.length, second.body.length, first.headers["X-Total-Count"]], [3, 3, String(totalTasks)]);
+    assert.deepEqual([...first.body, ...second.body].map((row: any) => row.id), whole.body.slice(0, 6).map((row: any) => row.id));
+    assert.equal((await paged({ view: "all", status: "all", page: "99", pageSize: "3" })).body.length, 0);
+
     // It runs once.
     makeOld("Purchase order 1", [["u1", "Abhijit", "assignee"]]);
     assert.equal(await routing.rerouteOpenTasksOnce(db), 0);
