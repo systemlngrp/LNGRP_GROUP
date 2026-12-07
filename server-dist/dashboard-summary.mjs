@@ -840,6 +840,40 @@ function buildOperationDashboardSummary(args) {
   };
 }
 
+// src/lib/pendingPo.ts
+var isClosedOrder = (order) => /cancel|reject|close/i.test(String(order.status || ""));
+function pendingPoReason(order, poApplicableCompanyIds) {
+  if (isClosedOrder(order)) return null;
+  if (!String(order.poNumber || "").trim()) return "PO missing";
+  if (String(order.poType || "").trim() === "Verbal" && poApplicableCompanyIds.has(String(order.companyId || ""))) return "Verbal PO";
+  return null;
+}
+function computePendingPoRows(args) {
+  const companyById = new Map(args.companies.map((company) => [String(company.id), company]));
+  const poApplicable = new Set(args.companies.filter((company) => company.poApplicable === "Yes").map((company) => String(company.id)));
+  const openSchedulesByOrder = /* @__PURE__ */ new Map();
+  args.schedules.forEach((schedule) => {
+    if (Number(schedule.qty || 0) - Number(schedule.canceledQty || 0) <= 0) return;
+    const orderId = String(schedule.orderId || "");
+    const list = openSchedulesByOrder.get(orderId) || [];
+    list.push(schedule);
+    openSchedulesByOrder.set(orderId, list);
+  });
+  const rows = [];
+  args.orders.forEach((order) => {
+    const reason = pendingPoReason(order, poApplicable);
+    if (!reason) return;
+    const company = companyById.get(String(order.companyId || ""));
+    const schedules = openSchedulesByOrder.get(String(order.id)) || [];
+    if (!schedules.length) {
+      rows.push({ key: `order-${order.id}`, order, company, reason });
+      return;
+    }
+    schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason }));
+  });
+  return rows;
+}
+
 // src/lib/materialIssueClassification.ts
 var normalized = (value) => String(value || "").trim().toLowerCase();
 function isAutoProductionInterFirmIssue(issue) {
@@ -1942,6 +1976,7 @@ function buildPendingTaskCounts(args) {
     "/material-receipt/pending-accounts-approval": args.materialIn.filter((m) => m.status === "Pending Accounts").length,
     "/material-receipt/pending-md-approval": args.materialIn.filter((m) => m.status === "Pending MD").length,
     "/material-receipt/pending-tally": args.materialIn.filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in").length,
+    "/production/pending-po": computePendingPoRows({ orders: args.orders, schedules: args.schedules, companies: args.companies || [] }).length,
     "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips),
     // Same rows as the Pending NPD page: FG orders whose item is missing box
     // type or RAPC.

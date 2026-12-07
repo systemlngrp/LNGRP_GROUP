@@ -18665,8 +18665,17 @@ app.post("/api/orders/:id/po", async (req, res) => {
         if (dupRows[0])
             return res.status(400).json({ error: `PO Number ${poNumber} with this item is already on ${dupRows[0].orderNo || "another order"} for this company.` });
         const who = String(user.name || user.email || "User");
-        await db.query("UPDATE `orders` SET poType = ?, poNumber = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [poType, poNumber, who, new Date().toISOString(), orderId]);
-        return res.json({ ok: true, poType, poNumber });
+        // Optional PO Date (YYYY-MM-DD), sent by the Pending PO page.
+        const poDate = String(req.body?.poDate || "").trim();
+        if (poDate && !/^\d{4}-\d{2}-\d{2}$/.test(poDate))
+            return res.status(400).json({ error: "PO Date must be a valid date." });
+        if (poDate) {
+            await db.query("UPDATE `orders` SET poType = ?, poNumber = ?, poDate = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [poType, poNumber, poDate, who, new Date().toISOString(), orderId]);
+        }
+        else {
+            await db.query("UPDATE `orders` SET poType = ?, poNumber = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [poType, poNumber, who, new Date().toISOString(), orderId]);
+        }
+        return res.json({ ok: true, poType, poNumber, poDate: poDate || undefined });
     }
     catch (error) {
         console.error("[order-po] failed", error.message);
