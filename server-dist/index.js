@@ -10978,6 +10978,7 @@ async function initDb(retries = 5) {
                 { table: "companies", column: "tcsApplicable", type: "VARCHAR(10) DEFAULT 'No'" },
                 { table: "companies", column: "tcsRate", type: "DECIMAL(5,2) NULL DEFAULT NULL" },
                 { table: "companies", column: "orderFirmId", type: "VARCHAR(100) NULL DEFAULT NULL" },
+                { table: "companies", column: "poApplicable", type: "VARCHAR(5) NULL DEFAULT 'No'" },
                 { table: "material_in", column: "accTimestamp", type: "VARCHAR(255)" },
                 { table: "material_in", column: "accEmailId", type: "VARCHAR(255)" },
                 { table: "orders", column: "approvedTimestamp", type: "VARCHAR(255)" },
