@@ -1464,6 +1464,50 @@ async function csCompanyDb(req: express.Request, res: express.Response) {
   return { db, user };
 }
 const csActor = (user: any) => String(user?.name || user?.userId || "User");
+// Boardline QC form context (owner, 7-Dec-2026), for any signed-in QC user:
+//  - csCheck: the party is in CS Based Company (active) -> "QC Team please check before CS"
+//  - lastComplaint: the latest customer complaint for the same item (ERP)
+//  - specialRemarks: special remarks recorded for the item (ERP)
+app.get("/api/boardline-qc/context", requireAuth, async (req, res) => {
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "Database unavailable." });
+    const erp = String(req.query.erp || "").trim();
+    const party = String(req.query.party || "").trim();
+    let csCheck = false;
+    if (party) {
+      try {
+        const [csRows] = await db.query(
+          "SELECT 1 FROM `qc_cs_based_companies` cs LEFT JOIN `companies` c ON c.id = cs.companyId WHERE COALESCE(cs.active, 'Yes') = 'Yes' AND (UPPER(TRIM(cs.companyName)) = UPPER(TRIM(?)) OR UPPER(TRIM(c.name)) = UPPER(TRIM(?))) LIMIT 1",
+          [party, party]
+        );
+        csCheck = (csRows as any[]).length > 0;
+      } catch { csCheck = false; }
+    }
+    let lastComplaint: any = null;
+    let specialRemarks: string[] = [];
+    if (erp) {
+      try {
+        const [complaintRows] = await db.query(
+          "SELECT dateOfComplaint, lotNo, quantity, natureOfComplaint, issueDetails FROM `quality_complaints` WHERE TRIM(erpCode) = ? ORDER BY dateOfComplaint DESC, timestamp DESC LIMIT 1",
+          [erp]
+        );
+        lastComplaint = (complaintRows as any[])[0] || null;
+      } catch { lastComplaint = null; }
+      try {
+        const [remarkRows] = await db.query(
+          "SELECT specialRemarks FROM `special_remark_records` WHERE TRIM(erpCode) = ? AND COALESCE(TRIM(specialRemarks), '') <> '' ORDER BY COALESCE(updateTimestamp, updateDate) DESC LIMIT 10",
+          [erp]
+        );
+        specialRemarks = Array.from(new Set((remarkRows as any[]).map((row) => String(row.specialRemarks || "").trim()).filter(Boolean)));
+      } catch { specialRemarks = []; }
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({ csCheck, lastComplaint, specialRemarks });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
 app.get("/api/cs-based-companies", requireAuth, async (req, res) => {
   try {
     const ctx = await csCompanyDb(req, res); if (!ctx) return;
@@ -11914,6 +11958,8 @@ await db.query(`
         { table: "users", column: "menuAccess", type: "JSON" },
         { table: "boardline_qc_checks", column: "samplingCheckNo", type: "VARCHAR(255)" },
         { table: "boardline_qc_checks", column: "bqcNo", type: "VARCHAR(50)" },
+        { table: "boardline_qc_checks", column: "csCheckWarning", type: "TEXT" },
+        { table: "boardline_qc_checks", column: "specialRemarks", type: "TEXT" },
         { table: "boardline_qc_checks", column: "qcFormType", type: "VARCHAR(30)" },
         { table: "boardline_qc_checks", column: "groupKey", type: "VARCHAR(255)" },
         { table: "boardline_qc_checks", column: "chunkNo", type: "INT" },

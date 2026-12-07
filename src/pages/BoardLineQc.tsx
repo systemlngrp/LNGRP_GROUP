@@ -110,6 +110,7 @@ const sections: FieldSection[] = [
       { key: "systemAutoCorrection3", label: "System Auto-Correction:-", readOnly: true },
       { key: "systemAutoCorrection4", label: "System Auto-Correction:--", readOnly: true },
       { key: "systemAutoCorrection5", label: "System Auto-Correction -", readOnly: true },
+      { key: "csCheckWarning", label: "CS Check", readOnly: true },
     ],
   },
   {
@@ -127,6 +128,7 @@ const sections: FieldSection[] = [
     title: "Remarks And References",
     fields: [
       { key: "previousCustomerComplaintWarning", label: "WARNING - (Previous Customer Complained)", type: "textarea", wide: true },
+      { key: "specialRemarks", label: "SPECIAL REMARKS", type: "textarea", wide: true, readOnly: true },
       { key: "boardlineRemarks", label: "BOARDLINE REMARKS", type: "textarea", wide: true },
       { key: "photo", label: "PHOTO", type: "textarea", wide: true },
       { key: "printingArtwork", label: "PRINTING ARTWORK", type: "textarea", wide: true, readOnly: true },
@@ -262,6 +264,47 @@ function firstText(...values: unknown[]) {
     if (text) return text;
   }
   return "";
+}
+
+// Owner, 7-Dec-2026: CS check line, last complaint of the same item, and its special remarks,
+// filled when the job's item (ERP) / party is known. A complaint text typed by hand is kept.
+const COMPLAINT_PREFIX = "Previous Complaint:";
+function formatComplaintDate(value: unknown) {
+  const text = String(value || "").slice(0, 10);
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return match ? `${match[3]}-${match[2]}-${match[1]}` : String(value || "");
+}
+async function loadBoardlineContext(erp: string, party: string) {
+  const token = localStorage.getItem("authToken") || "";
+  const params = new URLSearchParams({ erp, party });
+  const response = await fetch(`/api/boardline-qc/context?${params.toString()}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!response.ok) return null;
+  return response.json().catch(() => null) as Promise<{ csCheck?: boolean; lastComplaint?: any; specialRemarks?: string[] } | null>;
+}
+function applyBoardlineContext(form: Partial<BoardLineQcCheck>, context: { csCheck?: boolean; lastComplaint?: any; specialRemarks?: string[] } | null): Partial<BoardLineQcCheck> {
+  if (!context) return form;
+  const complaint = context.lastComplaint;
+  const complaintText = complaint
+    ? `${COMPLAINT_PREFIX} On ${formatComplaintDate(complaint.dateOfComplaint)}, Lot No. ${String(complaint.lotNo || "-")}, Qty ${Number(complaint.quantity || 0).toLocaleString("en-IN")} – ${String(complaint.natureOfComplaint || "").trim() || "Complaint"}: ${String(complaint.issueDetails || "").trim() || "-"}`
+    : "";
+  const current = String(form.previousCustomerComplaintWarning || "").trim();
+  const keepTyped = current !== "" && !current.startsWith(COMPLAINT_PREFIX);
+  return {
+    ...form,
+    csCheckWarning: context.csCheck ? "QC Team please check before CS" : "",
+    specialRemarks: (context.specialRemarks || []).join(" | "),
+    previousCustomerComplaintWarning: keepTyped ? current : complaintText,
+  };
+}
+function useBoardlineContext(form: Partial<BoardLineQcCheck>, setForm: React.Dispatch<React.SetStateAction<Partial<BoardLineQcCheck>>>) {
+  const erp = String(form.erp || "").trim();
+  const party = String(form.partyName || "").trim();
+  useEffect(() => {
+    if (!erp && !party) return;
+    let active = true;
+    loadBoardlineContext(erp, party).then((context) => { if (active && context) setForm((prev) => applyBoardlineContext(prev, context)); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [erp, party]);
 }
 
 function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Setting): Partial<BoardLineQcCheck> {
@@ -438,6 +481,7 @@ export function BoardLineQcForm() {
   const { findItemAcrossSources } = useOrderItemCatalog();
   const { user } = useAuth();
   const [form, setForm] = useState<Partial<BoardLineQcCheck>>(createInitialForm);
+  useBoardlineContext(form, setForm); // CS check, last complaint, special remarks for the item
   const [selectedProductionId, setSelectedProductionId] = useState("");
   const [editedChunkFields, setEditedChunkFields] = useState<Set<string>>(new Set());
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -815,7 +859,9 @@ const wideMasterColumnKeys = new Set<keyof BoardLineQcCheck>([
   "systemAutoCorrection3",
   "systemAutoCorrection4",
   "systemAutoCorrection5",
+  "csCheckWarning",
   "previousCustomerComplaintWarning",
+  "specialRemarks",
   "photo",
   "printingArtwork",
 ]);

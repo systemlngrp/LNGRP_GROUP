@@ -1122,6 +1122,10 @@ export interface BoardLineQcCheck {
   flapAchievedDs?: number | "";
   heightAchievedDs?: number | "";
   flapLAchievedDs?: number | "";
+  /** "QC Team please check before CS" when the party is a CS Based Company. */
+  csCheckWarning?: string;
+  /** Special remarks recorded for the item (ERP). */
+  specialRemarks?: string;
   previousCustomerComplaintWarning?: string;
   photo?: string;
   printingArtwork?: string;
