@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
 import { AI_ORDERS_ENABLED, GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_THINKING, MAIL_TAG_ROUTING } from "./config.js";
-import { processOrderQueue, queueOrderMail } from "./aiOrders.js";
+import { processOrderQueue, queueTaskOrderMails, rereadOrderTasksOnce } from "./aiOrders.js";
 import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
 import { storedFilePath } from "./mailIntake.js";
 import { joinSameMatter } from "./taskMerge.js";
@@ -195,7 +195,7 @@ Also return:
 - "noAction": true only for mails that need nothing done: thank-you notes, FYI, delivery failures, automatic notifications, newsletters.
 - "suggestDone": true only when the conversation clearly shows that nothing more is needed from Laxmi Narayan Group (for example the customer confirms receipt, or our own reply completed what was asked). Otherwise false.
 - "references": what you can find of customer, poNumber, poDate, invoiceNumber, item, quantity, dueDate. Leave out what is not stated.
-${AI_ORDERS_ENABLED ? `- "orderMail": about the NEWEST mail only, where WE (Laxmi Narayan Group) are the seller: "new_order" when a customer places a new purchase order with us (in the text or an attached PO); "schedule" when a customer only gives delivery dates/quantities for orders already placed; "revised_po" when a customer amends a PO already sent (changed quantity); otherwise "none". Purchase orders that WE send to OUR suppliers, quotations, enquiries, reminders and our own replies are "none".
+${AI_ORDERS_ENABLED ? `- "orderMail": about this conversation (the newest mail and the earlier ones, including a customer's mail forwarded by our staff), where WE (Laxmi Narayan Group) are the seller: "new_order" when a customer places a new purchase order with us (in the text or an attached PO); "schedule" when a customer only gives delivery dates/quantities for orders already placed; "revised_po" when a customer amends a PO already sent (changed quantity); otherwise "none". Purchase orders that WE send to OUR suppliers, quotations, enquiries and reminders are "none".
 ` : ""}- "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "[] in almost every case. Reading a file costs money, so ask for one ONLY when the subject, the mail text and the file names together do not tell you what the mail is about (for example a forwarded file with no text). Then name at most 2 files. Never ask for a file just to fill in references, and never for terms and conditions, artwork, photos or logos."}
 
 Reply with JSON only, in this shape:
@@ -467,10 +467,12 @@ export async function tagOneTask(db, task, master, model) {
             result = parseAiReply(await generate([{ text: buildPrompt(mail, fileNames, master, true, thread) }, ...fileParts]));
         }
         await applyAiResult(db, task.id, result, master, model, previous);
-        // An order mail is read again in full by the AI orders step (once per mail).
+        // An order conversation: each of its mails that can carry an order (a customer's mail, a
+        // forward, a mail with files) is read in full by the AI orders step, once per mail. The
+        // duplicate checks there keep the same order from being punched twice.
         if (AI_ORDERS_ENABLED && result.orderMail !== "none") {
-            await queueOrderMail(db, task.id, { id: String(mail.id), receivedAt: String(mail.receivedAt || ""), collectedAt: String(mail.collectedAt || "") }, result.orderMail)
-                .catch((error) => console.warn(`${LOG} Order mail of task ${task.id} could not be queued:`, error.message));
+            await queueTaskOrderMails(db, task.id, result.orderMail)
+                .catch((error) => console.warn(`${LOG} Order mails of task ${task.id} could not be queued:`, error.message));
         }
     }
     catch (error) {
@@ -504,6 +506,8 @@ export async function runMailAi(db, model, batch = MAIL_AI_BATCH) {
     try {
         await requeueServiceFailures(db);
         await requeueUntaggedOnce(db);
+        if (AI_ORDERS_ENABLED)
+            await rereadOrderTasksOnce(db).catch((error) => console.warn(`${LOG} Order conversations could not be queued again:`, error.message));
         // A task that got a new mail is read again, but only after a pause, so a burst of
         // replies is read once. Newest mail first: today's work gets its tags and people within
         // minutes, and an older backlog (a backfill) fills in behind it.

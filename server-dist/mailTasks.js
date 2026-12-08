@@ -3,9 +3,10 @@
 // table is written. Off unless MAIL_TASKS=on.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_SKIP_SENDERS, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED, WA_ACCESS_TOKEN, WA_APP_SECRET, WA_PHONE_NUMBER_ID, WA_VERIFY_TOKEN, WHATSAPP_TASKS_ENABLED } from "./config.js";
+import { AI_ORDERS_ENABLED, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_MODEL, MAIL_SKIP_SENDERS, MAIL_TAG_ROUTING, MAIL_TASKS_ENABLED, WA_ACCESS_TOKEN, WA_APP_SECRET, WA_PHONE_NUMBER_ID, WA_VERIFY_TOKEN, WHATSAPP_TASKS_ENABLED } from "./config.js";
 import { waSeen } from "./waStatus.js";
 import { MAX_TAGS_PER_TASK, aiStoppedReason, aiUsage, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
+import { canApproveAiOrders } from "./aiOrders.js";
 import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, rerouteOpenTasksOnce, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, storedFilePath, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 import { mergeTasks, splitTask } from "./taskMerge.js";
@@ -707,7 +708,7 @@ export function registerMailTasks(app, deps) {
             const meta = parseAiMeta(aiRow?.refsJson);
             const wasRead = aiRow?.aiStatus === "Done" || aiRow?.aiStatus === "Stale";
             const ai = aiRow ? { summary: String(aiRow.summary || ""), noAction: Number(aiRow.noAction || 0) === 1, references: wasRead ? meta.references : {}, read: wasRead, suggestDone: wasRead && meta.suggestDone && String(task.status) !== "Done" } : null;
-            return res.json({ task, myRole: role, canManage: managing, held: routing === "Held", people, remarks, mails, attachments, tags: tagRows, ai });
+            return res.json({ task, myRole: role, canManage: managing, held: routing === "Held", people, remarks, mails, attachments, tags: tagRows, ai, canAiPunch: AI_ORDERS_ENABLED && canApproveAiOrders(user) });
         }
         catch (error) {
             return fail(res, "Loading the task", error);
