@@ -634,6 +634,13 @@ async function processJob(db, job, generate, readFiles) {
     const wanted = files.filter((file) => !terms(String(file.filename)));
     const fileParts = await readFiles(wanted.length ? wanted : files);
     const readFileCount = fileParts.filter((part) => "inlineData" in part || /contents as text/.test(part.text || "")).length;
+    // A PO file that cannot be read: no punch from the mail text alone, which may carry only a
+    // schedule (owner, 8-Dec-2026).
+    const orderFiles = fileRows.filter((file) => !terms(String(file.filename)) && /\.(pdf|xlsx?|xlsm|csv|docx?|png|jpe?g|webp|heic)$/i.test(String(file.filename)));
+    if (orderFiles.length && !readFileCount) {
+        await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: job.kind, outcome: "Skipped", note: `Not punched by AI: the order file (${orderFiles.map((file) => file.filename).slice(0, 2).join(", ")}) is not on the server to read, and the mail text alone may give only a schedule. Punch it by hand, or press "Punch order by AI" again once the file is back.` });
+        return "Order file not readable";
+    }
     const readNote = fileRows.length
         ? (readFileCount ? `Read from the mail and its file${readFileCount === 1 ? "" : "s"} (${wanted.map((file) => file.filename).slice(0, 3).join(", ")}).` : "The attached files could not be read; only the mail text was used.")
         : "Read from the mail text (no files).";
