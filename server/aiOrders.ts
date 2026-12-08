@@ -648,6 +648,19 @@ async function processJob(db: Db, job: Job, generate: Generate, readFiles: FileR
 const readNotes = new Map<string, { read: string; codes: Map<string, string> }>();
 
 let running = false;
+export const orderLoopState = { job: "", jobSince: "", lastNote: "", lastError: "" };
+
+/** The order queue at a glance, for the Dashboard (System Admin). */
+export async function orderQueueSummary(db: Db) {
+  try {
+    await ensureAiOrderSchema(db);
+    const [rows] = await db.query("SELECT `status`, COUNT(*) AS n FROM `ai_order_jobs` GROUP BY `status`");
+    const [last] = await db.query("SELECT `status`, `attempts`, `note`, `updatedAt` FROM `ai_order_jobs` ORDER BY `updatedAt` DESC LIMIT 5");
+    return { counts: Object.fromEntries((rows as any[]).map((row) => [String(row.status), Number(row.n || 0)])), last: last as any[], running, ...orderLoopState };
+  } catch (error) {
+    return { error: (error as Error).message };
+  }
+}
 
 /**
  * Works through queued order mails. `isServiceError` tells AI service trouble (no credit,
@@ -661,11 +674,15 @@ export async function processOrderQueue(db: Db, generate: Generate, readFiles: F
     const [rows] = await db.query("SELECT `id`, `mailId`, `taskId`, `kind`, `attempts` FROM `ai_order_jobs` WHERE `status` = 'Waiting' ORDER BY `createdAt` LIMIT ?", [limit]);
     for (const row of rows as any[]) {
       const job: Job = { id: String(row.id), mailId: String(row.mailId), taskId: String(row.taskId), kind: String(row.kind) as OrderKind, attempts: Number(row.attempts || 0) };
+      orderLoopState.job = job.mailId;
+      orderLoopState.jobSince = nowIso();
       try {
         const note = await processJob(db, job, generate, readFiles).finally(() => readNotes.delete(job.id));
+        orderLoopState.lastNote = String(note || "");
         await db.query("UPDATE `ai_order_jobs` SET `status` = 'Done', `note` = ?, `updatedAt` = ? WHERE `id` = ?", [String(note || "").slice(0, 1000), nowIso(), job.id]);
       } catch (error) {
         const message = String((error as Error).message || "AI error");
+        orderLoopState.lastError = `${nowIso()} ${message.slice(0, 300)}`;
         if (isServiceError(message)) return "service-down";
         const attempts = job.attempts + 1;
         const failed = attempts >= MAX_ATTEMPTS;

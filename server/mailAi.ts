@@ -391,6 +391,9 @@ export function isAiServiceError(message: string): boolean {
 
 const SERVICE_PAUSE_MS = 10 * 60_000;
 let pausedUntil = 0;
+// What the AI loop is doing, for the Dashboard (System Admin): helps when it seems stuck.
+export const aiLoopState = { phase: "idle", since: "", lastRunEnd: "", lastError: "", runs: 0 };
+const setPhase = (phase: string) => { aiLoopState.phase = phase; aiLoopState.since = new Date().toISOString(); };
 let pauseReason = "";
 /** Why the AI is not reading right now ("" when it is). */
 export function aiStoppedReason(now = Date.now()): string {
@@ -559,6 +562,7 @@ export async function runMailAi(db: Db, model: string, batch = MAIL_AI_BATCH): P
 /** Punches the queued order mails (AI orders). Stops when the AI service is not answering. */
 export async function runAiOrders(db: Db, model: string): Promise<void> {
   if (!AI_ORDERS_ENABLED || Date.now() < pausedUntil) return;
+  setPhase("orders");
   try {
     // Each file goes with its name, so the AI knows which part is the PO file.
     const readOrderFiles = async (files: any[]) => {
@@ -588,10 +592,14 @@ export function startMailAi(getPool: () => Promise<mysql.Pool | null>, getModel:
     void (async () => {
       const db = await getPool();
       if (!db) return;
+      aiLoopState.runs += 1;
+      setPhase("tasks");
       const made = await runMailAi(db, getModel());
       if (made) console.log(`${LOG} Tasks read by AI: ${made}`);
       await runAiOrders(db, getModel());
-    })().catch((error) => console.warn(`${LOG} Run failed:`, (error as Error).message));
+      setPhase("idle");
+      aiLoopState.lastRunEnd = new Date().toISOString();
+    })().catch((error) => { aiLoopState.lastError = `${new Date().toISOString()} ${String((error as Error).message || error).slice(0, 300)}`; setPhase("idle"); console.warn(`${LOG} Run failed:`, (error as Error).message); });
   };
   setTimeout(run, 120_000).unref();
   setInterval(run, 60_000).unref();
