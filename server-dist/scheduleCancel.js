@@ -5,6 +5,7 @@
 // one transaction). Screens that save the schedule themselves (Pending Scheduling's fully
 // cancelled row, the small-leftover auto-cancel) record it with logScheduleCancels.
 import { randomUUID } from "crypto";
+import { ORDER_CANCEL_RULE_FROM } from "./orderCancelRule.js";
 const text = (value) => String(value ?? "").trim();
 const num = (value) => {
     const parsed = Number(value);
@@ -78,6 +79,11 @@ export async function cancelScheduleQty(db, input, user) {
         const at = new Date().toISOString();
         await conn.query("UPDATE `orders_schedule` SET `canceledQty` = COALESCE(`canceledQty`, 0) + ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [qty, who(user), at, scheduleId]);
         await conn.query(LOG_INSERT, [[logRow(schedule, qty, remark, source, user, at)]]);
+        // Order cancel rule (owner, 8-Dec-2026): from 17-11-2026 a schedule cancel only frees the
+        // qty; it goes back to the order, which returns to Pending Scheduling.
+        if (text(schedule.orderId)) {
+            await conn.query("UPDATE `orders` SET status = 'Pending Scheduling', updatedBy = ?, updateTimestamp = ? WHERE id = ? AND status = 'Scheduled' AND orderDate >= ?", [who(user), at, text(schedule.orderId), ORDER_CANCEL_RULE_FROM]);
+        }
         await conn.commit();
         return { scheduleId, canceledQty: num(schedule.canceledQty) + qty };
     }

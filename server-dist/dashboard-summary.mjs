@@ -1823,6 +1823,35 @@ function slipAwaitsWastageConfirmation(slip) {
   return unconfirmedSlipJobs(slip).length > 0;
 }
 
+// src/lib/orderCancelRule.ts
+var ORDER_CANCEL_RULE_FROM = "2026-11-17";
+var num = (value) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+function usesOrderLevelCancel(order) {
+  return String(order?.orderDate || "").slice(0, 10) >= ORDER_CANCEL_RULE_FROM;
+}
+function orderScheduleTotals(order, schedules) {
+  const grossScheduled = schedules.reduce((sum, row) => sum + num(row.qty), 0);
+  const scheduleCancelled = schedules.reduce((sum, row) => sum + num(row.canceledQty), 0);
+  const activeScheduled = schedules.reduce((sum, row) => sum + Math.max(num(row.qty) - num(row.canceledQty), 0), 0);
+  const newRule = usesOrderLevelCancel(order);
+  const orderCancelled = num(order?.cancelledQty);
+  const usedBySchedules = newRule ? activeScheduled : grossScheduled;
+  return {
+    newRule,
+    grossScheduled,
+    activeScheduled,
+    scheduleCancelled,
+    orderCancelled,
+    usedBySchedules,
+    /** Cancelled Qty shown for the order (Orders Master). */
+    cancelledQty: newRule ? orderCancelled : scheduleCancelled + orderCancelled,
+    yetToSchedule: num(order?.qty) - usedBySchedules - orderCancelled
+  };
+}
+
 // src/lib/pendingTaskCounts.ts
 var isPendingPH = (status) => !status || status === "Pending PH";
 function parseLocalYmd(dateStr) {
@@ -2107,9 +2136,9 @@ function buildPendingTaskCounts(args) {
     "/orders/pending-ph": args.orders.filter((o) => isPendingPH(o.status) && String(o.aiApproval || "") !== "Pending").length,
     // Same rows as the Pending Scheduling page: order qty not yet scheduled.
     "/orders/pending-scheduling": (() => {
-      const scheduledQtyByOrderId = /* @__PURE__ */ new Map();
-      args.schedules.forEach((schedule) => scheduledQtyByOrderId.set(schedule.orderId, (scheduledQtyByOrderId.get(schedule.orderId) || 0) + (Number(schedule.qty) || 0)));
-      return args.orders.filter((o) => o.status === "Pending Scheduling" && Number(o.qty || 0) - (scheduledQtyByOrderId.get(o.id) || 0) > 0).length;
+      const schedulesByOrderId = /* @__PURE__ */ new Map();
+      args.schedules.forEach((schedule) => schedulesByOrderId.set(schedule.orderId, [...schedulesByOrderId.get(schedule.orderId) || [], schedule]));
+      return args.orders.filter((o) => o.status === "Pending Scheduling" && orderScheduleTotals(o, schedulesByOrderId.get(o.id) || []).yetToSchedule > 0).length;
     })(),
     // Same rows as the Pending Dispatch Planning page (AppSheet rule):
     // qty − cancelled − dispatched (loaded) > 0, scheduled by tomorrow.
@@ -2184,7 +2213,7 @@ function buildPendingTaskCounts(args) {
 }
 
 // src/lib/wastageReport.ts
-var num = (v) => Number.isFinite(Number(v || 0)) ? Number(v || 0) : 0;
+var num2 = (v) => Number.isFinite(Number(v || 0)) ? Number(v || 0) : 0;
 var dateTime = (v) => {
   const s = String(v || "").slice(0, 10);
   const t = /^\d{4}-\d{2}-\d{2}$/.test(s) ? (/* @__PURE__ */ new Date(`${s}T00:00:00`)).getTime() : new Date(String(v || "")).getTime();
@@ -2204,7 +2233,7 @@ function buildScrapInvoiceRows({ invoices, lineItems, companies, filters, findIt
     const item = findItem(source, line.itemId) || (line.npdId ? findItem("FG", line.npdId) : void 0) || findItemAcrossSources(line.itemId, source);
     const itemName = String(item?.name || "Unknown");
     if (!itemName.toLowerCase().includes("scrap")) return null;
-    const row = { invoiceId: invoice.id, invoiceNo: invoice.invoiceNo || "-", invoiceDate: invoice.date, companyId: invoice.companyId, companyName: companyMap.get(invoice.companyId)?.name || "Unknown Company", erp: String(item?.erp || ""), itemName, qty: num(line.qty), rate: num(line.rate), taxableAmount: num(line.amount), cgst: num(line.cgst), sgst: num(line.sgst), igst: num(line.igst), totalAmount: num(line.amount) + num(line.cgst) + num(line.sgst) + num(line.igst) };
+    const row = { invoiceId: invoice.id, invoiceNo: invoice.invoiceNo || "-", invoiceDate: invoice.date, companyId: invoice.companyId, companyName: companyMap.get(invoice.companyId)?.name || "Unknown Company", erp: String(item?.erp || ""), itemName, qty: num2(line.qty), rate: num2(line.rate), taxableAmount: num2(line.amount), cgst: num2(line.cgst), sgst: num2(line.sgst), igst: num2(line.igst), totalAmount: num2(line.amount) + num2(line.cgst) + num2(line.sgst) + num2(line.igst) };
     const t = dateTime(row.invoiceDate);
     const textValue = row.invoiceNo + " " + row.companyName + " " + row.erp + " " + row.itemName;
     if (from !== null && (t === null || t < from) || to !== null && (t === null || t > to) || companyId && row.companyId !== companyId || needle && !textValue.toLowerCase().includes(needle)) return null;

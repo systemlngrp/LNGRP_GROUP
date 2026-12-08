@@ -1840,6 +1840,12 @@ function isSecondaryLinkedJob(production, orderItemSource) {
   return source !== "PHP" && source !== "PLATE";
 }
 
+// src/lib/orderCancelRule.ts
+var ORDER_CANCEL_RULE_FROM = "2026-11-17";
+function usesOrderLevelCancel(order) {
+  return String(order?.orderDate || "").slice(0, 10) >= ORDER_CANCEL_RULE_FROM;
+}
+
 // src/lib/scrapSales.ts
 var text3 = (value) => String(value ?? "").trim();
 var isMeghaTrading = (name) => /megha\s*trading/i.test(text3(name));
@@ -1926,7 +1932,8 @@ function computeSummarySheetExtras(lists, npdItems) {
   (lists.schedules || []).forEach((schedule) => {
     const order = orderById.get(String(schedule.orderId));
     if (!order) return;
-    scheduledByOrder.set(String(order.id), (scheduledByOrder.get(String(order.id)) || 0) + n(schedule.qty));
+    const takenQty = usesOrderLevelCancel(order) ? Math.max(n(schedule.qty) - n(schedule.canceledQty), 0) : n(schedule.qty);
+    scheduledByOrder.set(String(order.id), (scheduledByOrder.get(String(order.id)) || 0) + takenQty);
     const pending = n(schedule.qty) - n(schedule.canceledQty) - (loadedBySchedule.get(String(schedule.id)) || 0);
     if (pending <= 0) return;
     const item = orderItem(order);
@@ -1934,7 +1941,7 @@ function computeSummarySheetExtras(lists, npdItems) {
   });
   const pendingScheduling = orders.filter((order) => order.status === "Pending Scheduling").map((order) => {
     const item = orderItem(order);
-    return [isoDateText(order.orderDate), orderFirm(order), orderParty(order), item.name, item.erp, round(Math.max(0, n(order.qty) - (scheduledByOrder.get(String(order.id)) || 0)) * n(order.rate))];
+    return [isoDateText(order.orderDate), orderFirm(order), orderParty(order), item.name, item.erp, round(Math.max(0, n(order.qty) - (scheduledByOrder.get(String(order.id)) || 0) - n(order.cancelledQty)) * n(order.rate))];
   }).filter((record) => record[5] > 0);
   const scheduleById = new Map((lists.schedules || []).map((schedule) => [String(schedule.id), schedule]));
   const linkedSchedule = /* @__PURE__ */ new Map();

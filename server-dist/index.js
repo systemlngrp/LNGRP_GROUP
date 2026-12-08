@@ -25,7 +25,7 @@ import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./
 import { changeFirm, FirmChangeError } from "./firmChange.js";
 import { mrrItemChangeStockError } from "./mrrStockGuard.js";
 import { changeParty, PartyChangeError, partyMismatchError } from "./partyChange.js";
-import { cancelScheduleQty, listScheduleCancels, logScheduleCancels, ScheduleCancelError } from "./scheduleCancel.js";
+import { cancelScheduleQty, ensureScheduleCancelTable, listScheduleCancels, logScheduleCancels, ScheduleCancelError } from "./scheduleCancel.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -43,6 +43,7 @@ import { jobDateRuleError, scheduleDateRuleError } from "./scheduleDateRule.js";
 import { migrationSlipCounterValue, migrationSlipNoError, parseMigrationSlipNo } from "./migrationSlipNo.js";
 import { firmDisplayNameForSort, readServerSort, sortRowsInMemory, sqlFirmCodeOrder, sqlSortTerms } from "./tableSort.js";
 import { GoogleGenAI } from "@google/genai";
+import { orderScheduleUse, usesOrderLevelCancel } from "./orderCancelRule.js";
 import { APP_BUILD_MARKER, AUTH_SECRET, AUTH_TTL_SECONDS, DEFAULT_GEMINI_MODEL, GEMINI_API_KEY, GLOBAL_ITEM_RENAME_ALLOWED_EMAIL, NPD_SYNC_ALLOWED_TAB, NPD_SYNC_LOG_PREFIX, NPD_SYNC_SECRET, PORT, SALES_TARGET_SYNC_SECRET, TALLY_SYNC_SECRET, } from "./config.js";
 const execPromise = util.promisify(exec);
 let tallySyncRunner = execPromise;
@@ -11627,6 +11628,7 @@ async function initDb(retries = 5) {
                 { table: "boardline_qc_checks", column: "samplingCheckNo", type: "VARCHAR(255)" },
                 { table: "boardline_qc_checks", column: "bqcNo", type: "VARCHAR(50)" },
                 { table: "boardline_qc_checks", column: "csCheckWarning", type: "TEXT" },
+                { table: "orders", column: "cancelledQty", type: "DECIMAL(15,2) NULL" },
                 { table: "boardline_qc_checks", column: "bgsmAchieved", type: "DECIMAL(10,2)" },
                 { table: "boardline_qc_checks", column: "bgsmWarning", type: "TEXT" },
                 { table: "printing_qc_checks", column: "ply", type: "VARCHAR(20)" },
@@ -14988,14 +14990,16 @@ const createHandlers = (tableName) => {
                     const [storedSchRows] = recordId ? await db.query("SELECT qty FROM `orders_schedule` WHERE id = ? LIMIT 1", [recordId]) : [[]];
                     const storedSch = storedSchRows[0];
                     if (!storedSch || newQty > Number(storedSch.qty || 0) + 1e-9) {
-                        const [orderQtyRows] = await db.query("SELECT orderNo, qty FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+                        const [orderQtyRows] = await db.query("SELECT orderNo, qty, orderDate, cancelledQty FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
                         const orderRow = orderQtyRows[0];
                         if (orderRow) {
-                            const [otherRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS total FROM `orders_schedule` WHERE orderId = ? AND id <> ?", [orderId, recordId]);
-                            const total = Number(otherRows[0]?.total || 0) + newQty;
+                            // Order cancel rule (8-Dec-2026): from 17-11-2026 cancelled schedule qty is free
+                            // again, and the order's own Cancelled Qty is not available to schedule.
+                            const [otherRows] = await db.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ? AND id <> ?", [orderId, recordId]);
+                            const use = orderScheduleUse(orderRow, [...otherRows, { qty: newQty, canceledQty: data.canceledQty }]);
                             const orderQty = Number(orderRow.qty || 0);
-                            if (total > orderQty + 1e-9)
-                                return res.status(400).json({ error: `Scheduled qty (${total}) cannot be more than the Order Qty (${orderQty}) of ${orderRow.orderNo || "the order"}.` });
+                            if (use.yetToSchedule < -1e-9)
+                                return res.status(400).json({ error: `Scheduled qty (${use.used}${use.orderCancelled ? ` + ${use.orderCancelled} cancelled from the order` : ""}) cannot be more than the Order Qty (${orderQty}) of ${orderRow.orderNo || "the order"}.` });
                         }
                     }
                 }
@@ -18985,7 +18989,7 @@ function orderQtyFloorError(newQty, netScheduled) {
 }
 /** Applies an approved request to its order. Returns an error text, or "" when done. */
 async function applyOrderQtyRequest(db, request, who, remark) {
-    const [orderRows] = await db.query("SELECT id, orderNo, qty, rate, status, companyId, itemId FROM `orders` WHERE id = ? LIMIT 1", [request.orderId]);
+    const [orderRows] = await db.query("SELECT id, orderNo, qty, rate, status, companyId, itemId, orderDate, cancelledQty FROM `orders` WHERE id = ? LIMIT 1", [request.orderId]);
     const order = orderRows[0];
     if (!order)
         return "Order not found.";
@@ -19003,8 +19007,9 @@ async function applyOrderQtyRequest(db, request, who, remark) {
     if (minQtyError)
         return minQtyError;
     let status = String(order.status || "");
+    const takenQty = (usesOrderLevelCancel(order.orderDate) ? netScheduled : grossScheduled) + Number(order.cancelledQty || 0);
     if (status === "Scheduled" || status === "Pending Scheduling")
-        status = newQty > grossScheduled ? "Pending Scheduling" : "Scheduled";
+        status = newQty > takenQty + 1e-9 ? "Pending Scheduling" : "Scheduled";
     const poNumber = String(request.poNumber || "").trim();
     if (poNumber) {
         const poKey = poNumber.replace(/\s+/g, "").toUpperCase();
@@ -19185,7 +19190,7 @@ const showDmy = (value) => { const [y, m, d] = String(value || "").slice(0, 10).
  * qty within the order's Yet to Schedule qty. Returns the new schedule, or an error.
  */
 async function addScheduleToOrder(conn, input) {
-    const [orderRows] = await conn.query("SELECT o.id, o.orderNo, o.orderDate, o.qty, o.status, o.firmId, COALESCE(NULLIF(o.firmName, ''), f.firmName) AS firmName FROM `orders` o LEFT JOIN `firms` f ON f.id = o.firmId WHERE o.id = ? LIMIT 1 FOR UPDATE", [input.orderId]);
+    const [orderRows] = await conn.query("SELECT o.id, o.orderNo, o.orderDate, o.qty, o.cancelledQty, o.status, o.firmId, COALESCE(NULLIF(o.firmName, ''), f.firmName) AS firmName FROM `orders` o LEFT JOIN `firms` f ON f.id = o.firmId WHERE o.id = ? LIMIT 1 FOR UPDATE", [input.orderId]);
     const order = orderRows[0];
     if (!order)
         return { error: "Order not found." };
@@ -19200,21 +19205,83 @@ async function addScheduleToOrder(conn, input) {
         return { error: dateError };
     if (!Number.isFinite(input.qty) || input.qty <= 0)
         return { error: "Enter the Schedule Qty above 0." };
-    const [sumRows] = await conn.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS total FROM `orders_schedule` WHERE orderId = ?", [input.orderId]);
-    const scheduledTotal = Number(sumRows[0]?.total || 0);
-    const orderQty = Number(order.qty || 0);
-    const yetToSchedule = orderQty - scheduledTotal;
+    const [scheduleRows] = await conn.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [input.orderId]);
+    const { yetToSchedule } = orderScheduleUse(order, scheduleRows);
     if (input.qty > yetToSchedule + 1e-9)
         return { error: `Qty ${input.qty} is more than the Yet to Schedule qty (${Math.max(0, yetToSchedule)}) of ${order.orderNo}.` };
     const id = crypto.randomUUID();
     const scheduleNo = await generateScheduleNo(conn, input.scheduledDate);
     const now = new Date().toISOString();
     await conn.query("INSERT INTO `orders_schedule` (id, orderId, firmId, firmName, scheduleNo, scheduledDate, qty, producedQty, canceledQty, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)", [id, input.orderId, order.firmId || null, order.firmName || null, scheduleNo, input.scheduledDate, input.qty, input.who, now]);
-    const fullyScheduled = scheduledTotal + input.qty >= orderQty - 1e-9;
+    const fullyScheduled = yetToSchedule - input.qty <= 1e-9;
     if (fullyScheduled)
         await conn.query("UPDATE `orders` SET status = 'Scheduled', updatedBy = ?, updateTimestamp = ? WHERE id = ?", [input.who, now, input.orderId]);
     return { id, scheduleNo, orderNo: String(order.orderNo || ""), fullyScheduled };
 }
+// Order-level Cancel Qty (owner, 8-Dec-2026): the only way to cancel qty from an order. Admin
+// or users with "Cancel Qty" permission. Only qty not yet scheduled can be cancelled; cancel
+// a schedule first to free scheduled qty. Logged in the Cancel Master.
+app.post("/api/orders/:id/cancel-qty", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const allowed = user.role === "Admin" || (user.status === "Active" && (user.menuAccess || []).includes("permission:orders-cancel-qty"));
+    if (!allowed)
+        return res.status(403).json({ error: "You do not have permission to cancel order qty." });
+    const qty = Number(req.body?.qty);
+    const remark = String(req.body?.remark || "").trim().slice(0, 1000);
+    const source = String(req.body?.source || "Orders Master").trim().slice(0, 80) || "Orders Master";
+    if (!Number.isFinite(qty) || qty <= 0)
+        return res.status(400).json({ error: "Enter the quantity to cancel." });
+    if (!remark)
+        return res.status(400).json({ error: "Cancel remark is required." });
+    const db = await getPool().catch(() => null);
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureScheduleCancelTable(db);
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [orderRows] = await conn.query("SELECT id, orderNo, orderDate, qty, cancelledQty, status, firmId, companyId, erpCode, remarks FROM `orders` WHERE id = ? LIMIT 1 FOR UPDATE", [String(req.params.id || "")]);
+        const order = orderRows[0];
+        if (!order) {
+            await conn.rollback();
+            return res.status(404).json({ error: "Order not found." });
+        }
+        if (String(order.status || "") === "Cancelled") {
+            await conn.rollback();
+            return res.status(400).json({ error: "The order is already cancelled." });
+        }
+        const [scheduleRows] = await conn.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [order.id]);
+        const use = orderScheduleUse(order, scheduleRows);
+        if (qty > use.yetToSchedule + 1e-9) {
+            await conn.rollback();
+            return res.status(400).json({ error: `Cannot cancel more than the ${Math.max(0, use.yetToSchedule)} not yet scheduled. Cancel the schedule first to free scheduled qty.` });
+        }
+        const who = String(user.name || user.email || "User");
+        const at = new Date().toISOString();
+        const newCancelled = Number(order.cancelledQty || 0) + qty;
+        const fullyCovered = use.yetToSchedule - qty <= 1e-9;
+        const status = fullyCovered && String(order.status || "") === "Pending Scheduling" ? "Scheduled" : String(order.status || "");
+        const remarks = [String(order.remarks || "").trim(), `Cancelled ${qty} from order on ${at.slice(0, 10).split("-").reverse().join("-")} by ${who}: ${remark}`].filter(Boolean).join(" | ");
+        await conn.query("UPDATE `orders` SET cancelledQty = ?, status = ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newCancelled, status, remarks, who, at, order.id]);
+        await conn.query("INSERT INTO `schedule_cancel_logs` (id, at, firmId, scheduleId, scheduleNo, scheduledDate, orderId, orderNo, companyId, erpCode, qty, remark, source, byName, byUserId) VALUES (?, ?, ?, '', 'ORDER', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), at, order.firmId || null, order.id, order.orderNo || null, order.companyId || null, order.erpCode || null, qty, remark, source, who, String(user.id || "") || null]);
+        await conn.commit();
+        publishRealtimeDataChange(["orders"]);
+        return res.json({ ok: true, cancelledQty: newCancelled, status });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        console.error("[order-cancel-qty] failed", error.message);
+        return res.status(500).json({ error: "Unable to cancel the qty." });
+    }
+    finally {
+        conn.release();
+    }
+});
 app.post("/api/schedule-entry", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
