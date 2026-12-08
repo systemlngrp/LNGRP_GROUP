@@ -1,10 +1,10 @@
 // Orders still to be scheduled, as the New Schedule form and Pending Schedule Linking
 // show them (owner, 8-Dec-2026). Same numbers as Pending Scheduling:
-//   Yet to Schedule = Order Qty - all schedule rows (cancelled lines included)
-//   Already Scheduled = schedule rows - cancelled qty
+//   Yet to Schedule and Already Scheduled follow lib/orderCancelRule.ts.
 import type { Company, Order, OrderSchedule } from "../types";
 import type { OrderCatalogItem } from "./orderItems";
 import { getOrderItemDisplayName, normalizeOrderItemSource } from "./orderItems";
+import { orderScheduleTotals } from "./orderCancelRule";
 
 export type PendingScheduleOrder = {
   order: Order;
@@ -36,18 +36,18 @@ export function computePendingScheduleOrders(args: {
   companies: Company[];
   resolveOrderItem: (order: Order) => OrderCatalogItem | null | undefined;
 }): PendingScheduleOrder[] {
-  const grossByOrder = new Map<string, number>();
-  const cancelByOrder = new Map<string, number>();
+  const schedulesByOrder = new Map<string, OrderSchedule[]>();
   args.schedules.forEach((schedule) => {
     const key = String(schedule.orderId || "");
-    grossByOrder.set(key, (grossByOrder.get(key) || 0) + (Number(schedule.qty) || 0));
-    cancelByOrder.set(key, (cancelByOrder.get(key) || 0) + (Number(schedule.canceledQty) || 0));
+    const list = schedulesByOrder.get(key) || [];
+    list.push(schedule);
+    schedulesByOrder.set(key, list);
   });
   const companyName = new Map(args.companies.map((company) => [String(company.id), String(company.name || "")]));
   return args.orders
     .filter((order) => order.status === "Pending Scheduling")
     .map((order) => {
-      const gross = grossByOrder.get(String(order.id)) || 0;
+      const totals = orderScheduleTotals(order, schedulesByOrder.get(String(order.id)) || []);
       const item = args.resolveOrderItem(order);
       const description = String(order.itemDescription || "").trim();
       return {
@@ -57,8 +57,8 @@ export function computePendingScheduleOrders(args: {
         itemName: item ? getOrderItemDisplayName(item) : description ? `OTHER: ${description}` : "",
         erp: String(item?.erp || order.erpCode || "").trim(),
         orderQty: Number(order.qty || 0),
-        scheduledQty: Math.max(0, gross - (cancelByOrder.get(String(order.id)) || 0)),
-        yetToSchedule: Number(order.qty || 0) - gross,
+        scheduledQty: totals.activeScheduled,
+        yetToSchedule: totals.yetToSchedule,
       };
     })
     .filter((row) => row.yetToSchedule > 0)

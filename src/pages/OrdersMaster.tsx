@@ -13,7 +13,9 @@ import { matchesTableSearch, rowSearchText, searchWords } from "../lib/tableSear
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
 import { Company, DispatchPlan, Firm, LoadingSlip, Order, OrderSchedule, Setting, User, Supplier } from "../types";
-import { useScheduleCancels } from "../lib/scheduleCancel";
+import { cancelOrderQty, useScheduleCancels } from "../lib/scheduleCancel";
+import { orderScheduleTotals, usesOrderLevelCancel } from "../lib/orderCancelRule";
+import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY } from "../lib/specialPermissions";
 
 type OrderMasterRow = {
   order: Order;
@@ -24,6 +26,7 @@ type OrderMasterRow = {
   itemKey: string;
   orderByName: string;
   canceledQty: number;
+  yetToSchedule: number;
   invoicedQty: number;
   pendingQty: number;
   orderAmount: number;
@@ -56,6 +59,27 @@ export function OrdersMaster() {
   const [orders] = useData<Order>("orders", [], { firmScope: "all" });
   // PO Type / PO Number can be changed at any stage by Admin and the users ticked in Settings.
   const { user } = useAuth();
+  // Order-level Cancel Qty (owner, 8-Dec-2026): Admin and users with the Cancel Order Qty permission.
+  const canCancelOrderQty = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_CANCEL_ORDER_QTY);
+  const [orderCancel, setOrderCancel] = useState<null | { order: Order; max: number; qty: string; remark: string; error?: string }>(null);
+  const [orderCancelSaving, setOrderCancelSaving] = useState(false);
+  const saveOrderCancel = async () => {
+    if (!orderCancel) return;
+    const qty = Number(orderCancel.qty);
+    if (!Number.isFinite(qty) || qty <= 0) return setOrderCancel({ ...orderCancel, error: "Enter the qty to cancel." });
+    if (qty > orderCancel.max + 1e-9) return setOrderCancel({ ...orderCancel, error: `Cannot cancel more than ${orderCancel.max} not yet scheduled.` });
+    if (!orderCancel.remark.trim()) return setOrderCancel({ ...orderCancel, error: "Enter the reason." });
+    setOrderCancelSaving(true);
+    try {
+      await cancelOrderQty(orderCancel.order.id, qty, orderCancel.remark.trim(), "Orders Master");
+      setOrderCancel(null);
+      scheduleCancels.reload();
+    } catch (error) {
+      setOrderCancel({ ...orderCancel, error: (error as Error).message || "Could not save." });
+    } finally {
+      setOrderCancelSaving(false);
+    }
+  };
   const [poSettings] = useData<Setting>("settings", []);
   const canUpdatePo = useMemo(() => {
     if (user?.role === "Admin") return true;
@@ -133,7 +157,7 @@ export function OrdersMaster() {
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [users] = useData<User>("users", []);
   // Totals only: fetch just the columns used for cancelled / invoiced qty.
-  const [schedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all", fields: ["orderId", "canceledQty"] });
+  const [schedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all", fields: ["orderId", "qty", "canceledQty"] });
   const [dispatchPlans] = useData<DispatchPlan>("dispatch_plans", [], { fields: ["orderId"] });
   const [loadingSlips] = useData<LoadingSlip>("loading_slips", [], { fields: ["invoiceId", "lines"] });
   const { resolveOrderItem } = useOrderItemCatalog();
@@ -171,12 +195,13 @@ export function OrdersMaster() {
     [users]
   );
 
-  const canceledQtyByOrderId = useMemo(() => {
-    const map = new Map<string, number>();
+  // Cancelled Qty follows the order cancel rule (lib/orderCancelRule.ts, owner 8-Dec-2026).
+  const schedulesByOrderId = useMemo(() => {
+    const map = new Map<string, OrderSchedule[]>();
     schedules.forEach((schedule) => {
       const orderId = String(schedule.orderId || "");
       if (!orderId) return;
-      map.set(orderId, toNumber(map.get(orderId)) + toNumber(schedule.canceledQty));
+      map.set(orderId, [...(map.get(orderId) || []), schedule]);
     });
     return map;
   }, [schedules]);
@@ -211,7 +236,8 @@ export function OrdersMaster() {
     return orders.map((rawOrder) => {
       const override = qtyOverrides[rawOrder.id];
       const order = override ? { ...rawOrder, qty: override.qty, orderAmount: override.orderAmount, status: (override.status || rawOrder.status) as Order["status"] } : rawOrder;
-      const canceledQty = toNumber(canceledQtyByOrderId.get(order.id));
+      const totals = orderScheduleTotals(order, schedulesByOrderId.get(order.id) || []);
+      const canceledQty = totals.cancelledQty;
       const invoicedQty = toNumber(invoicedQtyByOrderId.get(order.id));
       const orderAmount = toNumber(order.orderAmount) || toNumber(order.qty) * toNumber(order.rate);
       const pendingQty = Math.max(0, toNumber(order.qty) - canceledQty - invoicedQty);
@@ -231,12 +257,13 @@ export function OrdersMaster() {
         itemKey,
         orderByName: userMap.get(order.orderBy || "") || "",
         canceledQty,
+        yetToSchedule: totals.yetToSchedule,
         invoicedQty,
         pendingQty,
         orderAmount,
       };
     });
-  }, [canceledQtyByOrderId, companyMap, firmMap, invoicedQtyByOrderId, itemMap, orders, qtyOverrides, userMap]);
+  }, [schedulesByOrderId, companyMap, firmMap, invoicedQtyByOrderId, itemMap, orders, qtyOverrides, userMap]);
 
   // Search text of each row from the table's visible columns: built only while
   // something is typed, once per row list.
@@ -261,14 +288,17 @@ export function OrdersMaster() {
   const scheduleCancels = useScheduleCancels();
   const cancelRemarksByOrderId = useMemo(() => {
     const map = new Map<string, string[]>();
+    const newRuleOrderIds = new Set(orders.filter((order) => usesOrderLevelCancel(order)).map((order) => order.id));
     scheduleCancels.rows.forEach((entry) => {
       if (!entry.orderId) return;
+      // New rule: only cancels from the order itself count as cancelled.
+      if (newRuleOrderIds.has(entry.orderId) && entry.scheduleNo !== "ORDER") return;
       const when = entry.at ? formatDate(entry.at.slice(0, 10)) : "";
       const line = `${formatAmount(entry.qty)} – ${entry.remark}${entry.byName || when ? ` (${[entry.byName, when].filter(Boolean).join(", ")})` : ""}`;
       map.set(entry.orderId, [...(map.get(entry.orderId) || []), line]);
     });
     return map;
-  }, [scheduleCancels.rows]);
+  }, [orders, scheduleCancels.rows]);
   const searchWordsList = useMemo(() => searchWords(searchTerm), [searchTerm]);
   const matchesSearch = (row: OrderMasterRow) => matchesTableSearch(searchTextByRow.get(row) || "", searchWordsList);
 
@@ -570,7 +600,12 @@ export function OrdersMaster() {
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(toNumber(row.order.rate))}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.orderAmount)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.invoicedQty)}</td>
-                  <td className="border border-black px-3 py-2 text-right">{formatAmount(row.canceledQty)}</td>
+                  <td className="border border-black px-3 py-2 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      <span>{formatAmount(row.canceledQty)}</span>
+                      {canCancelOrderQty && row.order.status !== "Cancelled" && row.order.status !== "Pending PH" && row.yetToSchedule > 0 ? <button type="button" title={`Cancel qty from the order (up to ${formatAmount(row.yetToSchedule)} not yet scheduled)`} aria-label="Cancel Qty" onClick={() => setOrderCancel({ order: row.order, max: row.yetToSchedule, qty: "", remark: "" })} className="whitespace-nowrap rounded border border-red-600 px-1.5 py-0.5 text-[11px] font-bold text-red-700 hover:bg-red-50">Cancel</button> : null}
+                    </div>
+                  </td>
                   <td className="min-w-[200px] max-w-[320px] border border-black px-3 py-2 text-xs whitespace-normal break-words">{(cancelRemarksByOrderId.get(row.order.id) || []).map((line, index) => <div key={index}>{line}</div>)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.pendingQty)}</td>
                   <td className="border border-black px-3 py-2">{row.orderByName}</td>
@@ -609,6 +644,27 @@ export function OrdersMaster() {
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" disabled={qtySaving} onClick={() => setQtyEdit(null)} className="rounded border-2 border-black px-4 py-2 text-sm font-bold disabled:opacity-50">Cancel</button>
               <button type="button" disabled={qtySaving} onClick={() => void saveQty()} className="rounded bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50">{qtySaving ? "Saving…" : isAdmin ? "Add Qty" : "Send for Approval"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {orderCancel ? (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" onClick={() => { if (!orderCancelSaving) setOrderCancel(null); }}>
+          <div className="w-full max-w-md rounded border-2 border-black bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <h3 className="text-lg font-black uppercase">Cancel Qty from Order</h3>
+            <p className="mt-1 text-sm text-slate-600">Order <span className="font-bold text-black">{orderCancel.order.orderNo}</span> · Not yet scheduled <span className="font-bold text-black">{formatAmount(orderCancel.max)}</span></p>
+            <label className="mt-4 block text-sm font-bold">Qty to cancel *
+              <input type="number" min={0} max={orderCancel.max} autoFocus value={orderCancel.qty} onChange={(event) => setOrderCancel((current) => current ? { ...current, qty: event.target.value, error: "" } : current)} placeholder={`Up to ${formatAmount(orderCancel.max)}`} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+            </label>
+            <label className="mt-3 block text-sm font-bold">Reason *
+              <input type="text" value={orderCancel.remark} maxLength={500} onChange={(event) => setOrderCancel((current) => current ? { ...current, remark: event.target.value, error: "" } : current)} placeholder="e.g. Customer does not need it" className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+            </label>
+            <p className="mt-3 text-xs text-slate-600">This cancels the qty from the order for good. To cancel qty already scheduled, cancel the schedule first (its qty comes back here).</p>
+            {orderCancel.error ? <div className="mt-3 rounded border border-red-600 bg-red-50 p-2 text-sm font-bold text-red-700">{orderCancel.error}</div> : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" disabled={orderCancelSaving} onClick={() => setOrderCancel(null)} className="rounded border-2 border-black px-4 py-2 text-sm font-bold disabled:opacity-50">Close</button>
+              <button type="button" disabled={orderCancelSaving} onClick={() => void saveOrderCancel()} className="rounded bg-red-600 px-4 py-2 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-50">{orderCancelSaving ? "Saving…" : "Cancel Qty"}</button>
             </div>
           </div>
         </div>

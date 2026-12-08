@@ -202,46 +202,8 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
     });
   }, [schedules, orders, companies, getFirmName, resolveOrderItem, productions, plans, loadingSlips]);
 
-  useEffect(() => {
-    if (!pendingOnly || schedulesLoading || plansLoading || loadingSlipsLoading) return;
-
-    if (autoCancelStoppedRef.current) return;
-    const candidates = scheduleDispatchDetails.filter((schedule) => {
-      const scheduleQty = Number(schedule.qty || 0);
-      const pendingDispatch = Number(schedule.pendingOrderQty || 0);
-      return scheduleQty > 0 && pendingDispatch > 0 && pendingDispatch <= scheduleQty * 0.1
-        && !autoCancelTriedRef.current.has(schedule.id);
-    });
-
-    if (candidates.length === 0) return;
-    // Try each schedule once per visit: a failed save (for example 403) must not retry in a loop.
-    candidates.forEach((schedule) => autoCancelTriedRef.current.add(schedule.id));
-
-    const cancelQtyByScheduleId = new Map(candidates.map((schedule) => [schedule.id, Number(schedule.pendingOrderQty || 0)]));
-    const timestamp = new Date().toISOString();
-
-    void setSchedules((prev) =>
-      prev.map((schedule) => {
-        const autoCancelQty = cancelQtyByScheduleId.get(schedule.id);
-        if (!autoCancelQty) return schedule;
-        return {
-          ...schedule,
-          canceledQty: Number(schedule.canceledQty || 0) + autoCancelQty,
-          updatedBy: "System User",
-          updateTimestamp: timestamp,
-        };
-      }),
-    ).then(() => logScheduleCancels(candidates.map((schedule) => ({
-      scheduleId: schedule.id,
-      qty: Number(cancelQtyByScheduleId.get(schedule.id) || 0),
-      remark: "Auto-cancel: pending dispatch was 10% or less of the schedule qty",
-      source: "Scheduled Orders (auto-cancel)",
-    }))).catch((error) => console.error("Could not record auto-cancels for the Cancel Master:", error)))
-      .catch((error) => {
-      autoCancelStoppedRef.current = true;
-      console.error("Failed to auto-cancel small pending dispatch quantities:", error);
-    });
-  }, [pendingOnly, scheduleDispatchDetails, schedulesLoading, plansLoading, loadingSlipsLoading, setSchedules]);
+  // The 10% auto-cancel of small leftovers was removed (owner, 8-Dec-2026): qty is cancelled
+  // only by a person, with a remark.
 
   // Search text of each schedule from the table's visible columns: built only
   // while something is typed, once per list.

@@ -48,6 +48,7 @@ import { buildPendingInvoicingContext, getPendingInvoicingSlip } from "./pending
 import { buildLoadedQtyByScheduleId, getScheduleDispatchPendingQty } from "./dispatchPlanBalances";
 import { normalizeOrderItemSource } from "./orderItems";
 import { slipAwaitsWastageConfirmation } from "./loadingWastageConfirmation";
+import { orderScheduleTotals } from "./orderCancelRule";
 
 type OrderCatalogItem = {
   id: string;
@@ -552,9 +553,9 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     "/orders/pending-ph": args.orders.filter((o) => isPendingPH(o.status) && String((o as any).aiApproval || "") !== "Pending").length,
     // Same rows as the Pending Scheduling page: order qty not yet scheduled.
     "/orders/pending-scheduling": (() => {
-      const scheduledQtyByOrderId = new Map<string, number>();
-      args.schedules.forEach((schedule) => scheduledQtyByOrderId.set(schedule.orderId, (scheduledQtyByOrderId.get(schedule.orderId) || 0) + (Number(schedule.qty) || 0)));
-      return args.orders.filter((o) => o.status === "Pending Scheduling" && Number(o.qty || 0) - (scheduledQtyByOrderId.get(o.id) || 0) > 0).length;
+      const schedulesByOrderId = new Map<string, OrderSchedule[]>();
+      args.schedules.forEach((schedule) => schedulesByOrderId.set(schedule.orderId, [...(schedulesByOrderId.get(schedule.orderId) || []), schedule]));
+      return args.orders.filter((o) => o.status === "Pending Scheduling" && orderScheduleTotals(o, schedulesByOrderId.get(o.id) || []).yetToSchedule > 0).length;
     })(),
     // Same rows as the Pending Dispatch Planning page (AppSheet rule):
     // qty − cancelled − dispatched (loaded) > 0, scheduled by tomorrow.

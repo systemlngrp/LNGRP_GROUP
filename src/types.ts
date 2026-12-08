@@ -768,6 +768,8 @@ export type InvoiceCurrency = "INR" | "USD";
 export type OrderItemSource = "FG" | "PHP" | "PLATE" | "MATERIAL";
 
 export interface Order {
+  /** Qty cancelled from the order itself (Orders Master / Pending Scheduling Cancel Qty). */
+  cancelledQty?: number | string;
   /** Customer PO date (6-Dec-2026); COA P.O. Date falls back to the Order Date. */
   poDate?: string;
   id: string;

@@ -35,6 +35,11 @@ export function cancelScheduleQty(scheduleId: string, qty: number, remark: strin
   return send("/api/schedule-cancel", { scheduleId, qty, remark, source });
 }
 
+/** Order-level Cancel Qty (owner, 8-Dec-2026): the only way to cancel qty from an order. */
+export function cancelOrderQty(orderId: string, qty: number, remark: string, source: string) {
+  return send(`/api/orders/${encodeURIComponent(orderId)}/cancel-qty`, { qty, remark, source });
+}
+
 /** Records cancels already saved on the schedules (Pending Scheduling, auto-cancel). */
 export function logScheduleCancels(entries: Array<{ scheduleId: string; qty: number; remark: string; source: string }>) {
   return send("/api/schedule-cancel-logs", { entries });

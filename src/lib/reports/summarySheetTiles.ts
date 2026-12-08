@@ -1,4 +1,5 @@
 import { isSecondaryLinkedJob } from "../productionScheduleQty";
+import { usesOrderLevelCancel } from "../orderCancelRule";
 import { n, s, isoDateText } from "./summarySheet";
 import { isCorrugatedScrap, isMeghaTrading } from "../scrapSales";
 import { getMaterialLoadedQtyByMaterial } from "../materialMovement";
@@ -436,7 +437,9 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
   (lists.schedules || []).forEach((schedule) => {
     const order = orderById.get(String(schedule.orderId));
     if (!order) return;
-    scheduledByOrder.set(String(order.id), (scheduledByOrder.get(String(order.id)) || 0) + n(schedule.qty));
+    // Order cancel rule (8-Dec-2026): from 17-11-2026 cancelled schedule qty is free again.
+    const takenQty = usesOrderLevelCancel(order) ? Math.max(n(schedule.qty) - n(schedule.canceledQty), 0) : n(schedule.qty);
+    scheduledByOrder.set(String(order.id), (scheduledByOrder.get(String(order.id)) || 0) + takenQty);
     const pending = n(schedule.qty) - n(schedule.canceledQty) - (loadedBySchedule.get(String(schedule.id)) || 0);
     if (pending <= 0) return;
     const item = orderItem(order);
@@ -446,7 +449,7 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
     .filter((order) => order.status === "Pending Scheduling")
     .map((order) => {
       const item = orderItem(order);
-      return [isoDateText(order.orderDate), orderFirm(order), orderParty(order), item.name, item.erp, round(Math.max(0, n(order.qty) - (scheduledByOrder.get(String(order.id)) || 0)) * n(order.rate))] as ExtraRecord;
+      return [isoDateText(order.orderDate), orderFirm(order), orderParty(order), item.name, item.erp, round(Math.max(0, n(order.qty) - (scheduledByOrder.get(String(order.id)) || 0) - n((order as any).cancelledQty)) * n(order.rate))] as ExtraRecord;
     })
     .filter((record) => record[5] > 0);
 

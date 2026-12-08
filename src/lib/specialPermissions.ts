@@ -13,7 +13,7 @@ export const PERMISSION_APPROVE_VENDOR = "permission:vendor-approve";
 export const PERMISSION_COA_EDIT_FETCHED = "permission:coa-edit-fetched";
 
 export const SPECIAL_PERMISSIONS: Array<{ key: string; label: string }> = [
-  { key: PERMISSION_CANCEL_ORDER_QTY, label: "Cancel Qty on Pending Scheduling" },
+  { key: PERMISSION_CANCEL_ORDER_QTY, label: "Cancel Order Qty (Orders Master / Pending Scheduling)" },
   { key: PERMISSION_APPROVE_VENDOR, label: "Approve Vendors (Approved By)" },
 ];
 

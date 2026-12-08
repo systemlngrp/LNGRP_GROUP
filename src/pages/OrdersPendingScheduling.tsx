@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY } from "../lib/specialPermissions";
+import { orderScheduleTotals } from "../lib/orderCancelRule";
+import { cancelOrderQty } from "../lib/scheduleCancel";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { Firm, Order, OrderSchedule } from "../types";
@@ -17,7 +19,6 @@ import { getFirmDisplayName } from "../lib/firmDisplay";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
-import { logScheduleCancels } from "../lib/scheduleCancel";
 
 // Order rate with 2 decimals; blank when there is no rate. (Module level: used by the search filter above the exports.)
 const formatRate = (value: unknown) => (value === null || value === undefined || value === "" ? "" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
@@ -51,6 +52,8 @@ export function OrdersPendingScheduling() {
 
   const totalScheduled = (orderId: string) => rowsFor(orderId).reduce((sum, r) => sum + (Number((r as any).qty) || 0), 0);
   const totalCancelled = (orderId: string) => rowsFor(orderId).reduce((sum, r) => sum + (Number((r as any).canceledQty) || 0), 0);
+  // Order cancel rule (owner, 8-Dec-2026): see lib/orderCancelRule.ts.
+  const totalsFor = (orderId: string) => orderScheduleTotals(orders.find((entry) => entry.id === orderId), rowsFor(orderId));
 
   const formatQty = (value: unknown) => {
     const n = Number(value ?? 0);
@@ -69,10 +72,10 @@ export function OrdersPendingScheduling() {
         const firmName = getFirmName(order);
         const companyName = (companies as any[]).find((company) => company.id === order.companyId)?.name || "";
         // Order Qty = Scheduled (net of cancels) + Cancelled + Pending Scheduling.
-        const grossScheduled = totalScheduled(order.id);
-        const cancelledQty = totalCancelled(order.id);
-        const scheduledQty = Math.max(0, grossScheduled - cancelledQty);
-        const pendingQty = Number(order.qty || 0) - grossScheduled;
+        const totals = orderScheduleTotals(order, rowsFor(order.id));
+        const cancelledQty = totals.cancelledQty;
+        const scheduledQty = totals.activeScheduled;
+        const pendingQty = totals.yetToSchedule;
         return { order, item, firmName, companyName, scheduledQty, cancelledQty, pendingQty };
       })
       .filter(({ pendingQty }) => pendingQty > 0);
@@ -387,8 +390,9 @@ export function OrdersPendingScheduling() {
       }
 
       const total = rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
-      if (total > Number(order.qty || 0)) {
-        setModalError('Total scheduled quantity exceeds order quantity');
+      const modalTotals = orderScheduleTotals(order, rows as any[]);
+      if (modalTotals.yetToSchedule < -1e-9) {
+        setModalError(modalTotals.orderCancelled ? `Total scheduled quantity exceeds order quantity (${formatQty(modalTotals.orderCancelled)} is cancelled from the order)` : 'Total scheduled quantity exceeds order quantity');
         return false;
       }
       // Only a new row, or a saved row whose date is being changed, must be
@@ -425,7 +429,7 @@ export function OrdersPendingScheduling() {
           return [...others, ...rowsToSave];
         });
 
-        const nextStatus = total === Number(order.qty || 0) ? "Scheduled" : "Pending Scheduling";
+        const nextStatus = modalTotals.yetToSchedule <= 1e-9 ? "Scheduled" : "Pending Scheduling";
         await setOrders(prev =>
           prev.map(o =>
             o.id === orderId
@@ -455,35 +459,19 @@ export function OrdersPendingScheduling() {
     if (!cancelModal) return;
     const order = orders.find((entry) => entry.id === cancelModal.orderId);
     if (!order) return setCancelModal(null);
-    const balance = Number(order.qty || 0) - totalScheduled(order.id);
+    const balance = totalsFor(order.id).yetToSchedule;
     const qty = Number(cancelModal.qty);
     if (!Number.isFinite(qty) || qty <= 0) return setCancelModal({ ...cancelModal, error: "Enter the quantity to cancel." });
     if (qty > balance + 1e-9) return setCancelModal({ ...cancelModal, error: `Cannot cancel more than the ${formatQty(balance)} still to be scheduled.` });
     if (!cancelModal.remarks.trim()) return setCancelModal({ ...cancelModal, error: "Cancel remarks are required." });
     setCancellingId(order.id);
     try {
-      const timestamp = new Date().toISOString();
-      const who = String(user?.name || user?.email || "System User");
-      const cancelScheduleId = crypto.randomUUID();
-      await setSchedules((prev) => [...prev, {
-        id: cancelScheduleId, orderId: order.id, firmId: order.firmId || "", firmName: getFirmName(order), scheduledDate: today,
-        qty, producedQty: 0, canceledQty: qty, updatedBy: who, updateTimestamp: timestamp,
-      } as any]);
-      // Keep the cancel for the Cancel Master (a failure here does not undo the cancel).
-      await logScheduleCancels([{ scheduleId: cancelScheduleId, qty, remark: cancelModal.remarks.trim(), source: "Pending Scheduling" }])
-        .catch((error) => console.error("Could not record the cancel for the Cancel Master:", error));
-      const fullyCovered = qty >= balance - 1e-9;
-      await setOrders((prev) => prev.map((entry) => entry.id === order.id ? {
-        ...entry,
-        status: fullyCovered ? "Scheduled" : entry.status,
-        remarks: [entry.remarks?.trim(), `Cancelled ${formatQty(qty)} (not scheduled) on ${formatDate(today)} by ${who}: ${cancelModal.remarks.trim()}`].filter(Boolean).join(" | "),
-        updatedBy: who,
-        updateTimestamp: timestamp,
-      } : entry));
+      // Order-level cancel (owner, 8-Dec-2026): saved on the order itself, same as Orders Master.
+      await cancelOrderQty(order.id, qty, cancelModal.remarks.trim(), "Pending Scheduling");
       setCancelModal(null);
     } catch (error) {
       console.error("Cancel qty error:", error);
-      setCancelModal({ ...cancelModal, error: "Could not save. Please try again." });
+      setCancelModal({ ...cancelModal, error: (error as Error).message || "Could not save. Please try again." });
     } finally {
       setCancellingId(null);
     }
@@ -600,8 +588,9 @@ export function OrdersPendingScheduling() {
         {modalOpen && modalOrderId && (() => {
           const modalOrder = orders.find((o) => o.id === modalOrderId);
           const totalOrderQty = Number(modalOrder?.qty ?? 0);
-          const scheduledQty = displayedTotalScheduled(modalOrderId);
-          const yetTo = totalOrderQty - scheduledQty;
+          const modalTotals = orderScheduleTotals(modalOrder, modalRows as any[]);
+          const scheduledQty = modalTotals.usedBySchedules;
+          const yetTo = modalTotals.yetToSchedule;
           const closeModal = () => { setModalOpen(false); setModalOrderId(null); };
           return (
           <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4">
@@ -680,14 +669,14 @@ export function OrdersPendingScheduling() {
       </div>
       {cancelModal ? (() => {
         const order = orders.find((entry) => entry.id === cancelModal.orderId);
-        const balance = order ? Number(order.qty || 0) - totalScheduled(order.id) : 0;
+        const balance = order ? totalsFor(order.id).yetToSchedule : 0;
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
             <div className="w-full max-w-md space-y-3 rounded border-2 border-black bg-white p-4 shadow-xl">
               <div className="flex items-center justify-between border-b-2 border-black pb-2"><h3 className="font-black uppercase">Cancel Quantity</h3><button type="button" onClick={() => setCancelModal(null)} className="rounded border-2 border-black p-1"><X size={14} /></button></div>
               <div className="grid grid-cols-3 gap-2 text-center text-xs font-bold">
                 <div className="rounded border border-black p-2">Order Qty<div className="text-base font-black">{formatQty(order?.qty)}</div></div>
-                <div className="rounded border border-black p-2">Scheduled<div className="text-base font-black">{formatQty(order ? Math.max(0, totalScheduled(order.id) - totalCancelled(order.id)) : 0)}</div></div>
+                <div className="rounded border border-black p-2">Scheduled<div className="text-base font-black">{formatQty(order ? totalsFor(order.id).activeScheduled : 0)}</div></div>
                 <div className="rounded border border-black p-2">Yet to Schedule<div className="text-base font-black text-indigo-700">{formatQty(balance)}</div></div>
               </div>
               <div className="text-sm font-semibold">{order?.orderNo} · {resolveOrderItem(order as Order)?.name || ""}</div>
