@@ -13340,6 +13340,7 @@ async function sendGateEntryWhatsapp(db: mysql.Pool, config: any, gateEntryId: s
   return { result, fileName, notReady: false };
 }
 
+const NO_RATE_MARK = "__NO_RATE__";
 /** New Order WhatsApp (owner, 7-Dec-2026): once per new order saved in the Order Form (marked Pending). */
 async function processNewOrderWhatsappDelivery(db: mysql.Pool, orderId: string): Promise<WhatsappComplaintDelivery> {
   const nowIso = new Date().toISOString();
@@ -13377,13 +13378,16 @@ async function processNewOrderWhatsappDelivery(db: mysql.Pool, orderId: string):
     const values = {
       orderNo: order.orderNo, orderDate: dmy(order.orderDate), firm: order.firmName, customer: order.companyName,
       itemName: order.itemName || order.npdItemName || order.itemDescription, erpCode: order.erpCode || order.npdErp, poNumber: order.poNumber,
-      // An AI order without a rate yet (filled in Pending AI Approval) says so.
-      qty: qty.toLocaleString("en-IN"), rate: rate > 0 ? rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "No rate available",
-      value: rate > 0 ? (qty * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "No rate available",
-      orderBy: order.orderByName || order.updatedBy || order.createdBy,
+      // An AI order without a rate yet (filled in Pending AI Approval) says "Not available"
+      // (the ₹ the template puts in front is taken away below).
+      qty: qty.toLocaleString("en-IN"), rate: rate > 0 ? rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : NO_RATE_MARK,
+      value: rate > 0 ? (qty * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : NO_RATE_MARK,
+      // Orders punched by the AI say so (owner, 8-Dec-2026).
+      orderBy: String(order.orderBy || "").trim() === "AI" ? "AI" : order.orderByName || order.updatedBy || order.createdBy,
       scheduleLines: (scheduleRows as any[]).length ? (scheduleRows as any[]).map((row) => `• ${dmy(row.scheduledDate)} – ${Number(row.qty || 0).toLocaleString("en-IN")}`).join("\n") : "Not scheduled yet",
     };
-    const message = resolveWhatsappGateEntryTemplate(String(config.message || DEFAULT_NEW_ORDER_MESSAGE), values).trim();
+    const message = resolveWhatsappGateEntryTemplate(String(config.message || DEFAULT_NEW_ORDER_MESSAGE), values).trim()
+      .replace(new RegExp(`(?:₹|Rs\\.?|INR)\\s*${NO_RATE_MARK}`, "g"), "Not available").split(NO_RATE_MARK).join("Not available");
     const result = await sendWhatsappGateEntryMessage({ loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message }, message, []);
     if (result.status === "Sent") {
       await db.query("UPDATE `orders` SET whatsappSendStatus = 'Sent', whatsappSendError = NULL, whatsappSentAt = ?, whatsappSendStartedAt = NULL WHERE id = ?", [new Date().toISOString(), orderId]);
