@@ -19370,6 +19370,13 @@ async function ensureOrderQtyTables(db: mysql.Pool) {
   orderQtyTablesReady = true;
 }
 
+/** The lowest qty an order may be changed to: at least 1, and not below its scheduled qty. */
+function orderQtyFloorError(newQty: number, netScheduled: number): string {
+  if (newQty < 1) return "The order qty cannot go below 1. Cancel the order instead.";
+  if (newQty < netScheduled) return `The order qty cannot go below the qty already scheduled (${netScheduled.toLocaleString("en-IN")}). Cancel the schedule qty first.`;
+  return "";
+}
+
 /** Applies an approved request to its order. Returns an error text, or "" when done. */
 async function applyOrderQtyRequest(db: mysql.Pool, request: any, who: string, remark: string): Promise<string> {
   const [orderRows] = await db.query("SELECT id, orderNo, qty, rate, status, companyId, itemId FROM `orders` WHERE id = ? LIMIT 1", [request.orderId]);
@@ -19379,8 +19386,13 @@ async function applyOrderQtyRequest(db: mysql.Pool, request: any, who: string, r
   const oldQty = Number(order.qty || 0);
   const newQty = oldQty + Number(request.additionalQty || 0);
   const orderAmount = Math.round(newQty * Number(order.rate || 0) * 100) / 100;
-  const [schRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS gross FROM `orders_schedule` WHERE orderId = ?", [request.orderId]);
+  const [schRows] = await db.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS gross, COALESCE(SUM(GREATEST(COALESCE(qty, 0) - COALESCE(canceledQty, 0), 0)), 0) AS net FROM `orders_schedule` WHERE orderId = ?", [request.orderId]);
   const grossScheduled = Number((schRows as any[])[0]?.gross || 0);
+  // A reduction (minus qty, owner 8-Dec-2026) may not go below 1 or below the qty already
+  // scheduled (after cancels): cancel the schedule first.
+  const netScheduled = Number((schRows as any[])[0]?.net || 0);
+  const minQtyError = orderQtyFloorError(newQty, netScheduled);
+  if (minQtyError) return minQtyError;
   let status = String(order.status || "");
   if (status === "Scheduled" || status === "Pending Scheduling") status = newQty > grossScheduled ? "Pending Scheduling" : "Scheduled";
   const poNumber = String(request.poNumber || "").trim();
@@ -19396,7 +19408,7 @@ async function applyOrderQtyRequest(db: mysql.Pool, request: any, who: string, r
     await db.query("UPDATE `orders` SET qty = ?, orderAmount = ?, status = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newQty, orderAmount, status, who, now, order.id]);
   }
   await db.query("UPDATE `order_qty_requests` SET status = 'Approved', decidedBy = ?, decidedAt = ?, decisionRemark = ?, oldQty = ?, newQty = ? WHERE id = ?", [who, now, remark.slice(0, 500), oldQty, newQty, request.id]);
-  await db.query("INSERT INTO `order_qty_changes` (id, orderId, orderNo, oldQty, newQty, reason, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), order.id, String(order.orderNo || ""), oldQty, newQty, `Additional Qty approved: ${String(request.reason || "")}`.slice(0, 500), who, now]);
+  await db.query("INSERT INTO `order_qty_changes` (id, orderId, orderNo, oldQty, newQty, reason, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), order.id, String(order.orderNo || ""), oldQty, newQty, `${Number(request.additionalQty || 0) < 0 ? "Qty reduction" : "Additional Qty"} approved: ${String(request.reason || "")}`.slice(0, 500), who, now]);
   return "";
 }
 
@@ -19437,13 +19449,19 @@ app.post("/api/order-qty-requests", async (req, res) => {
     const reason = String(req.body?.reason || "").trim().slice(0, 500);
     const poNumber = String(req.body?.poNumber || "").trim().slice(0, 100);
     const poDate = String(req.body?.poDate || "").trim();
-    if (!Number.isFinite(additionalQty) || additionalQty <= 0 || !Number.isInteger(additionalQty)) return res.status(400).json({ error: "Enter the Additional Qty as a whole number above 0." });
+    // Plus raises the order qty, minus reduces it (owner, 8-Dec-2026); both need Admin approval.
+    if (!Number.isFinite(additionalQty) || additionalQty === 0 || !Number.isInteger(additionalQty)) return res.status(400).json({ error: "Enter the qty change as a whole number, + to add or − to reduce (not 0)." });
     if (!reason) return res.status(400).json({ error: "Enter the reason." });
     if (poDate && !/^\d{4}-\d{2}-\d{2}$/.test(poDate)) return res.status(400).json({ error: "PO Date must be a valid date." });
     const [orderRows] = await db.query("SELECT id, orderNo, qty, status FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
     const order = (orderRows as any[])[0];
     if (!order) return res.status(404).json({ error: "Order not found." });
-    if (String(order.status || "") === "Cancelled") return res.status(400).json({ error: "A cancelled order cannot get more qty." });
+    if (String(order.status || "") === "Cancelled") return res.status(400).json({ error: "A cancelled order's qty cannot be changed." });
+    if (additionalQty < 0) {
+      const [netRows] = await db.query("SELECT COALESCE(SUM(GREATEST(COALESCE(qty, 0) - COALESCE(canceledQty, 0), 0)), 0) AS net FROM `orders_schedule` WHERE orderId = ?", [orderId]);
+      const floorError = orderQtyFloorError(Number(order.qty || 0) + additionalQty, Number((netRows as any[])[0]?.net || 0));
+      if (floorError) return res.status(400).json({ error: floorError });
+    }
     if (String(order.status || "") === "Pending PH") return res.status(400).json({ error: "The order is still in Pending Salesman Approval." });
     const [pendingRows] = await db.query("SELECT id FROM `order_qty_requests` WHERE orderId = ? AND status = 'Pending' LIMIT 1", [orderId]);
     if ((pendingRows as any[]).length) return res.status(400).json({ error: "This order already has a qty request waiting for Admin approval." });

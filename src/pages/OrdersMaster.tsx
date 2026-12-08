@@ -87,7 +87,8 @@ export function OrdersMaster() {
   const saveQty = async () => {
     if (!qtyEdit) return;
     const additionalQty = Number(qtyEdit.qty);
-    if (!Number.isInteger(additionalQty) || additionalQty <= 0) { setQtyError("Enter the Additional Qty as a whole number above 0."); return; }
+    if (!Number.isInteger(additionalQty) || additionalQty === 0) { setQtyError("Enter the qty change as a whole number: + to add, − to reduce (not 0)."); return; }
+    if (toNumber(qtyEdit.order.qty) + additionalQty < 1) { setQtyError("The order qty cannot go below 1. Cancel the order instead."); return; }
     if (!qtyEdit.reason.trim()) { setQtyError("Enter the reason."); return; }
     setQtySaving(true); setQtyError("");
     try {
@@ -562,9 +563,9 @@ export function OrdersMaster() {
                   <td className="border border-black px-3 py-2 text-right">
                     <div className="flex items-center justify-end gap-1">
                       <span>{formatAmount(toNumber(row.order.qty))}</span>
-                      {row.order.status !== "Cancelled" && row.order.status !== "Pending PH" && !pendingQtyByOrder[row.order.id] ? <button type="button" title="Add Qty (Admin approval)" aria-label="Add Qty" onClick={() => { setQtyError(""); setQtyEdit({ order: row.order, qty: "", reason: "", poNumber: "", poDate: "" }); }} className="rounded border border-slate-400 p-1 text-slate-600 hover:bg-slate-100"><Plus size={13} /></button> : null}
+                      {row.order.status !== "Cancelled" && row.order.status !== "Pending PH" && !pendingQtyByOrder[row.order.id] ? <button type="button" title="Change Qty: add or reduce (Admin approval)" aria-label="Change Qty" onClick={() => { setQtyError(""); setQtyEdit({ order: row.order, qty: "", reason: "", poNumber: "", poDate: "" }); }} className="rounded border border-slate-400 p-1 text-slate-600 hover:bg-slate-100"><Plus size={13} /></button> : null}
                     </div>
-                    {pendingQtyByOrder[row.order.id] ? <div className="mt-0.5 whitespace-nowrap rounded bg-yellow-100 px-1 text-[11px] font-bold text-yellow-800">+{formatAmount(pendingQtyByOrder[row.order.id])} pending approval</div> : null}
+                    {pendingQtyByOrder[row.order.id] ? <div className="mt-0.5 whitespace-nowrap rounded bg-yellow-100 px-1 text-[11px] font-bold text-yellow-800">{pendingQtyByOrder[row.order.id] > 0 ? "+" : "−"}{formatAmount(Math.abs(pendingQtyByOrder[row.order.id]))} pending approval</div> : null}
                   </td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(toNumber(row.order.rate))}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.orderAmount)}</td>
@@ -584,13 +585,13 @@ export function OrdersMaster() {
       {qtyEdit ? (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" onClick={() => { if (!qtySaving) setQtyEdit(null); }}>
           <div className="w-full max-w-md rounded border-2 border-black bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>
-            <h3 className="text-lg font-black uppercase">Add Qty</h3>
+            <h3 className="text-lg font-black uppercase">Change Qty</h3>
             <p className="mt-1 text-sm text-slate-600">Order <span className="font-bold text-black">{qtyEdit.order.orderNo}</span> · Current qty <span className="font-bold text-black">{formatAmount(toNumber(qtyEdit.order.qty))}</span></p>
             <label className="mt-4 block text-sm font-bold">
-              Additional Qty *
-              <input type="number" inputMode="numeric" min={1} step={1} autoFocus value={qtyEdit.qty} onChange={(event) => setQtyEdit((current) => current ? { ...current, qty: event.target.value.replace(/[^0-9]/g, "") } : current)} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
+              Qty change (+ to add, − to reduce) *
+              <input type="text" inputMode="numeric" autoFocus value={qtyEdit.qty} placeholder="e.g. 500 or -500" onChange={(event) => setQtyEdit((current) => current ? { ...current, qty: event.target.value.replace(/[−–]/g, "-").replace(/[^0-9-]/g, "").replace(/(?!^)-/g, "") } : current)} className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />
             </label>
-            {Number(qtyEdit.qty) > 0 ? <p className="mt-1 text-xs font-semibold text-slate-700">New total after approval: {formatAmount(toNumber(qtyEdit.order.qty) + Number(qtyEdit.qty))}</p> : null}
+            {Number(qtyEdit.qty) ? <p className={`mt-1 text-xs font-semibold ${Number(qtyEdit.qty) < 0 ? "text-red-700" : "text-slate-700"}`}>New total after approval: {formatAmount(toNumber(qtyEdit.order.qty) + Number(qtyEdit.qty))}</p> : null}
             <label className="mt-3 block text-sm font-bold">
               Reason *
               <input type="text" value={qtyEdit.reason} onChange={(event) => setQtyEdit((current) => current ? { ...current, reason: event.target.value } : current)} maxLength={500} placeholder="e.g. Client revised PO" className="mt-1 h-10 w-full rounded border-2 border-black px-3 text-sm font-semibold" />

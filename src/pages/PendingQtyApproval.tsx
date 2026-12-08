@@ -83,7 +83,7 @@ export function PendingQtyApproval() {
       const response = await fetch(`/api/order-qty-requests/${encodeURIComponent(row.id)}/decision`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ decision, remark }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || "Unable to save the decision.");
-      setMessage(decision === "Approve" ? `${row.orderNo}: +${fmt(row.additionalQty)} approved. New Order Qty ${fmt(num(row.orderQty) + num(row.additionalQty))}.` : `${row.orderNo}: request rejected.`);
+      setMessage(decision === "Approve" ? `${row.orderNo}: ${num(row.additionalQty) < 0 ? "−" : "+"}${fmt(Math.abs(num(row.additionalQty)))} approved. New Order Qty ${fmt(num(row.orderQty) + num(row.additionalQty))}.` : `${row.orderNo}: request rejected.`);
       setRows((current) => current.filter((entry) => entry.id !== row.id));
       window.dispatchEvent(new Event("sync-data-orders"));
     } catch (err) {
@@ -100,7 +100,7 @@ export function PendingQtyApproval() {
     <div className="space-y-4">
       <div className="border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Qty Approval</h2>
-        <p className="mt-1 text-xs font-semibold text-slate-600">Additional Order Qty requests from Orders Master. Approve adds the qty to the order and sends it back to Pending Scheduling.</p>
+        <p className="mt-1 text-xs font-semibold text-slate-600">Additional Order Qty requests from Orders Master. Approve adds (+) or reduces (−) the order qty; extra qty goes back to Pending Scheduling. A reduction cannot go below the qty already scheduled.</p>
       </div>
       {!isAdmin ? <div className="rounded border-2 border-amber-600 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900">Only Admin can approve or reject. You can see the requests.</div> : null}
       {message ? <div role="status" className="rounded border-2 border-emerald-700 bg-emerald-100 px-4 py-2 text-sm font-bold text-emerald-900">{message}</div> : null}
@@ -125,7 +125,7 @@ export function PendingQtyApproval() {
               <th className={th}>Company</th>
               <th className={th}>Item</th>
               <th className={th}>Current Qty</th>
-              <th className={th}>Additional Qty</th>
+              <th className={th}>Qty Change</th>
               <th className={th}>New Total</th>
               <th className={th}>Rate</th>
               <th className={th}>Revised PO</th>
@@ -149,7 +149,7 @@ export function PendingQtyApproval() {
                   <td className={`${td} min-w-[180px]`}>{row.companyName || "-"}</td>
                   <td className={`${td} min-w-[200px]`}>{row.npdItemName || row.itemDescription || "-"}{row.erpCode ? <div className="text-[11px] text-slate-500">{row.erpCode}</div> : null}</td>
                   <td className={`${td} text-right`}>{fmt(current)}</td>
-                  <td className={`${td} text-right font-bold text-emerald-700`}>+{fmt(row.additionalQty)}</td>
+                  <td className={`${td} text-right font-bold ${num(row.additionalQty) < 0 ? "text-red-700" : "text-emerald-700"}`}>{num(row.additionalQty) < 0 ? "−" : "+"}{fmt(Math.abs(num(row.additionalQty)))}</td>
                   <td className={`${td} text-right font-bold`}>{fmt(total)}</td>
                   <td className={`${td} text-right`}>{num(row.rate).toFixed(2)}</td>
                   <td className={`${td} whitespace-nowrap`}>{row.poNumber || "-"}{row.poDate ? <div className="text-[11px] text-slate-500">{formatDate(row.poDate)}</div> : null}</td>
