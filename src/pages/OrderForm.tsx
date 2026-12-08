@@ -80,6 +80,8 @@ export function OrderForm() {
   // users cannot open). Editing an order opened from Orders Master returns there if allowed.
   const canOpenOrdersMaster = canOpenPage("/orders/master");
   const [savedMessage, setSavedMessage] = useState("");
+  // Last billing rate of the selected item (any customer) — reference only (owner, 8-Dec-2026).
+  const [lastBilling, setLastBilling] = useState<{ found: boolean; rate?: number; invoiceNo?: string; date?: string } | null>(null);
   const [orderBy, setOrderBy] = useState("");
   useEffect(() => {
     if (!editingId && currentUser?.id) setOrderBy(String(currentUser.id));
@@ -796,6 +798,18 @@ export function OrderForm() {
   const scheduleBalance = scheduleOrderQty - scheduleTotal;
   const scheduleOver = Math.max(0, -scheduleBalance);
 
+  useEffect(() => {
+    if (otherMode || !itemId) { setLastBilling(null); return; }
+    let active = true;
+    setLastBilling(null);
+    const token = localStorage.getItem("authToken") || "";
+    fetch(`/api/orders/last-billing?itemId=${encodeURIComponent(itemId)}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body) => { if (active && body) setLastBilling(body); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [itemId, otherMode]);
+
   // Save / Cancel, shown at the top and the bottom of the form.
   const formActions = (
     <div className="grid grid-cols-2 gap-3 sm:flex sm:justify-end">
@@ -998,6 +1012,18 @@ export function OrderForm() {
                 step={0.01}
                 className="w-full border border-slate-300 rounded-md p-3"
               />
+              {!otherMode && itemId ? (
+                lastBilling === null ? null : lastBilling.found ? (
+                  <div className={`mt-1 rounded px-2 py-1 text-xs font-semibold ${rate && Math.abs(Number(rate) - Number(lastBilling.rate)) >= 0.0001 ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700"}`}>
+                    Last Billing Rate: ₹{Number(lastBilling.rate).toFixed(2)}
+                    {lastBilling.date ? ` · ${lastBilling.date.split("-").reverse().join("-")}` : ""}
+                    {lastBilling.invoiceNo ? ` · Invoice ${lastBilling.invoiceNo}` : ""}
+                    {rate && Math.abs(Number(rate) - Number(lastBilling.rate)) >= 0.0001 ? " — Rate differs from last billing; the order will go to Pending Salesman Approval." : ""}
+                  </div>
+                ) : (
+                  <div className="mt-1 rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">No billing yet for this item.</div>
+                )
+              ) : null}
             </div>
 
             <div>

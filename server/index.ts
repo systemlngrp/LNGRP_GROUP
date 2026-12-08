@@ -1468,6 +1468,32 @@ const csActor = (user: any) => String(user?.name || user?.userId || "User");
 //  - csCheck: the party is in CS Based Company (active) -> "QC Team please check before CS"
 //  - lastComplaint: the latest customer complaint for the same item (ERP)
 //  - specialRemarks: special remarks recorded for the item (ERP)
+// Order Form (owner, 8-Dec-2026): last billing rate of an item (any customer), the same
+// source as the auto-approval rule: latest invoice line for that item.
+app.get("/api/orders/last-billing", requireAuth, async (req, res) => {
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "Database unavailable." });
+    const itemId = String(req.query.itemId || "").trim();
+    if (!itemId) return res.json({ found: false });
+    const [rows] = await db.query(
+      `SELECT ili.rate, inv.invoiceNo, inv.date
+         FROM \`invoice_line_items\` ili
+         JOIN \`invoices\` inv ON inv.id = ili.invoiceId
+         WHERE COALESCE(NULLIF(ili.npdId, ''), ili.itemId) = ?
+         ORDER BY inv.date DESC, inv.id DESC
+         LIMIT 1`,
+      [itemId]
+    );
+    const row = (rows as any[])[0];
+    res.setHeader("Cache-Control", "no-store");
+    if (!row) return res.json({ found: false });
+    return res.json({ found: true, rate: Number(row.rate), invoiceNo: String(row.invoiceNo || ""), date: String(row.date || "").slice(0, 10) });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.get("/api/boardline-qc/context", requireAuth, async (req, res) => {
   try {
     const db = await getPool();
