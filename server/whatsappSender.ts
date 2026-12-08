@@ -333,6 +333,30 @@ export function boardlineWarningLines(record: Record<string, unknown>) {
   return lines;
 }
 
+/**
+ * Owner, 8-Dec-2026: fills a QC template and drops a section heading (a line like "*BOARDLINE
+ * REMARKS*") when every line under it (up to the next blank template line) comes out empty;
+ * a "*Label:* value" line counts as empty when its value is empty. Extra blank lines are removed.
+ */
+export function fillQcTemplate(template: string, values: Record<string, string>) {
+  const fill = (line: string) => line.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
+  const isHeading = (line: string) => /^\s*\*[^*:]+\*\s*$/.test(line);
+  const hasData = (line: string) => fill(line).replace(/^\s*\*[^*]*:\*\s*/, "").trim() !== "";
+  const lines = template.split("\n");
+  const out: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (isHeading(line)) {
+      const body: string[] = [];
+      let next = index + 1;
+      while (next < lines.length && lines[next].trim() !== "" && !isHeading(lines[next])) { body.push(lines[next]); next += 1; }
+      if (body.length && !body.some(hasData)) { index = next - 1; continue; }
+    }
+    out.push(fill(line));
+  }
+  return out.join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim();
+}
+
 export function resolveWhatsappBoardlineTemplate(template: string, record: WhatsappBoardlineRecord) {
   const values: Record<string, string> = Object.fromEntries(
     Object.entries(record).map(([key, value]) => [key, text(value)])
@@ -350,7 +374,7 @@ export function resolveWhatsappBoardlineTemplate(template: string, record: Whats
     const artworkAt = body.search(/\*PRINTING ARTWORK\*/);
     body = artworkAt >= 0 ? `${body.slice(0, artworkAt)}${block}\n\n${body.slice(artworkAt)}` : `${body}\n\n${block}`;
   }
-  return body.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
+  return fillQcTemplate(body, values);
 }
 
 export function buildWhatsappBoardlinePayload(config: WhatsappSenderConfig, record: WhatsappBoardlineRecord) {
@@ -378,7 +402,7 @@ export function resolveWhatsappPrintingTemplate(template: string, record: Whatsa
     const block = `*WARNINGS*\n{{warnings}}`;
     body = `${body}\n\n${block}`;
   }
-  return body.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
+  return fillQcTemplate(body, values);
 }
 
 export function buildWhatsappPrintingPayload(config: WhatsappSenderConfig, record: WhatsappPrintingRecord) {
