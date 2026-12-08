@@ -715,7 +715,7 @@ export function registerMailTasks(app: Express, deps: Deps) {
       if (mailIds.length) {
         const [files] = await db.query("SELECT `id`, `mailId`, `filename`, `mimeType`, `sizeBytes`, `localPath`, `driveUrl` FROM `mail_attachments` WHERE `mailId` IN (?) ORDER BY `filename`", [mailIds]);
         attachments = (files as any[]).map((file) => ({
-          id: file.id, mailId: file.mailId, filename: file.filename, mimeType: String(file.mimeType || ""), sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath),
+          id: file.id, mailId: file.mailId, filename: file.filename, mimeType: String(file.mimeType || ""), sizeBytes: Number(file.sizeBytes || 0), onServer: Boolean(file.localPath) && fs.existsSync(storedFilePath(file.localPath)),
           // The permanent copy in Google Drive; it opens only for people who have access to that Drive folder.
           driveUrl: /^https:\/\/(drive|docs)\.google\.com\//.test(String(file.driveUrl || "")) ? String(file.driveUrl) : "",
         }));

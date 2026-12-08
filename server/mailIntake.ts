@@ -3,6 +3,7 @@
 // reads or writes any existing ERP table. The whole feature is off unless MAIL_TASKS=on.
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { Express, Request, Response } from "express";
 import type mysql from "mysql2/promise";
@@ -15,18 +16,44 @@ const MAX_BODY_CHARS = 2_000_000;
 
 // Working copies of attachments. Deliberately NOT under uploads/, which the app serves
 // to anyone who has the link; mail attachments are only ever sent through a checked route.
-export const mailFilesDir = () => path.join(process.cwd(), "mail-files");
+// They are kept OUTSIDE the app's folder (owner, 8-Dec-2026): each deploy on Hostinger
+// replaces the app's folder, which removed the working copies and left the AI unable to read
+// a PO file the same day. TASK_FILES_DIR may name the folder; by default it is
+// lngrp-task-files in the server account's home folder.
+let filesRoot = "";
+function taskFilesRoot(): string {
+  if (filesRoot) return filesRoot;
+  const configured = String(process.env.TASK_FILES_DIR || "").trim();
+  // Tests run in a folder of their own.
+  if (!configured && process.env.NODE_TEST_CONTEXT) return process.cwd();
+  const wanted = configured || path.join(os.homedir(), "lngrp-task-files");
+  try {
+    fs.mkdirSync(wanted, { recursive: true });
+    fs.accessSync(wanted, fs.constants.W_OK);
+    filesRoot = wanted;
+  } catch (error) {
+    console.warn(`${LOG} Folder ${wanted} cannot be used (${(error as Error).message}); keeping files in the app folder.`);
+    filesRoot = process.cwd();
+  }
+  return filesRoot;
+}
+export const mailFilesDir = () => path.join(taskFilesRoot(), "mail-files");
 // WhatsApp files are kept apart from mail working copies: they have no Drive copy at first,
 // so the 7-day clean-up of mail-files must never touch them. Their stored path starts "wa/".
-export const waFilesDir = () => path.join(process.cwd(), "wa-files");
+export const waFilesDir = () => path.join(taskFilesRoot(), "wa-files");
 /** Full path on the server of a stored attachment, or "" when the path is not a safe one. */
 export function storedFilePath(localPath: unknown): string {
   const value = String(localPath || "");
   if (!value) return "";
   const isWhatsapp = value.startsWith("wa/");
-  const root = isWhatsapp ? waFilesDir() : mailFilesDir();
-  const full = path.resolve(root, isWhatsapp ? value.slice(3) : value);
-  return full.startsWith(root + path.sep) ? full : "";
+  const inside = (root: string) => { const full = path.resolve(root, isWhatsapp ? value.slice(3) : value); return full.startsWith(root + path.sep) ? full : ""; };
+  const current = inside(isWhatsapp ? waFilesDir() : mailFilesDir());
+  // A copy saved before the folder moved may still be in the app's folder.
+  if (current && !fs.existsSync(current)) {
+    const legacy = inside(path.join(process.cwd(), isWhatsapp ? "wa-files" : "mail-files"));
+    if (legacy && fs.existsSync(legacy)) return legacy;
+  }
+  return current;
 }
 
 export type MailAttachmentInput = {
