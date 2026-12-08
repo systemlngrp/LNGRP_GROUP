@@ -63,3 +63,6 @@ export const MAIL_AI_MODEL = String(process.env.MAIL_AI_MODEL || "").trim();
 // AI orders (owner, 8-Dec-2026): order mails are punched into the app by the AI and wait in
 // Orders → Pending AI Approval. On with the mail AI; AI_ORDERS=off switches it off.
 export const AI_ORDERS_ENABLED = MAIL_AI_ENABLED && String(process.env.AI_ORDERS || "on").trim().toLowerCase() !== "off";
+// Order mails received from this day (India) are punched automatically; older ones only by the
+// task's "Punch order by AI" button.
+export const AI_ORDERS_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.AI_ORDERS_FROM || "").trim()) ? String(process.env.AI_ORDERS_FROM).trim() : "2026-12-08";

@@ -39,6 +39,7 @@ function makeDb() {
     CREATE TABLE task_remarks (id TEXT PRIMARY KEY, taskId TEXT, userId TEXT, userName TEXT, kind TEXT, remark TEXT, createdAt TEXT);
     CREATE TABLE mail_messages (id TEXT PRIMARY KEY, sender TEXT, subject TEXT, bodyText TEXT, receivedAt TEXT);
     CREATE TABLE mail_attachments (id TEXT PRIMARY KEY, mailId TEXT, filename TEXT, mimeType TEXT, localPath TEXT);
+    CREATE TABLE task_mails (taskId TEXT, mailId TEXT);
     CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT, gstNo TEXT, orderFirmId TEXT, active TEXT);
     CREATE TABLE firms (id TEXT PRIMARY KEY, firmName TEXT, shortName TEXT);
     CREATE TABLE npd (id TEXT PRIMARY KEY, erp TEXT, itemName TEXT, rate TEXT, companyId TEXT, customerName TEXT);
@@ -197,6 +198,34 @@ describe("AI orders", () => {
     const remarks = (sqlite.prepare("SELECT remark FROM task_remarks").all() as any[]).map((row) => String(row.remark));
     assert.ok(remarks.some((text) => /^Schedule added by AI: ORD\/10/.test(text)));
     assert.ok(remarks.some((text) => /Change Qty request raised by AI on ORD\/11 \(−500, new qty 2,500\)/.test(text)));
+  });
+
+  it("reads every mail of an order conversation that can carry an order, from 8 Dec", async () => {
+    orders.resetAiOrderSchemaForTests();
+    const { db, sqlite } = makeDb();
+    sqlite.exec("ALTER TABLE mail_messages ADD COLUMN collectedAt TEXT");
+    orders.setAiOrderDeps({ saveRecord: async () => ({ status: 200, body: {} }), addSchedule: async () => ({}), addUnlinkedSchedule: async () => ({}), requestQtyChange: async () => ({}), newOrderNo: async () => "" });
+    assert.equal(await orders.aiOrdersStartedAt(db), "2026-12-07T18:30:00.000Z");
+    const add = (id: string, sender: string, subject: string, at: string) => {
+      sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt) VALUES (?, ?, ?, '', ?)").run(id, sender, subject, at);
+      sqlite.prepare("INSERT INTO task_mails VALUES ('tn', ?)").run(id);
+    };
+    add("c1", "Dipankar Kalita <Dipankar.Kalita@nenpl.in>", "Purchase order 4500018348", "2026-12-08T09:26:52.000Z");
+    add("c2", "Atwar Rehman <operations@lngrp.in>", "Fwd: Purchase order 4500018348", "2026-12-08T09:46:39.000Z");
+    add("c3", "MIS LNCG <misdesk@lngrp.in>", "Re: Purchase order 4500018348", "2026-12-08T09:50:19.000Z");
+    add("c4", "Old Customer <a@b.com>", "PO", "2026-12-07T10:00:00.000Z");
+    // The customer's mail and the forward; not the internal reply, not a mail before 8 Dec.
+    assert.equal(await orders.queueTaskOrderMails(db, "tn", "new_order"), 2);
+    assert.deepEqual((sqlite.prepare("SELECT mailId FROM ai_order_jobs ORDER BY mailId").all() as any[]).map((row) => row.mailId), ["c1", "c2"]);
+    // Asked again: nothing new.
+    assert.equal(await orders.queueTaskOrderMails(db, "tn", "new_order"), 2);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM ai_order_jobs").get() as any).n, 2);
+    // The button: every mail, any date, read again.
+    sqlite.exec("UPDATE ai_order_jobs SET status = 'Done'");
+    assert.equal(await orders.queueTaskOrderMails(db, "tn", "new_order", { force: true }), 4);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM ai_order_jobs WHERE status = 'Waiting'").get() as any).n, 4);
+    assert.equal(orders.mayCarryOrder({ sender: "x@lngrp.in", subject: "Re: PO", fileCount: 1 }), true);
+    assert.equal(orders.mayCarryOrder({ sender: "Name <918811042263@whatsapp>", subject: "WhatsApp" }), true);
   });
 
   it("keeps the job when the AI service is down, and gives up after three failures", async () => {

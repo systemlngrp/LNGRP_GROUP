@@ -17,6 +17,7 @@
 //  - Every outcome is written as a remark on the task.
 import crypto from "node:crypto";
 import type express from "express";
+import { AI_ORDERS_ENABLED, AI_ORDERS_FROM } from "./config.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
 type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -98,35 +99,80 @@ export async function ensureAiOrderSchema(db: Db) {
   schemaReady = true;
 }
 
-// Only mails received after the feature was first switched on are punched, never a backlog.
+// Mails received from AI_ORDERS_FROM (start of that day in India) are punched by themselves;
+// older ones only when a person presses "Punch order by AI" on the task.
 let startedAt = "";
-const START_KEY = "ai-orders-start";
-export async function aiOrdersStartedAt(db: Db): Promise<string> {
-  if (startedAt) return startedAt;
-  const [rows] = await db.query("SELECT `sentAt` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [START_KEY]);
-  startedAt = String((rows as any[])[0]?.sentAt || "");
-  if (!startedAt) {
-    startedAt = nowIso();
-    await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [START_KEY, startedAt]);
-    const [again] = await db.query("SELECT `sentAt` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [START_KEY]);
-    startedAt = String((again as any[])[0]?.sentAt || startedAt);
-  }
+export async function aiOrdersStartedAt(_db?: Db): Promise<string> {
+  if (!startedAt) startedAt = new Date(`${AI_ORDERS_FROM}T00:00:00+05:30`).toISOString();
   return startedAt;
 }
+export function setAiOrdersFromForTests(iso: string) { startedAt = iso; }
 
-/** Called by the mail AI when the newest mail of a task looks like an order, schedule or revised PO. */
-export async function queueOrderMail(db: Db, taskId: string, mail: { id: string; receivedAt?: string; collectedAt?: string }, kind: OrderKind) {
+/**
+ * Queues one mail for the AI orders step (once per mail). With force (the task's button) the
+ * date is not checked and a mail read before is read again.
+ */
+export async function queueOrderMail(db: Db, taskId: string, mail: { id: string; receivedAt?: string; collectedAt?: string }, kind: OrderKind, options: { force?: boolean } = {}) {
   if (kind === "none" || !deps) return false;
   await ensureAiOrderSchema(db);
-  const since = await aiOrdersStartedAt(db);
-  const when = String(mail.receivedAt || mail.collectedAt || "");
-  if (when && when < since) return false;
+  if (!options.force) {
+    const since = await aiOrdersStartedAt(db);
+    const when = String(mail.receivedAt || mail.collectedAt || "");
+    if (when && when < since) return false;
+  }
   const now = nowIso();
   await db.query(
     "INSERT IGNORE INTO `ai_order_jobs` (`id`, `mailId`, `taskId`, `kind`, `status`, `attempts`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, ?, 'Waiting', 0, ?, ?)",
     [crypto.randomUUID(), String(mail.id), String(taskId), kind, now, now],
   );
+  if (options.force) await db.query("UPDATE `ai_order_jobs` SET `status` = 'Waiting', `attempts` = 0, `taskId` = ?, `updatedAt` = ? WHERE `mailId` = ? AND `status` <> 'Waiting'", [String(taskId), now, String(mail.id)]);
   return true;
+}
+
+/**
+ * One time: order conversations received from AI_ORDERS_FROM that the AI read before it looked
+ * at whole conversations are read once more, so their orders are punched too. Only open tasks
+ * tagged as orders or schedules.
+ */
+export async function rereadOrderTasksOnce(db: Db): Promise<number> {
+  const key = "ai-orders-reread-v1";
+  const [done] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [key]);
+  if ((done as any[]).length) return 0;
+  const since = await aiOrdersStartedAt(db);
+  const [rows] = await db.query(
+    "SELECT DISTINCT t.`id` FROM `tasks` t JOIN `task_tag_links` l ON l.`taskId` = t.`id` JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE t.`lastMailAt` >= ? AND t.`status` <> 'Done' AND (g.`name` LIKE '%Order%' OR g.`name` LIKE '%Schedule%' OR g.`name` LIKE '%PO%')",
+    [since],
+  );
+  const ids = (rows as any[]).map((row) => String(row.id));
+  if (ids.length) await db.query("UPDATE `task_ai` SET `aiStatus` = 'Stale', `updatedAt` = '2000-01-01T00:00:00.000Z' WHERE `taskId` IN (?) AND `aiStatus` = 'Done'", [ids]);
+  await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [key, nowIso()]);
+  if (ids.length) console.log(`${LOG} Order conversations read again: ${ids.length}`);
+  return ids.length;
+}
+
+const OWN_DOMAIN = /@lngrp\.in>?\s*$/i;
+/**
+ * The mails of a conversation that can carry an order: mails from outside (a customer, or a
+ * WhatsApp sender), forwards, and mails with files. Plain internal replies are left out.
+ */
+export function mayCarryOrder(mail: { sender?: string; subject?: string; fileCount?: number }) {
+  const sender = String(mail.sender || "").trim();
+  return !OWN_DOMAIN.test(sender) || /^\s*(fw|fwd)\s*:/i.test(String(mail.subject || "")) || Number(mail.fileCount || 0) > 0;
+}
+
+/** Queues every mail of a task that can carry an order. Returns how many were queued. */
+export async function queueTaskOrderMails(db: Db, taskId: string, kind: OrderKind, options: { force?: boolean } = {}) {
+  if (kind === "none" || !deps) return 0;
+  const [mailRows] = await db.query(
+    "SELECT m.`id`, m.`sender`, m.`subject`, m.`receivedAt`, m.`collectedAt`, (SELECT COUNT(*) FROM `mail_attachments` a WHERE a.`mailId` = m.`id`) AS fileCount FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`",
+    [taskId],
+  );
+  let queued = 0;
+  for (const mail of mailRows as any[]) {
+    if (!options.force && !mayCarryOrder({ sender: mail.sender, subject: mail.subject, fileCount: Number(mail.fileCount || 0) })) continue;
+    if (await queueOrderMail(db, taskId, { id: String(mail.id), receivedAt: String(mail.receivedAt || ""), collectedAt: String(mail.collectedAt || "") }, kind, options)) queued += 1;
+  }
+  return queued;
 }
 
 async function taskRemark(db: Db, taskId: string, remark: string) {
@@ -566,6 +612,26 @@ export function canApproveAiOrders(user: User | null | undefined) {
 }
 
 export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
+  // The task's "Punch order by AI" button: every mail of the task is read again for an order.
+  app.post("/api/tasks/:id/ai-punch", async (req, res) => {
+    const user = await routeDeps.getRequestUser(req).catch(() => null);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (!canApproveAiOrders(user)) return res.status(403).json({ error: "You do not have access to Pending AI Approval." });
+    if (!AI_ORDERS_ENABLED || !deps) return res.status(503).json({ error: "AI orders are switched off." });
+    const db = await routeDeps.getPool().catch(() => null);
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    try {
+      const taskId = String(req.params.id || "");
+      const queued = await queueTaskOrderMails(db, taskId, "new_order", { force: true });
+      if (!queued) return res.status(400).json({ error: "This task has no mail to read." });
+      await taskRemark(db, taskId, `${user.name || "User"} asked the AI to punch the order from this task (${queued} mail${queued === 1 ? "" : "s"}).`);
+      return res.json({ ok: true, queued });
+    } catch (error) {
+      console.error(`${LOG} punch request failed`, (error as Error).message);
+      return res.status(500).json({ error: "Unable to queue the task." });
+    }
+  });
+
   const guard = async (req: express.Request, res: express.Response) => {
     const user = await routeDeps.getRequestUser(req).catch(() => null);
     if (!user) { res.status(401).json({ error: "Unauthorized" }); return null; }

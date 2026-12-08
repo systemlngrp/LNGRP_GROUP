@@ -23,6 +23,8 @@ type TaskDetail = {
   myRole: "assignee" | "tracker" | null;
   canManage?: boolean;
   held?: boolean;
+  /** May ask the AI to punch the order of this task (Pending AI Approval access). */
+  canAiPunch?: boolean;
   people: { userId: string; userName: string; role: string }[];
   remarks: { id: string; userName: string; kind: string; remark: string; createdAt: string }[];
   mails: { id: string; sender: string; toList: string; ccList: string; subject: string; bodyText: string; receivedAt: string }[];
@@ -365,6 +367,20 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [punchNote, setPunchNote] = useState("");
+  const punchByAi = async () => {
+    setBusy(true);
+    setPunchNote("");
+    try {
+      const result = await api<{ queued: number }>(`/api/tasks/${encodeURIComponent(id)}/ai-punch`, {});
+      setPunchNote(`Sent to the AI (${result.queued} mail${result.queued === 1 ? "" : "s"}). The result comes as a remark within a minute or two.`);
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const [remark, setRemark] = useState("");
   const [users, setUsers] = useState<UserOption[]>([]);
   const [reassignOpen, setReassignOpen] = useState(false);
@@ -507,6 +523,20 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                 <div><span className="text-xs font-black uppercase">Trackers: </span>{trackers.map((person) => person.userName).join(", ") || "None"}</div>
                 {!detail.myRole ? <div className="text-xs font-bold text-black">{detail.canManage ? "You are not on this task. As System Admin you can change its status, add remarks and reassign it." : "You are viewing this task only. Assignees and trackers can act on it."}</div> : null}
                 {detail.myRole === "tracker" ? <div className="text-xs font-bold text-black">You are tracking this task. You can add remarks.</div> : null}
+                {detail.canAiPunch ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void punchByAi()}
+                      title="The AI reads this task's mails and punches the order (or schedule) if it is not in the app yet"
+                      className="rounded border-2 border-black bg-indigo-600 px-3 py-1 text-xs font-black uppercase text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      Punch order by AI
+                    </button>
+                    {punchNote ? <span className="text-xs font-bold text-black">{punchNote}</span> : null}
+                  </div>
+                ) : null}
 
                 {isAssignee && detail.task.status !== "Done" ? (
                   reassignOpen ? (
