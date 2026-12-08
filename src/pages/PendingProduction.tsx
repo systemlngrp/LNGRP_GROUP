@@ -13,7 +13,7 @@ import { ClientPagination } from "../components/ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { formatDate } from "../lib/serial";
 import { normalizeOrderItemSource } from "../lib/orderItems";
-import { buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
+import { buildOrderSourceByScheduleId, buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { cancelScheduleQty } from "../lib/scheduleCancel";
@@ -95,8 +95,8 @@ export function PendingProduction() {
   }, []);
 
   const consumptionByScheduleId = useMemo(
-    () => buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips }),
-    [dispatchPlans, loadingSlips, plateJobs, phpJobs, productions]
+    () => buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips }, buildOrderSourceByScheduleId(schedules, orders)),
+    [dispatchPlans, loadingSlips, orders, plateJobs, phpJobs, productions, schedules]
   );
 
   const firmNameById = useMemo(

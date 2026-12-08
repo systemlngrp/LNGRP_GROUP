@@ -23,7 +23,7 @@ import { parseProductionFormVisibleColumns } from "../lib/productionFormColumns"
 import { useNpdItems } from "../hooks/useNpdItems";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { getProductionMatchingFields } from "../lib/productionMatching";
-import { buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
+import { buildOrderSourceByScheduleId, buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
 import { findRealizationTargetForDate, parseRealizationTargets } from "../lib/realizationTargets";
 import { calculateInternalUps } from "../lib/internalUps";
 import { buildFluteBatchMap, normalizeFlute } from "../lib/fluteBatch";
@@ -260,8 +260,8 @@ export function ProductionForm() {
   }, [saveNotice]);
 
   const consumptionByScheduleId = useMemo(
-    () => buildScheduleConsumptionByScheduleId(productions, phpJobMaster, plateJobMaster),
-    [phpJobMaster, plateJobMaster, productions]
+    () => buildScheduleConsumptionByScheduleId(productions, phpJobMaster, plateJobMaster, undefined, buildOrderSourceByScheduleId(schedules, orders)),
+    [orders, phpJobMaster, plateJobMaster, productions, schedules]
   );
 
   const pendingSchedules = useMemo(

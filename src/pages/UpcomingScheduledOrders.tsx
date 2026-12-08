@@ -8,7 +8,7 @@ import { Select } from "../components/Select";
 import { formatDate } from "../lib/serial";
 import { useNavigate } from "react-router-dom";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
-import { buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
+import { buildOrderSourceByScheduleId, buildScheduleConsumptionByScheduleId } from "../lib/productionScheduleQty";
 import { getFirmDisplayNameById } from "../lib/firmDisplay";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
@@ -68,8 +68,8 @@ export function UpcomingScheduledOrders() {
   }, []);
 
   const consumptionByScheduleId = useMemo(
-    () => buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs),
-    [phpJobs, plateJobs, productions]
+    () => buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, undefined, buildOrderSourceByScheduleId(schedules, orders)),
+    [orders, phpJobs, plateJobs, productions, schedules]
   );
 
   const baseRows = useMemo(() => {

@@ -1,4 +1,27 @@
-import type { DispatchPlan, LoadingSlip, Production } from "../types";
+import type { DispatchPlan, LoadingSlip, Order, OrderSchedule, Production } from "../types";
+
+const linkedSourceJobId = (production: Production) =>
+  String(production.phpScheduledJobId || production.plateScheduledJobId || "").trim();
+
+/** Order item source (FG / PHP / PLATE) for each schedule id. */
+export function buildOrderSourceByScheduleId(schedules: OrderSchedule[], orders: Order[]) {
+  const sourceByOrderId = new Map(orders.map((order) => [String(order.id), String(order.itemSource || "FG").trim().toUpperCase()]));
+  const map = new Map<string, string>();
+  schedules.forEach((schedule) => map.set(String(schedule.id), sourceByOrderId.get(String(schedule.orderId)) || "FG"));
+  return map;
+}
+
+/**
+ * Owner, 8-Dec-2026: a job started from a PHP / Plate job (corrugation or scrap) is a
+ * secondary item of the schedule, not its main item, so it never counts as
+ * production of an FG order's schedule. It counts only when the order itself is a
+ * PHP / Plate item.
+ */
+export function isSecondaryLinkedJob(production: Production, orderItemSource?: string) {
+  if (!linkedSourceJobId(production)) return false;
+  const source = String(orderItemSource || "FG").trim().toUpperCase();
+  return source !== "PHP" && source !== "PLATE";
+}
 
 export type ScheduleConsumptionSummary = {
   plannedQty: number;
@@ -42,6 +65,7 @@ export function buildScheduleConsumptionByScheduleId(
   phpJobs: Production[] = [],
   plateJobs: Production[] = [],
   supply?: ScheduleLoadingSupply,
+  orderSourceByScheduleId?: Map<string, string>,
 ) {
   const map = new Map<string, ScheduleConsumptionSummary>();
   const jobScheduleById = new Map<string, string>();
@@ -68,6 +92,7 @@ export function buildScheduleConsumptionByScheduleId(
       ).trim();
       const effectiveScheduleId = directScheduleId || phpLinkedScheduleId || plateLinkedScheduleId;
       if (!effectiveScheduleId) return;
+      if (isSecondaryLinkedJob(production, orderSourceByScheduleId?.get(effectiveScheduleId))) return;
       jobScheduleById.set(String(production.id || "").trim(), effectiveScheduleId);
 
       const current = map.get(effectiveScheduleId) || emptySummary();

@@ -36,7 +36,7 @@ import { buildProductionCorrugatedSheetUsageMap, buildProductionMaterialUsageMap
 import { getRequiredMachinesForProduction, resolveProductionProcessingRoute } from "./productionType";
 import { normalizeMachineName } from "./productionMachineNames";
 import { getCurrentProcessingMachine, isCorrugationLinerComplete, isMachineStepFull } from "./productionProcessingProgress";
-import { buildScheduleConsumptionByScheduleId } from "./productionScheduleQty";
+import { buildOrderSourceByScheduleId, buildScheduleConsumptionByScheduleId } from "./productionScheduleQty";
 import { computePendingLinkedPlanningRows } from "./pendingLinkedPlanning";
 import { isJobDueByToday, isJobOnOrAfterPendingReturnStart, isProductionClosed, isProductionPendingMaterialIssue, isProductionPendingPH, isProductionReadyForTally } from "./productionStageFilters";
 import { withIndentTotals } from "./indentTotals";
@@ -241,14 +241,14 @@ function getScheduledQty(schedule: OrderSchedule) {
 }
 
 
-function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[]) {
+function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[]) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const cutoffDate = new Date(today);
   cutoffDate.setDate(cutoffDate.getDate() + 2);
   cutoffDate.setHours(23, 59, 59, 999);
 
-  const consumptionByScheduleId = buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips });
+  const consumptionByScheduleId = buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips }, buildOrderSourceByScheduleId(schedules, orders));
   const getPendingProductionQty = (schedule: OrderSchedule) =>
     Math.max(
       Number(schedule.qty || 0) - Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0) - Number(schedule.canceledQty || 0),
@@ -393,7 +393,7 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
   args.dispatchPlans.forEach((plan) => {
     plannedQtyByScheduleId.set(plan.scheduleId, (plannedQtyByScheduleId.get(plan.scheduleId) || 0) + Number(plan.plannedQty || 0));
   });
-  const upcomingConsumptionByScheduleId = buildScheduleConsumptionByScheduleId(args.productions, args.phpJobMaster, args.plateJobMaster);
+  const upcomingConsumptionByScheduleId = buildScheduleConsumptionByScheduleId(args.productions, args.phpJobMaster, args.plateJobMaster, undefined, buildOrderSourceByScheduleId(args.schedules, args.orders));
   const productionUsageMap = buildProductionMaterialUsageMap(
     args.materialIssues,
     args.materialIssueLines,
@@ -439,7 +439,7 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     "/material-receipt/pending-md-approval": args.materialIn.filter((m) => m.status === "Pending MD").length,
     "/material-receipt/pending-tally": args.materialIn.filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in").length,
     "/production/pending-po": computePendingPoRows({ orders: args.orders, schedules: args.schedules, companies: args.companies || [] }).length,
-    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips),
+    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips, args.orders),
     // Same rows as the Pending NPD page: FG orders whose item is missing box
     // type or RAPC.
     "/production/pending-npd": (() => {

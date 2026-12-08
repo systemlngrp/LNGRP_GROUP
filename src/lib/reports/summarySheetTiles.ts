@@ -1,3 +1,4 @@
+import { isSecondaryLinkedJob } from "../productionScheduleQty";
 import { n, s, isoDateText } from "./summarySheet";
 import { isCorrugatedScrap, isMeghaTrading } from "../scrapSales";
 import { getMaterialLoadedQtyByMaterial } from "../materialMovement";
@@ -455,12 +456,15 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
   // the PHP / Plate job they were started from (same link as Pending Dispatch Planning).
   const linkedSchedule = new Map<string, string>();
   [...(lists.phpJobs || []), ...(lists.plateJobs || [])].forEach((job) => { if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim()); });
+  const orderSourceById = new Map((lists.orders || []).map((order: any) => [String(order.id), String(order.itemSource || "FG")]));
   const jobQtyBySchedule = new Map<string, number>();
   const jobQtyByOrder = new Map<string, number>();
   (lists.productions || []).forEach((job) => {
     if (job.status === "Cancelled" || job.cancelTimestamp) return;
     const scheduleId = String(job.scheduleId || "").trim() || linkedSchedule.get(String(job.phpScheduledJobId || "").trim()) || linkedSchedule.get(String(job.plateScheduledJobId || "").trim()) || "";
     const orderId = String(scheduleById.get(scheduleId)?.orderId || job.orderId || "").trim();
+    // A job started from a PHP / Plate job is a secondary item, not the order's main item.
+    if (isSecondaryLinkedJob(job, orderSourceById.get(orderId))) return;
     if (scheduleId) jobQtyBySchedule.set(scheduleId, (jobQtyBySchedule.get(scheduleId) || 0) + n(job.qty));
     if (orderId) jobQtyByOrder.set(orderId, (jobQtyByOrder.get(orderId) || 0) + n(job.qty));
   });
