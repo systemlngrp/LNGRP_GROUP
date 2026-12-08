@@ -88,6 +88,7 @@ export const PENDING_TASK_DEFINITIONS = [
   { section: "Purchase", name: "Pending Credit Note", countKey: "/material-receipt/pending-credit-note" },
   { section: "Jobs", name: "Pending Non-Job Material Issue", countKey: "/material-movement/pending-non-job-issue" },
   { section: "Jobs", name: "Pending Consumption Tally Posting", countKey: "/material-movement/pending-consumption-tally" },
+  { section: "Orders", name: "Pending AI Approval", countKey: "/orders/pending-ai-approval" },
   { section: "Orders", name: "Pending Salesman Approval", countKey: "/orders/pending-ph" },
   { section: "Orders", name: "Pending Scheduling", countKey: "/orders/pending-scheduling" },
   { section: "Orders", name: "Pending PO & ERP Selection", countKey: "/production/pending-po" },
@@ -546,7 +547,9 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     "/loading/php/pending-tally": pendingPhpLoadingTallyCount,
     "/loading/plate/pending-tally": pendingPlateLoadingTallyCount,
     "/samples/pending": args.sampleRequests.filter((s) => !s.jobCardNo && !s.cancelTimestamp).length,
-    "/orders/pending-ph": args.orders.filter((o) => isPendingPH(o.status)).length,
+    // Orders punched by AI wait in Pending AI Approval first (owner, 8-Dec-2026).
+    "/orders/pending-ai-approval": args.orders.filter((o) => String((o as any).aiApproval || "") === "Pending" && o.status !== "Cancelled").length,
+    "/orders/pending-ph": args.orders.filter((o) => isPendingPH(o.status) && String((o as any).aiApproval || "") !== "Pending").length,
     // Same rows as the Pending Scheduling page: order qty not yet scheduled.
     "/orders/pending-scheduling": (() => {
       const scheduledQtyByOrderId = new Map<string, number>();

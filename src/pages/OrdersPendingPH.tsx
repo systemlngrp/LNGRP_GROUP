@@ -60,7 +60,8 @@ export function OrdersPendingPH() {
     return userMap.get(val) || null;
   };
 
-  const pending = orders.filter(o => !o.status || o.status === 'Pending PH');
+  // Orders punched by AI are approved first in Pending AI Approval (owner, 8-Dec-2026).
+  const pending = orders.filter(o => (!o.status || o.status === 'Pending PH') && String((o as any).aiApproval || "") !== "Pending");
 
   const orderByOptions = useMemo(() => {
     const presentUserIds = new Set<string>();

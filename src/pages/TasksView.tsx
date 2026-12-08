@@ -77,7 +77,11 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
   const [tag, setTag] = useState(dashboardFilter?.tag || "");
   const [tagOptions, setTagOptions] = useState<TagMaster[]>([]);
   const [search, setSearch] = useState("");
-  const [openId, setOpenId] = useState("");
+  // A link such as #/tasks/all?task=<id> (from Pending AI Approval) opens that task.
+  const [openId, setOpenId] = useState(() => {
+    const query = String(window.location.hash || "").split("?")[1] || "";
+    return new URLSearchParams(query).get("task") || "";
+  });
   // The server sends one page at a time, with the true number of tasks in the list.
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);

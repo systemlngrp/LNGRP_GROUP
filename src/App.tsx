@@ -101,6 +101,7 @@ const NewEntry = lazy(() => import("./pages/NewEntry").then((module) => ({ defau
 const NewSchedule = lazy(() => import("./pages/NewSchedule").then((module) => ({ default: module.NewSchedule })));
 const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((module) => ({ default: module.ScheduleLinking })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
+const OrdersPendingAiApproval = lazy(() => import("./pages/OrdersPendingAiApproval").then((module) => ({ default: module.OrdersPendingAiApproval })));
 const BoardlineQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.BoardlineQcSettings })));
 const PrintingQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.PrintingQcSettings })));
 const PendingPo = lazy(() => import("./pages/PendingPo").then((module) => ({ default: module.PendingPo })));
@@ -394,6 +395,7 @@ export default function App() {
           <Route path="orders/form" element={<OrderForm />} />
           <Route path="orders/pending-ph" element={<OrdersPendingPH />} />
           <Route path="orders/pending-qty-approval" element={<PendingQtyApproval />} />
+          <Route path="orders/pending-ai-approval" element={<OrdersPendingAiApproval />} />
           <Route path="orders/new-entry" element={<NewEntry />} />
           <Route path="orders/new-schedule" element={<NewSchedule />} />
           <Route path="orders/schedule-linking" element={<ScheduleLinking />} />
