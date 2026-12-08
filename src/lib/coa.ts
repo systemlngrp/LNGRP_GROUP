@@ -708,7 +708,14 @@ export function coaObservationHints(layout: CoaTemplateLayout, sourceMap: Record
   for (const parts of coaParameterRowParts(layout)) {
     const parameter = coaParameterForLabel(parts.label, parameters);
     if (!parameter || !parts.obs.length) continue;
-    const target = coaTargetFor(parameter, sourceMap["production.flute"] || "");
+    let target = coaTargetFor(parameter, sourceMap["production.flute"] || "");
+    if (!target && parameter.targetFromStandard && parameter.standardBinding && typeof parameter.plain === "object" && "percent" in parameter.plain) {
+      const base = Number.parseFloat(String(sourceMap[parameter.standardBinding] || "").replace(/,/g, ""));
+      if (Number.isFinite(base) && base > 0) {
+        const round = (value: number) => String(Math.round(value * 10) / 10);
+        target = `${round(base * (1 - parameter.plain.percent / 100))} – ${round(base * (1 + parameter.plain.percent / 100))}`;
+      }
+    }
     if (target) parts.obs.forEach((cell) => { if (!notNeeded.has(cell.id)) hints[cell.id] = `Target: ${target}`; });
   }
   return hints;

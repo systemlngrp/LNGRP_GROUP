@@ -234,7 +234,7 @@ test("Flute Height and Flute %: standard by the NPD flute; height from the thick
   assert.deepEqual(run({ "production.flute": "B" }).pct, ["35%", "35%"]);
 });
 
-test("Composite GSM: standard from NPD, observation starts as the standard and stays editable", () => {
+test("Composite GSM: standard from NPD, observation is the PDI GSM Achieved and stays editable", () => {
   const st = (id: string, label: string, colSpan = 1) => ({ id, label, kind: "static", inputType: "text", colSpan }) as any;
   const inp = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: "", kind: "input", inputType: "text", colSpan: 3, ...extra }) as any;
   const layout: any = { title: "COA", columns: 9, metadataRows: [], footerRows: [], parameterRows: [
@@ -242,7 +242,9 @@ test("Composite GSM: standard from NPD, observation starts as the standard and s
     { id: "r", cells: [st("s-5", "1"), st("s-6", "COMPOSITE GSM (+- 3%) (g)", 2), inp("c-7", { binding: "item.compositeGsm" }), inp("c-8", { binding: "pdi.gsmAchieved" })] },
   ] };
   const values = buildInitialCellValues(layout, { "item.compositeGsm": "595", "pdi.gsmAchieved": "602" });
-  assert.deepEqual([values["c-7"].value, values["c-8"].value], ["595", "595"]);
+  assert.deepEqual([values["c-7"].value, values["c-8"].value], ["595", "602"]);
+  const noPdi = buildInitialCellValues(layout, { "item.compositeGsm": "595" });
+  assert.deepEqual([noPdi["c-7"].value, noPdi["c-8"].value], ["595", ""]);
   const cells = applyCoaParameterMarks(layout).parameterRows[1].cells;
   assert.deepEqual([Boolean(cells[2].locked), Boolean(cells[3].locked)], [true, false]);
 });

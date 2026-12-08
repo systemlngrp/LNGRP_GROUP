@@ -56,6 +56,8 @@ export interface CoaParameter {
   fixedByFlute?: boolean;
   /** With a fixed-source standard and "Same as standard": the observation is filled with the standard but can be typed over. */
   observationEditable?: boolean;
+  /** Empty-observation hint = the allowed range worked out from the standard (± % rule). */
+  targetFromStandard?: boolean;
   /** For a flute listed in byFlute, that standard is used on every template (it wins over the template's own). */
   standardByFlute?: boolean;
   /**
@@ -120,7 +122,7 @@ export const COA_PARAMETERS: CoaParameter[] = [
   { code: "THICK", name: "Board Thickness (mm)", standard: "As per flute height: A Min 4.8 · C Min 4.0 · B Min 2.8 · E Min 1.8 · B+C Min 6.8 · B+A Min 7.6", observation: { readings: ["boardline.boardThickness", "printing.boardThickness", "printing.boardThicknessBefore"] }, observationLabel: "Board thickness: Boardline QC / Printing QC", plain: "min", passRule: "≥ minimum (or within ±)", labels: ["BOARD THICKNESS"], byFlute: { A: "Min 4.8 mm", C: "Min 4.0 mm", B: "Min 2.8 mm", E: "Min 1.8 mm", "B+C": "Min 6.8 mm", "B+A": "Min 7.6 mm" }, standardByFlute: true, lockWhenMet: true, checkAllReadings: true },
   { code: "MOISTURE", name: "Moisture of Composite Board (%)", standard: "7-9% (company option)", observation: { manual: true }, observationLabel: "Random whole percentage strictly within standard range", plain: "max", passRule: "Within range", labels: ["MOISTURE OF COMPOSITE BOARD (%)", "MOISTURE CONTENT"], target: "7-9" },
   // Standard = the item's composite GSM from NPD; Observation starts as the same value and can be typed over by QC.
-  { code: "COMP_GSM", name: "Composite / Board GSM", standard: "From NPD: item Composite GSM (±3%)", observation: { standard: true }, observationLabel: "Same as standard (editable)", plain: { percent: 3 }, passRule: "Within standard ± 3%", labels: ["COMPOSITE GSM (+- 3%) (G)", "BOARD GSM"], standardBinding: "item.compositeGsm", standardBindingLabel: "From NPD", observationEditable: true },
+  { code: "COMP_GSM", name: "Composite / Board GSM", standard: "From NPD: item Composite GSM (±3%)", observation: { readings: ["pdi.gsmAchieved"] }, observationLabel: "PDI: GSM Achieved", plain: { percent: 3 }, passRule: "Within standard ± 3%", labels: ["COMPOSITE GSM (+- 3%) (G)", "BOARD GSM"], standardBinding: "item.compositeGsm", standardBindingLabel: "From NPD", observationEditable: true, targetFromStandard: true },
   // Standard = the item's layer GSM from NPD; Observation starts as the same value and can be typed over by QC.
   { code: "LAYER_GSM", name: "Individual Layer GSM", standard: "From NPD: item layer GSM (L1 / F1 / L2 …)", observation: { standard: true }, observationLabel: "Same as standard (editable)", plain: "none", passRule: "Same as standard", labels: ["INDIVIDUAL LAYER GSM (GM)", "GSM", "PAPER GSM"], standardBinding: "production.layerGsm", standardBindingLabel: "From NPD", observationEditable: true },
   { code: "PAPER_BF", name: "Paper BF", standard: "Item BF", observation: { standard: true }, target: "As item", observationLabel: "Same as standard (fixed)", plain: "equal", passRule: "Equal to standard", labels: ["PAPER BF", "BF OF PAPER"] },
@@ -253,7 +255,10 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
   if (!records?.length) return COA_PARAMETERS;
   const byCode = new Map(records.map((record) => [String(record.code || record.id).trim().toUpperCase(), record]));
   const apply = (base: CoaParameter | undefined, record: CoaParameterRecord): CoaParameter => {
-    const observation = base?.code === "PAPER_BF" ? { standard: true } as const : observationSourceFromText(record.observationSource, base?.observation || { manual: true });
+    // Composite GSM (owner, 8-Dec-2026): the observation is the GSM measured in PDI, never the standard.
+    const observation = base?.code === "PAPER_BF" ? { standard: true } as const
+      : base?.code === "COMP_GSM" ? base.observation
+      : observationSourceFromText(record.observationSource, base?.observation || { manual: true });
     const labels = String(record.labels ?? "").split("|").map((label) => label.trim()).filter(Boolean);
     return {
       code: String(record.code || record.id).trim().toUpperCase(),
@@ -276,6 +281,7 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
       fixedByFlute: base?.fixedByFlute,
       standardByFlute: base?.standardByFlute,
       observationEditable: base?.observationEditable,
+      targetFromStandard: base?.targetFromStandard,
       checkAllReadings: base?.checkAllReadings,
       hideWithoutSource: base?.hideWithoutSource,
     };
