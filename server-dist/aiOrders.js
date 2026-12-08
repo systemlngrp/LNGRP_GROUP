@@ -467,7 +467,7 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 item ? "" : "ERP not matched: select it in Pending PO & ERP Selection",
                 "Waiting in Orders → Pending AI Approval",
             ].filter(Boolean);
-            await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", poNumber: po.poNumber, lineKey, orderId: id, outcome: "Punched", note: `${parts.join(". ")}.` });
+            await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", poNumber: po.poNumber, lineKey, orderId: id, outcome: "Punched", note: `${parts.map((part) => part.replace(/\.+$/, "")).join(". ")}.` });
         }
     }
 }
