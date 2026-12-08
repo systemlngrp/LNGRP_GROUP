@@ -183,6 +183,10 @@ async function taskRemark(db: Db, taskId: string, remark: string) {
 }
 
 async function noteLine(db: Db, row: { taskId: string; mailId: string; kind: string; poNumber?: string; lineKey?: string; orderId?: string; outcome: string; note: string }) {
+  // The same outcome for the same task is written once: a forward of the PO, or a second
+  // reading, does not repeat it.
+  const [seen] = await db.query("SELECT `id` FROM `ai_order_lines` WHERE `taskId` = ? AND `outcome` = ? AND `note` = ? LIMIT 1", [row.taskId, row.outcome, row.note.slice(0, 2000)]);
+  if ((seen as any[]).length) return;
   await db.query(
     "INSERT INTO `ai_order_lines` (`id`, `taskId`, `mailId`, `kind`, `poKey`, `lineKey`, `orderId`, `outcome`, `note`, `createdAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [crypto.randomUUID(), row.taskId, row.mailId, row.kind, poKey(row.poNumber).slice(0, 100) || null, (row.lineKey || "").slice(0, 300) || null, row.orderId || null, row.outcome, row.note.slice(0, 2000), nowIso()],

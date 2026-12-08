@@ -153,6 +153,10 @@ describe("AI orders", () => {
     const remarks = (sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't1' ORDER BY createdAt").all() as any[]).map((row) => String(row.remark));
     assert.ok(remarks.some((text) => /^Order punched by AI: ORD\/1, Emami Limited/.test(text) && /1 schedule row/.test(text) && /not added .*2020-01-01/.test(text)));
     assert.ok(remarks.some((text) => /Not punched by AI .*Corner pads.*rate not given in the PO/.test(text)));
+    // A second reading of the same mail does not repeat the remark.
+    sqlite.exec("UPDATE ai_order_jobs SET status = 'Waiting'");
+    await orders.processOrderQueue(db, generate, async () => [], () => false);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM task_remarks WHERE taskId = 't1' AND remark LIKE '%Corner pads%'").get() as any).n, 1);
 
     // The same PO arriving again in another task is not punched twice.
     await orders.queueOrderMail(db, "t2", { id: "m2", receivedAt: now }, "new_order");
