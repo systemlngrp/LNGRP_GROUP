@@ -215,6 +215,9 @@ export function formatArtworkLink(value, appPublicUrl = process.env.APP_PUBLIC_U
 /** Owner, 7-Dec-2026: auto-correction warnings, CS check, last complaint and special remarks. */
 export function boardlineWarningLines(record) {
     const lines = [1, 2, 3, 4, 5].map((index) => text(record[`systemAutoCorrection${index}`])).filter(Boolean);
+    const bgsm = text(record.bgsmWarning);
+    if (bgsm)
+        lines.push(bgsm);
     const cs = text(record.csCheckWarning);
     if (cs)
         lines.push(cs);
