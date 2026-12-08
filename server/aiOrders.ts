@@ -470,8 +470,13 @@ async function handleNewOrder(db: Db, job: Job, ext: Extracted, company: Company
       const lineKey = `${poKey(po.poNumber)}|${item?.id || normalizeParty(line.description)}|${line.qty}`;
       const skip = async (why: string) => noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", poNumber: po.poNumber, lineKey, outcome: "Skipped", note: `Not punched by AI (${company.name}${po.poNumber ? `, PO ${po.poNumber}` : ""}, ${label}): ${why}.` });
       // This task already punched this line (a mail read twice, or the same PO forwarded again).
-      const [doneRows] = await db.query("SELECT `id` FROM `ai_order_lines` WHERE `taskId` = ? AND `lineKey` = ? AND `outcome` = 'Punched' LIMIT 1", [job.taskId, lineKey]);
-      if ((doneRows as any[]).length) continue;
+      // An order of it that was rejected (cancelled) does not count: the line is read afresh.
+      const [doneRows] = await db.query("SELECT `orderId` FROM `ai_order_lines` WHERE `taskId` = ? AND `lineKey` = ? AND `outcome` = 'Punched'", [job.taskId, lineKey]);
+      const punchedIds = (doneRows as any[]).map((row) => String(row.orderId || "")).filter(Boolean);
+      if (punchedIds.length) {
+        const [liveRows] = await db.query("SELECT `id` FROM `orders` WHERE `id` IN (?) AND COALESCE(`status`, '') <> 'Cancelled' LIMIT 1", [punchedIds]);
+        if ((liveRows as any[]).length) continue;
+      }
       if (!poKey(po.poNumber)) { await skip("no PO number in the mail"); continue; }
       if (!(line.qty > 0)) { await skip("no quantity in the mail"); continue; }
       if (!Number.isInteger(line.qty)) { await skip(`qty ${line.qty} is not a whole number`); continue; }

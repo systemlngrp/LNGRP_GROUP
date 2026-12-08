@@ -191,6 +191,13 @@ describe("AI orders", () => {
     await orders.queueOrderMail(db, "t2", { id: "m2", receivedAt: now }, "new_order");
     await orders.processOrderQueue(db, generate, async () => [], () => false);
     assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n, 3);
+    // An AI order that was rejected (cancelled) is punched again on the next reading.
+    sqlite.exec("UPDATE orders SET status = 'Cancelled' WHERE orderNo = 'ORD/1'");
+    sqlite.exec("UPDATE ai_order_jobs SET status = 'Waiting' WHERE mailId = 'm1'");
+    await orders.processOrderQueue(db, generate, async () => [], () => false);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders WHERE itemId = 'i1' AND status <> 'Cancelled'").get() as any).n, 1);
+    sqlite.exec("UPDATE orders SET status = 'Cancelled' WHERE orderNo = 'ORD/4'");
+    sqlite.exec("UPDATE orders SET status = 'Pending PH' WHERE orderNo = 'ORD/1'");
     const again = (sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't2'").all() as any[]).map((row) => String(row.remark));
     assert.ok(again.some((text) => /already on Order ORD\/1/.test(text)));
     assert.ok(again.some((text) => /already on Order ORD\/2/.test(text)));
