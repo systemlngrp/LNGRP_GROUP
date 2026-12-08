@@ -19,6 +19,7 @@ import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { registerMailIntake } from "./mailIntake.js";
 import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
+import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
@@ -10775,6 +10776,12 @@ async function initDb(retries = 5) {
                 { table: "orders", column: "whatsappSendError", type: "TEXT NULL" },
                 { table: "orders", column: "whatsappSentAt", type: "VARCHAR(255) NULL" },
                 { table: "orders", column: "whatsappSendStartedAt", type: "VARCHAR(255) NULL" },
+                // AI orders (owner, 8-Dec-2026): an order punched by the AI waits in Pending AI Approval.
+                { table: "orders", column: "aiApproval", type: "VARCHAR(20) NULL" },
+                { table: "orders", column: "aiTaskId", type: "VARCHAR(64) NULL" },
+                { table: "orders", column: "aiNote", type: "TEXT NULL" },
+                { table: "orders", column: "aiApprovedBy", type: "VARCHAR(255) NULL" },
+                { table: "orders", column: "aiApprovedAt", type: "VARCHAR(40) NULL" },
                 { table: "gate_entries", column: "whatsappSendStartedAt", type: "VARCHAR(255)" },
                 { table: "gate_entries", column: "whatsappPdfFilename", type: "VARCHAR(255)" },
                 { table: "gate_entry_photos", column: "gateEntryId", type: "VARCHAR(36) NOT NULL" },
@@ -14460,6 +14467,59 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         return res.status(500).json({ error: "Could not load Reel Stock." });
     }
 });
+/**
+ * AI orders: whether this order save must stay in Pending AI Approval. Only the AI's own
+ * saves (create, approve, reject) may set or change aiApproval; every other save keeps the
+ * stored value.
+ */
+async function aiOrderHeld(db, data, req) {
+    if (!data || Array.isArray(data))
+        return false;
+    const internal = req.aiOrderInternal === true;
+    if (!internal) {
+        let stored = "";
+        const id = String(data.id || "").trim();
+        try {
+            const [rows] = id ? await db.query("SELECT aiApproval FROM `orders` WHERE id = ? LIMIT 1", [id]) : [[]];
+            stored = String(rows[0]?.aiApproval || "");
+        }
+        catch {
+            stored = "";
+        }
+        if (stored)
+            data.aiApproval = stored;
+        else
+            delete data.aiApproval;
+    }
+    return String(data.aiApproval || "") === "Pending" && String(data.status || "") !== "Cancelled";
+}
+/** Saves one row through the app's own save for that table (all its checks), as this user. */
+function saveRecordAs(tableName, data, userId, flags = {}) {
+    return new Promise((resolve) => {
+        const finish = [];
+        let code = 200;
+        let done = false;
+        const end = (body) => { if (done)
+            return; done = true; resolve({ status: code, body }); finish.forEach((fn) => { try {
+            fn();
+        }
+        catch { /* ignore */ } }); };
+        const req = { body: data, headers: {}, query: {}, params: {}, method: "POST", header: () => undefined, get: () => undefined, authUserId: userId, ...flags };
+        const res = {
+            get statusCode() { return code; },
+            status(value) { code = value; return res; },
+            json(body) { end(body); return res; },
+            send(body) { end(body); return res; },
+            end() { end(null); return res; },
+            setHeader() { return res; },
+            set() { return res; },
+            on(event, fn) { if (event === "finish")
+                finish.push(fn); return res; },
+            headersSent: false,
+        };
+        Promise.resolve(createHandlers(tableName).upsert(req, res)).then(() => end(null)).catch((error) => { code = 500; end({ error: error.message }); });
+    });
+}
 const createHandlers = (tableName) => {
     return {
         getAll: async (req, res) => {
@@ -15883,6 +15943,14 @@ const createHandlers = (tableName) => {
                         }
                         else if (approval.path === "explicit") {
                             data.approvalReason = `Approved by ${approval.approvedEmail || "user"}`;
+                        }
+                        // An order punched by the AI stays in Pending AI Approval (as Pending PH, unapproved)
+                        // until an allowed user approves it there; no other save can move it on.
+                        if (await aiOrderHeld(db, data, req)) {
+                            data.status = "Pending PH";
+                            data.approvedTimestamp = null;
+                            data.approvedEmail = null;
+                            data.approvalReason = "Waiting in Pending AI Approval (order punched by AI).";
                         }
                     }
                     catch (err) {
@@ -18963,6 +19031,54 @@ app.get("/api/order-qty-requests", async (req, res) => {
         return res.status(500).json({ error: "Unable to load the qty requests." });
     }
 });
+const qtyFail = (body) => ({ code: 400, body });
+const qtyOk = (body) => ({ code: 200, body });
+/** Raises a Change Qty request (+ or −). An Admin's own request is applied at once unless autoApproveForAdmin is false (the AI). */
+async function createOrderQtyRequest(db, user, input, options = {}) {
+    await ensureOrderQtyTables(db);
+    const orderId = String(input?.orderId || "").trim();
+    const additionalQty = Number(input?.additionalQty);
+    const reason = String(input?.reason || "").trim().slice(0, 500);
+    const poNumber = String(input?.poNumber || "").trim().slice(0, 100);
+    const poDate = String(input?.poDate || "").trim();
+    // Plus raises the order qty, minus reduces it (owner, 8-Dec-2026); both need Admin approval.
+    if (!Number.isFinite(additionalQty) || additionalQty === 0 || !Number.isInteger(additionalQty))
+        return qtyFail({ error: "Enter the qty change as a whole number, + to add or − to reduce (not 0)." });
+    if (!reason)
+        return qtyFail({ error: "Enter the reason." });
+    if (poDate && !/^\d{4}-\d{2}-\d{2}$/.test(poDate))
+        return qtyFail({ error: "PO Date must be a valid date." });
+    const [orderRows] = await db.query("SELECT id, orderNo, qty, status FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+    const order = orderRows[0];
+    if (!order)
+        return qtyFail({ error: "Order not found." });
+    if (String(order.status || "") === "Cancelled")
+        return qtyFail({ error: "A cancelled order's qty cannot be changed." });
+    if (additionalQty < 0) {
+        const [netRows] = await db.query("SELECT COALESCE(SUM(GREATEST(COALESCE(qty, 0) - COALESCE(canceledQty, 0), 0)), 0) AS net FROM `orders_schedule` WHERE orderId = ?", [orderId]);
+        const floorError = orderQtyFloorError(Number(order.qty || 0) + additionalQty, Number(netRows[0]?.net || 0));
+        if (floorError)
+            return qtyFail({ error: floorError });
+    }
+    if (String(order.status || "") === "Pending PH")
+        return qtyFail({ error: "The order is still in Pending Salesman Approval." });
+    const [pendingRows] = await db.query("SELECT id FROM `order_qty_requests` WHERE orderId = ? AND status = 'Pending' LIMIT 1", [orderId]);
+    if (pendingRows.length)
+        return qtyFail({ error: "This order already has a qty request waiting for Admin approval." });
+    const who = String(user.name || user.email || "User");
+    const now = new Date().toISOString();
+    const request = { id: crypto.randomUUID(), orderId, orderNo: String(order.orderNo || ""), currentQty: Number(order.qty || 0), additionalQty, poNumber: poNumber || null, poDate: poDate || null, reason };
+    await db.query("INSERT INTO `order_qty_requests` (id, orderId, orderNo, currentQty, additionalQty, poNumber, poDate, reason, status, requestedBy, requestedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)", [request.id, orderId, request.orderNo, request.currentQty, additionalQty, request.poNumber, request.poDate, reason, who, now]);
+    if (user.role === "Admin" && options.autoApproveForAdmin !== false) {
+        const error = await applyOrderQtyRequest(db, request, who, "Approved by Admin while requesting");
+        if (error) {
+            await db.query("DELETE FROM `order_qty_requests` WHERE id = ? AND status = 'Pending'", [request.id]);
+            return qtyFail({ error });
+        }
+        return qtyOk({ ok: true, status: "Approved", newQty: request.currentQty + additionalQty });
+    }
+    return qtyOk({ ok: true, status: "Pending" });
+}
 app.post("/api/order-qty-requests", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
@@ -18971,49 +19087,8 @@ app.post("/api/order-qty-requests", async (req, res) => {
         const db = await getPool();
         if (!db)
             return res.status(503).json({ error: "DB connection not available" });
-        await ensureOrderQtyTables(db);
-        const orderId = String(req.body?.orderId || "").trim();
-        const additionalQty = Number(req.body?.additionalQty);
-        const reason = String(req.body?.reason || "").trim().slice(0, 500);
-        const poNumber = String(req.body?.poNumber || "").trim().slice(0, 100);
-        const poDate = String(req.body?.poDate || "").trim();
-        // Plus raises the order qty, minus reduces it (owner, 8-Dec-2026); both need Admin approval.
-        if (!Number.isFinite(additionalQty) || additionalQty === 0 || !Number.isInteger(additionalQty))
-            return res.status(400).json({ error: "Enter the qty change as a whole number, + to add or − to reduce (not 0)." });
-        if (!reason)
-            return res.status(400).json({ error: "Enter the reason." });
-        if (poDate && !/^\d{4}-\d{2}-\d{2}$/.test(poDate))
-            return res.status(400).json({ error: "PO Date must be a valid date." });
-        const [orderRows] = await db.query("SELECT id, orderNo, qty, status FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
-        const order = orderRows[0];
-        if (!order)
-            return res.status(404).json({ error: "Order not found." });
-        if (String(order.status || "") === "Cancelled")
-            return res.status(400).json({ error: "A cancelled order's qty cannot be changed." });
-        if (additionalQty < 0) {
-            const [netRows] = await db.query("SELECT COALESCE(SUM(GREATEST(COALESCE(qty, 0) - COALESCE(canceledQty, 0), 0)), 0) AS net FROM `orders_schedule` WHERE orderId = ?", [orderId]);
-            const floorError = orderQtyFloorError(Number(order.qty || 0) + additionalQty, Number(netRows[0]?.net || 0));
-            if (floorError)
-                return res.status(400).json({ error: floorError });
-        }
-        if (String(order.status || "") === "Pending PH")
-            return res.status(400).json({ error: "The order is still in Pending Salesman Approval." });
-        const [pendingRows] = await db.query("SELECT id FROM `order_qty_requests` WHERE orderId = ? AND status = 'Pending' LIMIT 1", [orderId]);
-        if (pendingRows.length)
-            return res.status(400).json({ error: "This order already has a qty request waiting for Admin approval." });
-        const who = String(user.name || user.email || "User");
-        const now = new Date().toISOString();
-        const request = { id: crypto.randomUUID(), orderId, orderNo: String(order.orderNo || ""), currentQty: Number(order.qty || 0), additionalQty, poNumber: poNumber || null, poDate: poDate || null, reason };
-        await db.query("INSERT INTO `order_qty_requests` (id, orderId, orderNo, currentQty, additionalQty, poNumber, poDate, reason, status, requestedBy, requestedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?)", [request.id, orderId, request.orderNo, request.currentQty, additionalQty, request.poNumber, request.poDate, reason, who, now]);
-        if (user.role === "Admin") {
-            const error = await applyOrderQtyRequest(db, request, who, "Approved by Admin while requesting");
-            if (error) {
-                await db.query("DELETE FROM `order_qty_requests` WHERE id = ? AND status = 'Pending'", [request.id]);
-                return res.status(400).json({ error });
-            }
-            return res.json({ ok: true, status: "Approved", newQty: request.currentQty + additionalQty });
-        }
-        return res.json({ ok: true, status: "Pending" });
+        const result = await createOrderQtyRequest(db, user, req.body);
+        return res.status(result.code).json(result.body);
     }
     catch (error) {
         console.error("[order-qty-requests] create failed", error.message);
@@ -19214,6 +19289,43 @@ app.get("/api/unlinked-schedules", async (req, res) => {
         return res.status(500).json({ error: "Unable to load the unlinked schedules." });
     }
 });
+/** Saves an Unlinked Schedule (New Schedule rules). Used by the New Schedule page and the AI. */
+async function insertUnlinkedSchedule(db, body, user) {
+    await ensureUnlinkedScheduleTable(db);
+    const companyId = String(body?.companyId || "").trim();
+    const scheduledDate = String(body?.scheduledDate || "").trim();
+    const qty = Number(body?.qty);
+    const itemName = String(body?.itemName || "").trim().slice(0, 500);
+    if (!companyId)
+        return { code: 400, body: { error: "Select the Company." } };
+    if (!itemName)
+        return { code: 400, body: { error: "Select the ERP / Item." } };
+    if (!PLAN_DATE_TEXT.test(scheduledDate))
+        return { code: 400, body: { error: "Enter a valid Schedule Date." } };
+    if (scheduledDate < indiaTodayKey())
+        return { code: 400, body: { error: "Previous date scheduling is not allowed." } };
+    if (!Number.isFinite(qty) || qty <= 0)
+        return { code: 400, body: { error: "Enter the Schedule Qty above 0." } };
+    const [companyRows] = await db.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [companyId]);
+    const company = companyRows[0];
+    if (!company)
+        return { code: 400, body: { error: "Company not found." } };
+    const id = crypto.randomUUID();
+    let uschNo = "";
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        uschNo = await generateUschNo(db, scheduledDate);
+        try {
+            await db.query("INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending')", [id, uschNo, companyId, String(company.name || ""), String(body?.itemSource || "FG").slice(0, 20), String(body?.itemId || "").slice(0, 64) || null, itemName, String(body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(body?.poNumber || "").trim().slice(0, 100) || null, String(body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString()]);
+            break;
+        }
+        catch (error) {
+            if (error?.code !== "ER_DUP_ENTRY" || attempt === 2)
+                throw error;
+        }
+    }
+    void processUnlinkedScheduleWhatsapp(db, id);
+    return { code: 200, body: { ok: true, id, uschNo } };
+}
 app.post("/api/unlinked-schedules", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
@@ -19224,40 +19336,8 @@ app.post("/api/unlinked-schedules", async (req, res) => {
         const db = await getPool();
         if (!db)
             return res.status(503).json({ error: "DB connection not available" });
-        await ensureUnlinkedScheduleTable(db);
-        const companyId = String(req.body?.companyId || "").trim();
-        const scheduledDate = String(req.body?.scheduledDate || "").trim();
-        const qty = Number(req.body?.qty);
-        const itemName = String(req.body?.itemName || "").trim().slice(0, 500);
-        if (!companyId)
-            return res.status(400).json({ error: "Select the Company." });
-        if (!itemName)
-            return res.status(400).json({ error: "Select the ERP / Item." });
-        if (!PLAN_DATE_TEXT.test(scheduledDate))
-            return res.status(400).json({ error: "Enter a valid Schedule Date." });
-        if (scheduledDate < indiaTodayKey())
-            return res.status(400).json({ error: "Previous date scheduling is not allowed." });
-        if (!Number.isFinite(qty) || qty <= 0)
-            return res.status(400).json({ error: "Enter the Schedule Qty above 0." });
-        const [companyRows] = await db.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [companyId]);
-        const company = companyRows[0];
-        if (!company)
-            return res.status(400).json({ error: "Company not found." });
-        const id = crypto.randomUUID();
-        let uschNo = "";
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-            uschNo = await generateUschNo(db, scheduledDate);
-            try {
-                await db.query("INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending')", [id, uschNo, companyId, String(company.name || ""), String(req.body?.itemSource || "FG").slice(0, 20), String(req.body?.itemId || "").slice(0, 64) || null, itemName, String(req.body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(req.body?.poNumber || "").trim().slice(0, 100) || null, String(req.body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString()]);
-                break;
-            }
-            catch (error) {
-                if (error?.code !== "ER_DUP_ENTRY" || attempt === 2)
-                    throw error;
-            }
-        }
-        void processUnlinkedScheduleWhatsapp(db, id);
-        return res.json({ ok: true, id, uschNo });
+        const result = await insertUnlinkedSchedule(db, req.body, user);
+        return res.status(result.code).json(result.body);
     }
     catch (error) {
         console.error("[unlinked-schedules] create failed", error.message);
@@ -23982,6 +24062,58 @@ registerSalesOrderSync(app, getPool);
 registerMailIntake(app, getPool);
 registerWhatsappIntake(app, getPool);
 registerMailTasks(app, { getPool, getRequestUser, hasPermission, isSuperAdmin: (user) => isSystemAdminUser(user), geminiModel: resolveGeminiModel });
+// AI orders (owner, 8-Dec-2026): order mails punched by the AI, using the app's own saves.
+setAiOrderDeps({
+    saveRecord: (table, data, userId, flags) => saveRecordAs(table, data, userId, flags),
+    addSchedule: async (input) => {
+        const db = await getPool();
+        if (!db)
+            return { error: "DB connection not available" };
+        const conn = await db.getConnection();
+        try {
+            await conn.beginTransaction();
+            const result = await addScheduleToOrder(conn, input);
+            if ("error" in result) {
+                await conn.rollback();
+                return { error: String(result.error) };
+            }
+            await conn.commit();
+            publishRealtimeDataChange(["orders", "orders_schedule"]);
+            return { scheduleNo: result.scheduleNo, orderNo: result.orderNo };
+        }
+        catch (error) {
+            try {
+                await conn.rollback();
+            }
+            catch { /* ignore */ }
+            return { error: error.message };
+        }
+        finally {
+            conn.release();
+        }
+    },
+    addUnlinkedSchedule: async (input, userId) => {
+        const db = await getPool();
+        if (!db)
+            return { error: "DB connection not available" };
+        const result = await insertUnlinkedSchedule(db, input, { id: userId, name: "AI" });
+        return result.code >= 400 ? { error: String(result.body?.error || "Not saved") } : { uschNo: String(result.body?.uschNo || "") };
+    },
+    requestQtyChange: async (input, userId) => {
+        const db = await getPool();
+        if (!db)
+            return { error: "DB connection not available" };
+        const result = await createOrderQtyRequest(db, { id: userId, name: "AI", role: "Admin" }, input, { autoApproveForAdmin: false });
+        return result.code >= 400 ? { error: String(result.body?.error || "Not saved") } : {};
+    },
+    newOrderNo: async (firmId, orderDate) => {
+        const db = await getPool();
+        if (!db)
+            throw new Error("DB connection not available");
+        return generateFirmDocumentNo(db, firmId, "ORD", orderDate);
+    },
+});
+registerAiOrders(app, { getPool, getRequestUser });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 async function startServer() {
     // Resolves once database setup has succeeded. A failed attempt (database

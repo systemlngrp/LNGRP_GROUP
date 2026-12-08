@@ -58,3 +58,6 @@ export const MAIL_TAG_ROUTING = MAIL_AI_ENABLED && String(process.env.MAIL_TAG_R
 // and was most of the cost. low (default), minimal, or default (the model's own choice).
 export const MAIL_AI_THINKING = ((value) => (["low", "minimal", "default"].includes(value) ? value : "low"))(String(process.env.MAIL_AI_THINKING || "").trim().toLowerCase());
 export const MAIL_AI_MODEL = String(process.env.MAIL_AI_MODEL || "").trim();
+// AI orders (owner, 8-Dec-2026): order mails are punched into the app by the AI and wait in
+// Orders → Pending AI Approval. On with the mail AI; AI_ORDERS=off switches it off.
+export const AI_ORDERS_ENABLED = MAIL_AI_ENABLED && String(process.env.AI_ORDERS || "on").trim().toLowerCase() !== "off";

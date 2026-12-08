@@ -4,7 +4,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { GoogleGenAI } from "@google/genai";
-import { GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_THINKING, MAIL_TAG_ROUTING } from "./config.js";
+import { AI_ORDERS_ENABLED, GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_THINKING, MAIL_TAG_ROUTING } from "./config.js";
+import { processOrderQueue, queueOrderMail } from "./aiOrders.js";
 import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
 import { storedFilePath } from "./mailIntake.js";
 import { joinSameMatter } from "./taskMerge.js";
@@ -163,6 +164,7 @@ export function parseAiReply(textValue) {
         suggestDone: data.suggestDone === true,
         references,
         needFiles: (Array.isArray(data.needFiles) ? data.needFiles : []).map((name) => String(name || "").trim()).filter(Boolean).slice(0, MAX_FILES),
+        orderMail: ["new_order", "schedule", "revised_po"].includes(data.orderMail) ? data.orderMail : "none",
     };
 }
 export function buildPrompt(mail, fileNames, master, filesAttached, thread) {
@@ -193,10 +195,11 @@ Also return:
 - "noAction": true only for mails that need nothing done: thank-you notes, FYI, delivery failures, automatic notifications, newsletters.
 - "suggestDone": true only when the conversation clearly shows that nothing more is needed from Laxmi Narayan Group (for example the customer confirms receipt, or our own reply completed what was asked). Otherwise false.
 - "references": what you can find of customer, poNumber, poDate, invoiceNumber, item, quantity, dueDate. Leave out what is not stated.
-- "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "[] in almost every case. Reading a file costs money, so ask for one ONLY when the subject, the mail text and the file names together do not tell you what the mail is about (for example a forwarded file with no text). Then name at most 2 files. Never ask for a file just to fill in references, and never for terms and conditions, artwork, photos or logos."}
+${AI_ORDERS_ENABLED ? `- "orderMail": about the NEWEST mail only, where WE (Laxmi Narayan Group) are the seller: "new_order" when a customer places a new purchase order with us (in the text or an attached PO); "schedule" when a customer only gives delivery dates/quantities for orders already placed; "revised_po" when a customer amends a PO already sent (changed quantity); otherwise "none". Purchase orders that WE send to OUR suppliers, quotations, enquiries, reminders and our own replies are "none".
+` : ""}- "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "[] in almost every case. Reading a file costs money, so ask for one ONLY when the subject, the mail text and the file names together do not tell you what the mail is about (for example a forwarded file with no text). Then name at most 2 files. Never ask for a file just to fill in references, and never for terms and conditions, artwork, photos or logos."}
 
 Reply with JSON only, in this shape:
-{"tags":[{"name":"","isNew":false,"description":"","reason":""${byTags ? ',"sameTeamAs":""' : ""}}],"summary":"","noAction":false,"suggestDone":false,"references":{},"needFiles":[]}
+{"tags":[{"name":"","isNew":false,"description":"","reason":""${byTags ? ',"sameTeamAs":""' : ""}}],"summary":"","noAction":false,"suggestDone":false,"references":{},${AI_ORDERS_ENABLED ? '"orderMail":"none",' : ""}"needFiles":[]}
 ${tagsNow}${earlierBlock}
 MAIL START
 From: ${mail.sender}
@@ -279,10 +282,10 @@ export async function loadMasterTags(db) {
     const mapped = MAIL_TAG_ROUTING ? await mappedTagIds(db) : new Set();
     return rows.map((row) => ({ id: String(row.id), name: String(row.name), description: String(row.description || ""), otherNames: parseOtherNames(row.otherNames), ...(MAIL_TAG_ROUTING ? { hasTeam: mapped.has(String(row.id)) } : {}) }));
 }
-async function readableFiles(files, wanted) {
+async function readableFiles(files, wanted, max = MAX_FILES) {
     const parts = [];
     for (const name of wanted) {
-        if (parts.length >= MAX_FILES)
+        if (parts.length >= max)
             break;
         const file = files.find((row) => String(row.filename) === name);
         if (!file?.localPath)
@@ -431,7 +434,7 @@ const EARLIER_TOTAL_CHARS = 4000;
  * in short form, and saves tags, summary, no-action, references and the done suggestion.
  */
 export async function tagOneTask(db, task, master, model) {
-    const [mailRows] = await db.query("SELECT m.`id`, m.`sender`, m.`toList`, m.`ccList`, m.`subject`, m.`bodyText`, m.`receivedAt` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`, m.`collectedAt`", [task.id]);
+    const [mailRows] = await db.query("SELECT m.`id`, m.`sender`, m.`toList`, m.`ccList`, m.`subject`, m.`bodyText`, m.`receivedAt`, m.`collectedAt` FROM `task_mails` tm JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE tm.`taskId` = ? ORDER BY m.`receivedAt`, m.`collectedAt`", [task.id]);
     const mails = mailRows;
     const mail = mails[mails.length - 1];
     if (!mail) {
@@ -464,6 +467,11 @@ export async function tagOneTask(db, task, master, model) {
             result = parseAiReply(await generate([{ text: buildPrompt(mail, fileNames, master, true, thread) }, ...fileParts]));
         }
         await applyAiResult(db, task.id, result, master, model, previous);
+        // An order mail is read again in full by the AI orders step (once per mail).
+        if (AI_ORDERS_ENABLED && result.orderMail !== "none") {
+            await queueOrderMail(db, task.id, { id: String(mail.id), receivedAt: String(mail.receivedAt || ""), collectedAt: String(mail.collectedAt || "") }, result.orderMail)
+                .catch((error) => console.warn(`${LOG} Order mail of task ${task.id} could not be queued:`, error.message));
+        }
     }
     catch (error) {
         const message = String(error.message || "AI error");
@@ -530,6 +538,22 @@ export async function runMailAi(db, model, batch = MAIL_AI_BATCH) {
     }
     return done;
 }
+/** Punches the queued order mails (AI orders). Stops when the AI service is not answering. */
+export async function runAiOrders(db, model) {
+    if (!AI_ORDERS_ENABLED || Date.now() < pausedUntil)
+        return;
+    try {
+        const outcome = await processOrderQueue(db, makeGenerate(model), (files) => readableFiles(files, files.map((file) => String(file.filename)), 3), isAiServiceError);
+        if (outcome === "service-down") {
+            pausedUntil = Date.now() + SERVICE_PAUSE_MS;
+            pauseReason = pauseReason || "The AI service is not answering.";
+            console.warn(`${LOG} AI service is not answering; AI orders paused for 10 minutes.`);
+        }
+    }
+    finally {
+        await saveUsage(db).catch(() => undefined);
+    }
+}
 export function startMailAi(getPool, getModel) {
     if (!MAIL_AI_ENABLED)
         return;
@@ -541,6 +565,7 @@ export function startMailAi(getPool, getModel) {
             const made = await runMailAi(db, getModel());
             if (made)
                 console.log(`${LOG} Tasks read by AI: ${made}`);
+            await runAiOrders(db, getModel());
         })().catch((error) => console.warn(`${LOG} Run failed:`, error.message));
     };
     setTimeout(run, 120_000).unref();

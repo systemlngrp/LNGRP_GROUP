@@ -2102,7 +2102,9 @@ function buildPendingTaskCounts(args) {
     "/loading/php/pending-tally": pendingPhpLoadingTallyCount,
     "/loading/plate/pending-tally": pendingPlateLoadingTallyCount,
     "/samples/pending": args.sampleRequests.filter((s) => !s.jobCardNo && !s.cancelTimestamp).length,
-    "/orders/pending-ph": args.orders.filter((o) => isPendingPH(o.status)).length,
+    // Orders punched by AI wait in Pending AI Approval first (owner, 8-Dec-2026).
+    "/orders/pending-ai-approval": args.orders.filter((o) => String(o.aiApproval || "") === "Pending" && o.status !== "Cancelled").length,
+    "/orders/pending-ph": args.orders.filter((o) => isPendingPH(o.status) && String(o.aiApproval || "") !== "Pending").length,
     // Same rows as the Pending Scheduling page: order qty not yet scheduled.
     "/orders/pending-scheduling": (() => {
       const scheduledQtyByOrderId = /* @__PURE__ */ new Map();
