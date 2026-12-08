@@ -110,7 +110,7 @@ export const COA_PARAMETERS: CoaParameter[] = [
   { code: "PLATE_PLY", name: "Ply of Plate", standard: "Plate Item Master: No. of Ply", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["PLY OF PLATE", "PLATE PLY"], standardBinding: "plate.ply", standardBindingLabel: "From Plate Item Master", hideWithoutSource: "plate.ply" },
   { code: "PLATE_BS", name: "BS of Plate", standard: "Plate Item Master: Bursting Strength (Req)", observation: { standard: true }, observationLabel: "Same as standard (fixed)", plain: "none", passRule: "Same as standard", labels: ["BS OF PLATE", "PLATE BS"], standardBinding: "plate.bs", standardBindingLabel: "From Plate Item Master", hideWithoutSource: "plate.bs" },
   { code: "CS", name: "Compression Strength (kgf)", standard: "Item CS Std", observation: { readings: ["pdi.csAchieved", "printing.csAchieved"] }, observationLabel: "PDI: CS Achieved · Printing QC: CS Achieved", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["COMPRESSION STRENGTH (KGF)", "COMPRESSION STRENGTH"], target: "Std + 30", lockWhenMet: true },
-  { code: "BS_CFB", name: "Bursting Strength of CFB (kg/cm²)", standard: "From NPD: Item BS Std", observation: { manual: true }, observationLabel: "Auto: NPD standard + random 0.5–1.0", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["BS OF CFB (KG/CM2)", "BURSTING STRENGTH"], standardBinding: "item.bsStandard", standardBindingLabel: "From NPD", target: "Standard + 0.5 to 1.0" },
+  { code: "BS_CFB", name: "Bursting Strength of CFB (kg/cm²)", standard: "From NPD: Item BS Std", observation: { readings: ["printing.bsAchieved"] }, observationLabel: "Printing QC: BS Achieved (else typed by QC)", plain: "min", passRule: "≥ standard (or within ± range)", labels: ["BS OF CFB (KG/CM2)", "BURSTING STRENGTH"], standardBinding: "item.bsStandard", standardBindingLabel: "From NPD", observationEditable: true },
   // Standard = the item's Stitching/Gluing from NPD (the template's wording when NPD has none); Observation = the same value.
   { code: "GLUED", name: "Staple / Glued", standard: "From NPD: item Stitching/Gluing", observation: { standard: true }, observationLabel: "Same as standard", plain: "none", passRule: "Same as standard", labels: ["STAPLE/GLUED"], standardBinding: "item.jointType", standardBindingLabel: "From NPD", standardFallbackToTemplate: true },
   // Standard = the item's flute from NPD; Observation = the same value.
@@ -258,7 +258,7 @@ export function mergeCoaParameters(records: CoaParameterRecord[] | undefined): C
   const apply = (base: CoaParameter | undefined, record: CoaParameterRecord): CoaParameter => {
     // Composite GSM (owner, 8-Dec-2026): the observation is the GSM measured in PDI, never the standard.
     const observation = base?.code === "PAPER_BF" ? { standard: true } as const
-      : base?.code === "COMP_GSM" ? base.observation
+      : base?.code === "COMP_GSM" || base?.code === "BS_CFB" ? base.observation
       : observationSourceFromText(record.observationSource, base?.observation || { manual: true });
     const labels = String(record.labels ?? "").split("|").map((label) => label.trim()).filter(Boolean);
     return {

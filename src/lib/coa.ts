@@ -543,7 +543,8 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       if (parameter.code === "JOINT_ADH") return index === 0 ? "No fiber tear observed" : "";
       if (parameter.code === "ODOUR") return index === 0 ? "None" : "";
       if (parameter.code === "PROC_CHECKS") return index === 0 ? "Okay" : "";
-      if (parameter.code === "BS_PHP" || parameter.code === "BS_CFB") {
+      // BS of CFB (owner, 8-Dec-2026): the tested BS from Printing QC, else typed by QC; never generated.
+      if (parameter.code === "BS_PHP") {
         const match = stdText.match(/-?\d+(?:\.\d+)?/);
         return index === 0 && match ? String(Number((Number(match[0]) + (50 + Math.floor(Math.random() * 51)) / 100).toFixed(2))) : "";
       }
@@ -622,7 +623,7 @@ export function applyCoaParameterMarks(layout: CoaTemplateLayout, parameters: Co
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
     }
-    if (parameter && ["PAPER_BF", "JOINT_W", "FLAP_GAP", "MOISTURE", "BS_PHP", "BS_CFB"].includes(parameter.code)) {
+    if (parameter && ["PAPER_BF", "JOINT_W", "FLAP_GAP", "MOISTURE", "BS_PHP"].includes(parameter.code)) {
       parts.obs.forEach((cell) => marks.set(cell.id, { locked: true }));
       continue;
     }
