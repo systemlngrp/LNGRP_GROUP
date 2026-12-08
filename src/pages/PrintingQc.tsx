@@ -940,7 +940,23 @@ export function PrintingQcMaster() {
     setEditingRow(row);
     const selected = productions.find((production) => normalizeProductionJobNumber(production.transactionNo || production.jobCardNo) === normalizeProductionJobNumber(row.jobNo));
     setEditSelectedProductionId(String(selected?.id || ""));
-    setEditForm({ ...row, timestamp: row.timestamp ? toLocalDatetimeInput(new Date(row.timestamp)) : "" });
+    // Owner, 8-Dec-2026: an edited check is re-judged with the current Printing QC Settings
+    // (per ply) and wording; an old check without Ply takes it from the job's item.
+    let ply = (row as any).ply;
+    if ((ply === undefined || ply === null || ply === "") && selected) {
+      const item = findItemAcrossSources(String(selected.itemId || selected.npdId || ""), selected.itemSource, selected.erpCode || selected.masterErp);
+      const rawItem: any = item?.raw || {};
+      ply = toOptionalNumber(selected.ply, rawItem.ply, rawItem.noOfPly);
+    }
+    // Only the warning texts (and Ply) are taken from the recalculation; saved values stay as they are.
+    const base: Partial<PrintingQcCheck> = { ...row, ply, timestamp: row.timestamp ? toLocalDatetimeInput(new Date(row.timestamp)) : "" };
+    const recalculated = calculatePrintingQcForm(base, settings[0]);
+    setEditForm({
+      ...base,
+      systemAutoCorrection1: recalculated.systemAutoCorrection1,
+      systemAutoCorrection2: recalculated.systemAutoCorrection2,
+      systemAutoCorrection3: recalculated.systemAutoCorrection3,
+    });
   };
 
   const handleEditJobSelect = (productionId: string) => {

@@ -908,6 +908,7 @@ export function BoardLineQcMaster() {
   const [page, setPage] = useState(1);
   const [editingRow, setEditingRow] = useState<BoardLineQcCheck | null>(null);
   const [editForm, setEditForm] = useState<Partial<BoardLineQcCheck>>({});
+  useBoardlineContext(editForm, setEditForm); // CS check, last complaint, special remarks for the item
   const [editSelectedProductionId, setEditSelectedProductionId] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   const [historyGroup, setHistoryGroup] = useState<BoardLineQcGroup | null>(null);
@@ -940,7 +941,26 @@ export function BoardLineQcMaster() {
     setEditingRow(row);
     const selected = productions.find((production) => normalizeProductionJobNumber(production.transactionNo || production.jobCardNo) === normalizeProductionJobNumber(row.jobNo));
     setEditSelectedProductionId(String(selected?.id || ""));
-    setEditForm({ ...row, timestamp: row.timestamp ? toLocalDatetimeInput(new Date(row.timestamp)) : "" });
+    // Owner, 8-Dec-2026: an edited check is re-judged with the current Boardline QC Settings
+    // and wording (and gets the CS / complaint / special-remarks lines below).
+    // Only the warning texts are taken from the recalculation; every saved value stays as it is.
+    // Old (migrated) checks whose achieved values cannot be rebuilt keep their old texts.
+    const base: Partial<BoardLineQcCheck> = { ...row, timestamp: row.timestamp ? toLocalDatetimeInput(new Date(row.timestamp)) : "" };
+    const recalculated = calculateBoardLineForm(base, settings[0]);
+    const rebuilt = (["flapAchievedOs", "heightAchievedOs", "flapAchievedDs", "heightAchievedDs"] as const).every((key) => {
+      const saved = (row as any)[key];
+      return saved === undefined || saved === null || saved === "" || Number((recalculated as any)[key]) === Number(saved);
+    });
+    setEditForm(rebuilt ? {
+      ...base,
+      systemAutoCorrection1: recalculated.systemAutoCorrection1,
+      systemAutoCorrection2: recalculated.systemAutoCorrection2,
+      systemAutoCorrection3: recalculated.systemAutoCorrection3,
+      systemAutoCorrection4: recalculated.systemAutoCorrection4,
+      systemAutoCorrection5: recalculated.systemAutoCorrection5,
+      flapMinDs: recalculated.flapMinDs,
+      flapMaxDs: recalculated.flapMaxDs,
+    } : base);
   };
 
   const handleEditJobSelect = (productionId: string) => {
