@@ -83,6 +83,7 @@ const sections: FieldSection[] = [
       { key: "cuttingSizeRequired", label: "Cutting Size (Req.)", type: "number", readOnly: true },
       { key: "cuttingSizeMm", label: "Cutting Size (mm)", type: "number" },
       { key: "boardGsm", label: "B.GSM", type: "number" },
+      { key: "bgsmAchieved", label: "B.GSM Achieved", type: "number" },
       { key: "typeOfFlute", label: "Type of Flute" },
       { key: "boardThickness", label: "Board Thickness", type: "number" },
       { key: "moisture", label: "Moisture", type: "number" },
@@ -111,6 +112,7 @@ const sections: FieldSection[] = [
       { key: "systemAutoCorrection4", label: "System Auto-Correction:--", readOnly: true },
       { key: "systemAutoCorrection5", label: "System Auto-Correction -", readOnly: true },
       { key: "csCheckWarning", label: "CS Check", readOnly: true },
+      { key: "bgsmWarning", label: "B.GSM Check", readOnly: true },
     ],
   },
   {
@@ -156,6 +158,7 @@ const formSections: FieldSection[] = [
       { key: "flapHeightFlapDriveSide", label: "Flap - Height - Flap (Drive Side)" },
       { key: "cuttingSizeMm", label: "Cutting Size (mm)", type: "number" },
       { key: "boardGsm", label: "B.GSM", type: "number" },
+      { key: "bgsmAchieved", label: "B.GSM Achieved", type: "number" },
       { key: "typeOfFlute", label: "Type of Flute" },
       { key: "boardThickness", label: "Board Thickness", type: "number" },
       { key: "moisture", label: "Moisture", type: "number" },
@@ -341,6 +344,13 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
   // Message wording (owner, 7-Dec-2026): "<QC person> - Flap High on Operator Side"; cutting size
   // "<QC person> - Cutting Size Higher by 7 mm (Required 1200 - Actual 1207)".
   const highLow = (value: number, target: number) => (value > target ? "High" : "Low");
+  // B.GSM Achieved (owner, 8-Dec-2026): the board sample's measured GSM against the required
+  // B.GSM ± the B.GSM tolerance in Settings (default 3%).
+  const boardGsmRequired = toFiniteNumber(form.boardGsm);
+  const bgsmAchieved = toFiniteNumber(form.bgsmAchieved);
+  const bgsmTolerancePercent = Number.isFinite(Number(settings?.qcBgsmTolerancePercent)) && Number(settings?.qcBgsmTolerancePercent) >= 0 ? Number(settings?.qcBgsmTolerancePercent) : 3;
+  const bgsmOutside = isNumber(boardGsmRequired) && boardGsmRequired > 0 && isNumber(bgsmAchieved) && bgsmAchieved > 0 && qcPerson !== ""
+    && Math.abs(bgsmAchieved - boardGsmRequired) > boardGsmRequired * bgsmTolerancePercent / 100 + 1e-9;
   const mm = (value: number) => Number(Math.abs(value).toFixed(2)).toString();
 
   return {
@@ -358,6 +368,9 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
     flapLAchievedDs,
     samplingPlanQty,
     samplingCheckNo,
+    bgsmWarning: bgsmOutside
+      ? `${qcPerson} - B.GSM ${(bgsmAchieved as number) > (boardGsmRequired as number) ? "Higher" : "Lower"} by ${mm((bgsmAchieved as number) - (boardGsmRequired as number))} (Required ${mm(boardGsmRequired as number)} - Actual ${mm(bgsmAchieved as number)})`
+      : "",
     systemAutoCorrection1:
       !hasOsFlapInputs || !outside(flapAchievedOs as number, flapTarget, tol("flapOs"))
         ? ""
@@ -863,6 +876,7 @@ const wideMasterColumnKeys = new Set<keyof BoardLineQcCheck>([
   "systemAutoCorrection4",
   "systemAutoCorrection5",
   "csCheckWarning",
+  "bgsmWarning",
   "previousCustomerComplaintWarning",
   "specialRemarks",
   "photo",
@@ -973,6 +987,7 @@ export function BoardLineQcMaster() {
       systemAutoCorrection3: recalculated.systemAutoCorrection3,
       systemAutoCorrection4: recalculated.systemAutoCorrection4,
       systemAutoCorrection5: recalculated.systemAutoCorrection5,
+      bgsmWarning: recalculated.bgsmWarning,
       flapMinDs: recalculated.flapMinDs,
       flapMaxDs: recalculated.flapMaxDs,
       standard: recalculated.standard,

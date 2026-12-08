@@ -331,6 +331,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "pdi.boxWeightKg": Number(pdi?.boxWeightGrams) > 0 ? String(Number((Number(pdi?.boxWeightGrams) / 1000).toFixed(3))) : "",
     "pdi.remarks": sourceValue(pdi?.remarks),
     "pdi.qcPerson": sourceValue((pdi as AnyRecord)?.qcPerson || (pdi as AnyRecord)?.inspectedBy),
+    "boardline.bgsmAchieved": sourceValue((boardline as any)?.bgsmAchieved),
     "boardline.boardThickness": sourceValue(boardline?.boardThickness),
     "boardline.moisture": sourceValue(boardline?.moisture),
     "boardline.sheetWeightGrams": sourceValue(boardline?.sheetWeightGrams),
@@ -575,6 +576,9 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
       // A reading saved as 0 (e.g. moisture "0.00", CS "00") was not measured: treat it as blank.
       // Flap gap can truly be 0 mm.
       const reading = (key: string) => { const value = sourceMap[key] || ""; return !/flapGap/i.test(key) && /^\s*0*(?:\.0*)?\s*$/.test(value) ? "" : value; };
+      // Composite GSM (owner, 8-Dec-2026): a template cell tied to the PDI GSM also takes the
+      // Boardline QC B.GSM Achieved first.
+      if (cell.binding === "pdi.gsmAchieved" && parameter.code === "COMP_GSM" && "readings" in spec) return spec.readings.map(reading).find(Boolean) || "";
       if (cell.binding) return reading(cell.binding);
       if ("readings" in spec) {
         if (parts.obs.length === 1 && parameter.checkAllReadings) {

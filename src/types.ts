@@ -1124,6 +1124,9 @@ export interface BoardLineQcCheck {
   flapLAchievedDs?: number | "";
   /** "QC Team please check before CS" when the party is a CS Based Company. */
   csCheckWarning?: string;
+  /** Measured board GSM (owner, 8-Dec-2026) and its warning against Required B.GSM ± tolerance. */
+  bgsmAchieved?: number | string;
+  bgsmWarning?: string;
   /** Special remarks recorded for the item (ERP). */
   specialRemarks?: string;
   previousCustomerComplaintWarning?: string;

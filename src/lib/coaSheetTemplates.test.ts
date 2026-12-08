@@ -243,6 +243,10 @@ test("Composite GSM: standard from NPD, observation is the PDI GSM Achieved and 
   ] };
   const values = buildInitialCellValues(layout, { "item.compositeGsm": "595", "pdi.gsmAchieved": "602" });
   assert.deepEqual([values["c-7"].value, values["c-8"].value], ["595", "602"]);
+  const unbound: any = { ...layout, parameterRows: [layout.parameterRows[0], { id: "r", cells: [st("s-5", "1"), st("s-6", "COMPOSITE GSM (+- 3%) (g)", 2), inp("c-7", { binding: "item.compositeGsm" }), inp("c-8")] }] };
+  assert.equal(buildInitialCellValues(unbound, { "item.compositeGsm": "595", "boardline.bgsmAchieved": "607", "pdi.gsmAchieved": "602" })["c-8"].value, "607");
+  assert.equal(buildInitialCellValues(unbound, { "item.compositeGsm": "595", "pdi.gsmAchieved": "602" })["c-8"].value, "602");
+  assert.equal(buildInitialCellValues(layout, { "item.compositeGsm": "595", "boardline.bgsmAchieved": "607", "pdi.gsmAchieved": "602" })["c-8"].value, "607");
   const noPdi = buildInitialCellValues(layout, { "item.compositeGsm": "595" });
   assert.deepEqual([noPdi["c-7"].value, noPdi["c-8"].value], ["595", ""]);
   const cells = applyCoaParameterMarks(layout).parameterRows[1].cells;

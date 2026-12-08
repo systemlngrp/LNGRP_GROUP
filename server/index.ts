@@ -11992,6 +11992,8 @@ await db.query(`
         { table: "boardline_qc_checks", column: "samplingCheckNo", type: "VARCHAR(255)" },
         { table: "boardline_qc_checks", column: "bqcNo", type: "VARCHAR(50)" },
         { table: "boardline_qc_checks", column: "csCheckWarning", type: "TEXT" },
+        { table: "boardline_qc_checks", column: "bgsmAchieved", type: "DECIMAL(10,2)" },
+        { table: "boardline_qc_checks", column: "bgsmWarning", type: "TEXT" },
         { table: "printing_qc_checks", column: "ply", type: "VARCHAR(20)" },
         { table: "boardline_qc_checks", column: "specialRemarks", type: "TEXT" },
         { table: "boardline_qc_checks", column: "qcFormType", type: "VARCHAR(30)" },
