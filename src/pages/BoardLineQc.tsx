@@ -609,9 +609,12 @@ export function BoardLineQcForm() {
     const heightId = toOptionalNumber(rawItem.heightId, rawItem.hId, rawItem.height);
     const widthId = toOptionalNumber(rawItem.breadthId, rawItem.widthId, rawItem.wId, rawItem.width, rawItem.breadth);
     const lengthId = toOptionalNumber(rawItem.lengthId, rawItem.lId, rawItem.length);
-    const height = isNumber(heightId) && isNumber(ply) ? heightId + ply : toOptionalNumber(production.height, rawItem.hOd, rawItem.heightOd);
-    const width = isNumber(widthId) && isNumber(ply) ? widthId + ply : toOptionalNumber(production.breadth, rawItem.wOd, rawItem.widthOd);
-    const length = isNumber(lengthId) && isNumber(ply) ? lengthId + ply : toOptionalNumber(production.length, rawItem.lOd, rawItem.lengthOd);
+    // Owner, 8-Dec-2026: Standard, flap and cutting size use the item's OD (NPD); only an item
+    // without OD falls back to ID + ply.
+    const odOr = (od: number | "", id: number | "", fallback: number | "") => (isNumber(od) && od > 0 ? od : isNumber(id) && isNumber(ply) ? id + ply : fallback);
+    const height = odOr(toOptionalNumber(rawItem.hOd, rawItem.heightOd), heightId, toOptionalNumber(production.height));
+    const width = odOr(toOptionalNumber(rawItem.wOd, rawItem.widthOd), widthId, toOptionalNumber(production.breadth));
+    const length = odOr(toOptionalNumber(rawItem.lOd, rawItem.lengthOd), lengthId, toOptionalNumber(production.length));
     const part = firstText(rawItem.part, rawItem.noOfParts, production.noOfParts);
     const boardGsm = toOptionalNumber(production.boardGsmReq, production.gsm, rawItem.boardGsmReq, rawItem.gsm, rawItem.calculatedBGsm, rawItem.standardBGsm);
 
@@ -946,6 +949,18 @@ export function BoardLineQcMaster() {
     // Only the warning texts are taken from the recalculation; every saved value stays as it is.
     // Old (migrated) checks whose achieved values cannot be rebuilt keep their old texts.
     const base: Partial<BoardLineQcCheck> = { ...row, timestamp: row.timestamp ? toLocalDatetimeInput(new Date(row.timestamp)) : "" };
+    // Standard uses the item's OD (owner, 8-Dec-2026): refresh Height / Width / Length from NPD OD.
+    if (selected) {
+      const item = findItemAcrossSources(String(selected.itemId || selected.npdId || ""), selected.itemSource, selected.erpCode || selected.masterErp);
+      const rawItem: any = item?.raw || {};
+      const od = (...values: unknown[]) => { const value = toOptionalNumber(...values); return isNumber(value) && value > 0 ? value : ""; };
+      const hOd = od(rawItem.hOd, rawItem.heightOd);
+      const wOd = od(rawItem.wOd, rawItem.widthOd);
+      const lOd = od(rawItem.lOd, rawItem.lengthOd);
+      if (hOd !== "") base.heightOd = hOd;
+      if (wOd !== "") base.width = wOd;
+      if (lOd !== "") base.length = lOd;
+    }
     const recalculated = calculateBoardLineForm(base, settings[0]);
     const rebuilt = (["flapAchievedOs", "heightAchievedOs", "flapAchievedDs", "heightAchievedDs"] as const).every((key) => {
       const saved = (row as any)[key];
@@ -960,7 +975,10 @@ export function BoardLineQcMaster() {
       systemAutoCorrection5: recalculated.systemAutoCorrection5,
       flapMinDs: recalculated.flapMinDs,
       flapMaxDs: recalculated.flapMaxDs,
-    } : base);
+      standard: recalculated.standard,
+      flap: recalculated.flap,
+      cuttingSizeRequired: recalculated.cuttingSizeRequired,
+    } : { ...row, timestamp: base.timestamp });
   };
 
   const handleEditJobSelect = (productionId: string) => {
@@ -977,9 +995,12 @@ export function BoardLineQcMaster() {
     const heightId = toOptionalNumber(rawItem.heightId, rawItem.hId, rawItem.height);
     const widthId = toOptionalNumber(rawItem.breadthId, rawItem.widthId, rawItem.wId, rawItem.width, rawItem.breadth);
     const lengthId = toOptionalNumber(rawItem.lengthId, rawItem.lId, rawItem.length);
-    const height = isNumber(heightId) && isNumber(ply) ? heightId + ply : toOptionalNumber(production.height, rawItem.hOd, rawItem.heightOd);
-    const width = isNumber(widthId) && isNumber(ply) ? widthId + ply : toOptionalNumber(production.breadth, rawItem.wOd, rawItem.widthOd);
-    const length = isNumber(lengthId) && isNumber(ply) ? lengthId + ply : toOptionalNumber(production.length, rawItem.lOd, rawItem.lengthOd);
+    // Owner, 8-Dec-2026: Standard, flap and cutting size use the item's OD (NPD); only an item
+    // without OD falls back to ID + ply.
+    const odOr = (od: number | "", id: number | "", fallback: number | "") => (isNumber(od) && od > 0 ? od : isNumber(id) && isNumber(ply) ? id + ply : fallback);
+    const height = odOr(toOptionalNumber(rawItem.hOd, rawItem.heightOd), heightId, toOptionalNumber(production.height));
+    const width = odOr(toOptionalNumber(rawItem.wOd, rawItem.widthOd), widthId, toOptionalNumber(production.breadth));
+    const length = odOr(toOptionalNumber(rawItem.lOd, rawItem.lengthOd), lengthId, toOptionalNumber(production.length));
     const part = firstText(rawItem.part, rawItem.noOfParts, production.noOfParts);
     const boardGsm = toOptionalNumber(production.boardGsmReq, production.gsm, rawItem.boardGsmReq, rawItem.gsm, rawItem.calculatedBGsm, rawItem.standardBGsm);
     setEditForm((prev) => calculateBoardLineForm({ ...prev, jobNo, partyName, itemName, erp, heightOd: height, width, length, ply, part, typeOfFlute: firstText(production.flute, production.fluteType, rawItem.flute), boardGsm, sheetWeightGrams: toOptionalNumber(production.sheetWeight, rawItem.sheetWeightGrams, rawItem.calculatedWeightPerBox), planQty: toOptionalNumber(production.plannedQty, production.qty, rawItem.planQty, rawItem.orderQuantity), printingArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, prev.printingArtwork) }, settings[0]));
