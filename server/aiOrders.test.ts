@@ -107,7 +107,12 @@ describe("AI orders", () => {
     assert.deepEqual(orders.matchByCode(line("FPBI06957", "CFC BOUNCE 25G PROMO REV2 HPL"), items), { missing: "FPBI06957" });
     // No code: left to the AI.
     assert.deepEqual(orders.matchByCode(line("", "Corner pads"), items), {});
-    assert.deepEqual(orders.itemCodes("CFC BOUNCE 25G 450X300X250 SEP26_FPBI06943 4500018348"), ["FPB106943"]);
+    assert.deepEqual(orders.itemCodes("CFC BOUNCE 25G 450X300X250 SEP26_FPBI06943"), ["FPB106943"]);
+    // Digits-only codes (Emami): found in the item name and on the PO line.
+    assert.deepEqual(orders.itemCodes("PME-NR-RG-OL-180ML-MB-NP_151047405"), ["151047405"]);
+    const emami = [{ id: "e1", erp: "99970223", name: "PME-NR-RG-OL-180ML-MB-NP_151047405", rate: 33.6 }, { id: "e2", erp: "99970224", name: "PME-NR-RG-OL-90ML-MB-NP_151047406", rate: 20 }];
+    assert.equal(orders.matchByCode(line("151047405", "Master box 180 ml"), emami).item?.id, "e1");
+    assert.deepEqual(orders.matchByCode(line("151099999", "Master box 180 ml"), emami), { missing: "151099999" });
   });
 
   it("punches a new order once, skips duplicates and orders without a rate", async () => {

@@ -362,7 +362,9 @@ async function loadCompanyItems(db: Db, company: CompanyRow): Promise<Candidate[
 const normalizeCode = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
 export function itemCodes(text: unknown): string[] {
   const found = String(text || "").toUpperCase().match(/[A-Z0-9]*\d[A-Z0-9]*/g) || [];
-  return [...new Set(found.filter((token) => token.length >= 6 && /[A-Z]/.test(token) && /\d{4,}/.test(token)).map(normalizeCode))];
+  // A code mixes letters and digits (FPBI06957), or is digits only, 7 to 12 long (Emami's
+  // 151047405). Sizes (412X377X180), weights (180ML) and short numbers are not codes.
+  return [...new Set(found.filter((token) => (token.length >= 6 && /[A-Z]/.test(token) && /\d{4,}/.test(token)) || /^\d{7,12}$/.test(token)).map(normalizeCode))];
 }
 
 /**
@@ -371,7 +373,8 @@ export function itemCodes(text: unknown): string[] {
  * (a new item or revision: not matched by name either).
  */
 export function matchByCode(line: ExtractedLine, items: Candidate[]): { item?: Candidate; missing?: string } {
-  const codes = itemCodes(`${line.customerCode} ${line.description}`);
+  // The line's own code field first; the description only when the PO gives no code field.
+  const codes = itemCodes(line.customerCode).length ? itemCodes(line.customerCode) : itemCodes(line.description);
   if (!codes.length) return {};
   const hits = items.filter((item) => { const own = itemCodes(item.name); return codes.some((code) => own.includes(code)); });
   if (hits.length === 1) return { item: hits[0] };
