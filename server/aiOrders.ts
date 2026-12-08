@@ -583,13 +583,20 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
       const where = status === "All" ? "o.`aiApproval` IS NOT NULL AND o.`aiApproval` <> ''" : "o.`aiApproval` = ? AND COALESCE(o.`status`, '') <> 'Cancelled'";
       const [rows] = await ctx.db.query(
         `SELECT o.\`id\`, o.\`orderNo\`, o.\`orderDate\`, o.\`firmId\`, o.\`firmName\`, o.\`companyId\`, c.\`name\` AS companyName, o.\`itemId\`, o.\`erpCode\`, o.\`itemDescription\`, n.\`itemName\`,
-                o.\`qty\`, o.\`rate\`, o.\`orderAmount\`, o.\`poNumber\`, o.\`poDate\`, o.\`status\`, o.\`aiApproval\`, o.\`aiTaskId\`, o.\`aiNote\`, o.\`aiApprovedBy\`, o.\`aiApprovedAt\`, o.\`remarks\`, o.\`whatsappSendStatus\`,
-                t.\`title\` AS taskTitle
-           FROM \`orders\` o LEFT JOIN \`companies\` c ON c.\`id\` = o.\`companyId\` LEFT JOIN \`npd\` n ON n.\`id\` = o.\`itemId\` LEFT JOIN \`tasks\` t ON t.\`id\` = o.\`aiTaskId\`
+                o.\`qty\`, o.\`rate\`, o.\`orderAmount\`, o.\`poNumber\`, o.\`poDate\`, o.\`status\`, o.\`aiApproval\`, o.\`aiTaskId\`, o.\`aiNote\`, o.\`aiApprovedBy\`, o.\`aiApprovedAt\`, o.\`remarks\`, o.\`whatsappSendStatus\`
+           FROM \`orders\` o LEFT JOIN \`companies\` c ON c.\`id\` = o.\`companyId\` LEFT JOIN \`npd\` n ON n.\`id\` = o.\`itemId\`
           WHERE ${where} ORDER BY o.\`orderDate\` DESC, o.\`orderNo\` DESC LIMIT 500`,
         status === "All" ? [] : [status],
       );
       const ids = (rows as any[]).map((row) => String(row.id));
+      // Task titles are matched here, not joined in SQL: the task tables use another collation
+      // than the app's older tables on the live database, and MySQL refuses such a join.
+      const taskIds = [...new Set((rows as any[]).map((row) => String(row.aiTaskId || "")).filter(Boolean))];
+      const titles = new Map<string, string>();
+      if (taskIds.length) {
+        const [taskRows] = await ctx.db.query("SELECT `id`, `title` FROM `tasks` WHERE `id` IN (?)", [taskIds]);
+        for (const row of taskRows as any[]) titles.set(String(row.id), String(row.title || ""));
+      }
       const schedules = new Map<string, { date: string; qty: number }[]>();
       if (ids.length) {
         const [schRows] = await ctx.db.query("SELECT `orderId`, `scheduledDate`, `qty` FROM `orders_schedule` WHERE `orderId` IN (?) ORDER BY `scheduledDate`", [ids]);
@@ -599,10 +606,10 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
           schedules.set(String(row.orderId), list);
         }
       }
-      return res.json((rows as any[]).map((row) => ({ ...row, qty: num(row.qty), rate: num(row.rate), orderAmount: num(row.orderAmount), schedules: schedules.get(String(row.id)) || [] })));
+      return res.json((rows as any[]).map((row) => ({ ...row, qty: num(row.qty), rate: num(row.rate), orderAmount: num(row.orderAmount), taskTitle: titles.get(String(row.aiTaskId || "")) || "", schedules: schedules.get(String(row.id)) || [] })));
     } catch (error) {
       console.error(`${LOG} list failed`, (error as Error).message);
-      return res.status(500).json({ error: "Unable to load the AI orders." });
+      return res.status(500).json({ error: `Unable to load the AI orders: ${String((error as Error).message || "").slice(0, 200)}` });
     }
   });
 
