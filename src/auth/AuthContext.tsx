@@ -205,6 +205,8 @@ const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   "/gate-entry/master": ["/gate-entry/form"],
   "/gate-pass/master": ["/gate-pass/form"],
   "/orders/master": ["/orders/form"],
+  // One link for salesmen (owner, 8-Dec-2026): opens with either form.
+  "/orders/new-entry": ["/orders/form", "/orders/new-schedule"],
   "/billing/master": ["/billing/pending"],
   "/loading/master": ["/loading/direct"],
   "/purchase-orders/pending-approval": ["/purchase-orders/create"],

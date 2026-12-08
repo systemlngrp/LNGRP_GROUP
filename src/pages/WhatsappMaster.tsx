@@ -208,12 +208,28 @@ const DEFAULT_NEW_ORDER_MESSAGE = `🧾 *NEW ORDER*
 *Schedules:*
 {{scheduleLines}}`;
 
+const UNLINKED_SCHEDULE_MENU = "/orders/new-schedule";
+/** Unlinked Schedule (8-Dec-2026): sent to the New Order group; only this text is used from here. */
+const DEFAULT_UNLINKED_SCHEDULE_MESSAGE = `📅 *UNLINKED SCHEDULE*
+_Order not linked yet_
+
+*No.:* {{uschNo}}
+*Customer:* {{customer}}
+*Item:* {{itemName}}
+*ERP:* {{erpCode}}
+*Schedule Date:* {{scheduleDate}}
+*Qty:* {{qty}}
+*PO No.:* {{poNumber}}
+*Remarks:* {{remarks}}
+*Entered By:* {{enteredBy}}`;
+
 function defaultMessageForMenu(menu: string) {
   const reportKey = whatsappReportKeyForMenu(menu);
   if (reportKey) return DEFAULT_WHATSAPP_REPORT_MESSAGES[reportKey];
   if (menu === QC_SCORE_MENU) return DEFAULT_QC_SCORE_MESSAGE;
   if (menu === PRINTING_SHIFT_MENU) return DEFAULT_PRINTING_SHIFT_MESSAGE;
   if (menu === NEW_ORDER_MENU) return DEFAULT_NEW_ORDER_MESSAGE;
+  if (menu === UNLINKED_SCHEDULE_MENU) return DEFAULT_UNLINKED_SCHEDULE_MESSAGE;
   if (menu === LOADING_SLIP_MENU) return DEFAULT_LOADING_SLIP_MESSAGE;
   if (menu === MRR_MENU) return DEFAULT_MRR_MESSAGE;
   if (menu === REEL_RETURN_MENU) return DEFAULT_REEL_RETURN_MESSAGE;

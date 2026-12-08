@@ -134,6 +134,21 @@ export const DEFAULT_NEW_ORDER_MESSAGE = `🧾 *NEW ORDER*
 *Order By:* {{orderBy}}
 *Schedules:*
 {{scheduleLines}}`;
+/** Unlinked Schedule message (owner, 8-Dec-2026): sent to the New Order group when a
+ * schedule is entered without an order. Empty label lines are left out. */
+export const WHATSAPP_UNLINKED_SCHEDULE_MENU = "/orders/new-schedule";
+export const DEFAULT_UNLINKED_SCHEDULE_MESSAGE = `📅 *UNLINKED SCHEDULE*
+_Order not linked yet_
+
+*No.:* {{uschNo}}
+*Customer:* {{customer}}
+*Item:* {{itemName}}
+*ERP:* {{erpCode}}
+*Schedule Date:* {{scheduleDate}}
+*Qty:* {{qty}}
+*PO No.:* {{poNumber}}
+*Remarks:* {{remarks}}
+*Entered By:* {{enteredBy}}`;
 export const MESSAGE_AUTO_SENDER_URL = "https://app.messageautosender.com/api/v1/message/create";
 export const DEFAULT_LOADING_SLIP_MESSAGE = `🚚 *LOADING SLIP*
 

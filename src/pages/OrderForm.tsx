@@ -92,6 +92,29 @@ export function OrderForm() {
 
   const currentSourceItems = itemsBySource[itemSource] || [];
 
+  // "Create Order" from Pending Schedule Linking (owner, 8-Dec-2026) opens this form with
+  // the unlinked schedule's company and item filled: ?company=&source=&item=.
+  const prefillDoneRef = useRef(false);
+  useEffect(() => {
+    if (prefillDoneRef.current) return;
+    const query = new URLSearchParams(location.search);
+    const prefillCompany = query.get("company") || "";
+    if (!prefillCompany) { prefillDoneRef.current = true; return; }
+    const prefillSource = normalizeOrderItemSource(query.get("source") || "FG");
+    const prefillItem = query.get("item") || "";
+    const sourceItems = itemsBySource[prefillSource] || [];
+    if (!companies.length || (prefillItem && !sourceItems.length)) return;
+    prefillDoneRef.current = true;
+    setCompanyId(prefillCompany);
+    setItemSource(prefillSource);
+    const item = prefillItem ? sourceItems.find((entry) => entry.id === prefillItem) : undefined;
+    if (item) {
+      setItemId(item.id);
+      setErpCode(item.erp || "");
+      if (typeof item.rate !== "undefined") setRate(String(item.rate ?? ""));
+    }
+  }, [companies.length, itemsBySource, location.search]);
+
   // PO rules (owner, 5-Dec-2026): Verbal PO = VERBAL-DD/MM/YY-ERP; no PO Number (Ref No. or Verbal)
   // may be on two active orders anywhere. Cancelled orders do not count. Spaces / case ignored.
   const verbalPoNumber = (date: string, erp: string) => {
@@ -821,6 +844,9 @@ export function OrderForm() {
   return (
     <div className="space-y-6">
       <div>
+        {canOpenPage("/orders/new-entry") && (
+          <button type="button" onClick={() => navigate("/orders/new-entry")} className="mb-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">← New Entry</button>
+        )}
         <h2 className="text-center text-xl font-bold text-black uppercase tracking-tight">Order Form</h2>
         <div className="hidden">
           <input

@@ -1,0 +1,264 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Link2, Plus, X } from "lucide-react";
+import { useData } from "../hooks/useData";
+import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
+import { Spinner } from "../components/Spinner";
+import type { Company, Order, OrderSchedule } from "../types";
+import { computePendingScheduleOrders, fmtDmy, fmtQty, fmtRate, indiaToday, type PendingScheduleOrder } from "../lib/scheduleEntry";
+
+type UnlinkedSchedule = {
+  id: string;
+  uschNo: string;
+  companyId: string;
+  companyName: string;
+  itemSource: string;
+  itemId: string | null;
+  itemName: string;
+  erpCode: string | null;
+  scheduledDate: string;
+  qty: number;
+  poNumber: string | null;
+  remarks: string | null;
+  status: string;
+  enteredBy: string;
+  enteredAt: string;
+  linkedBy?: string | null;
+  linkedAt?: string | null;
+  rejectRemark?: string | null;
+  links: Array<{ orderNo: string; scheduleNo: string; qty: number }>;
+  whatsappSendStatus?: string | null;
+};
+
+const poKey = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toUpperCase();
+const itemKeyOf = (row: UnlinkedSchedule) => (row.itemId ? `${String(row.itemSource || "FG").toUpperCase()}:${row.itemId}` : `OTHER:${String(row.itemName || "").replace(/^OTHER:\s*/i, "").trim().replace(/\s+/g, " ").toLowerCase()}`);
+const dmyTime = (value: unknown) => { const date = new Date(String(value || "")); return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
+
+/**
+ * Pending Schedule Linking (owner, 8-Dec-2026): Unlinked Schedules entered from New Schedule
+ * are linked here to one or more pending orders (the real SCH schedules are made then),
+ * or rejected with a reason.
+ */
+export function ScheduleLinking() {
+  const navigate = useNavigate();
+  const [orders] = useData<Order>("orders", [], { firmScope: "all" });
+  const [schedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
+  const [companies] = useData<Company>("companies", []);
+  const { resolveOrderItem } = useOrderItemCatalog({ includeMaterials: false });
+
+  const [tab, setTab] = useState<"Pending" | "Linked" | "Rejected">("Pending");
+  const [rows, setRows] = useState<UnlinkedSchedule[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [splitQty, setSplitQty] = useState<Record<string, string>>({});
+  const [linkDate, setLinkDate] = useState("");
+  const [rejectId, setRejectId] = useState<string | null>(null);
+  const [rejectRemark, setRejectRemark] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError("");
+    try {
+      const token = window.localStorage.getItem("authToken") || "";
+      const response = await fetch(`/api/unlinked-schedules?status=${encodeURIComponent(tab)}`, { headers: { Authorization: `Bearer ${token}` } });
+      const body = await response.json().catch(() => []);
+      if (!response.ok) throw new Error((body as any).error || "Could not load.");
+      setRows(Array.isArray(body) ? body : []);
+    } catch (error) {
+      setLoadError((error as Error).message || "Could not load the unlinked schedules.");
+    } finally {
+      setLoading(false);
+    }
+  }, [tab]);
+  useEffect(() => { void load(); }, [load]);
+
+  const pendingAll = useMemo(() => computePendingScheduleOrders({ orders, schedules, companies, resolveOrderItem }), [companies, orders, resolveOrderItem, schedules]);
+
+  // Orders of the same company, the same item first; an order with the same PO is marked.
+  const candidatesFor = useCallback((row: UnlinkedSchedule) => {
+    const key = itemKeyOf(row);
+    return pendingAll
+      .filter((order) => String(order.order.companyId) === String(row.companyId))
+      .map((order) => ({ ...order, sameItem: order.itemKey === key || (row.erpCode && order.erp === row.erpCode), samePo: Boolean(row.poNumber) && poKey(order.order.poNumber) === poKey(row.poNumber) }))
+      .sort((a, b) => Number(b.samePo) - Number(a.samePo) || Number(b.sameItem) - Number(a.sameItem));
+  }, [pendingAll]);
+
+  const openLink = (row: UnlinkedSchedule) => {
+    const candidates = candidatesFor(row).filter((order) => order.sameItem);
+    const preferred = candidates.find((order) => order.samePo && order.yetToSchedule >= row.qty) || (candidates.length === 1 && candidates[0].yetToSchedule >= row.qty ? candidates[0] : undefined);
+    setSplitQty(preferred ? { [preferred.order.id]: String(row.qty) } : {});
+    const today = indiaToday();
+    setLinkDate(row.scheduledDate < today ? today : row.scheduledDate);
+    setOpenId(row.id);
+    setActionError("");
+    setNotice("");
+  };
+
+  const post = async (url: string, payload: unknown) => {
+    const token = window.localStorage.getItem("authToken") || "";
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(payload) });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || "Request failed.");
+    return body;
+  };
+
+  const doLink = async (row: UnlinkedSchedule) => {
+    const parts = Object.entries(splitQty).map(([orderId, value]) => ({ orderId, qty: Number(value) })).filter((part) => part.qty > 0);
+    const total = parts.reduce((sum, part) => sum + part.qty, 0);
+    if (!parts.length) return setActionError("Enter the qty on the order(s) to link.");
+    if (Math.abs(total - row.qty) > 1e-9) return setActionError(`Linked qty ${fmtQty(total)} must equal ${fmtQty(row.qty)}.`);
+    if (!linkDate || linkDate < indiaToday()) return setActionError("Previous date scheduling is not allowed.");
+    setBusy(true);
+    setActionError("");
+    try {
+      const body = await post(`/api/unlinked-schedules/${encodeURIComponent(row.id)}/link`, { parts, scheduledDate: linkDate });
+      setNotice(`${row.uschNo} linked: ${(body.links || []).map((link: any) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", ")}`);
+      setOpenId(null);
+      await load();
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doReject = async () => {
+    if (!rejectId) return;
+    if (!rejectRemark.trim()) return setActionError("Enter the reason for rejecting.");
+    setBusy(true);
+    setActionError("");
+    try {
+      await post(`/api/unlinked-schedules/${encodeURIComponent(rejectId)}/reject`, { remark: rejectRemark.trim() });
+      setRejectId(null);
+      setRejectRemark("");
+      await load();
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createOrder = (row: UnlinkedSchedule) => {
+    const query = new URLSearchParams({ company: row.companyId || "" });
+    if (row.itemId) { query.set("source", row.itemSource || "FG"); query.set("item", row.itemId); }
+    navigate(`/orders/form?${query.toString()}`);
+  };
+
+  const field = (labelText: string, value: React.ReactNode) => (
+    <><span className="text-slate-500">{labelText}</span><span className="text-right font-semibold text-slate-800 break-words">{value || "-"}</span></>
+  );
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      <h2 className="flex items-center justify-center gap-2 text-xl font-bold uppercase tracking-tight text-black"><Link2 className="h-6 w-6 text-amber-600" /> Pending Schedule Linking</h2>
+      <div className="flex flex-wrap justify-center gap-2">
+        {(["Pending", "Linked", "Rejected"] as const).map((value) => (
+          <button key={value} type="button" onClick={() => { setTab(value); setOpenId(null); }} className={`rounded-full px-4 py-2 text-sm font-bold ${tab === value ? "bg-amber-600 text-white" : "border border-slate-300 bg-white text-slate-700"}`}>{value}</button>
+        ))}
+      </div>
+      {notice && <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">✔ {notice}</div>}
+      {loadError && <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm font-semibold text-red-700">{loadError}</div>}
+      {loading ? <div className="flex justify-center p-6"><Spinner /></div> : rows.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-sm font-semibold text-slate-500">No {tab.toLowerCase()} unlinked schedules.</div>
+      ) : (
+        <div className="space-y-3">
+          {rows.map((row) => {
+            const open = openId === row.id;
+            const candidates = open ? candidatesFor(row) : [];
+            const splitTotal = Object.values(splitQty).reduce((sum, value) => sum + (Number(value) || 0), 0);
+            return (
+              <div key={row.id} className={`rounded-xl border-2 bg-white p-3 shadow-sm sm:p-4 ${open ? "border-amber-400" : "border-slate-200"}`}>
+                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-base font-black text-amber-800">{row.uschNo}</span>
+                      <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-black uppercase text-amber-800">{row.status === "Pending" ? "Not linked" : row.status}</span>
+                    </div>
+                    <div className="text-sm font-bold text-slate-900">{row.companyName}</div>
+                    <div className="text-xs text-slate-600">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</div>
+                    <div className="mt-2 grid max-w-md grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                      {field("Schedule Date", fmtDmy(row.scheduledDate))}
+                      {field("Qty", <b className="text-emerald-700">{fmtQty(row.qty)}</b>)}
+                      {field("PO No.", row.poNumber)}
+                      {field("Remarks", row.remarks)}
+                      {field("Entered By", `${row.enteredBy} • ${dmyTime(row.enteredAt)}`)}
+                      {row.status === "Linked" && field("Linked", row.links.map((link) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", "))}
+                      {row.status !== "Pending" && field(row.status === "Linked" ? "Linked By" : "Rejected By", `${row.linkedBy || "-"} • ${dmyTime(row.linkedAt)}`)}
+                      {row.status === "Rejected" && field("Reason", row.rejectRemark)}
+                    </div>
+                  </div>
+                  {row.status === "Pending" && (
+                    <div className="grid grid-cols-3 gap-2 md:flex md:flex-col">
+                      <button type="button" onClick={() => (open ? setOpenId(null) : openLink(row))} className="rounded-lg bg-sky-600 px-3 py-2.5 text-sm font-bold text-white">{open ? "Close" : "Link"}</button>
+                      <button type="button" onClick={() => createOrder(row)} className="flex items-center justify-center gap-1 rounded-lg border border-emerald-400 bg-emerald-50 px-3 py-2.5 text-sm font-bold text-emerald-800"><Plus className="h-4 w-4" /> Order</button>
+                      <button type="button" onClick={() => { setRejectId(row.id); setRejectRemark(""); setActionError(""); }} className="rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-sm font-bold text-red-700">Reject</button>
+                    </div>
+                  )}
+                </div>
+
+                {open && (
+                  <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-bold uppercase text-slate-600">Schedule Date</label>
+                        <input type="date" min={indiaToday()} value={linkDate} onChange={(event) => setLinkDate(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base sm:text-sm" />
+                        {row.scheduledDate < indiaToday() && <p className="mt-1 text-xs font-semibold text-amber-700">Entered for {fmtDmy(row.scheduledDate)}, which has passed — pick today or later.</p>}
+                      </div>
+                      <div className="self-end text-sm font-bold">
+                        Linked qty: <span className={Math.abs(splitTotal - row.qty) < 1e-9 ? "text-emerald-700" : "text-red-600"}>{fmtQty(splitTotal)}</span> / {fmtQty(row.qty)}
+                      </div>
+                    </div>
+                    {candidates.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-sm font-semibold text-slate-600">No pending order of this company. Use “+ Order” to create one, then link.</div>
+                    ) : (
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-slate-600">Enter the qty on the order (split across orders if one is not enough):</p>
+                        {candidates.map((order: PendingScheduleOrder & { sameItem: boolean | "" | null; samePo: boolean }) => (
+                          <div key={order.order.id} className={`flex flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center ${order.samePo ? "border-emerald-400 bg-emerald-50" : order.sameItem ? "border-sky-300 bg-sky-50" : "border-slate-200 bg-white opacity-80"}`}>
+                            <div className="min-w-0 flex-1 text-xs">
+                              <div className="text-sm font-black">{order.order.orderNo} {order.samePo && <span className="ml-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] text-white">SAME PO</span>}{!order.sameItem && <span className="ml-1 rounded bg-slate-500 px-1.5 py-0.5 text-[10px] text-white">OTHER ITEM</span>}</div>
+                              <div className="text-slate-600">{order.itemName}{order.erp ? ` (${order.erp})` : ""}</div>
+                              <div className="text-slate-600">PO {order.order.poNumber || "-"} • {fmtDmy((order.order as any).poDate || order.order.orderDate)} • {fmtRate(order.order.rate)} • Qty {fmtQty(order.orderQty)} • Scheduled {fmtQty(order.scheduledQty)} • <b className="text-emerald-700">Yet {fmtQty(order.yetToSchedule)}</b></div>
+                            </div>
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min={0}
+                              max={order.yetToSchedule}
+                              value={splitQty[order.order.id] || ""}
+                              onChange={(event) => setSplitQty((prev) => ({ ...prev, [order.order.id]: event.target.value }))}
+                              placeholder="Qty"
+                              className={`w-full rounded-lg border px-3 py-2.5 text-base sm:w-32 sm:text-sm ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-slate-300"}`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {actionError && <div className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm font-semibold text-red-700">{actionError}</div>}
+                    <button type="button" disabled={busy || candidates.length === 0} onClick={() => doLink(row)} className="w-full rounded-lg bg-emerald-600 px-6 py-3 text-base font-bold text-white disabled:opacity-50 sm:w-auto">{busy ? <Spinner /> : "Link and create schedule"}</button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {rejectId && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center">
+          <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-4 shadow-xl">
+            <div className="flex items-center justify-between"><h3 className="text-base font-black">Reject {rows.find((row) => row.id === rejectId)?.uschNo}</h3><button type="button" onClick={() => setRejectId(null)}><X className="h-5 w-5" /></button></div>
+            <textarea value={rejectRemark} onChange={(event) => setRejectRemark(event.target.value)} rows={3} placeholder="Reason (e.g. duplicate, wrong entry)" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-base sm:text-sm" />
+            {actionError && <div className="text-sm font-semibold text-red-700">{actionError}</div>}
+            <button type="button" disabled={busy} onClick={doReject} className="w-full rounded-lg bg-red-600 px-4 py-3 font-bold text-white disabled:opacity-50">{busy ? <Spinner /> : "Reject"}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

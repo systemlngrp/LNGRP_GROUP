@@ -25,7 +25,9 @@ import {
   ChevronDown,
   ChevronRight,
   Camera
-  ,ArrowLeftRight
+  ,ArrowLeftRight,
+  CalendarPlus,
+  Link2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -114,10 +116,13 @@ const materialReturnItems: NavItem[] = [
 ];
 
 const orderItems: NavItem[] = [
+  { name: "New Entry", href: "/orders/new-entry", icon: ClipboardList },
   { name: "Order Form", href: "/orders/form", icon: ClipboardList },
+  { name: "New Schedule", href: "/orders/new-schedule", icon: CalendarPlus },
   { name: "Pending Salesman Approval", href: "/orders/pending-ph", icon: UserCheck, countKey: "/orders/pending-ph" },
   { name: "Pending Qty Approval", href: "/orders/pending-qty-approval", icon: UserCheck },
   { name: "Pending Scheduling", href: "/orders/pending-scheduling", icon: Activity, countKey: "/orders/pending-scheduling" },
+  { name: "Pending Schedule Linking", href: "/orders/schedule-linking", icon: Link2 },
   { name: "Orders Master", href: "/orders/master", icon: FileText },
   { name: "Scheduled Orders Master", href: "/orders/scheduled", icon: Database },
   { name: "Canceled Orders", href: "/orders/canceled", icon: X },

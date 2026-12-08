@@ -28,7 +28,7 @@ import { cancelScheduleQty, listScheduleCancels, logScheduleCancels, ScheduleCan
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
-import { DEFAULT_NEW_ORDER_MESSAGE, WHATSAPP_NEW_ORDER_MENU, DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappReportMessage, sendWhatsappTextMessage, sendWhatsappGateEntryMessage, resolveWhatsappGateEntryTemplate, DEFAULT_GATE_ENTRY_MESSAGE, WHATSAPP_GATE_ENTRY_MENU, type WhatsappSendStage } from "./whatsappSender.js";
+import { DEFAULT_NEW_ORDER_MESSAGE, WHATSAPP_NEW_ORDER_MENU, DEFAULT_UNLINKED_SCHEDULE_MESSAGE, WHATSAPP_UNLINKED_SCHEDULE_MENU, fillQcTemplate, DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappReportMessage, sendWhatsappTextMessage, sendWhatsappGateEntryMessage, resolveWhatsappGateEntryTemplate, DEFAULT_GATE_ENTRY_MESSAGE, WHATSAPP_GATE_ENTRY_MENU, type WhatsappSendStage } from "./whatsappSender.js";
 import { DEFAULT_PRINTING_SHIFT_MESSAGE, PREVIOUS_PRINTING_SHIFT_MESSAGE, PREVIOUS_MACHINE_PRINTING_SHIFT_MESSAGE, PRINTING_SHIFT_MENU, todaysDuePrintingShifts, latestFinishedPrintingShift, duePrintingShifts, indiaNowParts, renderPrintingShiftMessage, shiftDueAt, shiftEndAt, type PrintingShift } from "./printingShiftReport.js";
 import { QC_SCORE_MENU, buildQcScoreForDate, renderQcScoreWhatsappTemplate, validQcScoreDate } from "./qcScoreWhatsapp.js";
 import { writeLoadingSlipPdf } from "./loadingSlipPdf.js";
@@ -19493,6 +19493,241 @@ app.post("/api/order-qty-requests/:id/decision", async (req, res) => {
   } catch (error) {
     console.error("[order-qty-requests] decision failed", (error as Error).message);
     return res.status(500).json({ error: "Unable to save the decision." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// New Schedule form and Unlinked Schedules (owner, 8-Dec-2026).
+// New Schedule adds one schedule to an order the user picks. When the order is
+// not known, the schedule is kept as an Unlinked Schedule (USCH/yy-yy/0001); it is
+// not a real schedule (no planning, dispatch or loading) until a user with
+// Pending Schedule Linking access links it to one or more orders.
+const NEW_SCHEDULE_PAGE = "/orders/new-schedule";
+const SCHEDULE_LINKING_PAGE = "/orders/schedule-linking";
+function hasExactPage(user: AuthUser, page: string) {
+  if (user.role === "Admin") return true;
+  if (user.status !== "Active") return false;
+  const list = user.menuAccess || [];
+  return list.includes("*") || list.includes(page);
+}
+let unlinkedScheduleTableReady = false;
+async function ensureUnlinkedScheduleTable(db: mysql.Pool | mysql.PoolConnection) {
+  if (unlinkedScheduleTableReady) return;
+  await db.query("CREATE TABLE IF NOT EXISTS `unlinked_schedules` (id VARCHAR(64) NOT NULL PRIMARY KEY, uschNo VARCHAR(50) NOT NULL, companyId VARCHAR(64) NULL, companyName VARCHAR(255) NULL, itemSource VARCHAR(20) NULL, itemId VARCHAR(64) NULL, itemName VARCHAR(500) NULL, erpCode VARCHAR(100) NULL, scheduledDate VARCHAR(20) NOT NULL, qty DECIMAL(15,2) NOT NULL, poNumber VARCHAR(100) NULL, remarks VARCHAR(500) NULL, status VARCHAR(20) NOT NULL DEFAULT 'Pending', enteredById VARCHAR(64) NULL, enteredBy VARCHAR(255) NULL, enteredAt VARCHAR(40) NULL, linkedBy VARCHAR(255) NULL, linkedAt VARCHAR(40) NULL, links TEXT NULL, rejectRemark VARCHAR(500) NULL, whatsappSendStatus VARCHAR(30) NULL, whatsappSendError TEXT NULL, whatsappSentAt VARCHAR(40) NULL, KEY idx_usch_status (status), UNIQUE KEY uq_usch_no (uschNo))");
+  unlinkedScheduleTableReady = true;
+}
+async function generateUschNo(db: mysql.Pool | mysql.PoolConnection, dateKey: string) {
+  const fy = getShortFinancialYear(dateKey) || getShortFinancialYear();
+  const [rows] = await db.query("SELECT uschNo FROM `unlinked_schedules` WHERE uschNo LIKE ? ORDER BY CAST(SUBSTRING_INDEX(uschNo, '/', -1) AS UNSIGNED) DESC LIMIT 1", [`USCH/${fy}/%`]);
+  const last = Number.parseInt(String((rows as any[])[0]?.uschNo || "").split("/").pop() || "0", 10) || 0;
+  return `USCH/${fy}/${String(last + 1).padStart(4, "0")}`;
+}
+const showDmy = (value: unknown) => { const [y, m, d] = String(value || "").slice(0, 10).split("-"); return y && m && d ? `${d}-${m}-${y}` : String(value || ""); };
+
+/**
+ * Adds one schedule to an order inside the caller's transaction. The order must be in
+ * Pending Scheduling, the date today or later and not before the Order Date, and the
+ * qty within the order's Yet to Schedule qty. Returns the new schedule, or an error.
+ */
+async function addScheduleToOrder(conn: mysql.PoolConnection, input: { orderId: string; scheduledDate: string; qty: number; who: string }) {
+  const [orderRows] = await conn.query("SELECT o.id, o.orderNo, o.orderDate, o.qty, o.status, o.firmId, COALESCE(NULLIF(o.firmName, ''), f.firmName) AS firmName FROM `orders` o LEFT JOIN `firms` f ON f.id = o.firmId WHERE o.id = ? LIMIT 1 FOR UPDATE", [input.orderId]);
+  const order = (orderRows as any[])[0];
+  if (!order) return { error: "Order not found." };
+  if (String(order.status || "") !== "Pending Scheduling") return { error: `${order.orderNo || "The order"} is not in Pending Scheduling (status: ${order.status || "-"}).` };
+  if (!PLAN_DATE_TEXT.test(input.scheduledDate)) return { error: "Enter a valid Schedule Date." };
+  if (input.scheduledDate < indiaTodayKey()) return { error: "Previous date scheduling is not allowed." };
+  const dateError = scheduleDateRuleError({ orderDate: order.orderDate, scheduledDate: input.scheduledDate });
+  if (dateError) return { error: dateError };
+  if (!Number.isFinite(input.qty) || input.qty <= 0) return { error: "Enter the Schedule Qty above 0." };
+  const [sumRows] = await conn.query("SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) AS total FROM `orders_schedule` WHERE orderId = ?", [input.orderId]);
+  const scheduledTotal = Number((sumRows as any[])[0]?.total || 0);
+  const orderQty = Number(order.qty || 0);
+  const yetToSchedule = orderQty - scheduledTotal;
+  if (input.qty > yetToSchedule + 1e-9) return { error: `Qty ${input.qty} is more than the Yet to Schedule qty (${Math.max(0, yetToSchedule)}) of ${order.orderNo}.` };
+  const id = crypto.randomUUID();
+  const scheduleNo = await generateScheduleNo(conn, input.scheduledDate);
+  const now = new Date().toISOString();
+  await conn.query(
+    "INSERT INTO `orders_schedule` (id, orderId, firmId, firmName, scheduleNo, scheduledDate, qty, producedQty, canceledQty, updatedBy, updateTimestamp) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
+    [id, input.orderId, order.firmId || null, order.firmName || null, scheduleNo, input.scheduledDate, input.qty, input.who, now]
+  );
+  const fullyScheduled = scheduledTotal + input.qty >= orderQty - 1e-9;
+  if (fullyScheduled) await conn.query("UPDATE `orders` SET status = 'Scheduled', updatedBy = ?, updateTimestamp = ? WHERE id = ?", [input.who, now, input.orderId]);
+  return { id, scheduleNo, orderNo: String(order.orderNo || ""), fullyScheduled };
+}
+
+app.post("/api/schedule-entry", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!hasExactPage(user, NEW_SCHEDULE_PAGE)) return res.status(403).json({ error: "You do not have access to New Schedule." });
+  const db = await getPool().catch(() => null);
+  if (!db) return res.status(503).json({ error: "DB connection not available" });
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await addScheduleToOrder(conn, { orderId: String(req.body?.orderId || "").trim(), scheduledDate: String(req.body?.scheduledDate || "").trim(), qty: Number(req.body?.qty), who: String(user.name || user.email || "User") });
+    if ("error" in result) { await conn.rollback(); return res.status(400).json({ error: result.error }); }
+    await conn.commit();
+    publishRealtimeDataChange(["orders", "orders_schedule"]);
+    return res.json({ ok: true, ...result });
+  } catch (error) {
+    try { await conn.rollback(); } catch {}
+    console.error("[schedule-entry] failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to save the schedule." });
+  } finally {
+    conn.release();
+  }
+});
+
+/** Unlinked Schedule WhatsApp: New Order group and credentials; the text from the
+ * New Schedule template in WhatsApp Master when one is active. Sent once. */
+async function processUnlinkedScheduleWhatsapp(db: mysql.Pool, id: string) {
+  try {
+    const [claim] = await db.query("UPDATE `unlinked_schedules` SET whatsappSendStatus = 'Sending' WHERE id = ? AND COALESCE(whatsappSentAt, '') = '' AND COALESCE(whatsappSendStatus, 'Pending') IN ('Pending', 'Failed')", [id]);
+    if (!(claim as mysql.ResultSetHeader).affectedRows) return;
+    const [orderConfigRows] = await db.query("SELECT loginId, pass, groupId FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_NEW_ORDER_MENU]);
+    const config = (orderConfigRows as any[])[0];
+    if (!config || !config.loginId || !config.pass || config.pass === "********" || !config.groupId) {
+      await db.query("UPDATE `unlinked_schedules` SET whatsappSendStatus = 'Not Configured', whatsappSendError = ? WHERE id = ?", ["No active New Order WhatsApp configuration with valid credentials was found.", id]);
+      return;
+    }
+    const [templateRows] = await db.query("SELECT message FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [WHATSAPP_UNLINKED_SCHEDULE_MENU]);
+    const template = String((templateRows as any[])[0]?.message || "").trim() || DEFAULT_UNLINKED_SCHEDULE_MESSAGE;
+    const [rows] = await db.query("SELECT * FROM `unlinked_schedules` WHERE id = ? LIMIT 1", [id]);
+    const row = (rows as any[])[0] || {};
+    const message = fillQcTemplate(template, {
+      uschNo: String(row.uschNo || ""), customer: String(row.companyName || ""), itemName: String(row.itemName || ""), erpCode: String(row.erpCode || ""),
+      scheduleDate: showDmy(row.scheduledDate), qty: Number(row.qty || 0).toLocaleString("en-IN"), poNumber: String(row.poNumber || ""),
+      remarks: String(row.remarks || ""), enteredBy: String(row.enteredBy || ""),
+    }).trim();
+    const result = await sendWhatsappGateEntryMessage({ loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message }, message, []);
+    if (result.status === "Sent") await db.query("UPDATE `unlinked_schedules` SET whatsappSendStatus = 'Sent', whatsappSendError = NULL, whatsappSentAt = ? WHERE id = ?", [new Date().toISOString(), id]);
+    else await db.query("UPDATE `unlinked_schedules` SET whatsappSendStatus = 'Failed', whatsappSendError = ? WHERE id = ?", [String((result as any).error || "Send failed").slice(0, 1000), id]);
+  } catch (error) {
+    await db.query("UPDATE `unlinked_schedules` SET whatsappSendStatus = 'Failed', whatsappSendError = ? WHERE id = ?", [(error as Error).message.slice(0, 1000), id]).catch(() => undefined);
+  }
+}
+
+app.get("/api/unlinked-schedules", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureUnlinkedScheduleTable(db);
+    const status = String(req.query.status || "Pending");
+    const [rows] = status === "All"
+      ? await db.query("SELECT * FROM `unlinked_schedules` ORDER BY enteredAt DESC LIMIT 1000")
+      : await db.query("SELECT * FROM `unlinked_schedules` WHERE status = ? ORDER BY enteredAt DESC LIMIT 1000", [status]);
+    return res.json((rows as any[]).map((row) => { let links: any[] = []; try { links = JSON.parse(String(row.links || "[]")); } catch { links = []; } return { ...row, qty: Number(row.qty || 0), links }; }));
+  } catch (error) {
+    console.error("[unlinked-schedules] list failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to load the unlinked schedules." });
+  }
+});
+
+app.post("/api/unlinked-schedules", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!hasExactPage(user, NEW_SCHEDULE_PAGE)) return res.status(403).json({ error: "You do not have access to New Schedule." });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureUnlinkedScheduleTable(db);
+    const companyId = String(req.body?.companyId || "").trim();
+    const scheduledDate = String(req.body?.scheduledDate || "").trim();
+    const qty = Number(req.body?.qty);
+    const itemName = String(req.body?.itemName || "").trim().slice(0, 500);
+    if (!companyId) return res.status(400).json({ error: "Select the Company." });
+    if (!itemName) return res.status(400).json({ error: "Select the ERP / Item." });
+    if (!PLAN_DATE_TEXT.test(scheduledDate)) return res.status(400).json({ error: "Enter a valid Schedule Date." });
+    if (scheduledDate < indiaTodayKey()) return res.status(400).json({ error: "Previous date scheduling is not allowed." });
+    if (!Number.isFinite(qty) || qty <= 0) return res.status(400).json({ error: "Enter the Schedule Qty above 0." });
+    const [companyRows] = await db.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [companyId]);
+    const company = (companyRows as any[])[0];
+    if (!company) return res.status(400).json({ error: "Company not found." });
+    const id = crypto.randomUUID();
+    let uschNo = "";
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      uschNo = await generateUschNo(db, scheduledDate);
+      try {
+        await db.query(
+          "INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending')",
+          [id, uschNo, companyId, String(company.name || ""), String(req.body?.itemSource || "FG").slice(0, 20), String(req.body?.itemId || "").slice(0, 64) || null, itemName, String(req.body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(req.body?.poNumber || "").trim().slice(0, 100) || null, String(req.body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString()]
+        );
+        break;
+      } catch (error) {
+        if ((error as any)?.code !== "ER_DUP_ENTRY" || attempt === 2) throw error;
+      }
+    }
+    void processUnlinkedScheduleWhatsapp(db, id);
+    return res.json({ ok: true, id, uschNo });
+  } catch (error) {
+    console.error("[unlinked-schedules] create failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to save the unlinked schedule." });
+  }
+});
+
+app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!hasExactPage(user, SCHEDULE_LINKING_PAGE)) return res.status(403).json({ error: "You do not have access to link schedules." });
+  const db = await getPool().catch(() => null);
+  if (!db) return res.status(503).json({ error: "DB connection not available" });
+  await ensureUnlinkedScheduleTable(db);
+  const parts = (Array.isArray(req.body?.parts) ? req.body.parts : []).map((part: any) => ({ orderId: String(part?.orderId || "").trim(), qty: Number(part?.qty) })).filter((part: any) => part.orderId);
+  const scheduledDateInput = String(req.body?.scheduledDate || "").trim();
+  if (!parts.length) return res.status(400).json({ error: "Pick at least one order." });
+  if (new Set(parts.map((part: any) => part.orderId)).size !== parts.length) return res.status(400).json({ error: "The same order is picked twice." });
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query("SELECT * FROM `unlinked_schedules` WHERE id = ? LIMIT 1 FOR UPDATE", [String(req.params.id || "")]);
+    const usch = (rows as any[])[0];
+    if (!usch) { await conn.rollback(); return res.status(404).json({ error: "Unlinked schedule not found." }); }
+    if (String(usch.status) !== "Pending") { await conn.rollback(); return res.status(400).json({ error: `${usch.uschNo} is already ${usch.status}.` }); }
+    const total = parts.reduce((sum: number, part: any) => sum + (Number.isFinite(part.qty) ? part.qty : 0), 0);
+    if (Math.abs(total - Number(usch.qty || 0)) > 1e-9) { await conn.rollback(); return res.status(400).json({ error: `The linked qty (${total}) must equal the unlinked schedule qty (${Number(usch.qty || 0)}).` }); }
+    const scheduledDate = scheduledDateInput || String(usch.scheduledDate || "");
+    const who = String(user.name || user.email || "User");
+    const links: any[] = [];
+    for (const part of parts) {
+      const [orderRows] = await conn.query("SELECT companyId FROM `orders` WHERE id = ? LIMIT 1", [part.orderId]);
+      const companyId = String((orderRows as any[])[0]?.companyId || "");
+      if (companyId && usch.companyId && companyId !== String(usch.companyId)) { await conn.rollback(); return res.status(400).json({ error: "An order of another company cannot be linked." }); }
+      const result = await addScheduleToOrder(conn, { orderId: part.orderId, scheduledDate, qty: part.qty, who });
+      if ("error" in result) { await conn.rollback(); return res.status(400).json({ error: result.error }); }
+      links.push({ orderId: part.orderId, orderNo: result.orderNo, scheduleId: result.id, scheduleNo: result.scheduleNo, qty: part.qty, scheduledDate });
+    }
+    await conn.query("UPDATE `unlinked_schedules` SET status = 'Linked', linkedBy = ?, linkedAt = ?, links = ? WHERE id = ?", [who, new Date().toISOString(), JSON.stringify(links), usch.id]);
+    await conn.commit();
+    publishRealtimeDataChange(["orders", "orders_schedule"]);
+    return res.json({ ok: true, links });
+  } catch (error) {
+    try { await conn.rollback(); } catch {}
+    console.error("[unlinked-schedules] link failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to link the schedule." });
+  } finally {
+    conn.release();
+  }
+});
+
+app.post("/api/unlinked-schedules/:id/reject", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!hasExactPage(user, SCHEDULE_LINKING_PAGE)) return res.status(403).json({ error: "You do not have access to link schedules." });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureUnlinkedScheduleTable(db);
+    const remark = String(req.body?.remark || "").trim().slice(0, 500);
+    if (!remark) return res.status(400).json({ error: "Enter the reason for rejecting." });
+    const [result] = await db.query("UPDATE `unlinked_schedules` SET status = 'Rejected', rejectRemark = ?, linkedBy = ?, linkedAt = ? WHERE id = ? AND status = 'Pending'", [remark, String(user.name || user.email || "User"), new Date().toISOString(), String(req.params.id || "")]);
+    if (!(result as mysql.ResultSetHeader).affectedRows) return res.status(400).json({ error: "This unlinked schedule is no longer pending." });
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("[unlinked-schedules] reject failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to reject the schedule." });
   }
 });
 
