@@ -341,7 +341,11 @@ export function boardlineWarningLines(record: Record<string, unknown>) {
 export function fillQcTemplate(template: string, values: Record<string, string>) {
   const fill = (line: string) => line.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? "");
   const isHeading = (line: string) => /^\s*\*[^*:]+\*\s*$/.test(line);
-  const hasData = (line: string) => fill(line).replace(/^\s*\*[^*]*:\*\s*/, "").trim() !== "";
+  // A value of 0 / 0.00 counts as no data (owner, 8-Dec-2026).
+  const hasData = (line: string) => {
+    const value = fill(line).replace(/^\s*\*[^*]*:\*\s*/, "").trim();
+    return value !== "" && !/^[-+]?0+(?:\.0+)?$/.test(value);
+  };
   const lines = template.split("\n");
   const out: string[] = [];
   for (let index = 0; index < lines.length; index += 1) {
