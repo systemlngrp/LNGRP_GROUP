@@ -92,6 +92,24 @@ describe("AI orders", () => {
     assert.match(String(orders.matchCompany(companies, "Hindustan Unilever", "").reason), /not found/);
   });
 
+  it("matches items by the customer's code, and does not guess when the code is new", () => {
+    const items = [
+      { id: "a", erp: "99970235", name: "CFC BOUNCE 25G REV2 MONSSON SEP26_FPBI06943", rate: 0 },
+      { id: "b", erp: "99970433", name: "CFC BOUNCE DC 25G JUN26 HPL_FPBI06757", rate: 0 },
+      { id: "c", erp: "90250101", name: "CFC BOUNCE 28GM 144PKS HPL  FPBI05926", rate: 0 },
+    ];
+    const line = (code: string, description: string) => ({ description, customerCode: code, qty: 1, rate: 0, deliveries: [] });
+    assert.equal(orders.matchByCode(line("FPBI06943", "CFC BOUNCE 25G"), items).item?.id, "a");
+    // A scan read I as 1.
+    assert.equal(orders.matchByCode(line("FPB106757", "CFC BOUNCE 25G"), items).item?.id, "b");
+    assert.equal(orders.matchByCode(line("", "CFC BOUNCE 28GM FPBI05926"), items).item?.id, "c");
+    // A code no item carries: a new item, not matched by name.
+    assert.deepEqual(orders.matchByCode(line("FPBI06957", "CFC BOUNCE 25G PROMO REV2 HPL"), items), { missing: "FPBI06957" });
+    // No code: left to the AI.
+    assert.deepEqual(orders.matchByCode(line("", "Corner pads"), items), {});
+    assert.deepEqual(orders.itemCodes("CFC BOUNCE 25G 450X300X250 SEP26_FPBI06943 4500018348"), ["FPB106943"]);
+  });
+
   it("punches a new order once, skips duplicates and orders without a rate", async () => {
     orders.resetAiOrderSchemaForTests();
     const { db, sqlite } = makeDb();
