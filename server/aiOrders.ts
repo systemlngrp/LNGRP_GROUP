@@ -398,6 +398,20 @@ async function existingOrder(db: Db, input: { companyId: string; poNumber: strin
   return "";
 }
 
+/** The last invoice rate of this item to this party within a year, if any. */
+export async function lastPartyBilling(db: Db, itemId: string, companyId: string, today = indiaToday()): Promise<{ rate: number; invoiceNo: string; date: string } | null> {
+  if (!itemId || !companyId) return null;
+  const since = new Date(Date.parse(`${today}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10);
+  const [rows] = await db.query(
+    "SELECT ili.`rate`, inv.`invoiceNo`, inv.`date` FROM `invoice_line_items` ili JOIN `invoices` inv ON inv.`id` = ili.`invoiceId` WHERE COALESCE(NULLIF(ili.`npdId`, ''), ili.`itemId`) = ? AND inv.`companyId` = ? AND inv.`date` >= ? ORDER BY inv.`date` DESC, inv.`id` DESC LIMIT 1",
+    [itemId, companyId, since],
+  );
+  const row = (rows as any[])[0];
+  const rate = num(row?.rate);
+  return row && rate > 0 ? { rate, invoiceNo: String(row.invoiceNo || ""), date: String(row.date || "").slice(0, 10) } : null;
+}
+const dmy = (value: string) => { const [y, m, d] = String(value || "").slice(0, 10).split("-"); return y && m && d ? `${d}-${m}-${y}` : value; };
+
 // ---------- the AI's actor ----------
 
 /** The app user the AI saves as: the System Admin login, else any active Admin. */
@@ -432,20 +446,32 @@ async function handleNewOrder(db: Db, job: Job, ext: Extracted, company: Company
       if (!poKey(po.poNumber)) { await skip("no PO number in the mail"); continue; }
       if (!(line.qty > 0)) { await skip("no quantity in the mail"); continue; }
       if (!Number.isInteger(line.qty)) { await skip(`qty ${line.qty} is not a whole number`); continue; }
-      if (!(line.rate > 0)) { await skip("rate not given in the PO"); continue; }
       const duplicate = await existingOrder(db, { companyId: company.id, poNumber: po.poNumber, itemId: item?.id || "", description: line.description, qty: line.qty, poDate: po.poDate });
       if (duplicate) { await skip(duplicate); continue; }
+      // No rate in the PO: the last bill of this item to this party within a year; else the
+      // order waits in Pending AI Approval without a rate until the approver fills it.
+      let rate = line.rate > 0 ? line.rate : 0;
+      let rateNote = "";
+      if (!rate) {
+        const billed = item ? await lastPartyBilling(db, item.id, company.id) : null;
+        if (billed) {
+          rate = billed.rate;
+          rateNote = `Rate not in PO; taken from last billing of this item for this party: ${billed.rate} (Invoice ${billed.invoiceNo}, ${dmy(billed.date)}).`;
+        } else {
+          rateNote = `Rate not available (not in PO${item ? ", no bill of this item to this party in the last year" : ", item not matched"}); enter it in Pending AI Approval before approving.`;
+        }
+      }
       const id = crypto.randomUUID();
       const payload: Record<string, any> = {
         id, firmId: firm.id, firmName: firm.name, orderDate, companyId: company.id,
         poType: "Ref No.", poNumber: po.poNumber, ...(po.poDate && po.poDate <= orderDate ? { poDate: po.poDate } : {}),
         itemSource: "FG", itemId: item?.id || "", npdId: item?.id || undefined, erpCode: item?.erp || "",
         ...(item ? {} : { itemDescription: line.description || line.customerCode }),
-        qty: line.qty, rate: line.rate, orderAmount: Math.round(line.qty * line.rate * 100) / 100,
+        qty: line.qty, rate, orderAmount: Math.round(line.qty * rate * 100) / 100,
         orderBy: "AI", remarks: `Punched by AI from mail: ${clean(mailSubject, 150)}`,
         status: "Pending PH", whatsappSendStatus: "Pending",
         aiApproval: "Pending", aiTaskId: job.taskId,
-        aiNote: item ? `Item matched by AI: ${label}.` : `Item not matched with confidence ("${line.description}"); select the ERP in Pending PO & ERP Selection.`,
+        aiNote: [item ? `Item matched by AI: ${label}.` : `Item not matched with confidence ("${line.description}"); select the ERP in Pending PO & ERP Selection.`, rateNote].filter(Boolean).join(" "),
         updatedBy: "AI", updateTimestamp: nowIso(),
       };
       const saved = await deps!.saveRecord("orders", payload, actor.id, { aiOrderInternal: true });
@@ -464,7 +490,8 @@ async function handleNewOrder(db: Db, job: Job, ext: Extracted, company: Company
         scheduledQty += delivery.qty;
       }
       const parts = [
-        `Order punched by AI: ${orderNo || "new order"}, ${company.name}, ${label}, Qty ${showQty(line.qty)} @ ${line.rate}, PO ${po.poNumber}`,
+        `Order punched by AI: ${orderNo || "new order"}, ${company.name}, ${label}, Qty ${showQty(line.qty)} @ ${rate || "no rate"}, PO ${po.poNumber}`,
+        rateNote,
         scheduled ? `${scheduled} schedule row${scheduled === 1 ? "" : "s"}` : "",
         skippedDates.length ? `schedule dates not added (before today or above the qty): ${skippedDates.join(", ")}` : "",
         item ? "" : "ERP not matched: select it in Pending PO & ERP Selection",
@@ -721,6 +748,14 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
           // A new number in the new firm's own series.
           payload.orderNo = await deps.newOrderNo(firmId, String(order.orderDate || indiaToday()).slice(0, 10));
           firmNote += ` Firm changed to ${payload.firmName} (new no. ${payload.orderNo}, was ${order.orderNo}).`;
+        }
+        // A rate is needed before approval; the approver may also correct it.
+        const rate = req.body?.rate === undefined || req.body?.rate === "" ? num(order.rate) : num(req.body.rate);
+        if (!(rate > 0)) return res.status(400).json({ error: "Enter the rate before approving." });
+        if (Math.abs(rate - num(order.rate)) > 1e-9) {
+          firmNote += ` Rate set to ${rate}${num(order.rate) > 0 ? ` (was ${num(order.rate)})` : ""}.`;
+          payload.rate = rate;
+          payload.orderAmount = Math.round(num(order.qty) * rate * 100) / 100;
         }
         // Approved here: the order now goes through the normal approval (rate rule or Pending Salesman Approval).
         Object.assign(payload, { aiApproval: "Approved", status: "Pending PH", approvedTimestamp: null, approvedEmail: null });

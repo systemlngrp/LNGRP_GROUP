@@ -40,6 +40,8 @@ function makeDb() {
     CREATE TABLE mail_messages (id TEXT PRIMARY KEY, sender TEXT, subject TEXT, bodyText TEXT, receivedAt TEXT);
     CREATE TABLE mail_attachments (id TEXT PRIMARY KEY, mailId TEXT, filename TEXT, mimeType TEXT, localPath TEXT);
     CREATE TABLE task_mails (taskId TEXT, mailId TEXT);
+    CREATE TABLE invoices (id TEXT PRIMARY KEY, invoiceNo TEXT, date TEXT, companyId TEXT);
+    CREATE TABLE invoice_line_items (id TEXT PRIMARY KEY, invoiceId TEXT, itemId TEXT, npdId TEXT, rate REAL);
     CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT, gstNo TEXT, orderFirmId TEXT, active TEXT);
     CREATE TABLE firms (id TEXT PRIMARY KEY, firmName TEXT, shortName TEXT);
     CREATE TABLE npd (id TEXT PRIMARY KEY, erp TEXT, itemName TEXT, rate TEXT, companyId TEXT, customerName TEXT);
@@ -126,7 +128,7 @@ describe("AI orders", () => {
 
     const extraction = JSON.stringify({
       kind: "new_order", partyName: "Emami Ltd", partyGstin: "", pos: [{ poNumber: "6500674704", poDate: today, lines: [
-        { description: "5 Ply Master Box 450x300x250", qty: 1300, rate: 12.5, deliveries: [{ date: later(3), qty: 500 }, { date: "2020-01-01", qty: 100 }] },
+        { description: "5 Ply Master Box 450x300x250", qty: 1300, rate: 0, deliveries: [{ date: later(3), qty: 500 }, { date: "2020-01-01", qty: 100 }] },
         { description: "Corner pads", qty: 2000, rate: 0, deliveries: [] },
         { description: "3 Ply Shipper", qty: 800, rate: 8, deliveries: [] },
       ] }],
@@ -137,31 +139,40 @@ describe("AI orders", () => {
       calls.push(text.startsWith("Match") ? "match" : "extract");
       return text.startsWith("Match") ? JSON.stringify({ matches: [{ line: 0, itemId: "i1", sure: true }, { line: 2, itemId: "i2", sure: false }] }) : extraction;
     };
+    // The party's last bill of the matched item, within a year: an older bill and another party's do not count.
+    sqlite.exec(`INSERT INTO invoices VALUES ('v1', 'LNCB-2/26-27/02668', '${later(-20)}', 'c1'), ('v2', 'OLD/1', '${later(-400)}', 'c1'), ('v3', 'OTHER/1', '${later(-1)}', 'c2');
+      INSERT INTO invoice_line_items VALUES ('l1', 'v1', 'i1', 'i1', 12.25), ('l2', 'v2', 'i1', 'i1', 9), ('l3', 'v3', 'i1', 'i1', 15);`);
     assert.equal(await orders.processOrderQueue(db, generate, async () => [], () => false), "ok");
     assert.deepEqual(calls, ["extract", "match"]);
 
     const made = sqlite.prepare("SELECT * FROM orders ORDER BY orderNo").all() as any[];
-    assert.equal(made.length, 2);
-    // Matched item, saved as AI with Pending AI Approval, Unit-II for a party with no firm lock.
-    assert.deepEqual([made[0].itemId, made[0].firmId, made[0].aiApproval, made[0].orderBy, made[0].status, made[0].qty], ["i1", "f2", "Pending", "AI", "Pending PH", 1300]);
+    assert.equal(made.length, 3);
+    // Matched item, saved as AI with Pending AI Approval, Unit-II for a party with no firm lock;
+    // no rate in the PO, so the party's last bill within a year.
+    assert.deepEqual([made[0].itemId, made[0].firmId, made[0].aiApproval, made[0].orderBy, made[0].status, made[0].qty, made[0].rate], ["i1", "f2", "Pending", "AI", "Pending PH", 1300, 12.25]);
+    // No rate and no bill: punched without a rate, filled in Pending AI Approval.
+    assert.deepEqual([made[1].itemDescription, made[1].rate], ["Corner pads", 0]);
     // Not matched with confidence: saved without an ERP, with the description.
-    assert.deepEqual([made[1].itemId, made[1].itemDescription], ["", "3 Ply Shipper"]);
+    assert.deepEqual([made[2].itemId, made[2].itemDescription, made[2].rate], ["", "3 Ply Shipper", 8]);
     assert.equal(saved.find((entry) => entry.table === "orders").flags.aiOrderInternal, true);
     assert.equal(saved.find((entry) => entry.table === "orders").data.whatsappSendStatus, "Pending");
     // Only the future delivery became a schedule row.
     assert.deepEqual((sqlite.prepare("SELECT scheduledDate, qty FROM orders_schedule").all() as any[]).map((row) => [row.scheduledDate, row.qty]), [[later(3), 500]]);
     const remarks = (sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't1' ORDER BY createdAt").all() as any[]).map((row) => String(row.remark));
     assert.ok(remarks.some((text) => /^Order punched by AI: ORD\/1, Emami Limited/.test(text) && /1 schedule row/.test(text) && /not added .*2020-01-01/.test(text)));
-    assert.ok(remarks.some((text) => /Not punched by AI .*Corner pads.*rate not given in the PO/.test(text)));
-    // A second reading of the same mail does not repeat the remark.
+    assert.ok(remarks.some((text) => /ORD\/1.*Rate not in PO; taken from last billing of this item for this party: 12.25 \(Invoice LNCB-2\/26-27\/02668/.test(text)));
+    assert.ok(remarks.some((text) => /ORD\/2.*Corner pads.*@ no rate.*Rate not available/.test(text)));
+    // A second reading of the same mail punches nothing again and repeats no remark.
+    const before = (sqlite.prepare("SELECT COUNT(*) AS n FROM task_remarks WHERE taskId = 't1'").get() as any).n;
     sqlite.exec("UPDATE ai_order_jobs SET status = 'Waiting'");
     await orders.processOrderQueue(db, generate, async () => [], () => false);
-    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM task_remarks WHERE taskId = 't1' AND remark LIKE '%Corner pads%'").get() as any).n, 1);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM task_remarks WHERE taskId = 't1'").get() as any).n, before);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n, 3);
 
     // The same PO arriving again in another task is not punched twice.
     await orders.queueOrderMail(db, "t2", { id: "m2", receivedAt: now }, "new_order");
     await orders.processOrderQueue(db, generate, async () => [], () => false);
-    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n, 2);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n, 3);
     const again = (sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't2'").all() as any[]).map((row) => String(row.remark));
     assert.ok(again.some((text) => /already on Order ORD\/1/.test(text)));
     assert.ok(again.some((text) => /already on Order ORD\/2/.test(text)));

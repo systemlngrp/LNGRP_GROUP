@@ -51,7 +51,7 @@ export function OrdersPendingAiApproval() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
-  const [edits, setEdits] = useState<Record<string, { firmId?: string; companyId?: string; remark?: string }>>({});
+  const [edits, setEdits] = useState<Record<string, { firmId?: string; companyId?: string; remark?: string; rate?: string }>>({});
   const [savingId, setSavingId] = useState("");
 
   const load = useCallback(async () => {
@@ -73,12 +73,14 @@ export function OrdersPendingAiApproval() {
   const activeCompanies = useMemo(() => [...companies].filter((company: any) => company.active !== "No").sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))), [companies]);
   const words = searchWords(searchTerm);
   const shown = useMemo(() => rows.filter((row) => matchesTableSearch([row.orderNo, row.companyName, row.itemName, row.itemDescription, row.erpCode, row.poNumber, row.firmName, row.taskTitle], words)), [rows, words]);
-  const setEdit = (id: string, patch: { firmId?: string; companyId?: string; remark?: string }) => setEdits((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+  const setEdit = (id: string, patch: { firmId?: string; companyId?: string; remark?: string; rate?: string }) => setEdits((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
 
   const decide = async (row: AiOrder, decision: "Approve" | "Reject") => {
     const edit = edits[row.id] || {};
     const remark = String(edit.remark || "").trim();
     if (decision === "Reject" && !remark) { setError("Enter the remark to reject."); return; }
+    const rate = Number(edit.rate ?? row.rate);
+    if (decision === "Approve" && !(rate > 0)) { setError(`${row.orderNo}: enter the rate before approving.`); return; }
     setSavingId(row.id);
     setError("");
     setMessage("");
@@ -86,7 +88,7 @@ export function OrdersPendingAiApproval() {
       const response = await fetch(`/api/ai-orders/${encodeURIComponent(row.id)}/decision`, {
         method: "POST",
         headers: authHeaders(true),
-        body: JSON.stringify({ decision, remark, firmId: edit.firmId || row.firmId, companyId: edit.companyId || row.companyId }),
+        body: JSON.stringify({ decision, remark, rate: decision === "Approve" ? rate : undefined, firmId: edit.firmId || row.firmId, companyId: edit.companyId || row.companyId }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || "Unable to save the decision.");
@@ -163,12 +165,21 @@ export function OrdersPendingAiApproval() {
                     </select>
                   </td>
                   <td className={`${td} min-w-[200px]`}>
-                    {row.itemId ? <>{row.itemName || "-"}{row.erpCode ? <div className="text-[11px] text-slate-600">ERP {row.erpCode}</div> : null}</> : <><span className="font-semibold">{row.itemDescription || "-"}</span><div className="text-[11px] font-bold text-amber-700">ERP not matched: select it in Pending PO &amp; ERP Selection after approval</div></>}
-                    {row.itemId && row.aiNote ? <div className="mt-1 text-[11px] text-slate-600">{row.aiNote}</div> : null}
+                    {row.itemId ? <>{row.itemName || "-"}{row.erpCode ? <div className="text-[11px] text-slate-600">ERP {row.erpCode}</div> : null}</> : <span className="font-semibold">{row.itemDescription || "-"}</span>}
+                    {row.aiNote ? <div className={`mt-1 text-[11px] ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-600"}`}>{row.aiNote}</div> : null}
                   </td>
                   <td className={`${td} whitespace-nowrap`}>{row.poNumber || "-"}{row.poDate ? <div className="text-[11px] text-slate-600">{formatDate(row.poDate)}</div> : null}</td>
                   <td className={`${td} text-right font-bold`}>{fmt(row.qty)}</td>
-                  <td className={`${td} text-right`}>{Number(row.rate || 0).toFixed(2)}</td>
+                  <td className={td}>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={edit.rate ?? (row.rate > 0 ? String(row.rate) : "")}
+                      onChange={(event) => setEdit(row.id, { rate: event.target.value.replace(/[^0-9.]/g, "") })}
+                      placeholder="Enter rate"
+                      className={`h-9 w-24 rounded border-2 px-2 text-right text-xs font-bold ${Number(edit.rate ?? row.rate) > 0 ? "border-black bg-yellow-50" : "border-red-600 bg-red-50"}`}
+                    />
+                  </td>
                   <td className={`${td} whitespace-nowrap text-xs`}>{row.schedules.length ? row.schedules.map((entry) => <div key={`${entry.date}-${entry.qty}`}>{formatDate(entry.date)} · {fmt(entry.qty)}</div>) : "-"}</td>
                   <td className={`${td} min-w-[180px] text-xs`}>{row.aiTaskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.aiTaskId)}`} className="font-semibold text-indigo-700 underline">{row.taskTitle || "Open task"}</a> : "-"}</td>
                   <td className={td}><input type="text" value={edit.remark || ""} onChange={(event) => setEdit(row.id, { remark: event.target.value })} maxLength={500} placeholder="Needed to reject" className="h-9 w-44 rounded border-2 border-black bg-yellow-50 px-2 text-xs" /></td>

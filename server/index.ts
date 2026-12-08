@@ -13373,8 +13373,9 @@ async function processNewOrderWhatsappDelivery(db: mysql.Pool, orderId: string):
     const values = {
       orderNo: order.orderNo, orderDate: dmy(order.orderDate), firm: order.firmName, customer: order.companyName,
       itemName: order.itemName || order.npdItemName || order.itemDescription, erpCode: order.erpCode || order.npdErp, poNumber: order.poNumber,
-      qty: qty.toLocaleString("en-IN"), rate: rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }),
-      value: (qty * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+      // An AI order without a rate yet (filled in Pending AI Approval) says so.
+      qty: qty.toLocaleString("en-IN"), rate: rate > 0 ? rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "No rate available",
+      value: rate > 0 ? (qty * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "No rate available",
       orderBy: order.orderByName || order.updatedBy || order.createdBy,
       scheduleLines: (scheduleRows as any[]).length ? (scheduleRows as any[]).map((row) => `• ${dmy(row.scheduledDate)} – ${Number(row.qty || 0).toLocaleString("en-IN")}`).join("\n") : "Not scheduled yet",
     };
@@ -15573,7 +15574,16 @@ const createHandlers = (tableName: string) => {
           }
           const rateNumber = Number(data.rate);
           if (!Number.isFinite(rateNumber) || rateNumber <= 0) {
-            return res.status(400).json({ error: "Rate must be greater than 0." });
+            // An order punched by the AI may wait in Pending AI Approval without a rate; the
+            // approver fills it there before approving (owner, 8-Dec-2026).
+            let aiPending = (req as any).aiOrderInternal === true && String(data.aiApproval || "") === "Pending";
+            if (!aiPending && String(data.id || "").trim()) {
+              try {
+                const [aiRows] = await db.query("SELECT aiApproval FROM `orders` WHERE id = ? LIMIT 1", [String(data.id).trim()]);
+                aiPending = String((aiRows as any[])[0]?.aiApproval || "") === "Pending";
+              } catch { aiPending = false; }
+            }
+            if (!aiPending) return res.status(400).json({ error: "Rate must be greater than 0." });
           }
         }
 
