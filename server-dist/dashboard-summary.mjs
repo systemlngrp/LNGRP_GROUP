@@ -1054,8 +1054,8 @@ function getProductionEffectiveType(production, item) {
 function getRequiredMachinesForProduction(production, item, mapping, machines) {
   const source = getProductionEffectiveType(production, item);
   if (source === "PHP" || source === "PLATE") {
-    const linkedSourceJobId = String(production.phpScheduledJobId || production.plateScheduledJobId || "").trim();
-    if (!linkedSourceJobId) return [];
+    const linkedSourceJobId2 = String(production.phpScheduledJobId || production.plateScheduledJobId || "").trim();
+    if (!linkedSourceJobId2) return [];
     const methodology = String(production.methodology || "").trim().toUpperCase();
     if (methodology === "CORRUGATION") {
       return [
@@ -1094,6 +1094,18 @@ function getCurrentProcessingMachine(processing, productionId, requiredMachines)
 }
 
 // src/lib/productionScheduleQty.ts
+var linkedSourceJobId = (production) => String(production.phpScheduledJobId || production.plateScheduledJobId || "").trim();
+function buildOrderSourceByScheduleId(schedules, orders) {
+  const sourceByOrderId = new Map(orders.map((order) => [String(order.id), String(order.itemSource || "FG").trim().toUpperCase()]));
+  const map = /* @__PURE__ */ new Map();
+  schedules.forEach((schedule) => map.set(String(schedule.id), sourceByOrderId.get(String(schedule.orderId)) || "FG"));
+  return map;
+}
+function isSecondaryLinkedJob(production, orderItemSource) {
+  if (!linkedSourceJobId(production)) return false;
+  const source = String(orderItemSource || "FG").trim().toUpperCase();
+  return source !== "PHP" && source !== "PLATE";
+}
 function buildLinkedScheduleMap(rows) {
   const map = /* @__PURE__ */ new Map();
   rows.forEach((row) => {
@@ -1108,7 +1120,7 @@ function hasFilledFfgValue(production) {
   const value = Number(production.prodFromFFG);
   return Number.isFinite(value) && value > 0;
 }
-function buildScheduleConsumptionByScheduleId(productions, phpJobs = [], plateJobs = [], supply) {
+function buildScheduleConsumptionByScheduleId(productions, phpJobs = [], plateJobs = [], supply, orderSourceByScheduleId) {
   const map = /* @__PURE__ */ new Map();
   const jobScheduleById = /* @__PURE__ */ new Map();
   const emptySummary = () => ({
@@ -1131,6 +1143,7 @@ function buildScheduleConsumptionByScheduleId(productions, phpJobs = [], plateJo
     ).trim();
     const effectiveScheduleId = directScheduleId || phpLinkedScheduleId || plateLinkedScheduleId;
     if (!effectiveScheduleId) return;
+    if (isSecondaryLinkedJob(production, orderSourceByScheduleId?.get(effectiveScheduleId))) return;
     jobScheduleById.set(String(production.id || "").trim(), effectiveScheduleId);
     const current = map.get(effectiveScheduleId) || emptySummary();
     if (hasFilledFfgValue(production)) {
@@ -1842,13 +1855,13 @@ function firstBy(rows, getKey) {
   });
   return index;
 }
-function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips) {
+function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders) {
   const today = /* @__PURE__ */ new Date();
   today.setHours(0, 0, 0, 0);
   const cutoffDate = new Date(today);
   cutoffDate.setDate(cutoffDate.getDate() + 2);
   cutoffDate.setHours(23, 59, 59, 999);
-  const consumptionByScheduleId = buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips });
+  const consumptionByScheduleId = buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips }, buildOrderSourceByScheduleId(schedules, orders));
   const getPendingProductionQty = (schedule) => Math.max(
     Number(schedule.qty || 0) - Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0) - Number(schedule.canceledQty || 0),
     0
@@ -1948,7 +1961,7 @@ function buildPendingTaskCounts(args) {
   args.dispatchPlans.forEach((plan) => {
     plannedQtyByScheduleId.set(plan.scheduleId, (plannedQtyByScheduleId.get(plan.scheduleId) || 0) + Number(plan.plannedQty || 0));
   });
-  const upcomingConsumptionByScheduleId = buildScheduleConsumptionByScheduleId(args.productions, args.phpJobMaster, args.plateJobMaster);
+  const upcomingConsumptionByScheduleId = buildScheduleConsumptionByScheduleId(args.productions, args.phpJobMaster, args.plateJobMaster, void 0, buildOrderSourceByScheduleId(args.schedules, args.orders));
   const productionUsageMap = buildProductionMaterialUsageMap(
     args.materialIssues,
     args.materialIssueLines,
@@ -1986,7 +1999,7 @@ function buildPendingTaskCounts(args) {
     "/material-receipt/pending-md-approval": args.materialIn.filter((m) => m.status === "Pending MD").length,
     "/material-receipt/pending-tally": args.materialIn.filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in").length,
     "/production/pending-po": computePendingPoRows({ orders: args.orders, schedules: args.schedules, companies: args.companies || [] }).length,
-    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips),
+    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips, args.orders),
     // Same rows as the Pending NPD page: FG orders whose item is missing box
     // type or RAPC.
     "/production/pending-npd": (() => {

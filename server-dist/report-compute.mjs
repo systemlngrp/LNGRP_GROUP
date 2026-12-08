@@ -1832,6 +1832,14 @@ function computeSummarySheetRows(lists, stockItems) {
   });
 }
 
+// src/lib/productionScheduleQty.ts
+var linkedSourceJobId = (production) => String(production.phpScheduledJobId || production.plateScheduledJobId || "").trim();
+function isSecondaryLinkedJob(production, orderItemSource) {
+  if (!linkedSourceJobId(production)) return false;
+  const source = String(orderItemSource || "FG").trim().toUpperCase();
+  return source !== "PHP" && source !== "PLATE";
+}
+
 // src/lib/scrapSales.ts
 var text3 = (value) => String(value ?? "").trim();
 var isMeghaTrading = (name) => /megha\s*trading/i.test(text3(name));
@@ -1933,12 +1941,14 @@ function computeSummarySheetExtras(lists, npdItems) {
   [...lists.phpJobs || [], ...lists.plateJobs || []].forEach((job) => {
     if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim());
   });
+  const orderSourceById = new Map((lists.orders || []).map((order) => [String(order.id), String(order.itemSource || "FG")]));
   const jobQtyBySchedule = /* @__PURE__ */ new Map();
   const jobQtyByOrder = /* @__PURE__ */ new Map();
   (lists.productions || []).forEach((job) => {
     if (job.status === "Cancelled" || job.cancelTimestamp) return;
     const scheduleId = String(job.scheduleId || "").trim() || linkedSchedule.get(String(job.phpScheduledJobId || "").trim()) || linkedSchedule.get(String(job.plateScheduledJobId || "").trim()) || "";
     const orderId = String(scheduleById.get(scheduleId)?.orderId || job.orderId || "").trim();
+    if (isSecondaryLinkedJob(job, orderSourceById.get(orderId))) return;
     if (scheduleId) jobQtyBySchedule.set(scheduleId, (jobQtyBySchedule.get(scheduleId) || 0) + n(job.qty));
     if (orderId) jobQtyByOrder.set(orderId, (jobQtyByOrder.get(orderId) || 0) + n(job.qty));
   });
