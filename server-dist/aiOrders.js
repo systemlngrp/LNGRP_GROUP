@@ -196,6 +196,12 @@ Decide "kind" for this mail:
 - "none": anything else, including purchase orders that WE send to OUR suppliers, quotations, enquiries, invoices, artwork, reminders without a new order.
 (The first reading said: "${hint}". Correct it if the mail shows otherwise.)
 
+WHERE TO READ (important):
+- When a purchase order FILE is attached (PDF, scan, photo or Excel), that file is the source of truth for the PO number, PO date, item codes, descriptions, ORDERED quantity and rate. Read the attached files first, carefully, including scanned images.
+- A "schedule" in the mail text (delivery dates with quantities, "fresh schedule", "dispatch plan") is NOT the ordered quantity. Put those dates and quantities in "deliveries" of the matching line (match by item code), and take "qty" from the PO file.
+- Use the mail text alone only when no PO file is attached.
+- Files named like "Terms & Conditions" are not the order.
+
 Return:
 - "partyName": the customer (the buyer) as written. Never Laxmi Narayan Group or its units (LNCB, LNKI, LNPI, Laxmi Narayan Corrugated, Laxmi Narayan Kraft, Laxmi Narayan Packaging).
 - "partyGstin": the customer's GSTIN if shown, else "".
@@ -205,11 +211,11 @@ Return:
   - "poDate": YYYY-MM-DD ("" if none).
   - "lines": one entry per item line:
     - "description": the item description exactly as written.
-    - "customerCode": the customer's item / material code if shown, else "".
+    - "customerCode": the customer's item / material code (for example FPBI06957 or a material no.) exactly as written, else "".
     - "qty": the ordered quantity in pieces (boxes) as a number. For "revised_po" the NEW total quantity.
     - "rate": the rate per piece before GST as a number; 0 if no rate is written. Never guess a rate.
     - "deliveries": delivery dates with quantities, each {"date":"YYYY-MM-DD","qty":number}; [] if none.
-For "schedule", put each scheduled item as a line (with poNumber if the mail names it) and its dates in "deliveries"; "qty" is the total of those deliveries.
+For "schedule" (a mail with only delivery dates, no new PO), put each scheduled item as a line (with poNumber if the mail names it) and its dates in "deliveries"; "qty" is the total of those deliveries.
 For "none", return "pos": [].
 
 Reply with JSON only:
@@ -305,6 +311,30 @@ async function loadCompanyItems(db, company) {
     return rows
         .filter((row) => String(row.companyId || "") === company.id || (normalizeParty(row.customerName) === name && name))
         .map((row) => ({ id: String(row.id), erp: String(row.erp || ""), name: String(row.itemName || ""), rate: num(row.rate) }));
+}
+// Customers' material codes (e.g. FPBI06957) are usually at the end of our item names
+// ("CFC BOUNCE 25G REV2 MONSSON SEP26_FPBI06943"). A scan can read I as 1 and O as 0.
+const normalizeCode = (value) => value.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
+export function itemCodes(text) {
+    const found = String(text || "").toUpperCase().match(/[A-Z0-9]*\d[A-Z0-9]*/g) || [];
+    return [...new Set(found.filter((token) => token.length >= 6 && /[A-Z]/.test(token) && /\d{4,}/.test(token)).map(normalizeCode))];
+}
+/**
+ * Item by the customer's code: the one item of this party whose name carries the line's code.
+ * "missing" when the line has a code, the party's items carry codes, but none has this one
+ * (a new item or revision: not matched by name either).
+ */
+export function matchByCode(line, items) {
+    const codes = itemCodes(`${line.customerCode} ${line.description}`);
+    if (!codes.length)
+        return {};
+    const hits = items.filter((item) => { const own = itemCodes(item.name); return codes.some((code) => own.includes(code)); });
+    if (hits.length === 1)
+        return { item: hits[0] };
+    if (hits.length > 1)
+        return {};
+    const partyUsesCodes = items.some((item) => itemCodes(item.name).length > 0);
+    return partyUsesCodes ? { missing: line.customerCode || codes[0] } : {};
 }
 /** At most MAX_CANDIDATE_ITEMS items: the ones sharing most words with the lines. */
 function shortlist(items, lines) {
@@ -432,7 +462,7 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 orderBy: "AI", remarks: `Punched by AI from mail: ${clean(mailSubject, 150)}`,
                 status: "Pending PH", whatsappSendStatus: "Pending",
                 aiApproval: "Pending", aiTaskId: job.taskId,
-                aiNote: [item ? `Item matched by AI: ${label}.` : `Item not matched with confidence ("${line.description}"); select the ERP in Pending PO & ERP Selection.`, rateNote].filter(Boolean).join(" "),
+                aiNote: [item ? `Item matched: ${label}.` : `${readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || `Item not matched with confidence ("${line.description}")`}; select the ERP in Pending PO & ERP Selection.`, rateNote, readNotes.get(job.id)?.read || ""].filter(Boolean).join(" "),
                 updatedBy: "AI", updateTimestamp: nowIso(),
             };
             const saved = await deps.saveRecord("orders", payload, actor.id, { aiOrderInternal: true });
@@ -464,7 +494,8 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 rateNote,
                 scheduled ? `${scheduled} schedule row${scheduled === 1 ? "" : "s"}` : "",
                 skippedDates.length ? `schedule dates not added (before today or above the qty): ${skippedDates.join(", ")}` : "",
-                item ? "" : "ERP not matched: select it in Pending PO & ERP Selection",
+                item ? "" : (readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || "ERP not matched") + ": select it in Pending PO & ERP Selection",
+                readNotes.get(job.id)?.read || "",
                 "Waiting in Orders → Pending AI Approval",
             ].filter(Boolean);
             await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", poNumber: po.poNumber, lineKey, orderId: id, outcome: "Punched", note: `${parts.map((part) => part.replace(/\.+$/, "")).join(". ")}.` });
@@ -592,8 +623,15 @@ async function processJob(db, job, generate, readFiles) {
     if (!mail)
         return "Mail not found";
     const [fileRows] = await db.query("SELECT `filename`, `mimeType`, `localPath` FROM `mail_attachments` WHERE `mailId` = ?", [job.mailId]);
-    const files = fileRows;
-    const fileParts = await readFiles(files);
+    // The PO file first; terms and conditions last (only read when there is room).
+    const terms = (name) => /terms|condition|t\s*&\s*c/i.test(name);
+    const files = fileRows.filter((file) => String(file.localPath || "")).sort((a, b) => Number(terms(String(a.filename))) - Number(terms(String(b.filename))));
+    const wanted = files.filter((file) => !terms(String(file.filename)));
+    const fileParts = await readFiles(wanted.length ? wanted : files);
+    const readFileCount = fileParts.filter((part) => "inlineData" in part || /contents as text/.test(part.text || "")).length;
+    const readNote = fileRows.length
+        ? (readFileCount ? `Read from the mail and its file${readFileCount === 1 ? "" : "s"} (${wanted.map((file) => file.filename).slice(0, 3).join(", ")}).` : "The attached files could not be read; only the mail text was used.")
+        : "Read from the mail text (no files).";
     const ext = parseExtraction(await generate([{ text: buildExtractionPrompt({ sender: String(mail.sender || ""), subject: String(mail.subject || ""), bodyText: String(mail.bodyText || ""), receivedAt: String(mail.receivedAt || "") }, files.map((file) => String(file.filename)), job.kind) }, ...fileParts]));
     if (ext.kind === "none" || !ext.pos.length)
         return ext.kind === "none" ? "Not an order on a closer look" : "No order lines found";
@@ -610,12 +648,26 @@ async function processJob(db, job, generate, readFiles) {
     // Items: the AI picks among this party's items; only sure matches are used.
     const matched = new Map();
     const allLines = ext.pos.flatMap((po, poIndex) => po.lines.map((line, lineIndex) => ({ key: `${poIndex}:${lineIndex}`, line })));
-    const items = shortlist(await loadCompanyItems(db, company), allLines.map((entry) => entry.line));
-    if (items.length && allLines.length) {
-        const found = parseMatches(await generate([{ text: buildMatchPrompt(allLines.map((entry) => entry.line), items) }]), items, allLines.length);
-        for (const [index, item] of found)
-            matched.set(allLines[index].key, item);
+    const partyItems = await loadCompanyItems(db, company);
+    const codeNotes = new Map();
+    // First by the customer's item code; then the AI by name for lines without a code.
+    const byName = [];
+    for (const entry of allLines) {
+        const found = matchByCode(entry.line, partyItems);
+        if (found.item)
+            matched.set(entry.key, found.item);
+        else if (found.missing)
+            codeNotes.set(entry.key, `Code ${found.missing} is not on any NPD item of this party (new item or revision?)`);
+        else
+            byName.push(entry);
     }
+    const items = shortlist(partyItems, byName.map((entry) => entry.line));
+    if (items.length && byName.length) {
+        const found = parseMatches(await generate([{ text: buildMatchPrompt(byName.map((entry) => entry.line), items) }]), items, byName.length);
+        for (const [index, item] of found)
+            matched.set(byName[index].key, item);
+    }
+    readNotes.set(job.id, { read: readNote, codes: codeNotes });
     if (ext.kind === "new_order")
         await handleNewOrder(db, job, ext, company, matched, actor, String(mail.subject || ""));
     else if (ext.kind === "schedule")
@@ -624,6 +676,8 @@ async function processJob(db, job, generate, readFiles) {
         await handleRevisedPo(db, job, ext, company, matched, actor);
     return `${ext.kind}: ${company.name}`;
 }
+// What was read for a job (files, code checks), added to its punch remarks.
+const readNotes = new Map();
 let running = false;
 /**
  * Works through queued order mails. `isServiceError` tells AI service trouble (no credit,
@@ -639,7 +693,7 @@ export async function processOrderQueue(db, generate, readFiles, isServiceError,
         for (const row of rows) {
             const job = { id: String(row.id), mailId: String(row.mailId), taskId: String(row.taskId), kind: String(row.kind), attempts: Number(row.attempts || 0) };
             try {
-                const note = await processJob(db, job, generate, readFiles);
+                const note = await processJob(db, job, generate, readFiles).finally(() => readNotes.delete(job.id));
                 await db.query("UPDATE `ai_order_jobs` SET `status` = 'Done', `note` = ?, `updatedAt` = ? WHERE `id` = ?", [String(note || "").slice(0, 1000), nowIso(), job.id]);
             }
             catch (error) {
