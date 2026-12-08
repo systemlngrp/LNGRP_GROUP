@@ -214,7 +214,7 @@ export function boardlineWarningLines(record) {
 /**
  * Owner, 8-Dec-2026: fills a QC template and drops a section heading (a line like "*BOARDLINE
  * REMARKS*") when every line under it (up to the next blank template line) comes out empty;
- * a "*Label:* value" line counts as empty when its value is empty. Extra blank lines are removed.
+ * a "*Label:* value" line with an empty value is left out. Extra blank lines are removed.
  */
 export function fillQcTemplate(template, values) {
     const fill = (line) => line.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key) => values[key] ?? "");
@@ -236,6 +236,9 @@ export function fillQcTemplate(template, values) {
                 continue;
             }
         }
+        // A "*Label:* value" line whose value is empty is left out (owner, 8-Dec-2026).
+        if (/^\s*\*[^*]*:\*/.test(line) && !hasData(line))
+            continue;
         out.push(fill(line));
     }
     return out.join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n").trim();
