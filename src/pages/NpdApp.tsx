@@ -313,7 +313,7 @@ export function NpdAppNpdItems() {
   const links = useMemo<NpdPartLinks>(() => ({
     phpItems,
     plateItems,
-    open: (kind, record, npd) => setPartForm({ kind, record, prefill: record ? undefined : { masterItemNameErpCode: s(npd.erp), company: s(npd.customerName), npdId: s(npd.id) } }),
+    open: (kind, record, npd) => setPartForm({ kind, record, prefill: record ? undefined : { masterItemNameErpCode: s(npd.erp), company: s(npd.customerName), npdId: s(npd.id), npdItemName: s(npd.itemName || npd.name), boxType: s(npd.boxType) } }),
   }), [phpItems, plateItems]);
   const fields = useMemo(() => npdFields({ companies, npdItems, colours, links }), [companies, npdItems, colours, links]);
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
@@ -364,7 +364,6 @@ export function NpdAppNpdItems() {
 export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows: any[]; categories: string[] }): NpdField[] {
   const { kind, npdItems, rows, categories } = args;
   const npdOf = (row: any) => npdItems.find((npd) => s(npd.erp) && s(npd.erp) === s(row.masterItemNameErpCode));
-  const npdOptions = npdItems.filter((npd) => s(npd.erp)).map((npd) => s(npd.erp)).sort();
   const cat = (row: any) => up(row.category);
   const plyAdd = (row: any) => (Number(row.noOfPly) === 3 ? 1 : Number(row.noOfPly) === 5 ? 3 : 0);
   const upsFor = (row: any, width: number, minimum: number) => {
@@ -375,15 +374,18 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
     return Math.max(minimum, Math.min(5, value));
   };
   const firstErp = kind === "PHP" ? 78000007 : 77000014;
+  const series = kind === "PHP" ? "78" : "77";
   const sec = (section: string, list: NpdField[]) => list.map((field) => ({ ...field, section }));
   return [
     ...sec("Item", [
+      // Owner, 9-Dec-2026: ERP Item Code is locked = last code of its own series + 1 (PHP 78…, Plate 77…);
+      // a saved item keeps its code. Master ERP is locked to the NPD the item was added from.
       {
-        key: "erpItemCode", label: "ERP Item Code", required: kind === "PHP",
-        initial: () => String(Math.max(firstErp - 1, ...rows.map((row) => n(row.erpItemCode)).filter((value) => value > 0 && value < 100000000)) + 1),
+        key: "erpItemCode", label: "ERP Item Code",
+        formula: (row) => (has(row.id) ? s(row.erpItemCode) : String(Math.max(firstErp - 1, ...rows.map((part) => s(part.erpItemCode)).filter((code) => code.startsWith(series) && code.length === 8).map(Number)) + 1)),
       },
-      { key: "masterItemNameErpCode", label: "NPD Item (Master ERP)", type: "enum", options: npdOptions, required: true },
-      { key: "npdItemName", label: "NPD Item Name", formula: (row) => s(npdOf(row)?.itemName || npdOf(row)?.name) },
+      { key: "masterItemNameErpCode", label: "NPD Item (Master ERP)", formula: (row) => s(row.masterItemNameErpCode) },
+      { key: "npdItemName", label: "NPD Item Name", formula: (row) => s(npdOf(row)?.itemName || npdOf(row)?.name) || s(row.npdItemName) },
       { key: "company", label: "Company", formula: (row) => s(npdOf(row)?.customerName) || s(row.company) },
       { key: "boxType", label: "Box Type", formula: (row) => s(npdOf(row)?.boxType) || s(row.boxType) },
       {
@@ -479,10 +481,9 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
     <>
     {form && <NpdAppForm title={kind === "PHP" ? "PHP Item" : "Plate Item"} fields={fields} record={form.record} onClose={() => setForm(null)} />}
     <NpdAppList
-      onAdd={() => setForm({ record: null })}
       onEdit={(row) => setForm({ record: row })}
       title={`NPD APP – ${kind === "PHP" ? "PHP" : "Plate"} Item`}
-      subtitle={`${kind === "PHP" ? "PHP" : "Plate"} items linked to their NPD item. Tap a row for all details.`}
+      subtitle={`${kind === "PHP" ? "PHP" : "Plate"} items linked to their NPD item. To add one, open NPD Item → Edit → Related ${kind === "PHP" ? "PHP" : "Plate"} Items → + Add.`}
       rows={sorted}
       loading={loading}
       columns={columns}
