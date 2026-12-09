@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Columns3, Search, X } from "lucide-react";
+import { Columns3, Filter, Search, X } from "lucide-react";
 import { ClientPagination } from "./ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 
@@ -54,6 +54,10 @@ export function NpdAppList<T extends { id?: string }>({
   });
   useEffect(() => { try { window.localStorage.setItem(storageKey, JSON.stringify(hidden)); } catch { /* storage unavailable */ } }, [hidden, storageKey]);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Owner, 9-Dec-2026: Filters button shows / hides the filter boxes (hidden at first, remembered per table).
+  const filtersKey = `npd-app-filters-shown:${title}`;
+  const [filtersShown, setFiltersShown] = useState<boolean>(() => { try { return window.localStorage.getItem(filtersKey) === "1"; } catch { return false; } });
+  useEffect(() => { try { window.localStorage.setItem(filtersKey, filtersShown ? "1" : "0"); } catch { /* storage unavailable */ } }, [filtersShown, filtersKey]);
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
   const shownColumns = useMemo(() => columns.filter((column) => !hidden.includes(column.key)), [columns, hidden]);
   const activeColumnFilters = shownColumns.filter((column) => (columnFilters[column.key] || "").trim());
@@ -121,6 +125,9 @@ export function NpdAppList<T extends { id?: string }>({
             </>
           )}
         </div>
+        <button type="button" onClick={() => setFiltersShown((value) => !value)} className={`hidden h-10 items-center gap-1.5 rounded-lg border px-3 text-sm font-semibold md:flex ${filtersShown ? "border-orange-600 bg-orange-50 text-orange-800" : "border-slate-300 bg-white text-slate-700"}`}>
+          <Filter className="h-4 w-4" /> {filtersShown ? "Hide Filters" : "Filters"}{activeColumnFilters.length ? ` (${activeColumnFilters.length})` : ""}
+        </button>
         {activeColumnFilters.length > 0 && <button type="button" onClick={() => { setColumnFilters({}); pagination.setPage(1); }} className="h-10 rounded-lg border border-red-300 bg-red-50 px-3 text-sm font-semibold text-red-700">Clear filters ({activeColumnFilters.length})</button>}
         <span className="text-xs font-semibold text-slate-600">{loading ? "Loading…" : `${visible.length} of ${rows.length}`}</span>
       </div>
@@ -149,12 +156,12 @@ export function NpdAppList<T extends { id?: string }>({
       <div className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
-            <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}{onEdit && <th rowSpan={2} style={{ position: "sticky", right: 0, zIndex: 32 }} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
-            <tr>{shownColumns.map((column) => (
+            <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}{onEdit && <th rowSpan={filtersShown ? 2 : 1} style={{ position: "sticky", right: 0, zIndex: 32 }} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
+            {filtersShown && <tr>{shownColumns.map((column) => (
               <th key={column.key} className="border border-slate-600 bg-slate-700 p-1">
                 <input value={columnFilters[column.key] || ""} onChange={(event) => { setColumnFilters((prev) => ({ ...prev, [column.key]: event.target.value })); pagination.setPage(1); }} placeholder="Filter…" className="h-7 w-full min-w-[70px] rounded border border-slate-400 bg-white px-1.5 text-xs font-normal normal-case text-slate-900" />
               </th>
-            ))}</tr>
+            ))}</tr>}
           </thead>
           <tbody>
             {pagination.paginatedItems.map((row, index) => (
