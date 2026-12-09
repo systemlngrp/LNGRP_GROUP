@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { Search, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Columns3, Search, X } from "lucide-react";
 import { ClientPagination } from "./ClientPagination";
 import { useClientPagination } from "../hooks/useClientPagination";
 
@@ -47,6 +47,16 @@ export function NpdAppList<T extends { id?: string }>({
   const [search, setSearch] = useState("");
   const [filterValues, setFilterValues] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<T | null>(null);
+  // Owner, 9-Dec-2026: hide columns (remembered per table in this browser) and a filter box per column.
+  const storageKey = `npd-app-hidden-columns:${title}`;
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try { const saved = JSON.parse(window.localStorage.getItem(storageKey) || "[]"); return Array.isArray(saved) ? saved : []; } catch { return []; }
+  });
+  useEffect(() => { try { window.localStorage.setItem(storageKey, JSON.stringify(hidden)); } catch { /* storage unavailable */ } }, [hidden, storageKey]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
+  const shownColumns = useMemo(() => columns.filter((column) => !hidden.includes(column.key)), [columns, hidden]);
+  const activeColumnFilters = shownColumns.filter((column) => (columnFilters[column.key] || "").trim());
 
   const cell = (row: T, column: NpdAppColumn<T>) => text(column.value ? column.value(row) : (row as any)[column.key]);
   const filterValue = (row: T, filter: NpdAppFilter<T>) => text(filter.value ? filter.value(row) : (row as any)[filter.key]);
@@ -60,10 +70,11 @@ export function NpdAppList<T extends { id?: string }>({
     const term = search.trim().toLowerCase();
     return rows.filter((row) => {
       if (filters.some((filter) => filterValues[filter.key] && filterValue(row, filter) !== filterValues[filter.key])) return false;
+      if (activeColumnFilters.some((column) => !cell(row, column).toLowerCase().includes(columnFilters[column.key].trim().toLowerCase()))) return false;
       if (!term) return true;
       return columns.some((column) => cell(row, column).toLowerCase().includes(term));
     });
-  }, [columns, filterValues, filters, rows, search]);
+  }, [columns, filterValues, filters, rows, search, columnFilters, hidden]);
 
   const pagination = useClientPagination(visible, 50);
 
@@ -88,6 +99,29 @@ export function NpdAppList<T extends { id?: string }>({
             {filter.options.map((option) => <option key={option} value={option}>{option}</option>)}
           </select>
         ))}
+        <div className="relative">
+          <button type="button" onClick={() => setPickerOpen((value) => !value)} className="flex h-10 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700">
+            <Columns3 className="h-4 w-4" /> Columns{hidden.length ? ` (${hidden.length} hidden)` : ""}
+          </button>
+          {pickerOpen && (
+            <>
+              <div className="fixed inset-0 z-[60]" onClick={() => setPickerOpen(false)} />
+              <div className="absolute left-0 z-[61] mt-1 max-h-96 w-72 overflow-y-auto rounded-lg border border-slate-300 bg-white p-2 shadow-xl">
+                <div className="mb-1 flex items-center justify-between border-b pb-1">
+                  <span className="text-xs font-bold uppercase text-slate-500">Show columns</span>
+                  <button type="button" onClick={() => setHidden([])} className="text-xs font-bold text-orange-700">Show all</button>
+                </div>
+                {columns.map((column) => (
+                  <label key={column.key} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-slate-50">
+                    <input type="checkbox" checked={!hidden.includes(column.key)} onChange={(event) => setHidden((prev) => event.target.checked ? prev.filter((key) => key !== column.key) : [...prev, column.key])} />
+                    {column.label}
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+        {activeColumnFilters.length > 0 && <button type="button" onClick={() => { setColumnFilters({}); pagination.setPage(1); }} className="h-10 rounded-lg border border-red-300 bg-red-50 px-3 text-sm font-semibold text-red-700">Clear filters ({activeColumnFilters.length})</button>}
         <span className="text-xs font-semibold text-slate-600">{loading ? "Loading…" : `${visible.length} of ${rows.length}`}</span>
       </div>
 
@@ -97,7 +131,7 @@ export function NpdAppList<T extends { id?: string }>({
           <button key={row.id || index} type="button" onClick={() => setOpen(row)} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm active:bg-slate-50">
             <div className="text-sm font-black text-slate-900">{titleOf(row) || "-"}</div>
             <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs">
-              {columns.slice(0, 6).map((column) => (
+              {shownColumns.slice(0, 6).map((column) => (
                 <React.Fragment key={column.key}>
                   <span className="text-slate-500">{column.label}</span>
                   <span className="truncate text-right font-semibold text-slate-800">{cell(row, column) || "-"}</span>
@@ -112,15 +146,20 @@ export function NpdAppList<T extends { id?: string }>({
       <div className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
-            <tr>{columns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}</tr>
+            <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}</tr>
+            <tr>{shownColumns.map((column) => (
+              <th key={column.key} className="border border-slate-600 bg-slate-700 p-1">
+                <input value={columnFilters[column.key] || ""} onChange={(event) => { setColumnFilters((prev) => ({ ...prev, [column.key]: event.target.value })); pagination.setPage(1); }} placeholder="Filter…" className="h-7 w-full min-w-[70px] rounded border border-slate-400 bg-white px-1.5 text-xs font-normal normal-case text-slate-900" />
+              </th>
+            ))}</tr>
           </thead>
           <tbody>
             {pagination.paginatedItems.map((row, index) => (
               <tr key={row.id || index} onClick={() => setOpen(row)} className="cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
-                {columns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{cell(row, column)}</td>)}
+                {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{cell(row, column)}</td>)}
               </tr>
             ))}
-            {!pagination.paginatedItems.length && <tr><td colSpan={columns.length} className="p-6 text-center text-sm text-slate-500">{loading ? "Loading…" : "No records."}</td></tr>}
+            {!pagination.paginatedItems.length && <tr><td colSpan={Math.max(shownColumns.length, 1)} className="p-6 text-center text-sm text-slate-500">{loading ? "Loading…" : "No records."}</td></tr>}
           </tbody>
         </table>
       </div>
