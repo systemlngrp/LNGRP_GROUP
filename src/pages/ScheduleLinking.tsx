@@ -42,6 +42,32 @@ const splitPos = (value: unknown) => {
   const list = slashParts.length > 1 && slashParts.every((part) => /^\s*\d{6,}\s*$/.test(part)) ? slashParts : text.split(/[,;&]|\band\b/i);
   return list.map(loosePo).filter(Boolean);
 };
+const STATUSES = [
+  { key: "Qty request pending", tile: "bg-violet-600", badge: "bg-violet-100 text-violet-900 border-violet-400" },
+  { key: "Party mismatch", tile: "bg-fuchsia-600", badge: "bg-fuchsia-100 text-fuchsia-900 border-fuchsia-400" },
+  { key: "Item not matched", tile: "bg-orange-600", badge: "bg-orange-100 text-orange-900 border-orange-400" },
+  { key: "No order / new PO", tile: "bg-red-600", badge: "bg-red-100 text-red-900 border-red-400" },
+  { key: "Short balance", tile: "bg-amber-500", badge: "bg-amber-100 text-amber-900 border-amber-400" },
+  { key: "Multiple orders", tile: "bg-sky-600", badge: "bg-sky-100 text-sky-900 border-sky-400" },
+  { key: "Can link now", tile: "bg-emerald-600", badge: "bg-emerald-100 text-emerald-900 border-emerald-400" },
+  { key: "Multi-PO", tile: "bg-teal-600", badge: "bg-teal-100 text-teal-900 border-teal-400" },
+  { key: "Check manually", tile: "bg-slate-700", badge: "bg-white text-black border-black" },
+] as const;
+type LinkStatus = (typeof STATUSES)[number]["key"];
+// One short status per pending row, read from the AI Reason, so the tiles show where things are stuck.
+const statusOf = (row: { qtyRequestId?: string | null; aiReason?: string | null; poNumber?: string | null }): LinkStatus => {
+  const reason = String(row.aiReason || "");
+  if (row.qtyRequestId || /^Qty increase of/i.test(reason)) return "Qty request pending";
+  if (/^Party (mismatch|not matched)/i.test(reason)) return "Party mismatch";
+  if (/was not matched to (an|its) ERP item/i.test(reason)) return "Item not matched";
+  if (/No order found for|has orders for other items|No PO number in the mail/i.test(reason)) return "No order / new PO";
+  if (/orders could take it/i.test(reason)) return "Multiple orders";
+  if (/can take it now|enough for this/i.test(reason)) return "Can link now";
+  if (/left to schedule; this schedule asks|can take \S+\.|A new order \(\+ Order\) is needed/i.test(reason)) return "Short balance";
+  if (splitPos(row.poNumber).length > 1) return "Multi-PO";
+  return "Check manually";
+};
+const statusStyle = (status: LinkStatus) => STATUSES.find((entry) => entry.key === status)!;
 const nameKey = (value: unknown) => String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const itemKeyOf = (row: UnlinkedSchedule) => (row.itemId ? `${String(row.itemSource || "FG").toUpperCase()}:${row.itemId}` : `OTHER:${String(row.itemName || "").replace(/^OTHER:\s*/i, "").trim().replace(/\s+/g, " ").toLowerCase()}`);
 const dmyTime = (value: unknown) => { const date = new Date(String(value || "")); return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
@@ -72,6 +98,7 @@ export function ScheduleLinking() {
   const [notice, setNotice] = useState("");
   const [showOther, setShowOther] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [statusFilter, setStatusFilter] = useState<LinkStatus | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -248,9 +275,27 @@ export function ScheduleLinking() {
       <h2 className="flex items-center justify-center gap-2 text-xl font-bold uppercase tracking-tight text-black"><Link2 className="h-6 w-6 text-amber-600" /> Pending Schedule Linking</h2>
       <div className="flex flex-wrap justify-center gap-2">
         {(["Pending", "Linked", "Rejected"] as const).map((value) => (
-          <button key={value} type="button" onClick={() => { setTab(value); setOpenId(null); }} className={`rounded-full px-4 py-2 text-sm font-bold ${tab === value ? "bg-amber-600 text-white" : "border border-black bg-white text-black"}`}>{value}</button>
+          <button key={value} type="button" onClick={() => { setTab(value); setOpenId(null); setStatusFilter(null); }} className={`rounded-full px-4 py-2 text-sm font-bold ${tab === value ? "bg-amber-600 text-white" : "border border-black bg-white text-black"}`}>{value}</button>
         ))}
       </div>
+      {tab === "Pending" && rows.length > 0 && (() => {
+        const counts = new Map<LinkStatus, number>();
+        rows.forEach((row) => counts.set(statusOf(row), (counts.get(statusOf(row)) || 0) + 1));
+        return (
+          <div className="flex flex-wrap justify-center gap-2">
+            <button type="button" onClick={() => setStatusFilter(null)} className={`min-w-[92px] rounded-xl px-3 py-1.5 text-left text-white shadow-sm bg-emerald-800 ${statusFilter === null ? "ring-4 ring-amber-400" : "opacity-80"}`}>
+              <div className="text-xl font-black leading-none">{rows.length}</div>
+              <div className="text-[10px] font-bold uppercase">All pending</div>
+            </button>
+            {STATUSES.filter((entry) => counts.get(entry.key)).map((entry) => (
+              <button key={entry.key} type="button" onClick={() => setStatusFilter((value) => (value === entry.key ? null : entry.key))} className={`min-w-[92px] rounded-xl px-3 py-1.5 text-left text-white shadow-sm ${entry.tile} ${statusFilter === entry.key ? "ring-4 ring-amber-400" : statusFilter ? "opacity-60" : ""}`}>
+                <div className="text-xl font-black leading-none">{counts.get(entry.key)}</div>
+                <div className="text-[10px] font-bold uppercase">{entry.key}</div>
+              </button>
+            ))}
+          </div>
+        );
+      })()}
       {notice && <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">✔ {notice}</div>}
       {loadError && <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm font-semibold text-red-700">{loadError}</div>}
       {loading ? <div className="flex justify-center p-6"><Spinner /></div> : rows.length === 0 ? (
@@ -267,7 +312,8 @@ export function ScheduleLinking() {
               <col className="w-[82px]" />
               <col className="w-[58px]" />
               <col className="w-[100px]" />
-              <col className="w-[28%]" />
+              {tab === "Pending" && <col className="w-[104px]" />}
+              <col className="w-[26%]" />
               <col className={tab === "Pending" ? "w-[172px]" : "w-[18%]"} />
             </colgroup>
             <thead>
@@ -280,16 +326,25 @@ export function ScheduleLinking() {
                 <th className="!text-left px-1.5 py-1">Sch. Date</th>
                 <th className="!text-right px-1.5 py-1">Qty</th>
                 <th className="!text-left px-1.5 py-1">PO No.</th>
+                {tab === "Pending" && (
+                  <th className="!text-left px-1 py-0.5">
+                    <select value={statusFilter || ""} onChange={(event) => setStatusFilter((event.target.value || null) as LinkStatus | null)} className="w-full rounded border-0 bg-emerald-700 px-0.5 py-0.5 text-[11px] font-black uppercase text-white">
+                      <option value="">Status: all</option>
+                      {STATUSES.map((entry) => <option key={entry.key} value={entry.key}>{entry.key}</option>)}
+                    </select>
+                  </th>
+                )}
                 <th className="!text-left px-1.5 py-1">AI Reason</th>
                 <th className={`${tab === "Pending" ? "!text-center" : "!text-left"} px-1.5 py-1`}>{tab === "Pending" ? "Action" : tab === "Linked" ? "Linked" : "Rejected"}</th>
               </tr>
             </thead>
             <tbody>
-          {rows.map((row) => {
+          {(tab === "Pending" && statusFilter ? rows.filter((row) => statusOf(row) === statusFilter) : rows).map((row) => {
             const open = openId === row.id;
             const candidates = open ? candidatesFor(row) : [];
             const splitTotal = Object.values(splitQty).reduce((sum, value) => sum + (Number(value) || 0), 0);
-            const colCount = 10;
+            const colCount = tab === "Pending" ? 11 : 10;
+            const status = statusOf(row);
             const reason = row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "";
             const long = reason.length > 150;
             return (
@@ -298,15 +353,19 @@ export function ScheduleLinking() {
                   <td className="!text-left px-1.5 py-1">
                     <div className="font-black text-amber-800">{row.uschNo}</div>
                     {row.remarks && !/^Saved by AI/i.test(row.remarks) && <div className="text-[10px] font-semibold leading-tight text-black">{row.remarks}</div>}
-                    {row.qtyRequestId && <div className="mt-1 w-fit rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-violet-800">Qty request pending</div>}
                   </td>
                   <td className="!text-left px-1.5 py-1 font-semibold text-black">{dmyTime(row.enteredAt)}{row.enteredBy && row.enteredBy !== "AI" ? <div className="text-[10px]">{row.enteredBy}</div> : null}</td>
                   <td className="!text-left px-1.5 py-1 font-bold text-black">{row.companyName}</td>
                   <td className="!text-left px-1.5 py-1 break-words font-semibold text-black">{row.itemName}</td>
-                  <td className="!text-left px-1.5 py-1 text-black">{row.erpCode || "-"}</td>
+                  <td className="!text-left px-1.5 py-1 text-black">{row.erpCode || (row.itemId ? "-" : <span className="text-[10px] font-bold text-orange-700">Not matched</span>)}</td>
                   <td className="!text-left px-1.5 py-1">{fmtDmy(row.scheduledDate)}</td>
                   <td className="!text-right px-1.5 py-1 font-bold text-emerald-700">{fmtQty(row.qty)}</td>
                   <td className="!text-left px-1.5 py-1 break-all">{row.poNumber || "-"}</td>
+                  {tab === "Pending" && (
+                    <td className="!text-left px-1 py-1">
+                      <button type="button" onClick={() => setStatusFilter(status)} className={`w-full rounded border px-1 py-0.5 text-left text-[10px] font-black uppercase leading-tight ${statusStyle(status).badge}`}>{status}</button>
+                    </td>
+                  )}
                   <td className="!text-left px-1.5 py-1 font-semibold leading-snug text-violet-900" title={reason}>
                     {reason ? (
                       <>
