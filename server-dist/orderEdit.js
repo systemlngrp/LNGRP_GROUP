@@ -102,7 +102,24 @@ export async function editUninvoicedOrder(conn, orderId, input, who, userId) {
         poNumber = `VERBAL-${dd}/${mm}/${yyyy.slice(-2)}-${String(order.erpCode).trim()}`;
     }
     const poKey = poNumber.replace(/\s+/g, "").toUpperCase();
-    const [dupRows] = await conn.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [orderId, poKey, String(order.companyId || ""), String(order.itemId || "")]);
+    // Owner, 9-Dec-2026: putting back a PO this order itself had before (its Edit History) is
+    // allowed even when other orders share it (old sheet orders often share one PO).
+    const [historyRows] = await conn.query("SELECT changes FROM `order_edit_logs` WHERE orderId = ?", [orderId]);
+    const earlierPos = new Set();
+    for (const row of historyRows) {
+        let list = [];
+        try {
+            list = JSON.parse(String(row.changes || "[]"));
+        }
+        catch {
+            list = [];
+        }
+        for (const change of list)
+            if (change?.field === "PO No")
+                earlierPos.add(String(change.from || "").replace(/\s+/g, "").toUpperCase());
+    }
+    const unchangedPo = String(order.poNumber || "").replace(/\s+/g, "").toUpperCase() === poKey;
+    const [dupRows] = unchangedPo || earlierPos.has(poKey) ? [[]] : await conn.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [orderId, poKey, String(order.companyId || ""), String(order.itemId || "")]);
     if (dupRows[0])
         throw new OrderEditError(`PO Number ${poNumber} with this item is already on ${dupRows[0].orderNo || "another order"} for this company.`);
     const [scheduleRows] = await conn.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [orderId]);
