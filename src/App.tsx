@@ -186,6 +186,7 @@ const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage")
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
 const BillingPendingTally = lazy(() => import("./pages/BillingPendingTally").then((module) => ({ default: module.BillingPendingTally })));
 const InvoicesMaster = lazy(() => import("./pages/InvoicesMaster").then((module) => ({ default: module.InvoicesMaster })));
+const LastBilling = lazy(() => import("./pages/LastBilling").then((module) => ({ default: module.LastBilling })));
 const GatePassForm = lazy(() => import("./pages/GatePassForm").then((module) => ({ default: module.GatePassForm })));
 const GatePassMaster = lazy(() => import("./pages/GatePassMaster").then((module) => ({ default: module.GatePassMaster })));
 const PendingReturnableItems = lazy(() => import("./pages/PendingReturnableItems").then((module) => ({ default: module.PendingReturnableItems })));
@@ -537,6 +538,7 @@ export default function App() {
           <Route path="loading/pending-loading-wastage" element={<PendingLoadingWastage />} />
           <Route path="billing/pending-tally" element={<BillingPendingTally />} />
           <Route path="billing/master" element={<InvoicesMaster />} />
+          <Route path="billing/last-billing" element={<LastBilling />} />
 
           {/* Gate Pass */}
           <Route path="gate-pass/form" element={<GatePassForm />} />
