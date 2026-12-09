@@ -304,17 +304,18 @@ export function ScheduleLinking() {
         <div data-plain-table className="rounded-xl border border-black bg-white shadow-sm">
           <table className="w-full table-fixed border-collapse text-xs [&_td]:border [&_th]:border [&_td]:border-black [&_th]:border-black">
             <colgroup>
-              <col className="w-[112px]" />
-              <col className="w-[96px]" />
-              <col className="w-[12%]" />
-              <col />
-              <col className="w-[74px]" />
-              <col className="w-[82px]" />
-              <col className="w-[58px]" />
-              <col className="w-[100px]" />
-              {tab === "Pending" && <col className="w-[104px]" />}
-              <col className="w-[26%]" />
-              <col className={tab === "Pending" ? "w-[172px]" : "w-[18%]"} />
+              {/* All widths are percentages so no column (Item especially) collapses on a smaller screen. */}
+              <col className="w-[8%]" />
+              <col className="w-[7%]" />
+              <col className="w-[10%]" />
+              <col className="w-[13.5%]" />
+              <col className="w-[6%]" />
+              <col className="w-[6.5%]" />
+              <col className="w-[5%]" />
+              <col className="w-[8%]" />
+              {tab === "Pending" && <col className="w-[8%]" />}
+              <col className="w-[17%]" />
+              <col className={tab === "Pending" ? "w-[11%]" : "w-[19%]"} />
             </colgroup>
             <thead>
               <tr className="bg-emerald-800 text-[11px] font-black uppercase text-white">
@@ -329,7 +330,7 @@ export function ScheduleLinking() {
                 {tab === "Pending" && (
                   <th className="!text-left px-1 py-0.5">
                     <select value={statusFilter || ""} onChange={(event) => setStatusFilter((event.target.value || null) as LinkStatus | null)} className="w-full rounded border-0 bg-emerald-700 px-0.5 py-0.5 text-[11px] font-black uppercase text-white">
-                      <option value="">Status: all</option>
+                      <option value="">Status</option>
                       {STATUSES.map((entry) => <option key={entry.key} value={entry.key}>{entry.key}</option>)}
                     </select>
                   </th>
@@ -376,7 +377,7 @@ export function ScheduleLinking() {
                   </td>
                   {tab === "Pending" ? (
                     <td className="!text-center px-1 py-1">
-                      <div className="flex flex-nowrap items-center justify-center gap-1">
+                      <div className="flex flex-wrap items-center justify-center gap-1">
                         <button type="button" onClick={() => (open ? setOpenId(null) : openLink(row))} className="w-[46px] rounded bg-sky-600 py-1 text-[11px] font-bold text-white">{open ? "Close" : "Link"}</button>
                         <button type="button" onClick={() => createOrder(row)} className="flex w-[58px] items-center justify-center gap-0.5 rounded border border-emerald-600 bg-emerald-50 py-1 text-[11px] font-bold text-emerald-800"><Plus className="h-3 w-3" />Order</button>
                         <button type="button" onClick={() => { setRejectId(row.id); setRejectRemark(""); setActionError(""); }} className="w-[52px] rounded border border-red-500 bg-red-50 py-1 text-[11px] font-bold text-red-700">Reject</button>
@@ -420,19 +421,19 @@ export function ScheduleLinking() {
                         <div data-plain-table className="rounded-lg border border-black bg-white">
                           <table className="w-full table-fixed border-collapse text-xs [&_td]:border [&_th]:border [&_td]:border-black [&_th]:border-black">
                             <colgroup>
-                              <col className="w-[150px]" />
-                              <col className="w-[84px]" />
-                              <col className="w-[12%]" />
-                              <col />
-                              <col className="w-[74px]" />
-                              <col className="w-[92px]" />
-                              <col className="w-[80px]" />
-                              <col className="w-[62px]" />
-                              <col className="w-[66px]" />
-                              <col className="w-[66px]" />
-                              <col className="w-[58px]" />
-                              <col className="w-[70px]" />
-                              <col className="w-[84px]" />
+                              <col className="w-[10%]" />
+                              <col className="w-[6%]" />
+                              <col className="w-[11%]" />
+                              <col className="w-[17%]" />
+                              <col className="w-[6%]" />
+                              <col className="w-[8%]" />
+                              <col className="w-[6.5%]" />
+                              <col className="w-[5.5%]" />
+                              <col className="w-[6%]" />
+                              <col className="w-[6%]" />
+                              <col className="w-[5.5%]" />
+                              <col className="w-[5.5%]" />
+                              <col className="w-[7%]" />
                             </colgroup>
                             <thead className="bg-emerald-100 text-[10px] font-black uppercase text-emerald-900">
                               <tr>
