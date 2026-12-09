@@ -107,10 +107,13 @@ export function AiKnowledgeBase() {
   };
 
   const partySelect = (value: string, onChange: (value: string) => void) => (
-    <select value={value} onChange={(event) => onChange(event.target.value)} className="rounded border-2 border-black bg-white px-2 py-1.5 text-sm font-semibold">
-      <option value="">All parties</option>
+    <label className="flex items-center gap-2 text-sm font-bold text-black">
+      Party (optional)
+      <select value={value} onChange={(event) => onChange(event.target.value)} className="rounded border-2 border-black bg-white px-2 py-1.5 text-sm font-semibold">
+      <option value="">No party (applies to all)</option>
       {parties.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
-    </select>
+      </select>
+    </label>
   );
   const editor = (
     <div className="space-y-2">
@@ -127,7 +130,7 @@ export function AiKnowledgeBase() {
     <div className="w-full max-w-5xl space-y-4">
       <div className="border-b border-black pb-3">
         <h2 className="flex items-center gap-2 text-xl font-bold uppercase tracking-tight text-black"><BookOpen className="h-6 w-6 text-rose-700" /> AI Knowledge Base</h2>
-        <p className="mt-1 text-xs font-semibold text-black">Notes the AI reads before it punches orders, schedules and revised POs from mail and WhatsApp. Tag a party for a party-specific note, or keep “All parties”. Switch a note off to pause it.</p>
+        <p className="mt-1 text-xs font-semibold text-black">Notes the AI reads before it punches orders, schedules and revised POs from mail and WhatsApp. Choosing a party is optional: a note with no party applies to every party. Switch a note off to pause it.</p>
       </div>
       {message ? <div role="status" className="rounded border-2 border-emerald-700 bg-emerald-100 px-4 py-2 text-sm font-bold text-emerald-900">{message}</div> : null}
       {error ? <div className="rounded border-2 border-red-600 bg-red-50 px-4 py-2 text-sm font-bold text-red-700">{error}</div> : null}
