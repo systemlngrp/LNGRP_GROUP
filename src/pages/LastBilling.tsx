@@ -34,8 +34,8 @@ const shortFirm = (name: string) => {
 const money = (value: number) => (Number.isFinite(value) ? value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "-");
 const qtyText = (value: number | null) => (value == null || !Number.isFinite(value) ? "-" : value.toLocaleString("en-IN", { maximumFractionDigits: 3 }));
 const label = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
-const th = "px-3 py-2 text-left text-xs font-bold text-black uppercase border border-black whitespace-nowrap";
-const td = "px-3 py-2 text-xs text-black border border-black";
+const th = "px-2 py-2 !text-left text-[11px] font-bold text-black uppercase border border-black whitespace-nowrap align-middle";
+const td = "px-2 py-1.5 !text-left text-xs text-black border border-black align-middle";
 
 export function LastBilling() {
   const { user } = useAuth();
@@ -48,6 +48,10 @@ export function LastBilling() {
   const [firmFilter, setFirmFilter] = useState("");
   const [partyFilter, setPartyFilter] = useState("");
   const [itemFilter, setItemFilter] = useState("");
+  const [erpFilter, setErpFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [showImport, setShowImport] = useState(false);
 
   const load = useCallback(async () => {
@@ -68,14 +72,21 @@ export function LastBilling() {
   useEffect(() => { void load(); }, [load]);
 
   const words = searchWords(search);
+  // A lookup, not a long list (owner, 9-Dec-2026): rows show only once a filter is chosen or a search typed.
+  const hasFilters = Boolean(search.trim() || firmFilter || partyFilter || itemFilter || erpFilter || sourceFilter || fromDate || toDate);
   const filtered = useMemo(
-    () => rows.filter((row) =>
+    () => (!hasFilters ? [] : rows.filter((row) =>
       (!firmFilter || shortFirm(row.firm) === firmFilter) &&
       (!partyFilter || row.party === partyFilter) &&
       (!itemFilter || row.item === itemFilter) &&
-      matchesTableSearch([shortFirm(row.firm), row.party, row.item, row.erp, row.invoiceNo, formatDate(row.date), row.rate], words)),
-    [rows, firmFilter, partyFilter, itemFilter, words.join(" ")]
+      (!erpFilter || row.erp === erpFilter) &&
+      (!sourceFilter || row.source === sourceFilter) &&
+      (!fromDate || row.date >= fromDate) &&
+      (!toDate || row.date <= toDate) &&
+      matchesTableSearch([shortFirm(row.firm), row.party, row.item, row.erp, row.invoiceNo, formatDate(row.date), row.rate], words))),
+    [rows, hasFilters, firmFilter, partyFilter, itemFilter, erpFilter, sourceFilter, fromDate, toDate, words.join(" ")]
   );
+  const answer = partyFilter && itemFilter && filtered.length ? [...filtered].sort((a, b) => (a.date < b.date ? 1 : -1))[0] : null;
   const { sorted, sort, toggle } = useTableSort(filtered, (row, key) => {
     switch (key) {
       case "firm": return shortFirm(row.firm);
@@ -91,7 +102,9 @@ export function LastBilling() {
   const firmOptions = useMemo(() => options(rows.map((row) => shortFirm(row.firm))), [rows]);
   const partyOptions = useMemo(() => options(rows.filter((row) => !firmFilter || shortFirm(row.firm) === firmFilter).map((row) => row.party)), [rows, firmFilter]);
   const itemOptions = useMemo(() => options(rows.filter((row) => (!firmFilter || shortFirm(row.firm) === firmFilter) && (!partyFilter || row.party === partyFilter)).map((row) => row.item)), [rows, firmFilter, partyFilter]);
-  const hasFilters = Boolean(search || firmFilter || partyFilter || itemFilter);
+  const erpOptions = useMemo(() => options(rows.filter((row) => (!firmFilter || shortFirm(row.firm) === firmFilter) && (!partyFilter || row.party === partyFilter)).map((row) => row.erp)), [rows, firmFilter, partyFilter]);
+  const sourceOptions = [{ value: "", label: "All" }, { value: "Tally", label: "Tally" }, { value: "App", label: "App" }];
+  const clearFilters = () => { setSearch(""); setFirmFilter(""); setPartyFilter(""); setItemFilter(""); setErpFilter(""); setSourceFilter(""); setFromDate(""); setToDate(""); };
 
   const exportExcel = () => {
     const data = sorted.map((row) => ({
@@ -106,10 +119,10 @@ export function LastBilling() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-2 border-b border-black pb-3">
+      <div className="flex items-center justify-between gap-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Last Billing</h2>
         {isAdmin ? (
-          <button type="button" onClick={() => setShowImport((value) => !value)} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">
+          <button type="button" onClick={() => setShowImport((value) => !value)} className="inline-flex items-center gap-1 whitespace-nowrap rounded border-2 border-black bg-white px-3 py-2 text-xs font-bold text-black hover:bg-slate-100">
             {showImport ? "Close Import" : "Import Tally Register"}
           </button>
         ) : null}
@@ -122,12 +135,16 @@ export function LastBilling() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
           <input type="text" placeholder="Search party, item, ERP, invoice no." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full rounded border-2 border-black bg-white py-2 pl-9 pr-3 text-sm focus:outline-none focus:border-indigo-600" />
         </div>
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-          <div className="min-w-0"><span className={label}>Firm</span><Select compact value={firmFilter} onChange={(value) => { setFirmFilter(value); setPartyFilter(""); setItemFilter(""); }} options={firmOptions} placeholder="All" /></div>
-          <div className="col-span-2 min-w-0 md:col-span-1"><span className={label}>Party</span><Select compact value={partyFilter} onChange={(value) => { setPartyFilter(value); setItemFilter(""); }} options={partyOptions} placeholder="All" /></div>
-          <div className="col-span-2 min-w-0 md:col-span-1"><span className={label}>Item</span><Select compact value={itemFilter} onChange={setItemFilter} options={itemOptions} placeholder="All" /></div>
-          <div data-mf-actions="true" className="col-span-2 flex min-w-0 items-end justify-end gap-2 md:col-span-1">
-            {hasFilters ? <button type="button" onClick={() => { setSearch(""); setFirmFilter(""); setPartyFilter(""); setItemFilter(""); }} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button> : null}
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
+          <div className="min-w-0"><span className={label}>Firm</span><Select compact value={firmFilter} onChange={(value) => { setFirmFilter(value); setPartyFilter(""); setItemFilter(""); setErpFilter(""); }} options={firmOptions} placeholder="All" /></div>
+          <div className="col-span-2 min-w-0"><span className={label}>Party</span><Select compact value={partyFilter} onChange={(value) => { setPartyFilter(value); setItemFilter(""); setErpFilter(""); }} options={partyOptions} placeholder="All" /></div>
+          <div className="col-span-2 min-w-0"><span className={label}>Item</span><Select compact value={itemFilter} onChange={setItemFilter} options={itemOptions} placeholder="All" /></div>
+          <div className="min-w-0"><span className={label}>ERP</span><Select compact value={erpFilter} onChange={setErpFilter} options={erpOptions} placeholder="All" /></div>
+          <div className="min-w-0"><span className={label}>Source</span><Select compact value={sourceFilter} onChange={setSourceFilter} options={sourceOptions} placeholder="All" /></div>
+          <div className="min-w-0"><span className={label}>From Date</span><input type="date" value={fromDate} max={toDate || undefined} onChange={(e) => setFromDate(e.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></div>
+          <div className="min-w-0"><span className={label}>To Date</span><input type="date" value={toDate} min={fromDate || undefined} onChange={(e) => setToDate(e.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold" /></div>
+          <div data-mf-actions="true" className="col-span-2 flex min-w-0 items-end justify-end gap-2 md:col-span-3 xl:col-span-7">
+            {hasFilters ? <button type="button" onClick={clearFilters} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button> : null}
             {exportsAllowed() ? <button type="button" onClick={exportExcel} disabled={!sorted.length} className="h-[34px] rounded border-2 border-black bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50">Excel</button> : null}
           </div>
         </div>
@@ -135,11 +152,24 @@ export function LastBilling() {
 
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-700">{error}</div> : null}
 
+      {answer ? (
+        <div className="grid grid-cols-2 gap-3 rounded border-2 border-black bg-[#e8f5e9] p-3 md:grid-cols-4">
+          <div><span className={label}>Last Rate</span><div className="text-2xl font-black text-black">₹{money(answer.rate)}<span className="ml-1 text-xs font-bold">/ {answer.unit || "unit"}</span></div></div>
+          <div><span className={label}>Last Invoice No.</span><div className="text-base font-bold text-black">{answer.invoiceNo || "-"}</div></div>
+          <div><span className={label}>Last Invoice Date</span><div className="text-base font-bold text-black">{formatDate(answer.date)}</div></div>
+          <div><span className={label}>Qty on that bill</span><div className="text-base font-bold text-black">{qtyText(answer.qty)}</div></div>
+        </div>
+      ) : null}
+
+      {!hasFilters ? (
+        <div className="rounded border border-dashed border-black bg-white p-6 text-center text-sm font-bold text-black">
+          {loading ? "Loading…" : "Choose a Party, Item or ERP, or type in Search, to see the last billing."}
+        </div>
+      ) : (
       <div className="overflow-x-auto border border-black bg-white">
-        <table className="min-w-full border-collapse">
+        <table className="w-full border-collapse">
           <thead className="bg-slate-100">
             <tr>
-              <th className={th}>Sr. No.</th>
               <th className={th}><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggle} align="left" /></th>
               <th className={th}><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggle} align="left" /></th>
               <th className={th}><SortHeader label="Item" sortKey="item" sort={sort} onToggle={toggle} align="left" /></th>
@@ -149,35 +179,33 @@ export function LastBilling() {
               <th className={th}><SortHeader label="Last Qty" sortKey="qty" sort={sort} onToggle={toggle} align="left" /></th>
               <th className={th}><SortHeader label="Last Invoice No." sortKey="invoiceNo" sort={sort} onToggle={toggle} align="left" /></th>
               <th className={th}><SortHeader label="Last Invoice Date" sortKey="date" sort={sort} onToggle={toggle} align="left" /></th>
-              <th className={th}>Source</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={11} className={`${td} py-6 text-center font-bold`}>Loading…</td></tr>
+              <tr><td colSpan={9} className={`${td} py-6 text-center font-bold`}>Loading…</td></tr>
             ) : pagination.paginatedItems.length === 0 ? (
-              <tr><td colSpan={11} className={`${td} py-6 text-center font-bold`}>{rows.length ? "No bills match these filters." : "No billing found yet. An Admin can import the Tally sales registers."}</td></tr>
+              <tr><td colSpan={9} className={`${td} py-6 text-center font-bold`}>No bills match these filters.</td></tr>
             ) : (
-              pagination.paginatedItems.map((row, index) => (
+              pagination.paginatedItems.map((row) => (
                 <tr key={`${row.firmId}|${row.party}|${row.item}`} className="hover:bg-slate-50">
-                  <td className={`${td} font-bold`}>{(pagination.page - 1) * pagination.pageSize + index + 1}</td>
                   <td className={`${td} whitespace-nowrap font-semibold`}>{shortFirm(row.firm)}</td>
-                  <td className={`${td} min-w-[200px]`}>{row.party}</td>
-                  <td className={`${td} min-w-[240px]`}>{row.item}</td>
+                  <td className={`${td} min-w-[160px]`}>{row.party}</td>
+                  <td className={`${td} min-w-[200px]`}>{row.item}</td>
                   <td className={`${td} whitespace-nowrap`}>{row.erp || "-"}</td>
-                  <td className={`${td} whitespace-nowrap text-right font-bold`}>₹{money(row.rate)}</td>
+                  <td className={`${td} whitespace-nowrap !text-right font-bold`}>₹{money(row.rate)}</td>
                   <td className={`${td} whitespace-nowrap`}>{row.unit || "-"}</td>
-                  <td className={`${td} whitespace-nowrap text-right`}>{qtyText(row.qty)}</td>
+                  <td className={`${td} whitespace-nowrap !text-right`}>{qtyText(row.qty)}</td>
                   <td className={`${td} whitespace-nowrap`}>{row.invoiceNo || "-"}</td>
                   <td className={`${td} whitespace-nowrap`}>{formatDate(row.date)}</td>
-                  <td className={`${td} whitespace-nowrap`}>{row.source}</td>
                 </tr>
               ))
             )}
           </tbody>
         </table>
       </div>
-      <ClientPagination page={pagination.page} pageSize={pagination.pageSize} totalItems={pagination.totalItems} onPageChange={pagination.setPage} onPageSizeChange={pagination.setPageSize} pageSizeOptions={[50, 100, 250, 500]} />
+      )}
+      {hasFilters ?       <ClientPagination page={pagination.page} pageSize={pagination.pageSize} totalItems={pagination.totalItems} onPageChange={pagination.setPage} onPageSizeChange={pagination.setPageSize} pageSizeOptions={[50, 100, 250, 500]} /> : null}
     </div>
   );
 }
