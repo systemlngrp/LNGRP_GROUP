@@ -21,6 +21,7 @@ import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
 import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkReason.js";
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
+import { registerAiKnowledge } from "./aiKnowledge.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
@@ -24689,6 +24690,7 @@ setAiOrderDeps({
   },
 });
 registerAiOrders(app, { getPool, getRequestUser });
+registerAiKnowledge(app, { getPool, getRequestUser });
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 
 async function startServer() {
