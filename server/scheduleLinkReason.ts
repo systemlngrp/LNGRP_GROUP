@@ -46,14 +46,13 @@ export function splitPoNumbers(value: unknown) {
 
 export type PartyFixRow = { companyId: string; itemId: string; itemName: string };
 export type PartyFixCompany = { id: string; name: string };
-export type PartyFixItem = { id: string; erp: string; itemName: string; companyId: string };
+export type PartyFixItem = { id: string; erp: string; itemName: string; companyId: string; source?: string };
 /**
  * For a schedule saved under the wrong one of parties sharing a GSTIN (owner, 9-Dec-2026):
  * the party the PO's orders are under, else the one party that has this item; and that
  * party's item with the same name (exact, else the one item starting with it).
  */
 export function fixScheduleParty(row: PartyFixRow, siblings: PartyFixCompany[], poOwnerIds: string[], items: PartyFixItem[]): { company: PartyFixCompany; item?: PartyFixItem; why: string } | null {
-  if (siblings.length < 2) return null;
   const byId = new Map(siblings.map((company) => [company.id, company]));
   const key = nameKey(row.itemName);
   const sameName = (party: string) => {
@@ -63,6 +62,12 @@ export function fixScheduleParty(row: PartyFixRow, siblings: PartyFixCompany[], 
     const starts = key.length >= 10 ? own.filter((item) => nameKey(item.itemName).startsWith(key) || key.startsWith(nameKey(item.itemName))) : [];
     return starts.length === 1 ? starts[0] : undefined;
   };
+  if (siblings.length < 2) {
+    // One party: only an unmatched item is looked for again (e.g. a liner in the Plate Item Master).
+    const own = byId.get(row.companyId);
+    const item = own && !row.itemId ? sameName(own.id) : undefined;
+    return own && item ? { company: own, item, why: "" } : null;
+  }
   const owners = [...new Set(poOwnerIds)].filter((id) => byId.has(id));
   let target = owners.length === 1 ? owners[0] : "";
   let why = target && target !== row.companyId ? "the PO's orders are under this party" : "";
@@ -76,15 +81,26 @@ export function fixScheduleParty(row: PartyFixRow, siblings: PartyFixCompany[], 
   return { company: byId.get(target)!, item, why };
 }
 
+// Masters read by the recheck are kept for a minute, so one list load does not read them once per row.
+const masterCache = new Map<string, { at: number; rows: any[] }>();
+async function cached(key: string, load: () => Promise<any[]>): Promise<any[]> {
+  const hit = masterCache.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.rows;
+  const rows = (await load()) || [];
+  masterCache.set(key, { at: Date.now(), rows });
+  return rows;
+}
+
 /** Loads what fixScheduleParty needs and applies it to the row in the database. Returns a note, or "". */
 export async function recheckScheduleParty(db: Db, row: { id: string; companyId: string; companyName: string; itemId: string; itemName: string; poNumber: string }): Promise<string> {
-  const [companyRows] = await db.query("SELECT `id`, `name`, `gstNo`, `active` FROM `companies`");
+  const companyRows = await cached("companies", () => db.query("SELECT `id`, `name`, `gstNo`, `active` FROM `companies`").then(([rows]: any) => rows));
   const gstOf = (value: unknown) => String(value || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
   const own = (companyRows as any[]).find((company) => String(company.id) === row.companyId);
-  const gst = gstOf(own?.gstNo);
-  if (gst.length !== 15) return "";
-  const siblings = (companyRows as any[]).filter((company) => gstOf(company.gstNo) === gst && String(company.active || "") !== "No").map((company) => ({ id: String(company.id), name: String(company.name || "") }));
-  if (siblings.length < 2) return "";
+  if (!own) return "";
+  const gst = gstOf(own.gstNo);
+  const siblings = gst.length === 15 ? (companyRows as any[]).filter((company) => gstOf(company.gstNo) === gst && String(company.active || "") !== "No").map((company) => ({ id: String(company.id), name: String(company.name || "") })) : [];
+  if (!siblings.some((company) => company.id === row.companyId)) siblings.push({ id: String(own.id), name: String(own.name || "") });
+  if (siblings.length < 2 && row.itemId) return "";
   const ids = siblings.map((company) => company.id);
   const pos = splitPoNumbers(row.poNumber).map(loosePo).filter((po) => po.length >= 4);
   let owners: string[] = [];
@@ -93,12 +109,22 @@ export async function recheckScheduleParty(db: Db, row: { id: string; companyId:
     owners = (orderRows as any[]).filter((order) => splitPoNumbers(order.poNumber).some((po) => pos.includes(loosePo(po)))).map((order) => String(order.companyId));
   }
   const [itemRows] = await db.query("SELECT `id`, `erp`, `itemName`, `companyId` FROM `npd` WHERE `companyId` IN (?)", [ids]);
-  const items = (itemRows as any[]).map((item) => ({ id: String(item.id), erp: String(item.erp || ""), itemName: String(item.itemName || ""), companyId: String(item.companyId || "") }));
+  const items: PartyFixItem[] = (itemRows as any[]).map((item) => ({ id: String(item.id), erp: String(item.erp || ""), itemName: String(item.itemName || ""), companyId: String(item.companyId || ""), source: "FG" }));
+  // PHP and Plate Item Masters name the party in "company", not by id.
+  const partyKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  for (const [table, source] of [["php_item_master", "PHP"], ["plate_item_master", "PLATE"]] as const) {
+    const extra = await cached(table, () => db.query(`SELECT \`id\`, \`erpItemCode\`, \`itemName\`, \`company\`, \`syncStatus\` FROM \`${table}\``).then(([rows]: any) => rows).catch(() => []));
+    for (const item of extra as any[]) {
+      if (["inactive", "removed", "deleted"].includes(String(item.syncStatus || "").toLowerCase())) continue;
+      const party = siblings.find((company) => partyKey(company.name) && partyKey(company.name) === partyKey(item.company));
+      if (party) items.push({ id: String(item.id), erp: String(item.erpItemCode || ""), itemName: String(item.itemName || ""), companyId: party.id, source });
+    }
+  }
   const fix = fixScheduleParty(row, siblings, owners, items);
   if (!fix) return "";
   const moved = fix.company.id !== row.companyId;
-  await db.query("UPDATE `unlinked_schedules` SET companyId = ?, companyName = ?, itemId = ?, itemName = ?, erpCode = ? WHERE id = ?", [
-    fix.company.id, fix.company.name, fix.item ? fix.item.id : (moved ? null : row.itemId || null), fix.item ? fix.item.itemName : row.itemName, fix.item ? fix.item.erp : null, row.id,
+  await db.query("UPDATE `unlinked_schedules` SET companyId = ?, companyName = ?, itemSource = ?, itemId = ?, itemName = ?, erpCode = ? WHERE id = ?", [
+    fix.company.id, fix.company.name, fix.item?.source || "FG", fix.item ? fix.item.id : (moved ? null : row.itemId || null), fix.item ? fix.item.itemName : row.itemName, fix.item ? fix.item.erp : null, row.id,
   ]);
   return [moved ? `Party corrected to "${fix.company.name}" (${fix.why}).` : "", fix.item ? `Item matched to ${fix.item.itemName}${fix.item.erp ? ` (${fix.item.erp})` : ""}.` : ""].filter(Boolean).join(" ");
 }

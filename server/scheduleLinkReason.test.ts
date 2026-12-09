@@ -93,4 +93,13 @@ describe("schedules saved under the wrong one of two parties sharing a GSTIN", (
     assert.equal(fixScheduleParty({ companyId: "abcd64", itemId: "n2", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD" }, [am, pa], ["abcd64"], items), null);
     assert.equal(fixScheduleParty({ companyId: "c1", itemId: "", itemName: "X" }, [{ id: "c1", name: "ONE" }], [], items), null);
   });
+  it("for a single party, finds an unmatched item again, e.g. a liner in the Plate Item Master", () => {
+    const brit = { id: "abcd40", name: "BRITANNIA INDUSTRIES LIMITED" };
+    const plate = [{ id: "p1", erp: "77000104", itemName: "LIN2P GD BUTTER 200+25.5G(225.5G) 20P RC_2011740", companyId: "abcd40", source: "PLATE" }];
+    const fix = fixScheduleParty({ companyId: "abcd40", itemId: "", itemName: "LIN2P GD BUTTER 200+25.5G(225.5G) 20P RC" }, [brit], [], plate);
+    assert.equal(fix?.item?.id, "p1");
+    assert.equal(fix?.item?.source, "PLATE");
+    // ROE is not the NE liner: no match.
+    assert.equal(fixScheduleParty({ companyId: "abcd40", itemId: "", itemName: "Liner 3 ply MG 277g+21.6=298.6g ROE" }, [brit], [], [{ id: "p2", erp: "77000066", itemName: "Liner 3 ply MG 277g +21.6g 298.6g NE 2011214", companyId: "abcd40", source: "PLATE" }]), null);
+  });
 });
