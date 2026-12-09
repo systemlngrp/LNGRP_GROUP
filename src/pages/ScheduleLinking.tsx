@@ -5,7 +5,9 @@ import { useData } from "../hooks/useData";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { Spinner } from "../components/Spinner";
 import type { Company, Order, OrderSchedule } from "../types";
-import { computePendingScheduleOrders, fmtDmy, fmtQty, fmtRate, indiaToday, type PendingScheduleOrder } from "../lib/scheduleEntry";
+import { computePendingScheduleOrders, fmtDmy, fmtQty, fmtRate, indiaToday, orderItemKey, type PendingScheduleOrder } from "../lib/scheduleEntry";
+import { orderScheduleTotals } from "../lib/orderCancelRule";
+import { getOrderItemDisplayName } from "../lib/orderItems";
 
 type UnlinkedSchedule = {
   id: string;
@@ -29,6 +31,7 @@ type UnlinkedSchedule = {
   links: Array<{ orderNo: string; scheduleNo: string; qty: number }>;
   whatsappSendStatus?: string | null;
   aiReason?: string | null;
+  qtyRequestId?: string | null;
 };
 
 /** PO numbers compared loosely ("PO-4521" = "4521"); one field can hold several ("a, b" or "a/b"). */
@@ -114,6 +117,45 @@ export function ScheduleLinking() {
       })
       .sort((a, b) => a.rank - b.rank || b.yetToSchedule - a.yetToSchedule);
   }, [gstParties, pendingAll]);
+
+  // Extra PO qty (owner, 9-Dec-2026): approved orders on the same PO and item (also fully
+  // scheduled ones) whose qty can be raised for what this schedule needs beyond the balance.
+  const raiseTargetsFor = useCallback((row: UnlinkedSchedule) => {
+    const parties = gstParties(String(row.companyId));
+    const pos = splitPos(row.poNumber);
+    if (!pos.length) return [];
+    const key = itemKeyOf(row);
+    const wantedName = nameKey(row.itemName);
+    return orders
+      .filter((order) => (order.status === "Pending Scheduling" || order.status === "Scheduled") && parties.has(String(order.companyId)) && pos.some((po) => loosePo(order.poNumber) === po))
+      .map((order) => {
+        const item = resolveOrderItem(order);
+        const itemName = item ? getOrderItemDisplayName(item) : String(order.itemDescription || "");
+        const erp = String(item?.erp || order.erpCode || "").trim();
+        const sameItem = orderItemKey(order) === key || Boolean(row.erpCode && erp === row.erpCode) || (!row.itemId && wantedName.length >= 8 && nameKey(itemName).includes(wantedName));
+        const left = orderScheduleTotals(order, schedules.filter((schedule) => String(schedule.orderId) === String(order.id))).yetToSchedule;
+        return { order, itemName, sameItem, left: Math.max(0, left) };
+      })
+      .filter((entry) => entry.sameItem && entry.left < row.qty)
+      .sort((a, b) => b.left - a.left);
+  }, [gstParties, orders, resolveOrderItem, schedules]);
+
+  const raiseQty = async (row: UnlinkedSchedule, orderId: string) => {
+    setBusy(true);
+    setActionError("");
+    try {
+      const body = await post(`/api/unlinked-schedules/${encodeURIComponent(row.id)}/qty-request`, { orderId });
+      setNotice(body.linked
+        ? `${row.uschNo}: qty +${fmtQty(body.extra)} approved on ${body.orderNo} and linked (${body.linked}).`
+        : `${row.uschNo}: qty increase of ${fmtQty(body.extra)} requested on ${body.orderNo}. It links itself once Admin approves it in Pending Qty Approval.`);
+      setOpenId(null);
+      await load();
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const openLink = (row: UnlinkedSchedule) => {
     const candidates = candidatesFor(row).filter((order) => order.sameItem);
@@ -219,7 +261,7 @@ export function ScheduleLinking() {
             return (
               <React.Fragment key={row.id}>
                 <tr className={`border-t border-slate-200 align-top ${open ? "bg-amber-50" : "hover:bg-slate-50"}`}>
-                  <td className="px-2 py-2 font-black whitespace-nowrap text-amber-800">{row.uschNo}</td>
+                  <td className="px-2 py-2 font-black whitespace-nowrap text-amber-800">{row.uschNo}{row.qtyRequestId && <div className="mt-1 w-fit rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-violet-800">Qty request pending</div>}</td>
                   <td className="px-2 py-2 font-bold text-slate-900">{row.companyName}</td>
                   <td className="px-2 py-2 text-slate-700">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</td>
                   <td className="px-2 py-2 whitespace-nowrap">{fmtDmy(row.scheduledDate)}</td>
@@ -262,6 +304,22 @@ export function ScheduleLinking() {
                       if (matches[0].yetToSchedule >= row.qty) return null;
                       const room = matches.reduce((sum, order) => sum + Math.max(0, order.yetToSchedule), 0);
                       return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">The matching order{matches.length === 1 ? "" : "s"} can take only {fmtQty(room)} of {fmtQty(row.qty)}.{room < row.qty ? " Use “+ Order” for the rest, or raise the order qty." : " Split the qty across them."}</div>;
+                    })()}
+                    {(() => {
+                      if (candidates.some((order) => order.sameItem && order.yetToSchedule >= row.qty)) return null;
+                      const targets = raiseTargetsFor(row);
+                      if (!targets.length) return null;
+                      return (
+                        <div className="space-y-1 rounded-lg border border-violet-300 bg-violet-50 p-2 text-xs text-violet-900">
+                          <div className="font-bold">Customer raised the PO qty? Raise it on the order; the schedule links itself once Admin approves.</div>
+                          {targets.slice(0, 3).map((target) => (
+                            <div key={target.order.id} className="flex flex-wrap items-center gap-2">
+                              <span><b>{target.order.orderNo}</b> ({target.order.status}) • {target.itemName} • Qty {fmtQty(target.order.qty)} • {fmtQty(target.left)} left</span>
+                              <button type="button" disabled={busy} onClick={() => raiseQty(row, String(target.order.id))} className="rounded-md bg-violet-600 px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-50">Request +{fmtQty(Math.ceil(row.qty - target.left))} on {target.order.orderNo}</button>
+                            </div>
+                          ))}
+                        </div>
+                      );
                     })()}
                     {candidates.length === 0 ? (
                       <div className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-sm font-semibold text-slate-600">No pending order of this party. Use “+ Order” to create one, then link.</div>

@@ -14,11 +14,13 @@ describe("AI Reason on Pending Schedule Linking", () => {
   it("says when the order on the PO is fully scheduled", () => {
     const text = scheduleLinkReason(input, [order({ orderNo: "LNCB-2/ORD/26-27/10961", status: "Scheduled" })]);
     assert.match(text, /LNCB-2\/ORD\/26-27\/10961 on PO 6500667932 is already fully scheduled/);
-    assert.match(text, /\+ Order/);
+    assert.match(text, /request \+2,000 on LNCB-2\/ORD\/26-27\/10961; it links itself once approved/);
   });
 
   it("says when the order has too little left", () => {
-    assert.match(scheduleLinkReason(input, [order({ orderNo: "ORD/9", left: 60 })]), /Order ORD\/9 on PO 6500667932 has only 60 left to schedule; this schedule asks 2,000/);
+    const short = scheduleLinkReason(input, [order({ orderNo: "ORD/9", left: 60 })]);
+    assert.match(short, /Order ORD\/9 on PO 6500667932 has only 60 left to schedule; this schedule asks 2,000/);
+    assert.match(short, /request \+1,940 on ORD\/9/);
   });
 
   it("says when several orders could take it", () => {
