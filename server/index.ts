@@ -19853,7 +19853,19 @@ app.get("/api/unlinked-schedules", async (req, res) => {
       row.aiReason = `${reason} (checked ${showDmy(indiaTodayKey())})`;
       await db.query("UPDATE `unlinked_schedules` SET aiReason = ? WHERE id = ?", [row.aiReason.slice(0, 1000), row.id]);
     }
-    return res.json((rows as any[]).map((row) => { let links: any[] = []; try { links = JSON.parse(String(row.links || "[]")); } catch { links = []; } return { ...row, qty: Number(row.qty || 0), links }; }));
+    const list = (rows as any[]).map((row) => { let links: any[] = []; try { links = JSON.parse(String(row.links || "[]")); } catch { links = []; } return { ...row, qty: Number(row.qty || 0), links }; });
+    // Once a qty request or a Link has picked the order, show that order's ERP code where the AI matched none.
+    const orderIdOf = (row: any) => String(row.qtyRequestOrderId || row.links?.[0]?.orderId || "");
+    const orderIds = [...new Set(list.filter((row) => !String(row.erpCode || "").trim() && orderIdOf(row)).map(orderIdOf))];
+    if (orderIds.length) {
+      const [orderRows] = await db.query("SELECT o.`id`, o.`orderNo`, COALESCE(NULLIF(TRIM(o.`erpCode`), ''), n.`erp`) AS erp FROM `orders` o LEFT JOIN `npd` n ON n.`id` = o.`itemId` WHERE o.`id` IN (?)", [orderIds]);
+      const byId = new Map((orderRows as any[]).map((order) => [String(order.id), order]));
+      for (const row of list) {
+        const order = byId.get(orderIdOf(row));
+        if (order?.erp && !String(row.erpCode || "").trim()) { row.orderErp = String(order.erp); row.orderErpFrom = String(order.orderNo || ""); }
+      }
+    }
+    return res.json(list);
   } catch (error) {
     console.error("[unlinked-schedules] list failed", (error as Error).message);
     return res.status(500).json({ error: "Unable to load the unlinked schedules." });
