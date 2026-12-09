@@ -28,6 +28,7 @@ type UnlinkedSchedule = {
   rejectRemark?: string | null;
   links: Array<{ orderNo: string; scheduleNo: string; qty: number }>;
   whatsappSendStatus?: string | null;
+  aiReason?: string | null;
 };
 
 const poKey = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toUpperCase();
@@ -191,6 +192,11 @@ export function ScheduleLinking() {
                       {row.status !== "Pending" && field(row.status === "Linked" ? "Linked By" : "Rejected By", `${row.linkedBy || "-"} • ${dmyTime(row.linkedAt)}`)}
                       {row.status === "Rejected" && field("Reason", row.rejectRemark)}
                     </div>
+                    {row.aiReason && (
+                      <div className="mt-2 max-w-2xl rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900">
+                        <span className="font-black uppercase">AI Reason: </span>{row.aiReason}
+                      </div>
+                    )}
                   </div>
                   {row.status === "Pending" && (
                     <div className="grid grid-cols-3 gap-2 md:flex md:flex-col">
