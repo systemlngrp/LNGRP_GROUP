@@ -416,8 +416,9 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       ...(kind === "PLATE" ? [{ key: "typeOfPlate", label: "Type of Plate" } as NpdField] : []),
       {
         key: "itemName", label: "Item Name", required: kind === "PHP",
-        // AppSheet initial value: NPD item name - Category (kept as typed for an existing item).
-        formula: (row) => (s(row.id) ? s(row.itemName) : [s(npdOf(row)?.itemName || npdOf(row)?.name), s(row.category)].filter(Boolean).join(" - ")),
+        // AppSheet initial value: NPD item name - Category. Editable: follows the formula until typed in;
+        // a saved item keeps its own name (owner, 9-Dec-2026).
+        suggest: (row) => [s(npdOf(row)?.itemName || npdOf(row)?.name) || s(row.npdItemName), s(row.category)].filter(Boolean).join(" - "),
       },
       { key: "rate", label: "Rate" },
     ]),

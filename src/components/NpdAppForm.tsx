@@ -17,6 +17,8 @@ export type NpdField = {
   options?: string[] | ((row: NpdRow) => string[]);
   /** Automatic value (AppSheet App Formula): shown read only. */
   formula?: (row: NpdRow) => unknown;
+  /** Editable field whose value follows this formula until the user types in it (owner, 9-Dec-2026). */
+  suggest?: (row: NpdRow) => unknown;
   /** Value for a new record (AppSheet Initial Value). */
   initial?: (row: NpdRow) => unknown;
   showIf?: (row: NpdRow) => boolean;
@@ -43,6 +45,7 @@ export function computeNpdRow(fields: NpdField[], row: NpdRow) {
   for (let pass = 0; pass < 3; pass += 1) {
     fields.forEach((field) => {
       if (field.formula) next = { ...next, [field.key]: field.formula(next) };
+      else if (field.suggest && !(Array.isArray(next.__typed) && next.__typed.includes(field.key))) next = { ...next, [field.key]: field.suggest(next) };
     });
   }
   return next;
@@ -71,7 +74,8 @@ export function NpdAppForm({
 }) {
   const isNew = !record;
   const [values, setValues] = useState<NpdRow>(() => {
-    if (record) return { ...record };
+    // A saved record (or a child line reopened) keeps the values it has: they count as typed.
+    if (record) return { ...record, __typed: Object.keys(record).filter((key) => !blank(record[key])) };
     const start: NpdRow = {};
     fields.forEach((field) => { if (field.initial) start[field.key] = field.initial(start); });
     return prefill ? { ...start, ...prefill } : start;
@@ -103,7 +107,10 @@ export function NpdAppForm({
   };
   const problems = visible.map(fieldProblem).filter(Boolean);
 
-  const set = (key: string, value: unknown) => { touched.current.add(key); setValues((prev) => ({ ...prev, [key]: value })); };
+  const set = (key: string, value: unknown) => {
+    touched.current.add(key);
+    setValues((prev) => ({ ...prev, [key]: value, __typed: [...new Set([...(Array.isArray(prev.__typed) ? prev.__typed : []), key])] }));
+  };
   const bodyRef = useRef<HTMLDivElement>(null);
   const check = () => {
     setTried(true);
