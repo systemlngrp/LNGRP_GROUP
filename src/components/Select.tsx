@@ -24,9 +24,11 @@ interface SelectProps {
   noOptionsMessage?: string;
   /** Called with the typed search text (e.g. to offer a "use what I typed" option). */
   onInputChange?: (text: string) => void;
+  /** Background of the box when enabled (default white), e.g. yellow for editable fields. */
+  background?: string;
 }
 
-export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, minimal = false, noOptionsMessage = "No items found", onInputChange }: SelectProps) {
+export function Select({ options, value, onChange, onAdd, placeholder = "Select...", id, required, disabled, compact = false, wrapLabels = false, minimal = false, noOptionsMessage = "No items found", onInputChange, background }: SelectProps) {
   const selectedOption = options.find(opt => opt.value === value) || null;
 
   const handleChange = (newValue: SingleValue<OptionType>, actionMeta: ActionMeta<OptionType>) => {
@@ -76,7 +78,7 @@ export function Select({ options, value, onChange, onAdd, placeholder = "Select.
               padding: compact ? '0px' : '2px',
               borderRadius: '0.25rem',
               color: '#000000',
-              backgroundColor: state.isDisabled ? '#e5e7eb' : '#ffffff',
+              backgroundColor: state.isDisabled ? '#e5e7eb' : (background || '#ffffff'),
               minHeight: minimal ? '27px' : compact ? '34px' : '42px',
               height: wrapLabels ? 'auto' : base.height
             }),

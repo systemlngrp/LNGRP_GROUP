@@ -140,8 +140,8 @@ export function NpdAppForm({
         {field.formula ? (
           <div className={`${box} min-h-[42px] border-slate-300 bg-slate-200`}>{show(row[field.key]) || "—"}</div>
         ) : field.type === "enum" ? (
-          <div className={`rounded-lg bg-yellow-50 ${problem ? "ring-2 ring-red-300" : ""}`}>
-            <Select value={String(row[field.key] ?? "")} onChange={(value: string) => set(field.key, value)} options={options.map((option) => ({ value: option, label: option }))} placeholder="Select…" />
+          <div className={`rounded-lg ${problem ? "ring-2 ring-red-300" : ""}`}>
+            <Select background="#fefce8" value={String(row[field.key] ?? "")} onChange={(value: string) => set(field.key, value)} options={options.map((option) => ({ value: option, label: option }))} placeholder="Select…" />
           </div>
         ) : field.type === "longtext" ? (
           <textarea value={String(row[field.key] ?? "")} onChange={(event) => set(field.key, event.target.value)} rows={2} className={`${box} bg-yellow-50 ${edge}`} />
