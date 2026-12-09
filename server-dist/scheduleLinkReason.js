@@ -7,9 +7,77 @@ const samePo = (a, b) => Boolean(loosePo(a)) && loosePo(a) === loosePo(b);
 const showQty = (value) => Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const nameKey = (value) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const num = (value) => { const n = Number(String(value ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n : 0; };
-/** The POs named in one PO field: "4500879276,4500879974" is two POs. */
+/** The POs named in one PO field: "4500879276,4500879974" is two POs; so is "6500676276/6500671997". */
 export function splitPoNumbers(value) {
-    return String(value || "").split(/[,;&]|\band\b/i).map((part) => part.trim()).filter((part) => loosePo(part));
+    return String(value || "").split(/[,;&]|\band\b/i).flatMap((part) => {
+        const slashed = part.split("/").map((piece) => piece.trim());
+        // "/" separates POs only when every piece is a long number; "PO/26-27/15" stays one PO.
+        return slashed.length > 1 && slashed.every((piece) => /^\d{6,}$/.test(piece)) ? slashed : [part.trim()];
+    }).filter((part) => loosePo(part));
+}
+/**
+ * For a schedule saved under the wrong one of parties sharing a GSTIN (owner, 9-Dec-2026):
+ * the party the PO's orders are under, else the one party that has this item; and that
+ * party's item with the same name (exact, else the one item starting with it).
+ */
+export function fixScheduleParty(row, siblings, poOwnerIds, items) {
+    if (siblings.length < 2)
+        return null;
+    const byId = new Map(siblings.map((company) => [company.id, company]));
+    const key = nameKey(row.itemName);
+    const sameName = (party) => {
+        const own = items.filter((item) => item.companyId === party);
+        const exact = own.filter((item) => nameKey(item.itemName) === key);
+        if (exact.length === 1)
+            return exact[0];
+        const starts = key.length >= 10 ? own.filter((item) => nameKey(item.itemName).startsWith(key) || key.startsWith(nameKey(item.itemName))) : [];
+        return starts.length === 1 ? starts[0] : undefined;
+    };
+    const owners = [...new Set(poOwnerIds)].filter((id) => byId.has(id));
+    let target = owners.length === 1 ? owners[0] : "";
+    let why = target && target !== row.companyId ? "the PO's orders are under this party" : "";
+    if (!target && !row.itemId) {
+        const holders = siblings.filter((company) => sameName(company.id));
+        if (holders.length === 1) {
+            target = holders[0].id;
+            why = holders[0].id !== row.companyId ? "this item is under this party" : "";
+        }
+    }
+    if (!target)
+        return null;
+    const item = !row.itemId || target !== row.companyId ? sameName(target) : undefined;
+    if (target === row.companyId && !item)
+        return null;
+    return { company: byId.get(target), item, why };
+}
+/** Loads what fixScheduleParty needs and applies it to the row in the database. Returns a note, or "". */
+export async function recheckScheduleParty(db, row) {
+    const [companyRows] = await db.query("SELECT `id`, `name`, `gstNo`, `active` FROM `companies`");
+    const gstOf = (value) => String(value || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+    const own = companyRows.find((company) => String(company.id) === row.companyId);
+    const gst = gstOf(own?.gstNo);
+    if (gst.length !== 15)
+        return "";
+    const siblings = companyRows.filter((company) => gstOf(company.gstNo) === gst && String(company.active || "") !== "No").map((company) => ({ id: String(company.id), name: String(company.name || "") }));
+    if (siblings.length < 2)
+        return "";
+    const ids = siblings.map((company) => company.id);
+    const pos = splitPoNumbers(row.poNumber).map(loosePo).filter((po) => po.length >= 4);
+    let owners = [];
+    if (pos.length) {
+        const [orderRows] = await db.query(`SELECT \`companyId\`, \`poNumber\` FROM \`orders\` WHERE COALESCE(\`status\`, '') <> 'Cancelled' AND \`companyId\` IN (?) AND (${pos.map(() => "REPLACE(REPLACE(`poNumber`, ' ', ''), '-', '') LIKE ?").join(" OR ")})`, [ids, ...pos.map((po) => `%${po}%`)]);
+        owners = orderRows.filter((order) => splitPoNumbers(order.poNumber).some((po) => pos.includes(loosePo(po)))).map((order) => String(order.companyId));
+    }
+    const [itemRows] = await db.query("SELECT `id`, `erp`, `itemName`, `companyId` FROM `npd` WHERE `companyId` IN (?)", [ids]);
+    const items = itemRows.map((item) => ({ id: String(item.id), erp: String(item.erp || ""), itemName: String(item.itemName || ""), companyId: String(item.companyId || "") }));
+    const fix = fixScheduleParty(row, siblings, owners, items);
+    if (!fix)
+        return "";
+    const moved = fix.company.id !== row.companyId;
+    await db.query("UPDATE `unlinked_schedules` SET companyId = ?, companyName = ?, itemId = ?, itemName = ?, erpCode = ? WHERE id = ?", [
+        fix.company.id, fix.company.name, fix.item ? fix.item.id : (moved ? null : row.itemId || null), fix.item ? fix.item.itemName : row.itemName, fix.item ? fix.item.erp : null, row.id,
+    ]);
+    return [moved ? `Party corrected to "${fix.company.name}" (${fix.why}).` : "", fix.item ? `Item matched to ${fix.item.itemName}${fix.item.erp ? ` (${fix.item.erp})` : ""}.` : ""].filter(Boolean).join(" ");
 }
 const statusText = (order) => {
     if (order.status === "Scheduled")
