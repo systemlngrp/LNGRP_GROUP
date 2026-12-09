@@ -2,18 +2,18 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { KeyRound } from "lucide-react";
 import { useData } from "../hooks/useData";
 import { Spinner } from "../components/Spinner";
-import type { Company } from "../types";
+import type { Company, Supplier } from "../types";
 
 // Password Master (owner, 9-Dec-2026): passwords of the parties that send password-protected
 // POs. A locked PDF or zip from mail or WhatsApp is opened with these; a file none opens stays
 // on the task as it is. Open to Admin and to users given this menu.
 
 type Row = { id: string; companyId: string; partyName: string; documentType: string; masked: string; readable: boolean; active: string; addedBy: string; addedAt: string; updatedBy: string; updatedAt: string };
-type Draft = { companyId: string; documentType: string; password: string; active: string };
+type Draft = { companyId: string; partyName: string; documentType: string; password: string; active: string };
 
 // Business documents; a new type can be typed in.
 const TYPES = ["Purchase Order", "Bank Statement", "Invoice", "Delivery Schedule", "Debit Note", "Credit Note", "Ledger Statement"];
-const blank: Draft = { companyId: "", documentType: "Purchase Order", password: "", active: "Yes" };
+const blank: Draft = { companyId: "", partyName: "", documentType: "Purchase Order", password: "", active: "Yes" };
 const token = () => localStorage.getItem("authToken") || "";
 const when = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
 const cell = "border border-black px-2 py-1.5 align-middle text-sm text-black";
@@ -21,6 +21,7 @@ const input = "w-full rounded border-2 border-black bg-white px-2 py-1 text-sm f
 
 export function PasswordMaster() {
   const [companies] = useData<Company>("companies", []);
+  const [suppliers] = useData<Supplier>("suppliers", []);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -31,7 +32,20 @@ export function PasswordMaster() {
   const [shown, setShown] = useState<Record<string, string>>({});
 
   const types = useMemo(() => [...new Set([...TYPES, ...rows.map((row) => row.documentType)])].filter(Boolean), [rows]);
-  const parties = useMemo(() => [...companies].filter((company) => String((company as any).active || "Yes") !== "No").sort((a, b) => String(a.name).localeCompare(String(b.name))), [companies]);
+  // Buyers (Companies Master) and suppliers (Vendors), searchable by typing; any other name can be typed in.
+  const parties = useMemo(() => {
+    const list = [
+      ...companies.filter((company) => String((company as any).active || "Yes") !== "No").map((company) => ({ id: String(company.id), name: String(company.name || ""), label: `${company.name} · Buyer` })),
+      ...suppliers.filter((supplier) => String(supplier.active || "Yes") !== "No").map((supplier) => ({ id: `supplier:${supplier.id}`, name: String(supplier.name || ""), label: `${supplier.name} · Supplier` })),
+    ].filter((party) => party.name.trim());
+    return list.sort((a, b) => a.label.localeCompare(b.label));
+  }, [companies, suppliers]);
+  const partyText = (draftValue: Draft) => { const found = parties.find((party) => party.id === draftValue.companyId); return found ? found.label : draftValue.partyName; };
+  const setParty = (text: string) => {
+    const found = parties.find((party) => party.label === text);
+    setDraft((prev) => ({ ...prev, companyId: found ? found.id : "", partyName: found ? found.name : text }));
+  };
+  const kindOf = (row: Row) => (row.companyId.startsWith("supplier:") ? "Supplier" : row.companyId ? "Buyer" : row.partyName ? "Typed in" : "Any");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -78,7 +92,7 @@ export function PasswordMaster() {
     setBusy(true);
     setError("");
     try {
-      await send(`/api/password-master/${encodeURIComponent(row.id)}`, "PUT", { companyId: row.companyId, documentType: row.documentType, password: "", active: row.active === "Yes" ? "No" : "Yes" });
+      await send(`/api/password-master/${encodeURIComponent(row.id)}`, "PUT", { companyId: row.companyId, partyName: row.partyName, documentType: row.documentType, password: "", active: row.active === "Yes" ? "No" : "Yes" });
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -114,11 +128,10 @@ export function PasswordMaster() {
   const editorCells = (
     <>
       <td className={cell}>
-        <select value={draft.companyId} onChange={(event) => setDraft((prev) => ({ ...prev, companyId: event.target.value }))} className={input} aria-label="Party">
-          <option value="">Any party</option>
-          {parties.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
-        </select>
+        <input type="text" list="password-parties" value={partyText(draft)} onChange={(event) => setParty(event.target.value)} placeholder="Search buyer or supplier, or type a name (empty = any party)" className={input} aria-label="Party" />
+        <datalist id="password-parties">{parties.map((party) => <option key={party.id} value={party.label} />)}</datalist>
       </td>
+      <td className={`${cell} text-xs font-semibold`}>{draft.companyId.startsWith("supplier:") ? "Supplier" : draft.companyId ? "Buyer" : draft.partyName.trim() ? "Typed in" : "Any"}</td>
       <td className={cell}>
         <input type="text" list="password-doc-types" maxLength={40} value={draft.documentType} onChange={(event) => setDraft((prev) => ({ ...prev, documentType: event.target.value }))} placeholder="e.g. Purchase Order" className={input} aria-label="Document Type" />
         <datalist id="password-doc-types">{types.map((type) => <option key={type} value={type} />)}</datalist>
@@ -146,10 +159,11 @@ export function PasswordMaster() {
 
       <div data-plain-table>
         <table className="w-full table-fixed border-collapse bg-white">
-          <colgroup><col style={{ width: "30%" }} /><col style={{ width: "17%" }} /><col style={{ width: "22%" }} /><col style={{ width: "17%" }} /><col style={{ width: "14%" }} /></colgroup>
+          <colgroup><col style={{ width: "24%" }} /><col style={{ width: "9%" }} /><col style={{ width: "15%" }} /><col style={{ width: "19%" }} /><col style={{ width: "17%" }} /><col style={{ width: "16%" }} /></colgroup>
           <thead>
             <tr className="bg-rose-700 text-left text-xs font-bold uppercase text-white">
               <th className="border border-black px-2 py-1.5">Party</th>
+              <th className="border border-black px-2 py-1.5">Party Type</th>
               <th className="border border-black px-2 py-1.5">Document Type</th>
               <th className="border border-black px-2 py-1.5">Password</th>
               <th className="border border-black px-2 py-1.5">Saved by</th>
@@ -159,14 +173,15 @@ export function PasswordMaster() {
           <tbody>
             {!editId && <tr className="bg-rose-50">{editorCells}</tr>}
             {loading ? (
-              <tr><td className={cell} colSpan={5}><div className="flex justify-center p-4"><Spinner size={20} /></div></td></tr>
+              <tr><td className={cell} colSpan={6}><div className="flex justify-center p-4"><Spinner size={20} /></div></td></tr>
             ) : rows.length === 0 ? (
-              <tr><td className={`${cell} text-center font-semibold`} colSpan={5}>No passwords yet. Add the first one above.</td></tr>
+              <tr><td className={`${cell} text-center font-semibold`} colSpan={6}>No passwords yet. Add the first one above.</td></tr>
             ) : rows.map((row) => editId === row.id ? (
               <tr key={row.id} className="bg-sky-50">{editorCells}</tr>
             ) : (
               <tr key={row.id} className={row.active === "Yes" ? "" : "bg-red-50"}>
                 <td className={`${cell} break-words font-semibold`}>{row.partyName || "Any party"}</td>
+                <td className={cell}>{kindOf(row)}</td>
                 <td className={cell}>{row.documentType}</td>
                 <td className={cell}>
                   <div className="flex items-center gap-2">
@@ -180,7 +195,7 @@ export function PasswordMaster() {
                     <button type="button" role="switch" aria-checked={row.active === "Yes"} title={row.active === "Yes" ? "On: tried on locked files" : "Off: not tried"} disabled={busy} onClick={() => void toggle(row)} className={`relative h-5 w-9 shrink-0 rounded-full transition ${row.active === "Yes" ? "bg-emerald-600" : "bg-red-300"}`}>
                       <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition ${row.active === "Yes" ? "left-[18px]" : "left-0.5"}`} />
                     </button>
-                    <button type="button" onClick={() => { setEditId(row.id); setDraft({ companyId: row.companyId, documentType: row.documentType, password: "", active: row.active }); setMessage(""); }} className="text-[11px] font-bold text-sky-700 underline">Edit</button>
+                    <button type="button" onClick={() => { setEditId(row.id); setDraft({ companyId: row.companyId, partyName: row.partyName, documentType: row.documentType, password: "", active: row.active }); setMessage(""); }} className="text-[11px] font-bold text-sky-700 underline">Edit</button>
                     <button type="button" disabled={busy} onClick={() => void remove(row)} className="text-[11px] font-bold text-red-700 underline disabled:opacity-50">Delete</button>
                   </div>
                 </td>
