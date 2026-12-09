@@ -17,6 +17,7 @@
 //  - Every outcome is written as a remark on the task.
 import crypto from "node:crypto";
 import { AI_ORDERS_ENABLED, AI_ORDERS_FROM } from "./config.js";
+import { explainUnlinkedSchedule } from "./scheduleLinkReason.js";
 const LOG = "[AI_ORDERS]";
 export const AI_APPROVAL_MENU = "/orders/pending-ai-approval";
 const MAX_ATTEMPTS = 3;
@@ -563,13 +564,14 @@ async function handleSchedule(db, job, ext, company, matched, actor) {
                     await note("Skipped", `Schedule not added by AI: ${dupRows[0].uschNo} already has ${showQty(delivery.qty)} on ${delivery.date}.`);
                     continue;
                 }
-                const result = await deps.addUnlinkedSchedule({ companyId: company.id, itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail" }, actor.id);
+                const aiReason = await explainUnlinkedSchedule(db, { companyId: company.id, companyName: company.name, itemId: item?.id || "", itemName, poNumber: po.poNumber, qty: delivery.qty, mailTotal: deliveries.length > 1 ? total : undefined });
+                const result = await deps.addUnlinkedSchedule({ companyId: company.id, itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail", aiReason }, actor.id);
                 if (result.error) {
                     await note("Skipped", `Schedule not added by AI (${company.name}, ${label}, ${delivery.date}): ${result.error}`);
                     continue;
                 }
                 const why = fits.length > 1 ? `${fits.length} pending orders could take it` : "no pending order found for it";
-                await note("Unlinked", `Unlinked Schedule saved by AI: ${result.uschNo || ""}, ${company.name}, ${label}, ${showQty(delivery.qty)} on ${delivery.date} (${why}); link it in Pending Schedule Linking.`);
+                await note("Unlinked", `Unlinked Schedule saved by AI: ${result.uschNo || ""}, ${company.name}, ${label}, ${showQty(delivery.qty)} on ${delivery.date} (${aiReason || why}); link it in Pending Schedule Linking.`);
             }
         }
     }
