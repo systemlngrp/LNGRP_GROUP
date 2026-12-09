@@ -16,6 +16,8 @@
 //  - Revised PO: a Change Qty request (+ or −) on the order, waiting for Admin approval.
 //  - Every outcome is written as a remark on the task.
 import { knowledgePrompt, loadKnowledge } from "./aiKnowledge.js";
+import { stillLockedFiles } from "./filePasswords.js";
+import { storedFilePath } from "./mailIntake.js";
 import crypto from "node:crypto";
 import { AI_ORDERS_ENABLED, AI_ORDERS_FROM } from "./config.js";
 import { explainUnlinkedSchedule } from "./scheduleLinkReason.js";
@@ -723,6 +725,16 @@ async function processJob(db, job, generate, readFiles) {
     // schedule (owner, 8-Dec-2026).
     const orderFiles = fileRows.filter((file) => !terms(String(file.filename)) && /\.(pdf|xlsx?|xlsm|csv|docx?|png|jpe?g|webp|heic)$/i.test(String(file.filename)));
     if (orderFiles.length && !readFileCount) {
+        // A password-protected file that no saved password opens stays on the task as it is.
+        const locked = await stillLockedFiles(fileRows.map((file) => ({ filename: String(file.filename), mimeType: String(file.mimeType || ""), fullPath: storedFilePath(file.localPath) })));
+        if (locked.length) {
+            const text = `Not punched by AI: ${locked.slice(0, 2).join(", ")} is password-protected and no password in the Password Master opens it. Add the party's password there; the file is opened and read again by itself.`;
+            await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: job.kind, outcome: "Skipped", note: text });
+            const [said] = await db.query("SELECT `id` FROM `task_remarks` WHERE `taskId` = ? AND `remark` = ? LIMIT 1", [job.taskId, text]);
+            if (!said.length)
+                await taskRemark(db, job.taskId, text);
+            return "Order file locked";
+        }
         await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: job.kind, outcome: "Skipped", note: `Not punched by AI: the order file (${orderFiles.map((file) => file.filename).slice(0, 2).join(", ")}) is not on the server to read, and the mail text alone may give only a schedule. Punch it by hand, or press "Punch order by AI" again once the file is back.` });
         return "Order file not readable";
     }

@@ -2,9 +2,13 @@
 // saved, so the PDFs, images, Excel, CSV and Word files inside are kept as attachments of
 // their own and read by the AI like any other file. The zip itself stays attached.
 import path from "node:path";
-let xlsxPromise = null;
-// The spreadsheet library carries a zip reader (CFB); loaded only when a zip arrives.
-const loadXlsx = () => (xlsxPromise ||= import("xlsx").then((module) => (module.default || module)));
+let zipPromise = null;
+// Loaded only when a zip arrives. Reads plain zips and password zips (ZipCrypto and AES).
+const loadZip = () => (zipPromise ||= import("@zip.js/zip.js").then((module) => {
+    const zip = (module.default?.ZipReader ? module.default : module);
+    zip.configure({ useWebWorkers: false });
+    return zip;
+}));
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 const MAX_INNER_FILES = 10;
 const MAX_INNER_BYTES = 10 * 1024 * 1024;
@@ -23,47 +27,101 @@ const MIME_BY_EXT = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 };
 export const isZip = (file) => /\.zip$/i.test(file.filename) || /(^|\/)(x-)?zip(-compressed)?$/i.test(file.mimeType);
-/** The readable files inside a zip, named "zip name / inner name". Empty when it cannot be opened (e.g. a password). */
-export async function unzipReadable(file) {
+/**
+ * The readable files inside a zip, named "zip name - inner name". A zip with a password is
+ * opened with the first of `passwords` that works; locked is true when none does.
+ */
+export async function openZip(file, passwords = []) {
     if (!file.data || !file.data.length || file.data.length > MAX_ZIP_BYTES)
-        return [];
+        return { files: [], locked: false };
+    let reader = null;
     try {
-        const XLSX = await loadXlsx();
-        const container = XLSX.CFB.read(file.data, { type: "buffer" });
+        const zip = await loadZip();
+        reader = new zip.ZipReader(new zip.Uint8ArrayReader(new Uint8Array(file.data)));
+        const entries = await reader.getEntries();
         const out = [];
         let total = 0;
-        (container.FileIndex || []).forEach((entry, index) => {
-            if (out.length >= MAX_INNER_FILES || entry?.type !== 2 || !entry.content)
-                return;
-            const inner = String(container.FullPaths?.[index] || entry.name || "").replace(/^Root Entry\//, "");
-            const base = path.posix.basename(inner);
-            // Skip the reader's own marker entry, hidden Mac folders and zips inside the zip.
-            if (!base || base.startsWith("\u0001") || base.startsWith(".") || inner.startsWith("__MACOSX/"))
-                return;
+        let locked = false;
+        let working = null;
+        for (const entry of entries) {
+            if (out.length >= MAX_INNER_FILES)
+                break;
+            if (entry.directory || !entry.getData)
+                continue;
+            const inner = String(entry.filename || "");
+            const base = path.posix.basename(inner.replace(/\\/g, "/"));
+            // Skip hidden Mac folders, dotfiles and zips inside the zip.
+            if (!base || base.startsWith(".") || inner.startsWith("__MACOSX/"))
+                continue;
             const mime = MIME_BY_EXT[path.extname(base).toLowerCase()];
             if (!mime)
-                return;
-            const data = Buffer.from(entry.content);
-            if (!data.length || data.length > MAX_INNER_BYTES || total + data.length > MAX_TOTAL_BYTES)
-                return;
-            total += data.length;
-            out.push({ filename: `${file.filename.replace(/\.zip$/i, "")} - ${base}`.slice(0, 250), mimeType: mime, sizeBytes: data.length, driveUrl: "", driveFileId: "", data });
-        });
-        return out;
+                continue;
+            if (!entry.uncompressedSize || entry.uncompressedSize > MAX_INNER_BYTES || total + entry.uncompressedSize > MAX_TOTAL_BYTES)
+                continue;
+            let data = null;
+            if (!entry.encrypted)
+                data = await entry.getData(new zip.Uint8ArrayWriter());
+            else {
+                // The password that opened one file is tried first on the next.
+                for (const password of working !== null ? [working, ...passwords.filter((item) => item !== working)] : passwords) {
+                    try {
+                        data = await entry.getData(new zip.Uint8ArrayWriter(), { password });
+                        working = password;
+                        break;
+                    }
+                    catch { /* next password */ }
+                }
+                if (!data) {
+                    locked = true;
+                    continue;
+                }
+            }
+            const buffer = Buffer.from(data);
+            if (!buffer.length)
+                continue;
+            total += buffer.length;
+            out.push({ filename: `${file.filename.replace(/\.zip$/i, "")} - ${base}`.slice(0, 250), mimeType: mime, sizeBytes: buffer.length, driveUrl: "", driveFileId: "", data: buffer });
+        }
+        return { files: out, locked };
     }
     catch (error) {
         console.warn(`[mail-zip] ${file.filename} could not be opened:`, error.message);
-        return [];
+        return { files: [], locked: false };
+    }
+    finally {
+        await reader?.close?.().catch?.(() => undefined);
     }
 }
-/** The attachments with the readable files of every zip added after them. */
-export async function withZipContents(files) {
+/** The readable files inside a zip (no passwords tried). */
+export async function unzipReadable(file) {
+    return (await openZip(file)).files;
+}
+/** True when the zip holds a file with a password. */
+export async function zipIsLocked(data) {
+    try {
+        const zip = await loadZip();
+        const reader = new zip.ZipReader(new zip.Uint8ArrayReader(new Uint8Array(data)));
+        const entries = await reader.getEntries();
+        await reader.close();
+        return entries.some((entry) => entry.encrypted && !entry.directory);
+    }
+    catch {
+        return false;
+    }
+}
+/** The attachments with the readable files of every zip added after them. Zips still locked are named in lockedNames. */
+export async function withZipContents(files, passwords = [], lockedNames = []) {
     if (!files.some(isZip))
         return files;
     const extra = [];
-    for (const file of files)
-        if (isZip(file))
-            extra.push(...(await unzipReadable(file)));
+    for (const file of files) {
+        if (!isZip(file))
+            continue;
+        const opened = await openZip(file, passwords);
+        if (opened.locked)
+            lockedNames.push(file.filename);
+        extra.push(...opened.files);
+    }
     const names = new Set(files.map((file) => file.filename));
     return [...files, ...extra.filter((file) => !names.has(file.filename))];
 }

@@ -22,6 +22,7 @@ import { registerMailTasks } from "./mailTasks.js";
 import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkReason.js";
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
+import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
 import { changeFirm, FirmChangeError } from "./firmChange.js";
@@ -24616,6 +24617,7 @@ setAiOrderDeps({
 });
 registerAiOrders(app, { getPool, getRequestUser });
 registerAiKnowledge(app, { getPool, getRequestUser });
+registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 async function startServer() {
     // Resolves once database setup has succeeded. A failed attempt (database
