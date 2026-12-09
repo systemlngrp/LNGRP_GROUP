@@ -19787,12 +19787,12 @@ app.get("/api/unlinked-schedules", async (req, res) => {
     const [rows] = status === "All"
       ? await db.query("SELECT * FROM `unlinked_schedules` ORDER BY enteredAt DESC LIMIT 1000")
       : await db.query("SELECT * FROM `unlinked_schedules` WHERE status = ? ORDER BY enteredAt DESC LIMIT 1000", [status]);
-    // AI schedules saved before the AI Reason existed get one worked out now, once.
-    for (const row of (rows as any[]).filter((entry) => entry.status === "Pending" && !entry.aiReason && /^Saved by AI/i.test(String(entry.remarks || ""))).slice(0, 50)) {
+    // Pending AI schedules: the AI Reason is checked again against today's orders on every load.
+    for (const row of (rows as any[]).filter((entry) => entry.status === "Pending" && /^Saved by AI/i.test(String(entry.remarks || ""))).slice(0, 50)) {
       const reason = await explainUnlinkedSchedule(db, { companyId: String(row.companyId || ""), companyName: String(row.companyName || ""), itemId: String(row.itemId || ""), itemName: String(row.itemName || ""), poNumber: String(row.poNumber || ""), qty: Number(row.qty || 0) });
       if (!reason) continue;
       row.aiReason = `${reason} (checked ${showDmy(indiaTodayKey())})`;
-      await db.query("UPDATE `unlinked_schedules` SET aiReason = ? WHERE id = ? AND aiReason IS NULL", [row.aiReason.slice(0, 1000), row.id]);
+      await db.query("UPDATE `unlinked_schedules` SET aiReason = ? WHERE id = ?", [row.aiReason.slice(0, 1000), row.id]);
     }
     return res.json((rows as any[]).map((row) => { let links: any[] = []; try { links = JSON.parse(String(row.links || "[]")); } catch { links = []; } return { ...row, qty: Number(row.qty || 0), links }; }));
   } catch (error) {
