@@ -269,7 +269,9 @@ export function NpdAppNpdItems() {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const [companies] = useData<Company>("companies", []);
   const [form, setForm] = useState<{ record: any | null } | null>(null);
-  const colours = useMemo(() => [...new Set(npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2)]).filter(Boolean))].sort(), [npdItems]);
+  // Printing colours come from the Printing Colour Master (NPD APP), plus any colour already used on an item.
+  const [colourMaster] = useData<any>("color_masters", []);
+  const colours = useMemo(() => [...new Set([...colourMaster.map((row: any) => s(row.name)), ...npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2)])].filter(Boolean))].sort(), [colourMaster, npdItems]);
   const fields = useMemo(() => npdFields({ companies, npdItems, colours }), [companies, npdItems, colours]);
   const columns: NpdAppColumn<any>[] = [
     { key: "erp", label: "ERP" },
