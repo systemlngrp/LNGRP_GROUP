@@ -1205,7 +1205,8 @@ export function ResizableTables() {
     if (!content) return;
 
     const enhance = () => {
-      const tables = Array.from(content.querySelectorAll<HTMLTableElement>("table"));
+      // A table inside [data-plain-table] keeps its own layout (fixed to the page width, no resize).
+      const tables = Array.from(content.querySelectorAll<HTMLTableElement>("table")).filter((table) => !table.closest("[data-plain-table]"));
       tables.forEach((table, index) => addResizeHandles(
         table, location.pathname, index, effectiveWidths, canResize,
         (key, widths) => { void (canEditShared ? saveSharedWidths(key, widths) : savePersonalWidths(key, widths)); },

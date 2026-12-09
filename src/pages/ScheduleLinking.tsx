@@ -71,6 +71,7 @@ export function ScheduleLinking() {
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
   const [showOther, setShowOther] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -233,23 +234,26 @@ export function ScheduleLinking() {
       {loading ? <div className="flex justify-center p-6"><Spinner /></div> : rows.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-sm font-semibold text-slate-500">No {tab.toLowerCase()} unlinked schedules.</div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm">
-          <table className="min-w-full border-collapse text-xs [&_td]:text-left [&_th]:text-left">
+        <div data-plain-table className="rounded-xl border border-slate-300 bg-white shadow-sm">
+          <table className="w-full table-fixed border-collapse text-xs">
+            <colgroup>
+              <col className="w-[11%]" />
+              <col className="w-[20%]" />
+              <col className="w-[8%]" />
+              <col className="w-[6%]" />
+              <col className="w-[10%]" />
+              <col />
+              <col className={tab === "Pending" ? "w-[170px]" : "w-[18%]"} />
+            </colgroup>
             <thead>
-              <tr className="bg-emerald-800 text-left text-[11px] font-black uppercase text-white">
-                <th className="px-2 py-2">USCH No.</th>
-                <th className="px-2 py-2">Party</th>
-                <th className="px-2 py-2">Item</th>
-                <th className="px-2 py-2 whitespace-nowrap">Schedule Date</th>
-                <th className="px-2 py-2 !text-right">Qty</th>
-                <th className="px-2 py-2">PO No.</th>
-                <th className="min-w-[420px] px-2 py-2">AI Reason</th>
-                <th className="px-2 py-2">Remarks</th>
-                <th className="px-2 py-2">Entered By</th>
-                {tab === "Linked" && <th className="px-2 py-2">Linked</th>}
-                {tab !== "Pending" && <th className="px-2 py-2">{tab === "Linked" ? "Linked By" : "Rejected By"}</th>}
-                {tab === "Rejected" && <th className="px-2 py-2">Reject Reason</th>}
-                {tab === "Pending" && <th className="px-2 py-2 !text-center">Action</th>}
+              <tr className="bg-emerald-800 text-[11px] font-black uppercase text-white">
+                <th className="!text-left px-2 py-2">USCH No. / Entered</th>
+                <th className="!text-left px-2 py-2">Party / Item</th>
+                <th className="!text-left px-2 py-2">Sch. Date</th>
+                <th className="!text-right px-2 py-2">Qty</th>
+                <th className="!text-left px-2 py-2">PO No.</th>
+                <th className="!text-left px-2 py-2">AI Reason</th>
+                <th className={`${tab === "Pending" ? "!text-center" : "!text-left"} px-2 py-2`}>{tab === "Pending" ? "Action" : tab === "Linked" ? "Linked" : "Rejected"}</th>
               </tr>
             </thead>
             <tbody>
@@ -257,35 +261,52 @@ export function ScheduleLinking() {
             const open = openId === row.id;
             const candidates = open ? candidatesFor(row) : [];
             const splitTotal = Object.values(splitQty).reduce((sum, value) => sum + (Number(value) || 0), 0);
-            const colCount = 9 + (tab === "Linked" ? 2 : tab === "Rejected" ? 2 : 1);
+            const colCount = 7;
+            const reason = row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "";
+            const long = reason.length > 170;
             return (
               <React.Fragment key={row.id}>
                 <tr className={`border-t border-slate-200 align-top ${open ? "bg-amber-50" : "hover:bg-slate-50"}`}>
-                  <td className="px-2 py-2 font-black whitespace-nowrap text-amber-800">{row.uschNo}{row.qtyRequestId && <div className="mt-1 w-fit rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-violet-800">Qty request pending</div>}</td>
-                  <td className="px-2 py-2 font-bold text-slate-900">{row.companyName}</td>
-                  <td className="px-2 py-2 text-slate-700">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</td>
-                  <td className="px-2 py-2 whitespace-nowrap">{fmtDmy(row.scheduledDate)}</td>
-                  <td className="px-2 py-2 !text-right font-bold text-emerald-700">{fmtQty(row.qty)}</td>
-                  <td className="px-2 py-2 whitespace-nowrap">{row.poNumber || "-"}</td>
-                  <td className="px-2 py-2 leading-snug text-violet-900">{row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "-"}</td>
-                  <td className="px-2 py-2">{row.remarks || "-"}</td>
-                  <td className="px-2 py-2 whitespace-nowrap">{row.enteredBy}<div className="text-slate-500">{dmyTime(row.enteredAt)}</div></td>
-                  {tab === "Linked" && <td className="px-2 py-2">{row.links.map((link) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", ") || "-"}</td>}
-                  {tab !== "Pending" && <td className="px-2 py-2 whitespace-nowrap">{row.linkedBy || "-"}<div className="text-slate-500">{dmyTime(row.linkedAt)}</div></td>}
-                  {tab === "Rejected" && <td className="px-2 py-2">{row.rejectRemark || "-"}</td>}
-                  {tab === "Pending" && (
-                    <td className="px-2 py-2">
-                      <div className="flex gap-1">
-                        <button type="button" onClick={() => (open ? setOpenId(null) : openLink(row))} className="rounded-md bg-sky-600 px-2.5 py-1.5 text-xs font-bold text-white">{open ? "Close" : "Link"}</button>
-                        <button type="button" onClick={() => createOrder(row)} className="flex items-center gap-0.5 whitespace-nowrap rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-800"><Plus className="h-3.5 w-3.5" /> Order</button>
-                        <button type="button" onClick={() => { setRejectId(row.id); setRejectRemark(""); setActionError(""); }} className="rounded-md border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700">Reject</button>
+                  <td className="!text-left px-2 py-2">
+                    <div className="font-black text-amber-800">{row.uschNo}</div>
+                    <div className="text-[11px] font-semibold text-slate-500">{row.enteredBy} • {dmyTime(row.enteredAt)}</div>
+                    {row.remarks && <div className="text-[11px] font-semibold text-slate-500">{row.remarks}</div>}
+                    {row.qtyRequestId && <div className="mt-1 w-fit rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-violet-800">Qty request pending</div>}
+                  </td>
+                  <td className="!text-left px-2 py-2">
+                    <div className="font-bold text-slate-900">{row.companyName}</div>
+                    <div className="break-words font-semibold text-slate-600">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</div>
+                  </td>
+                  <td className="!text-left px-2 py-2">{fmtDmy(row.scheduledDate)}</td>
+                  <td className="!text-right px-2 py-2 font-bold text-emerald-700">{fmtQty(row.qty)}</td>
+                  <td className="!text-left px-2 py-2 break-all">{row.poNumber || "-"}</td>
+                  <td className="!text-left px-2 py-2 font-semibold leading-snug text-violet-900" title={reason}>
+                    {reason ? (
+                      <>
+                        <span className={long && !expanded[row.id] ? "line-clamp-3" : ""}>{reason}</span>
+                        {long && <button type="button" onClick={() => setExpanded((prev) => ({ ...prev, [row.id]: !prev[row.id] }))} className="text-[11px] font-bold text-sky-700 underline">{expanded[row.id] ? "Less" : "More"}</button>}
+                      </>
+                    ) : "-"}
+                  </td>
+                  {tab === "Pending" ? (
+                    <td className="!text-center px-1 py-2">
+                      <div className="flex flex-wrap justify-center gap-1">
+                        <button type="button" onClick={() => (open ? setOpenId(null) : openLink(row))} className="rounded-md bg-sky-600 px-2 py-1.5 text-xs font-bold text-white">{open ? "Close" : "Link"}</button>
+                        <button type="button" onClick={() => createOrder(row)} className="flex items-center gap-0.5 rounded-md border border-emerald-400 bg-emerald-50 px-2 py-1.5 text-xs font-bold text-emerald-800"><Plus className="h-3.5 w-3.5" /> Order</button>
+                        <button type="button" onClick={() => { setRejectId(row.id); setRejectRemark(""); setActionError(""); }} className="rounded-md border border-red-300 bg-red-50 px-2 py-1.5 text-xs font-bold text-red-700">Reject</button>
                       </div>
+                    </td>
+                  ) : (
+                    <td className="!text-left px-2 py-2">
+                      {tab === "Linked" && <div className="font-semibold">{row.links.map((link) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", ") || "-"}</div>}
+                      {tab === "Rejected" && <div className="font-semibold">{row.rejectRemark || "-"}</div>}
+                      <div className="text-[11px] text-slate-500">{row.linkedBy || "-"} • {dmyTime(row.linkedAt)}</div>
                     </td>
                   )}
                 </tr>
                 {open && (
                   <tr className="bg-amber-50">
-                    <td colSpan={colCount} className="px-3 pb-3">
+                    <td colSpan={colCount} className="!text-left px-3 pb-3">
 
                   <div className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-left">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -326,41 +347,48 @@ export function ScheduleLinking() {
                     ) : (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-slate-600">Enter the qty on the order (split across orders if one is not enough):</p>
-                        <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
-                          <table className="min-w-full text-left text-xs [&_td]:text-left [&_th]:text-left">
+                        <div data-plain-table className="rounded-lg border border-slate-300 bg-white">
+                          <table className="w-full table-fixed text-xs">
+                            <colgroup>
+                              <col className="w-[18%]" />
+                              <col />
+                              <col className="w-[8%]" />
+                              <col className="w-[8%]" />
+                              <col className="w-[8%]" />
+                              <col className="w-[9%]" />
+                              <col className="w-[110px]" />
+                            </colgroup>
                             <thead className="bg-slate-100 text-[11px] font-black uppercase text-slate-600">
                               <tr>
-                                <th className="px-2 py-1.5">Order No.</th>
-                                <th className="px-2 py-1.5">Match</th>
-                                <th className="px-2 py-1.5">Item (ERP)</th>
-                                <th className="px-2 py-1.5">PO No.</th>
-                                <th className="px-2 py-1.5">PO / Order Date</th>
-                                <th className="px-2 py-1.5 !text-right">Rate</th>
-                                <th className="px-2 py-1.5 !text-right">Order Qty</th>
-                                <th className="px-2 py-1.5 !text-right">Scheduled</th>
-                                <th className="px-2 py-1.5 !text-right">Yet to Schedule</th>
-                                <th className="px-2 py-1.5">Link Qty</th>
+                                <th className="!text-left px-2 py-1.5">Order No. / Match</th>
+                                <th className="!text-left px-2 py-1.5">Item (ERP) / PO / Date</th>
+                                <th className="!text-right px-2 py-1.5">Rate</th>
+                                <th className="!text-right px-2 py-1.5">Order Qty</th>
+                                <th className="!text-right px-2 py-1.5">Scheduled</th>
+                                <th className="!text-right px-2 py-1.5">Yet</th>
+                                <th className="!text-left px-2 py-1.5">Link Qty</th>
                               </tr>
                             </thead>
                             <tbody>
                               {candidates.filter((order) => order.sameItem || order.samePo || showOther).map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
-                                <tr key={order.order.id} className={`border-t border-slate-200 ${order.samePo && order.sameItem ? "bg-emerald-50" : order.sameItem ? "bg-sky-50" : "bg-white text-slate-500"}`}>
-                                  <td className="whitespace-nowrap px-2 py-1.5 font-black text-slate-900">{order.order.orderNo}</td>
-                                  <td className="px-2 py-1.5">
-                                    <div className="flex flex-wrap gap-1">
+                                <tr key={order.order.id} className={`border-t border-slate-200 align-top ${order.samePo && order.sameItem ? "bg-emerald-50" : order.sameItem ? "bg-sky-50" : "bg-white text-slate-500"}`}>
+                                  <td className="!text-left px-2 py-1.5">
+                                    <div className="font-black text-slate-900">{order.order.orderNo}</div>
+                                    <div className="mt-0.5 flex flex-wrap gap-1">
                                       {order.samePo && <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">SAME PO</span>}
                                       {order.sameItem ? <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white">SAME ITEM</span> : <span className="rounded bg-slate-500 px-1.5 py-0.5 text-[10px] font-bold text-white">OTHER ITEM</span>}
                                       {order.otherParty && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[10px] font-bold text-white">{order.companyName}</span>}
                                     </div>
                                   </td>
-                                  <td className="px-2 py-1.5">{order.itemName}{order.erp ? <span className="text-slate-500"> ({order.erp})</span> : ""}</td>
-                                  <td className="whitespace-nowrap px-2 py-1.5">{order.order.poNumber || "-"}</td>
-                                  <td className="whitespace-nowrap px-2 py-1.5">{fmtDmy((order.order as any).poDate || order.order.orderDate)}</td>
-                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right">{fmtRate(order.order.rate)}</td>
-                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right">{fmtQty(order.orderQty)}</td>
-                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right">{fmtQty(order.scheduledQty)}</td>
-                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right font-black text-emerald-700">{fmtQty(order.yetToSchedule)}</td>
-                                  <td className="px-2 py-1">
+                                  <td className="!text-left px-2 py-1.5">
+                                    <div className="break-words font-semibold">{order.itemName}{order.erp ? <span className="text-slate-500"> ({order.erp})</span> : ""}</div>
+                                    <div className="text-[11px] text-slate-500">PO {order.order.poNumber || "-"} • {fmtDmy((order.order as any).poDate || order.order.orderDate)}</div>
+                                  </td>
+                                  <td className="!text-right px-2 py-1.5">{fmtRate(order.order.rate)}</td>
+                                  <td className="!text-right px-2 py-1.5">{fmtQty(order.orderQty)}</td>
+                                  <td className="!text-right px-2 py-1.5">{fmtQty(order.scheduledQty)}</td>
+                                  <td className="!text-right px-2 py-1.5 font-black text-emerald-700">{fmtQty(order.yetToSchedule)}</td>
+                                  <td className="!text-left px-2 py-1">
                                     <input
                                       type="number"
                                       inputMode="numeric"
@@ -369,7 +397,7 @@ export function ScheduleLinking() {
                                       value={splitQty[order.order.id] || ""}
                                       onChange={(event) => setSplitQty((prev) => ({ ...prev, [order.order.id]: event.target.value }))}
                                       placeholder="Qty"
-                                      className={`w-28 rounded-md border px-2 py-1.5 text-sm ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-slate-300"}`}
+                                      className={`w-full rounded-md border px-2 py-1.5 text-sm ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-slate-300"}`}
                                     />
                                   </td>
                                 </tr>
