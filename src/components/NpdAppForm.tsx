@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Lock, X } from "lucide-react";
 import { Select } from "./Select";
 
@@ -71,80 +71,117 @@ export function NpdAppForm({
     fields.forEach((field) => { if (field.initial) start[field.key] = field.initial(start); });
     return prefill ? { ...start, ...prefill } : start;
   });
+  // Fields the user typed in (or that were prefilled) keep their value; the other initial values
+  // (e.g. the next ERP) are worked out again once the full item list has loaded (owner, 9-Dec-2026).
+  const touched = useRef<Set<string>>(new Set(Object.keys(prefill || {})));
+  useEffect(() => {
+    if (!isNew) return;
+    setValues((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      fields.forEach((field) => {
+        if (!field.initial || touched.current.has(field.key)) return;
+        const value = field.initial(next);
+        if (String(value ?? "") !== String(next[field.key] ?? "")) { next[field.key] = value; changed = true; }
+      });
+      return changed ? next : prev;
+    });
+  }, [fields, isNew]);
   const [tried, setTried] = useState(false);
   const row = useMemo(() => computeNpdRow(fields, values), [fields, values]);
 
   const visible = fields.filter((field) => !field.showIf || field.showIf(row));
-  const problems = visible.flatMap((field) => {
+  const fieldProblem = (field: NpdField) => {
     const required = typeof field.required === "function" ? field.required(row) : field.required;
-    if (!field.formula && required && blank(row[field.key])) return [`${field.label} is required.`];
-    const invalid = field.validIf ? field.validIf(row) : "";
-    return invalid ? [invalid] : [];
+    if (field.type !== "custom" && !field.formula && required && blank(row[field.key])) return `${field.label} is required.`;
+    return field.validIf ? field.validIf(row) : "";
+  };
+  const problems = visible.map(fieldProblem).filter(Boolean);
+
+  const set = (key: string, value: unknown) => { touched.current.add(key); setValues((prev) => ({ ...prev, [key]: value })); };
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const check = () => {
+    setTried(true);
+    const first = visible.find((field) => fieldProblem(field));
+    if (first) window.setTimeout(() => bodyRef.current?.querySelector(`[data-field="${first.key}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+  };
+
+  // Group the visible fields into their sections (one bordered box each).
+  const groups: Array<{ title: string; fields: NpdField[] }> = [];
+  visible.forEach((field) => {
+    const title = field.section || "";
+    const last = groups[groups.length - 1];
+    if (last && last.title === title) last.fields.push(field);
+    else groups.push({ title, fields: [field] });
   });
 
-  const set = (key: string, value: unknown) => setValues((prev) => ({ ...prev, [key]: value }));
-  const input = "w-full rounded-lg border px-3 py-2.5 text-base sm:py-2 sm:text-sm";
-
-  let lastSection = "";
-  return (
-    <div className="fixed inset-0 z-[130] flex justify-end bg-black/40" onClick={onClose}>
-      <div className="h-full w-full max-w-3xl overflow-y-auto bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b bg-white p-4">
-          <h3 className="text-lg font-black uppercase text-slate-900">{isNew ? `Add ${title}` : `Edit ${title}`}</h3>
-          <button type="button" onClick={onClose} className="rounded-full p-1 hover:bg-slate-100" aria-label="Close"><X className="h-6 w-6" /></button>
+  const box = "w-full rounded-lg border-2 px-3 py-2.5 text-base font-semibold text-black sm:py-2 sm:text-sm";
+  const renderField = (field: NpdField) => {
+    const required = typeof field.required === "function" ? field.required(row) : field.required;
+    const problem = tried ? fieldProblem(field) : "";
+    const missing = Boolean(problem) && problem === `${field.label} is required.`;
+    const options = typeof field.options === "function" ? field.options(row) : field.options || [];
+    const edge = problem ? "border-red-600 ring-2 ring-red-200" : "border-slate-400";
+    if (field.type === "custom") {
+      return (
+        <div key={field.key} data-field={field.key} className="sm:col-span-2">
+          <span className="mb-1 block text-sm font-bold text-black">{field.label}</span>
+          {field.render ? field.render(row) : null}
+          {problem && <span className="mt-1 block text-sm font-bold text-red-700">{problem}</span>}
         </div>
-        {!saveEnabled && (
-          <div className="mx-4 mt-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs font-semibold text-amber-900">
-            <Lock className="mt-0.5 h-4 w-4 shrink-0" />
-            Trial mode: the form, formulas and checks work, but saving opens only at switch-over from AppSheet, so nothing here is saved yet.
+      );
+    }
+    return (
+      <label key={field.key} data-field={field.key} className={`block ${field.type === "longtext" ? "sm:col-span-2" : ""}`}>
+        <span className="mb-1 block text-sm font-bold text-black">
+          {field.label}{required && !field.formula ? <span className="text-red-700"> *</span> : null}
+          {field.formula ? <span className="ml-1 text-xs font-bold text-black">(auto)</span> : null}
+        </span>
+        {field.formula ? (
+          <div className={`${box} min-h-[42px] border-slate-300 bg-slate-200`}>{show(row[field.key]) || "—"}</div>
+        ) : field.type === "enum" ? (
+          <div className={`rounded-lg bg-yellow-50 ${problem ? "ring-2 ring-red-300" : ""}`}>
+            <Select value={String(row[field.key] ?? "")} onChange={(value: string) => set(field.key, value)} options={options.map((option) => ({ value: option, label: option }))} placeholder="Select…" />
           </div>
+        ) : field.type === "longtext" ? (
+          <textarea value={String(row[field.key] ?? "")} onChange={(event) => set(field.key, event.target.value)} rows={2} className={`${box} bg-yellow-50 ${edge}`} />
+        ) : (
+          <input
+            type={field.type === "number" ? "number" : field.type === "email" ? "email" : field.type === "date" ? "date" : "text"}
+            value={String(row[field.key] ?? "")}
+            onChange={(event) => set(field.key, event.target.value)}
+            onWheel={(event) => (event.target as HTMLInputElement).blur()}
+            className={`${box} bg-yellow-50 ${edge}`}
+          />
         )}
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 p-4 sm:grid-cols-2">
-          {visible.map((field) => {
-            const sectionHeader = field.section && field.section !== lastSection ? field.section : "";
-            if (field.section) lastSection = field.section;
-            const required = typeof field.required === "function" ? field.required(row) : field.required;
-            const missing = tried && !field.formula && required && blank(row[field.key]);
-            const invalid = tried && field.validIf ? field.validIf(row) : "";
-            const options = typeof field.options === "function" ? field.options(row) : field.options || [];
-            if (field.type === "custom") {
-              return (
-                <React.Fragment key={field.key}>
-                  {sectionHeader && <div className="mt-2 border-b border-slate-300 pb-1 text-sm font-black uppercase text-orange-800 sm:col-span-2">{sectionHeader}</div>}
-                  <div className="sm:col-span-2">
-                    <span className="mb-1 block text-xs font-bold uppercase text-slate-600">{field.label}</span>
-                    {field.render ? field.render(row) : null}
-                    {invalid && <span className="mt-0.5 block text-xs font-bold text-red-600">{invalid}</span>}
-                  </div>
-                </React.Fragment>
-              );
-            }
-            return (
-              <React.Fragment key={field.key}>
-                {sectionHeader && <div className="mt-2 border-b border-slate-300 pb-1 text-sm font-black uppercase text-orange-800 sm:col-span-2">{sectionHeader}</div>}
-                <label className={`block ${field.type === "longtext" ? "sm:col-span-2" : ""}`}>
-                  <span className="mb-1 block text-xs font-bold uppercase text-slate-600">{field.label}{required && !field.formula ? " *" : ""}{field.formula ? <span className="ml-1 font-semibold normal-case text-sky-700">(auto)</span> : null}</span>
-                  {field.formula ? (
-                    <div className={`${input} border-sky-200 bg-sky-50 font-semibold text-sky-900`}>{show(row[field.key]) || "—"}</div>
-                  ) : field.type === "enum" ? (
-                    <Select value={String(row[field.key] ?? "")} onChange={(value: string) => set(field.key, value)} options={options.map((option) => ({ value: option, label: option }))} placeholder="Select…" />
-                  ) : field.type === "longtext" ? (
-                    <textarea value={String(row[field.key] ?? "")} onChange={(event) => set(field.key, event.target.value)} rows={2} className={`${input} ${missing || invalid ? "border-red-500" : "border-slate-300"}`} />
-                  ) : (
-                    <input type={field.type === "number" ? "number" : field.type === "email" ? "email" : field.type === "date" ? "date" : "text"} value={String(row[field.key] ?? "")} onChange={(event) => set(field.key, event.target.value)} className={`${input} ${missing || invalid ? "border-red-500" : "border-slate-300"}`} />
-                  )}
-                  {missing && <span className="mt-0.5 block text-xs font-bold text-red-600">Required</span>}
-                  {invalid && <span className="mt-0.5 block text-xs font-bold text-red-600">{invalid}</span>}
-                </label>
-              </React.Fragment>
-            );
-          })}
+        {problem && <span className="mt-1 block text-sm font-bold text-red-700">{missing ? "Required" : problem}</span>}
+      </label>
+    );
+  };
+
+  return (
+    <div className="fixed inset-0 z-[130] flex items-stretch justify-center bg-black/50 sm:items-center sm:p-4" onClick={onClose}>
+      <div className="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[90vh] sm:max-w-[900px] sm:rounded-xl" onClick={(event) => event.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3 border-b-2 border-slate-300 px-5 py-3">
+          <div>
+            <h3 className="text-xl font-black uppercase text-black">{isNew ? `Add ${title}` : `Edit ${title}`}</h3>
+            {!saveEnabled && <div className="mt-0.5 flex items-center gap-1 text-xs font-bold text-amber-800"><Lock className="h-3.5 w-3.5" /> Trial mode – nothing is saved until switch-over from AppSheet.</div>}
+          </div>
+          <button type="button" onClick={onClose} className="rounded-full p-1 text-black hover:bg-slate-100" aria-label="Close"><X className="h-6 w-6" /></button>
         </div>
-        <div className="sticky bottom-0 flex flex-col gap-2 border-t bg-white p-4 sm:flex-row sm:items-center sm:justify-end">
-          {tried && problems.length > 0 && <div className="text-xs font-bold text-red-600 sm:mr-auto">{problems.length} problem(s): {problems.slice(0, 3).join(" ")}</div>}
-          {tried && problems.length === 0 && !saveEnabled && <div className="text-xs font-bold text-emerald-700 sm:mr-auto">All checks pass. Saving opens at switch-over.</div>}
-          <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-bold">Close</button>
-          <button type="button" onClick={() => setTried(true)} className="rounded-lg bg-orange-600 px-5 py-2.5 text-sm font-bold text-white">{saveEnabled ? "Save" : "Check"}</button>
+        <div ref={bodyRef} className="flex-1 space-y-4 overflow-y-auto bg-slate-50 p-4 sm:p-5">
+          {groups.map((group, index) => (
+            <section key={`${group.title}-${index}`} className="rounded-xl border-2 border-slate-300 bg-white p-4">
+              {group.title && <h4 className="mb-3 border-b-2 border-orange-500 pb-1 text-base font-black uppercase text-black">{group.title}</h4>}
+              <div className="grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">{group.fields.map(renderField)}</div>
+            </section>
+          ))}
+        </div>
+        <div className="flex flex-col gap-2 border-t-2 border-slate-300 bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-end">
+          {tried && problems.length > 0 && <div className="text-sm font-bold text-red-700 sm:mr-auto">{problems.length} problem(s): {problems.slice(0, 2).join(" ")}</div>}
+          {tried && problems.length === 0 && !saveEnabled && <div className="text-sm font-bold text-emerald-800 sm:mr-auto">All checks pass. Saving opens at switch-over.</div>}
+          <button type="button" onClick={onClose} className="rounded-lg border-2 border-black px-5 py-2.5 text-sm font-bold text-black">Close</button>
+          <button type="button" onClick={check} className="rounded-lg bg-orange-600 px-6 py-2.5 text-sm font-bold text-white">{saveEnabled ? "Save" : "Check"}</button>
         </div>
       </div>
     </div>
