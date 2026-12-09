@@ -1482,6 +1482,194 @@ app.get("/api/orders/last-billing", requireAuth, async (req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
+// ---------------------------------------------------------------------------
+// Last Billing (owner, 9-Dec-2026): last rate / invoice / date per Firm + Party + Item,
+// from the Tally Itemized Sales Registers (9001 Unit-I, 9002 Unit-II, 9003 LNKI,
+// 9004 LNPI; imported by an Admin, each import replaces that register) plus the app's
+// own invoices. The newest bill wins. Credit notes are not imported.
+const TALLY_SALES_REGISTERS = {
+    "9001": "Laxmi Narayan Corrugated Boards LLP Unit-I",
+    "9002": "Laxmi Narayan Corrugated Boards LLP (Unit-II)",
+    "9003": "Laxmi Narayan Kraft Industries",
+    "9004": "Laxmi Narayan Packaging Industries",
+};
+let tallySalesHistoryReady = false;
+async function ensureTallySalesHistoryTable(db) {
+    if (tallySalesHistoryReady)
+        return;
+    await db.query(`
+    CREATE TABLE IF NOT EXISTS \`tally_sales_history\` (
+      \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY,
+      \`registerCode\` VARCHAR(10) NOT NULL,
+      \`firmName\` VARCHAR(255),
+      \`voucherDate\` VARCHAR(10) NOT NULL,
+      \`voucherNo\` VARCHAR(100) NOT NULL,
+      \`party\` VARCHAR(500) NOT NULL,
+      \`gstin\` VARCHAR(30),
+      \`item\` VARCHAR(500) NOT NULL,
+      \`qty\` DECIMAL(15,3),
+      \`unit\` VARCHAR(30),
+      \`rate\` DECIMAL(15,4),
+      \`discPct\` DECIMAL(8,2),
+      \`itemValue\` DECIMAL(15,2),
+      \`importedAt\` VARCHAR(30),
+      \`importedBy\` VARCHAR(255),
+      KEY \`idx_tsh_register\` (\`registerCode\`)
+    )
+  `);
+    tallySalesHistoryReady = true;
+}
+const lastBillingKey = (value) => String(value ?? "").trim().toUpperCase().replace(/\s+/g, " ");
+/** Firm of a register: the app firm whose name matches the register's firm name. */
+function registerFirm(code, firms) {
+    const wanted = lastBillingKey(TALLY_SALES_REGISTERS[code]).replace(/[()]/g, "");
+    const found = firms.find((firm) => lastBillingKey(firm.firmName).replace(/[()]/g, "") === wanted);
+    return { firmId: found ? String(found.id) : "", firmName: found ? String(found.firmName) : TALLY_SALES_REGISTERS[code] || code };
+}
+app.post("/api/last-billing/import", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only an Admin can import a Tally sales register." });
+    const registerCode = String(req.body?.registerCode || "").trim();
+    if (!TALLY_SALES_REGISTERS[registerCode])
+        return res.status(400).json({ error: "Choose register 9001, 9002, 9003 or 9004." });
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const clean = rows
+        .map((row) => ({
+        voucherDate: String(row?.date || "").slice(0, 10),
+        voucherNo: String(row?.voucherNo || "").trim().slice(0, 100),
+        party: String(row?.party || "").trim().slice(0, 500),
+        gstin: String(row?.gstin || "").trim().slice(0, 30),
+        item: String(row?.item || "").trim().slice(0, 500),
+        qty: Number(row?.qty),
+        unit: String(row?.unit || "").trim().slice(0, 30),
+        rate: Number(row?.rate),
+        discPct: Number(row?.discPct),
+        itemValue: Number(row?.itemValue),
+    }))
+        .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.voucherDate) && row.voucherNo && row.party && row.item && Number.isFinite(row.rate));
+    if (!clean.length)
+        return res.status(400).json({ error: "No sales rows found in the file." });
+    let conn;
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "Database unavailable." });
+        await ensureTallySalesHistoryTable(db);
+        conn = await db.getConnection();
+        await conn.beginTransaction();
+        await conn.query("DELETE FROM `tally_sales_history` WHERE registerCode = ?", [registerCode]);
+        const importedAt = new Date().toISOString();
+        const importedBy = String(user.name || user.username || user.id || "");
+        for (let start = 0; start < clean.length; start += 500) {
+            const chunk = clean.slice(start, start + 500);
+            const values = [];
+            for (const row of chunk) {
+                values.push(registerCode, TALLY_SALES_REGISTERS[registerCode], row.voucherDate, row.voucherNo, row.party, row.gstin || null, row.item, Number.isFinite(row.qty) ? row.qty : null, row.unit || null, row.rate, Number.isFinite(row.discPct) ? row.discPct : null, Number.isFinite(row.itemValue) ? row.itemValue : null, importedAt, importedBy);
+            }
+            await conn.query(`INSERT INTO \`tally_sales_history\` (registerCode, firmName, voucherDate, voucherNo, party, gstin, item, qty, unit, rate, discPct, itemValue, importedAt, importedBy) VALUES ${chunk.map(() => "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").join(",")}`, values);
+        }
+        await conn.commit();
+        return res.json({ registerCode, imported: clean.length, skipped: rows.length - clean.length });
+    }
+    catch (error) {
+        if (conn)
+            await conn.rollback().catch(() => undefined);
+        console.error("[LAST_BILLING] Import failed:", error);
+        return res.status(500).json({ error: error.message || "Import failed." });
+    }
+    finally {
+        if (conn)
+            conn.release();
+    }
+});
+app.get("/api/last-billing", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!hasPermission(user, "/billing/last-billing"))
+        return res.status(403).json({ error: "Forbidden" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "Database unavailable." });
+        await ensureTallySalesHistoryTable(db);
+        const [firmRows] = await db.query("SELECT id, firmName FROM `firms`");
+        const firms = firmRows;
+        const firmNameById = new Map(firms.map((firm) => [String(firm.id), String(firm.firmName || "")]));
+        const [npdRows] = await db.query("SELECT itemName, erp FROM `npd` WHERE COALESCE(TRIM(itemName), '') <> ''");
+        const erpByItem = new Map();
+        for (const row of npdRows)
+            if (!erpByItem.has(lastBillingKey(row.itemName)))
+                erpByItem.set(lastBillingKey(row.itemName), String(row.erp || ""));
+        const latest = new Map();
+        const offer = (bill) => {
+            const key = `${bill.firmId || lastBillingKey(bill.firm)}|${lastBillingKey(bill.party)}|${lastBillingKey(bill.item)}`;
+            const current = latest.get(key);
+            if (!current || bill.date > current.date || (bill.date === current.date && bill.invoiceNo.localeCompare(current.invoiceNo, undefined, { numeric: true }) > 0))
+                latest.set(key, bill);
+        };
+        const [tallyRows] = await db.query("SELECT registerCode, voucherDate, voucherNo, party, item, qty, unit, rate FROM `tally_sales_history`");
+        const firmOfRegister = new Map(Object.keys(TALLY_SALES_REGISTERS).map((code) => [code, registerFirm(code, firms)]));
+        for (const row of tallyRows) {
+            const firm = firmOfRegister.get(String(row.registerCode)) || { firmId: "", firmName: String(row.registerCode) };
+            offer({
+                firmId: firm.firmId, firm: firm.firmName, party: String(row.party || ""), item: String(row.item || ""),
+                erp: erpByItem.get(lastBillingKey(row.item)) || "", rate: Number(row.rate), unit: String(row.unit || ""),
+                qty: row.qty == null ? null : Number(row.qty), invoiceNo: String(row.voucherNo || ""), date: String(row.voucherDate || "").slice(0, 10), source: "Tally",
+            });
+        }
+        const [appRows] = await db.query(`SELECT inv.invoiceNo, inv.tallyInvNo, inv.date, inv.firmId, c.name AS party, ili.qty, ili.rate,
+              COALESCE(n.itemName, php.itemName, plate.itemName, m.name) AS item,
+              COALESCE(n.erp, php.erpItemCode, plate.erpItemCode, m.erpCode) AS erp,
+              COALESCE(n.uom, m.uom) AS unit
+         FROM \`invoice_line_items\` ili
+         JOIN \`invoices\` inv ON inv.id = ili.invoiceId
+         LEFT JOIN \`companies\` c ON c.id = inv.companyId
+         LEFT JOIN \`npd\` n ON n.id = COALESCE(NULLIF(ili.npdId, ''), ili.itemId)
+         LEFT JOIN \`php_item_master\` php ON php.id = ili.itemId
+         LEFT JOIN \`plate_item_master\` plate ON plate.id = ili.itemId
+         LEFT JOIN \`materials\` m ON m.id = ili.itemId`).catch(async () => 
+        // Older databases without a uom column on npd: same query without the unit.
+        db.query(`SELECT inv.invoiceNo, inv.tallyInvNo, inv.date, inv.firmId, c.name AS party, ili.qty, ili.rate,
+                COALESCE(n.itemName, php.itemName, plate.itemName, m.name) AS item,
+                COALESCE(n.erp, php.erpItemCode, plate.erpItemCode, m.erpCode) AS erp,
+                m.uom AS unit
+           FROM \`invoice_line_items\` ili
+           JOIN \`invoices\` inv ON inv.id = ili.invoiceId
+           LEFT JOIN \`companies\` c ON c.id = inv.companyId
+           LEFT JOIN \`npd\` n ON n.id = COALESCE(NULLIF(ili.npdId, ''), ili.itemId)
+           LEFT JOIN \`php_item_master\` php ON php.id = ili.itemId
+           LEFT JOIN \`plate_item_master\` plate ON plate.id = ili.itemId
+           LEFT JOIN \`materials\` m ON m.id = ili.itemId`));
+        for (const row of appRows) {
+            const date = String(row.date || "").slice(0, 10);
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !row.item || !row.party || !Number.isFinite(Number(row.rate)))
+                continue;
+            const firmId = String(row.firmId || "");
+            offer({
+                firmId, firm: firmNameById.get(firmId) || "", party: String(row.party), item: String(row.item), erp: String(row.erp || ""),
+                rate: Number(row.rate), unit: String(row.unit || ""), qty: row.qty == null ? null : Number(row.qty),
+                invoiceNo: String(row.tallyInvNo || row.invoiceNo || ""), date, source: "App",
+            });
+        }
+        const [registerRows] = await db.query("SELECT registerCode, COUNT(*) AS rowsCount, MIN(voucherDate) AS fromDate, MAX(voucherDate) AS toDate, MAX(importedAt) AS importedAt, MAX(importedBy) AS importedBy FROM `tally_sales_history` GROUP BY registerCode");
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({
+            rows: [...latest.values()].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)),
+            registers: Object.keys(TALLY_SALES_REGISTERS).map((code) => {
+                const found = registerRows.find((row) => String(row.registerCode) === code);
+                return { code, firmName: TALLY_SALES_REGISTERS[code], rows: Number(found?.rowsCount || 0), fromDate: found?.fromDate || "", toDate: found?.toDate || "", importedAt: found?.importedAt || "", importedBy: found?.importedBy || "" };
+            }),
+        });
+    }
+    catch (error) {
+        console.error("[LAST_BILLING] Load failed:", error);
+        return res.status(500).json({ error: error.message || "Unable to load Last Billing." });
+    }
+});
 app.get("/api/boardline-qc/context", requireAuth, async (req, res) => {
     try {
         const db = await getPool();
