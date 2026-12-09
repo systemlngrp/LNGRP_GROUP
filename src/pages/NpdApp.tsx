@@ -18,31 +18,6 @@ const NPD_HIDDEN_KEYS = new Set(["approvedRateOfSupplier", "poPdf", "chargeableT
 const NPD_LAST_KEYS = ["artworkUpload", "url"];
 const STOCK_KEYS = new Set(["opening", "receipt", "production", "invoiced", "balance", "tallyStock", "tallyTimestamp", "stockValue", "output", "loadedQty", "openingQty", "hostingerSync", "syncInItemMaster", "planQty"]);
 
-const COMPANY_DETAIL: NpdAppColumn<Company>[] = [
-  { key: "name", label: "Company" },
-  { key: "address", label: "Address" },
-  { key: "district", label: "District" },
-  { key: "state", label: "State" },
-  { key: "pin", label: "PIN" },
-  { key: "gstNo", label: "GST No" },
-  { key: "gstType", label: "GST Type" },
-  { key: "panNo", label: "PAN No" },
-  { key: "email", label: "Email" },
-  { key: "contactPerson", label: "Contact Person" },
-  { key: "contactNumber", label: "Contact Number" },
-  { key: "salesPerson", label: "Sales Person" },
-  { key: "paymentTerms", label: "Payment Terms" },
-  { key: "openingBalance", label: "Opening Balance" },
-  { key: "overdues", label: "Overdues" },
-  { key: "target", label: "Target" },
-  { key: "reffPerson", label: "Reff. Person" },
-  { key: "priority", label: "Priority" },
-  { key: "followupFrequency", label: "Followup Frequency" },
-  { key: "autoEmail", label: "Auto Email" },
-  { key: "followupApproval", label: "Followup Approval" },
-  { key: "active", label: "Active" },
-];
-
 function useNpdAppData() {
   const { items: npdItems, loading: npdLoading } = useNpdItemsWithoutStockState();
   const [phpItems, , phpLoading] = useData<any>("php_item_master", []);
@@ -87,15 +62,38 @@ export function NpdAppCompanies() {
   const states = useMemo(() => [...new Set(companies.map((company) => s(company.state)).filter(Boolean))].sort(), [companies]);
   const fields = useMemo(() => companyFields(states), [states]);
   const { npdItems } = useNpdAppData();
+  // Owner, 9-Dec-2026: same columns, in the same order, as Companies Master.
+  const [firms] = useData<any>("firms", []);
+  const firmNameById = useMemo(() => new Map((firms as any[]).map((firm) => [String(firm.id), String(firm.firmName || "")])), [firms]);
   const columns: NpdAppColumn<Company>[] = [
     { key: "name", label: "Company" },
+    { key: "allowedFirm", label: "Allowed Firm", value: (c: any) => (c.orderFirmId ? firmNameById.get(String(c.orderFirmId)) || String(c.orderFirmId) : "All firms") },
+    { key: "poApplicable", label: "PO Applicable", value: (c: any) => (c.poApplicable === "Yes" ? "Yes" : "No") },
     { key: "contactPerson", label: "Contact Person" },
     { key: "contactNumber", label: "Contact Number" },
-    { key: "email", label: "Email" },
-    { key: "pin", label: "PIN" },
+    { key: "email", label: "Email Id" },
+    { key: "address", label: "Address" },
+    { key: "district", label: "District" },
     { key: "state", label: "State" },
+    { key: "pin", label: "PIN" },
     { key: "gstNo", label: "GST No" },
+    { key: "gstType", label: "GST Type" },
+    { key: "gstSupplyType", label: "GST Supply Type", value: (c: any) => c.gstSupplyType || "INTRA_STATE" },
+    { key: "panNo", label: "PAN No" },
     { key: "salesPerson", label: "Sales Person" },
+    { key: "paymentTerms", label: "Payment Terms" },
+    { key: "openingBalance", label: "Opening Balance" },
+    { key: "overdues", label: "Overdues" },
+    { key: "target", label: "Target" },
+    { key: "reffPerson", label: "Reff. Person" },
+    { key: "priority", label: "Priority" },
+    { key: "followupFrequency", label: "Followup Frequency" },
+    { key: "autoEmail", label: "Auto Email" },
+    { key: "followupApproval", label: "Followup Approval" },
+    { key: "deviationAllowed", label: "Deviation Allowed (%)" },
+    { key: "toleranceAllowed", label: "Tolerance Allowed (%)" },
+    { key: "tcs", label: "TCS on Sales", value: (c: any) => (String(c.tcsApplicable || "").toLowerCase() === "yes" ? `Yes (${Number(c.tcsRate || 0)}%)` : "No") },
+    { key: "active", label: "Active", value: (c: any) => (c.active === "No" ? "No" : "Yes") },
   ];
   const sorted = useMemo(() => [...companies].sort((a, b) => s(a.name).localeCompare(s(b.name))), [companies]);
   return (
@@ -109,7 +107,7 @@ export function NpdAppCompanies() {
       rows={sorted}
       loading={Boolean(loading)}
       columns={columns}
-      detailColumns={COMPANY_DETAIL}
+      detailColumns={columns}
       searchPlaceholder="Search company, contact, email, GST…"
       titleOf={(row) => s(row.name)}
       linked={[{
