@@ -32,6 +32,8 @@ type UnlinkedSchedule = {
   whatsappSendStatus?: string | null;
   aiReason?: string | null;
   qtyRequestId?: string | null;
+  orderErp?: string | null;
+  orderErpFrom?: string | null;
 };
 
 /** PO numbers compared loosely ("PO-4521" = "4521"); one field can hold several ("a, b" or "a/b"). */
@@ -329,10 +331,14 @@ export function ScheduleLinking() {
                 <th className="!text-left px-1.5 py-1">PO No.</th>
                 {tab === "Pending" && (
                   <th className="!text-left px-1 py-0.5">
-                    <select value={statusFilter || ""} onChange={(event) => setStatusFilter((event.target.value || null) as LinkStatus | null)} className="w-full rounded border-0 bg-emerald-700 px-0.5 py-0.5 text-[11px] font-black uppercase text-white">
-                      <option value="">Status</option>
+                    {/* The header always reads "Status"; the chosen filter shows on the tiles above, so a long name never gets cut. */}
+                    <label className="relative flex w-full cursor-pointer items-center justify-between gap-1 rounded bg-emerald-700 px-1 py-0.5 text-[11px] font-black uppercase text-white">
+                      <span>Status{statusFilter ? " •" : ""}</span><span aria-hidden>▾</span>
+                    <select title={statusFilter || "Filter by status"} value={statusFilter || ""} onChange={(event) => setStatusFilter((event.target.value || null) as LinkStatus | null)} className="absolute inset-0 h-full w-full cursor-pointer opacity-0">
+                      <option value="">All statuses</option>
                       {STATUSES.map((entry) => <option key={entry.key} value={entry.key}>{entry.key}</option>)}
                     </select>
+                    </label>
                   </th>
                 )}
                 <th className="!text-left px-1.5 py-1">AI Reason</th>
@@ -358,7 +364,7 @@ export function ScheduleLinking() {
                   <td className="!text-left px-1.5 py-1 font-semibold text-black">{dmyTime(row.enteredAt)}{row.enteredBy && row.enteredBy !== "AI" ? <div className="text-[10px]">{row.enteredBy}</div> : null}</td>
                   <td className="!text-left px-1.5 py-1 font-bold text-black">{row.companyName}</td>
                   <td className="!text-left px-1.5 py-1 break-words font-semibold text-black">{row.itemName}</td>
-                  <td className="!text-left px-1.5 py-1 text-black">{row.erpCode || (row.itemId ? "-" : <span className="text-[10px] font-bold text-orange-700">Not matched</span>)}</td>
+                  <td className="!text-left px-1.5 py-1 text-black">{row.erpCode || (row.orderErp ? <span title={`From order ${row.orderErpFrom || ""}`}>{row.orderErp}</span> : row.itemId ? "-" : <span className="text-[10px] font-bold text-orange-700">Not matched</span>)}</td>
                   <td className="!text-left px-1.5 py-1">{fmtDmy(row.scheduledDate)}</td>
                   <td className="!text-right px-1.5 py-1 font-bold text-emerald-700">{fmtQty(row.qty)}</td>
                   <td className="!text-left px-1.5 py-1 break-all">{row.poNumber || "-"}</td>
