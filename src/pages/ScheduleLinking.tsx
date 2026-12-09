@@ -98,7 +98,6 @@ export function ScheduleLinking() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [statusFilter, setStatusFilter] = useState<LinkStatus | null>(null);
 
   const load = useCallback(async () => {
@@ -353,7 +352,6 @@ export function ScheduleLinking() {
             const colCount = tab === "Pending" ? 11 : 10;
             const status = statusOf(row);
             const reason = row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "";
-            const long = reason.length > 150;
             return (
               <React.Fragment key={row.id}>
                 <tr className={`border-t border-black align-top ${open ? "bg-amber-50" : "hover:bg-amber-50"}`}>
@@ -374,12 +372,7 @@ export function ScheduleLinking() {
                     </td>
                   )}
                   <td className="!text-left px-1.5 py-1 font-semibold leading-snug text-violet-900" title={reason}>
-                    {reason ? (
-                      <>
-                        <span className={long && !expanded[row.id] ? "line-clamp-3" : ""}>{reason}</span>
-                        {long && <button type="button" onClick={() => setExpanded((prev) => ({ ...prev, [row.id]: !prev[row.id] }))} className="ml-1 text-[11px] font-bold text-sky-700 underline">{expanded[row.id] ? "Less" : "More"}</button>}
-                      </>
-                    ) : "-"}
+                    {reason || "-"}
                   </td>
                   {tab === "Pending" ? (
                     <td className="!text-center px-1 py-1">
