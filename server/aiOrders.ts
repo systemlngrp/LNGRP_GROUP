@@ -319,7 +319,7 @@ function similarity(a: string, b: string) {
   return common / Math.max(left.size, right.size);
 }
 
-export type CompanyRow = { id: string; name: string; gstNo: string; orderFirmId: string };
+export type CompanyRow = { id: string; name: string; gstNo: string; orderFirmId: string; address?: string };
 
 /** The party of the order in Companies Master, or why it could not be decided. */
 export function matchCompany(companies: CompanyRow[], partyName: string, gstin: string): { company?: CompanyRow; reason?: string } {
@@ -346,8 +346,8 @@ export function matchCompany(companies: CompanyRow[], partyName: string, gstin: 
 }
 
 async function loadCompanies(db: Db): Promise<CompanyRow[]> {
-  const [rows] = await db.query("SELECT `id`, `name`, `gstNo`, `orderFirmId`, `active` FROM `companies`");
-  return (rows as any[]).filter((row) => String(row.active || "") !== "No").map((row) => ({ id: String(row.id), name: String(row.name || ""), gstNo: String(row.gstNo || ""), orderFirmId: String(row.orderFirmId || "") }));
+  const [rows] = await db.query("SELECT * FROM `companies`");
+  return (rows as any[]).filter((row) => String(row.active || "") !== "No").map((row) => ({ id: String(row.id), name: String(row.name || ""), gstNo: String(row.gstNo || ""), orderFirmId: String(row.orderFirmId || ""), address: String(row.address || "") }));
 }
 
 /** NPD items of these parties, each tagged with its party. */
@@ -381,14 +381,35 @@ export function gstSiblings(companies: CompanyRow[], company: CompanyRow): Compa
  * whose orders already carry the PO, else the one all matched items belong to, else the
  * party read from the mail.
  */
-export function pickGstParty(picked: CompanyRow, siblings: CompanyRow[], poOwnerIds: string[], itemOwnerIds: string[]): { company: CompanyRow; why: string } {
+export function pickGstParty(picked: CompanyRow, siblings: CompanyRow[], poOwnerIds: string[], itemOwnerIds: string[], plantText = ""): { company: CompanyRow; why: string } {
   if (siblings.length < 2) return { company: picked, why: "" };
   const byId = new Map(siblings.map((row) => [row.id, row]));
   const poOwners = [...new Set(poOwnerIds)].filter((id) => byId.has(id));
   if (poOwners.length === 1) return { company: byId.get(poOwners[0])!, why: poOwners[0] === picked.id ? "" : "its earlier orders on this PO are under this party" };
+  // A new PO: the plant in the PO's delivery address (PACHARIA vs AMINGAON) names the party.
+  const plant = plantParty(siblings, plantText);
+  if (plant) return { company: plant.company, why: plant.company.id === picked.id ? "" : `the PO's delivery address says ${plant.word}` };
   const itemOwners = [...new Set(itemOwnerIds)].filter((id) => byId.has(id));
   if (itemOwners.length === 1) return { company: byId.get(itemOwners[0])!, why: itemOwners[0] === picked.id ? "" : "the matched items are under this party" };
   return { company: picked, why: "" };
+}
+
+const PLACE_NOISE = new Set(["LIMITED", "LTD", "PRIVATE", "PVT", "DIST", "DISTRICT", "ASSAM", "INDIA", "COMPLEX", "ROAD", "VILLAGE", "POST", "OFFICE", "STATE", "NEAR", "PLOT", "INDUSTRIAL", "AREA", "ESTATE", "UNIT", "PLANT", "FACTORY", "KAMRUP"]);
+const placeWords = (value: unknown) => String(value || "").toUpperCase().split(/[^A-Z]+/).filter((word) => word.length >= 5 && !PLACE_NOISE.has(word));
+/**
+ * Of parties sharing a GSTIN, the one whose own place word (a word of its name or Company
+ * Master address that no sibling has, e.g. PACHARIA or AMINGAON) is in the PO's delivery
+ * address. Only when exactly one party matches.
+ */
+export function plantParty(siblings: CompanyRow[], text: string): { company: CompanyRow; word: string } | null {
+  const said = new Set(placeWords(text));
+  if (!said.size || siblings.length < 2) return null;
+  const wordsOf = siblings.map((row) => new Set([...placeWords(row.name), ...placeWords(row.address)]));
+  const hits = siblings.map((row, index) => {
+    const own = [...wordsOf[index]].filter((word) => wordsOf.every((other, j) => j === index || !other.has(word)));
+    return { company: row, word: own.find((word) => said.has(word)) || "" };
+  }).filter((hit) => hit.word);
+  return hits.length === 1 ? hits[0] : null;
 }
 
 /** Parties (of these) that already have orders on any of these POs. */
@@ -699,7 +720,7 @@ async function processJob(db: Db, job: Job, generate: Generate, readFiles: FileR
     for (const [index, item] of found) matched.set(byName[index].key, item);
   }
   const owners = siblings.length > 1 ? await poOwnerIds(db, siblings.map((row) => row.id), ext.pos.map((po) => po.poNumber)) : [];
-  const { company, why } = pickGstParty(picked, siblings, owners, [...matched.values()].map((item) => item.companyId || ""));
+  const { company, why } = pickGstParty(picked, siblings, owners, [...matched.values()].map((item) => item.companyId || ""), ext.deliveryAddress);
   if (siblings.length > 1) {
     // Items of another party sharing the GSTIN are not used for this party's order.
     for (const [key, item] of matched) if (item.companyId && item.companyId !== company.id) { matched.delete(key); codeNotes.set(key, `Item ${item.name} is under another party with the same GSTIN`); }
