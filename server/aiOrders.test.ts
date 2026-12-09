@@ -302,4 +302,15 @@ describe("parties sharing a GSTIN", () => {
     assert.equal(orders.pickGstParty(a, [a, b], ["c63", "c64"], ["c63", "c64"]).company.id, "c63");
     assert.equal(orders.pickGstParty(c, [c], ["c64"], []).company.id, "c1");
   });
+  it("takes a new PO's party from the plant in its delivery address", () => {
+    const am = { ...a, address: "EPIP COMPLEX AMINGAON DIST - KAMRUP ASSAM" };
+    const pa = { ...b, address: "PO- PACHARIA DIST- KAMRUP  ASSAM" };
+    assert.equal(orders.pickGstParty(am, [am, pa], [], [], "Emami Ltd, Vill & PO Pacharia, Kamrup, Assam 781380").company.id, "c64");
+    assert.match(orders.pickGstParty(am, [am, pa], [], [], "Pacharia plant").why, /PACHARIA/);
+    assert.equal(orders.pickGstParty(pa, [am, pa], [], [], "EPIP Complex, Amingaon, Guwahati").company.id, "c63");
+    // The PO's own orders still come first; an address naming neither or both leaves the old rules.
+    assert.equal(orders.pickGstParty(am, [am, pa], ["c63"], [], "Pacharia").company.id, "c63");
+    assert.equal(orders.pickGstParty(am, [am, pa], [], ["c64"], "Kamrup, Assam").company.id, "c64");
+    assert.equal(orders.pickGstParty(am, [am, pa], [], [], "Amingaon and Pacharia").company.id, "c63");
+  });
 });
