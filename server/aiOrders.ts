@@ -44,7 +44,7 @@ export type AiOrderDeps = {
   /** Adds a schedule to an order in Pending Scheduling (same rules as New Schedule). */
   addSchedule: (input: { orderId: string; scheduledDate: string; qty: number; who: string }) => Promise<{ error?: string; scheduleNo?: string; orderNo?: string }>;
   /** Saves an Unlinked Schedule (same rules as New Schedule). */
-  addUnlinkedSchedule: (input: { companyId: string; itemId: string; itemName: string; erpCode: string; scheduledDate: string; qty: number; poNumber: string; remarks: string; aiReason?: string }, userId: string) => Promise<{ error?: string; uschNo?: string }>;
+  addUnlinkedSchedule: (input: { companyId: string; itemSource?: string; itemId: string; itemName: string; erpCode: string; scheduledDate: string; qty: number; poNumber: string; remarks: string; aiReason?: string }, userId: string) => Promise<{ error?: string; uschNo?: string }>;
   /** Raises a Change Qty request that waits for Admin approval (never applied directly). */
   requestQtyChange: (input: { orderId: string; additionalQty: number; reason: string; poNumber: string; poDate: string }, userId: string) => Promise<{ error?: string }>;
   /** Next order number in a firm's series. */
@@ -276,7 +276,8 @@ ${String(mail.bodyText || "").slice(0, BODY_CHARS)}
 MAIL END`;
 }
 
-type Candidate = { id: string; erp: string; name: string; rate: number; companyId?: string };
+/** An item the AI can pick: an NPD (FG) item, or a PHP / Plate Item Master item (owner, 9-Dec-2026). */
+type Candidate = { id: string; erp: string; name: string; rate: number; companyId?: string; source?: "FG" | "PHP" | "PLATE" };
 
 export function buildMatchPrompt(lines: ExtractedLine[], items: Candidate[]) {
   return `Match each order line of a customer's purchase order to one of that customer's items in our item master.
@@ -361,7 +362,17 @@ async function loadCompanyItems(db: Db, companies: CompanyRow[]): Promise<Candid
       if (seen.has(String(row.id))) continue;
       if (String(row.companyId || "") !== company.id && !(name && normalizeParty(row.customerName) === name)) continue;
       seen.add(String(row.id));
-      out.push({ id: String(row.id), erp: String(row.erp || ""), name: String(row.itemName || ""), rate: num(row.rate), companyId: company.id });
+      out.push({ id: String(row.id), erp: String(row.erp || ""), name: String(row.itemName || ""), rate: num(row.rate), companyId: company.id, source: "FG" });
+    }
+  }
+  // Liners, plates and PHP items are kept in the PHP and Plate Item Masters, not in NPD; orders can be for them too.
+  for (const [table, source] of [["php_item_master", "PHP"], ["plate_item_master", "PLATE"]] as const) {
+    const [extra] = await db.query(`SELECT * FROM \`${table}\``).catch(() => [[]]);
+    for (const row of extra as any[]) {
+      if (["inactive", "removed", "deleted"].includes(String(row.syncStatus || "").toLowerCase())) continue;
+      const party = companies.find((company) => normalizeParty(company.name) && normalizeParty(row.company) === normalizeParty(company.name));
+      if (!party) continue;
+      out.push({ id: String(row.id), erp: String(row.erpItemCode || ""), name: String(row.itemName || ""), rate: num(row.rate), companyId: party.id, source });
     }
   }
   return out;
@@ -565,7 +576,7 @@ async function handleNewOrder(db: Db, job: Job, ext: Extracted, company: Company
       const payload: Record<string, any> = {
         id, firmId: firm.id, firmName: firm.name, orderDate, companyId: company.id,
         poType: "Ref No.", poNumber: po.poNumber, ...(po.poDate && po.poDate <= orderDate ? { poDate: po.poDate } : {}),
-        itemSource: "FG", itemId: item?.id || "", npdId: item?.id || undefined, erpCode: item?.erp || "",
+        itemSource: item?.source || "FG", itemId: item?.id || "", npdId: item && (item.source || "FG") === "FG" ? item.id : undefined, erpCode: item?.erp || "",
         ...(item ? {} : { itemDescription: line.description || line.customerCode }),
         qty: line.qty, rate, orderAmount: Math.round(line.qty * rate * 100) / 100,
         orderBy: "AI", remarks: `Punched by AI from mail: ${clean(mailSubject, 150)}`,
@@ -635,7 +646,7 @@ async function handleSchedule(db: Db, job: Job, ext: Extracted, company: Company
         const [dupRows] = await db.query("SELECT `uschNo` FROM `unlinked_schedules` WHERE `status` = 'Pending' AND `companyId` = ? AND `itemName` = ? AND `scheduledDate` = ? AND `qty` = ? LIMIT 1", [company.id, itemName, delivery.date, delivery.qty]).catch(() => [[]]);
         if ((dupRows as any[]).length) { await note("Skipped", `Schedule not added by AI: ${(dupRows as any[])[0].uschNo} already has ${showQty(delivery.qty)} on ${delivery.date}.`); continue; }
         const aiReason = await explainUnlinkedSchedule(db, { companyId: company.id, companyName: company.name, itemId: item?.id || "", itemName, poNumber: po.poNumber, qty: delivery.qty, mailTotal: deliveries.length > 1 ? total : undefined });
-        const result = await deps!.addUnlinkedSchedule({ companyId: company.id, itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail", aiReason }, actor.id);
+        const result = await deps!.addUnlinkedSchedule({ companyId: company.id, itemSource: item?.source || "FG", itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail", aiReason }, actor.id);
         if (result.error) { await note("Skipped", `Schedule not added by AI (${company.name}, ${label}, ${delivery.date}): ${result.error}`); continue; }
         const why = fits.length > 1 ? `${fits.length} pending orders could take it` : "no pending order found for it";
         await note("Unlinked", `Unlinked Schedule saved by AI: ${result.uschNo || ""}, ${company.name}, ${label}, ${showQty(delivery.qty)} on ${delivery.date} (${aiReason || why}); link it in Pending Schedule Linking.`);
