@@ -306,12 +306,57 @@ async function loadCompanies(db) {
     const [rows] = await db.query("SELECT `id`, `name`, `gstNo`, `orderFirmId`, `active` FROM `companies`");
     return rows.filter((row) => String(row.active || "") !== "No").map((row) => ({ id: String(row.id), name: String(row.name || ""), gstNo: String(row.gstNo || ""), orderFirmId: String(row.orderFirmId || "") }));
 }
-async function loadCompanyItems(db, company) {
+/** NPD items of these parties, each tagged with its party. */
+async function loadCompanyItems(db, companies) {
     const [rows] = await db.query("SELECT `id`, `erp`, `itemName`, `rate`, `companyId`, `customerName` FROM `npd`");
-    const name = normalizeParty(company.name);
-    return rows
-        .filter((row) => String(row.companyId || "") === company.id || (normalizeParty(row.customerName) === name && name))
-        .map((row) => ({ id: String(row.id), erp: String(row.erp || ""), name: String(row.itemName || ""), rate: num(row.rate) }));
+    const out = [];
+    const seen = new Set();
+    for (const company of companies) {
+        const name = normalizeParty(company.name);
+        for (const row of rows) {
+            if (seen.has(String(row.id)))
+                continue;
+            if (String(row.companyId || "") !== company.id && !(name && normalizeParty(row.customerName) === name))
+                continue;
+            seen.add(String(row.id));
+            out.push({ id: String(row.id), erp: String(row.erp || ""), name: String(row.itemName || ""), rate: num(row.rate), companyId: company.id });
+        }
+    }
+    return out;
+}
+const gstKey = (value) => String(value || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+/** The parties sharing this party's GSTIN (divisions such as EMAMI LIMITED and EMAMI LIMITED-(PACHARIA)). */
+export function gstSiblings(companies, company) {
+    const gst = gstKey(company.gstNo);
+    if (gst.length !== 15)
+        return [company];
+    const same = companies.filter((row) => gstKey(row.gstNo) === gst);
+    return same.some((row) => row.id === company.id) ? same : [company, ...same];
+}
+/**
+ * Of parties sharing a GSTIN, the one the order belongs to (owner, 9-Dec-2026): the one
+ * whose orders already carry the PO, else the one all matched items belong to, else the
+ * party read from the mail.
+ */
+export function pickGstParty(picked, siblings, poOwnerIds, itemOwnerIds) {
+    if (siblings.length < 2)
+        return { company: picked, why: "" };
+    const byId = new Map(siblings.map((row) => [row.id, row]));
+    const poOwners = [...new Set(poOwnerIds)].filter((id) => byId.has(id));
+    if (poOwners.length === 1)
+        return { company: byId.get(poOwners[0]), why: poOwners[0] === picked.id ? "" : "its earlier orders on this PO are under this party" };
+    const itemOwners = [...new Set(itemOwnerIds)].filter((id) => byId.has(id));
+    if (itemOwners.length === 1)
+        return { company: byId.get(itemOwners[0]), why: itemOwners[0] === picked.id ? "" : "the matched items are under this party" };
+    return { company: picked, why: "" };
+}
+/** Parties (of these) that already have orders on any of these POs. */
+async function poOwnerIds(db, companyIds, poNumbers) {
+    const keys = poNumbers.map(loosePo).filter((key) => key.length >= 4);
+    if (!keys.length || !companyIds.length)
+        return [];
+    const [rows] = await db.query(`SELECT \`companyId\`, \`poNumber\` FROM \`orders\` WHERE COALESCE(\`status\`, '') <> 'Cancelled' AND \`companyId\` IN (?) AND (${keys.map(() => "`poNumber` LIKE ?").join(" OR ")})`, [companyIds, ...keys.map((key) => `%${key.replace(/^0+/, "").slice(-8)}%`)]);
+    return rows.filter((row) => poNumbers.some((po) => samePo(row.poNumber, po))).map((row) => String(row.companyId));
 }
 // Customers' material codes (e.g. FPBI06957) are usually at the end of our item names
 // ("CFC BOUNCE 25G REV2 MONSSON SEP26_FPBI06943"). A scan can read I as 1 and O as 0.
@@ -657,15 +702,18 @@ async function processJob(db, job, generate, readFiles) {
         await taskRemark(db, job.taskId, "Not punched by AI: no active Admin user to save as.");
         return "No Admin user";
     }
-    const { company, reason } = matchCompany(await loadCompanies(db), ext.partyName, ext.partyGstin);
-    if (!company) {
+    const allCompanies = await loadCompanies(db);
+    const { company: picked, reason } = matchCompany(allCompanies, ext.partyName, ext.partyGstin);
+    if (!picked) {
         await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: ext.kind, outcome: "Skipped", note: `Not punched by AI: ${reason}` });
         return reason || "Party not found";
     }
     // Items: the AI picks among this party's items; only sure matches are used.
     const matched = new Map();
     const allLines = ext.pos.flatMap((po, poIndex) => po.lines.map((line, lineIndex) => ({ key: `${poIndex}:${lineIndex}`, line })));
-    const partyItems = await loadCompanyItems(db, company);
+    // Parties sharing the GSTIN are searched together; the party is decided after matching.
+    const siblings = gstSiblings(allCompanies, picked);
+    const partyItems = await loadCompanyItems(db, siblings);
     const codeNotes = new Map();
     // First by the customer's item code; then the AI by name for lines without a code.
     const byName = [];
@@ -683,6 +731,18 @@ async function processJob(db, job, generate, readFiles) {
         const found = parseMatches(await generate([{ text: buildMatchPrompt(byName.map((entry) => entry.line), items) }]), items, byName.length);
         for (const [index, item] of found)
             matched.set(byName[index].key, item);
+    }
+    const owners = siblings.length > 1 ? await poOwnerIds(db, siblings.map((row) => row.id), ext.pos.map((po) => po.poNumber)) : [];
+    const { company, why } = pickGstParty(picked, siblings, owners, [...matched.values()].map((item) => item.companyId || ""));
+    if (siblings.length > 1) {
+        // Items of another party sharing the GSTIN are not used for this party's order.
+        for (const [key, item] of matched)
+            if (item.companyId && item.companyId !== company.id) {
+                matched.delete(key);
+                codeNotes.set(key, `Item ${item.name} is under another party with the same GSTIN`);
+            }
+        if (why)
+            await taskRemark(db, job.taskId, `AI: party taken as ${company.name} (not ${picked.name}, same GSTIN): ${why}.`);
     }
     readNotes.set(job.id, { read: readNote, codes: codeNotes });
     if (ext.kind === "new_order")
