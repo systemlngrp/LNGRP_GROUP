@@ -110,7 +110,6 @@ export function NpdAppCompanies() {
       loading={Boolean(loading)}
       columns={columns}
       detailColumns={COMPANY_DETAIL}
-      filters={[{ key: "state", label: "State" }, { key: "salesPerson", label: "Sales Person" }, { key: "active", label: "Active" }]}
       searchPlaceholder="Search company, contact, email, GST…"
       titleOf={(row) => s(row.name)}
       linked={[{
@@ -303,7 +302,6 @@ export function NpdAppNpdItems() {
       loading={loading}
       columns={tableColumns}
       detailColumns={detail}
-      filters={[{ key: "customerName", label: "Customer" }, { key: "boxType", label: "Box Type" }, { key: "fluteType", label: "Flute" }, { key: "status", label: "Status" }]}
       searchPlaceholder="Search ERP, item, customer…"
       titleOf={(row) => `${s(row.erp)} · ${s(row.itemName || row.name)}`}
       linked={[
@@ -445,7 +443,6 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
       loading={loading}
       columns={columns}
       detailColumns={detail as NpdAppColumn<any>[]}
-      filters={[{ key: "company", label: "Company" }, { key: "category", label: "Category" }, { key: "fluteType", label: "Flute" }]}
       searchPlaceholder="Search ERP, item, company…"
       titleOf={(row) => `${s(row.erpItemCode)} · ${s(row.itemName)}`}
       linked={[{
