@@ -307,9 +307,112 @@ export function NpdAppNpdItems() {
   );
 }
 
+// PHP / Plate Item forms = AppSheet PHP / PLATE ITEM MASTER forms, with the owner's fixes (9-Dec-2026):
+// Board GSM = L1 + F1 x take-up + L2 + F2 x take-up + L3 (AppSheet counted flutes twice and missed L3),
+// BS divides both flutes by 2000, B+C take-up 1.33, creasors show for C / U / Z plates (AppSheet's AND
+// never matched), cutter location = (RAPC - 16) / 2 (AppSheet read the FOC text as a number).
+export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows: any[]; categories: string[] }): NpdField[] {
+  const { kind, npdItems, rows, categories } = args;
+  const npdOf = (row: any) => npdItems.find((npd) => s(npd.erp) && s(npd.erp) === s(row.masterItemNameErpCode));
+  const npdOptions = npdItems.filter((npd) => s(npd.erp)).map((npd) => s(npd.erp)).sort();
+  const cat = (row: any) => up(row.category);
+  const plyAdd = (row: any) => (Number(row.noOfPly) === 3 ? 1 : Number(row.noOfPly) === 5 ? 3 : 0);
+  const upsFor = (row: any, width: number, minimum: number) => {
+    if (!has(row.length)) return "";
+    const value = n(row.length) === 0
+      ? (n(row.height) > 0 ? Math.floor(width / n(row.height)) : 0)
+      : Math.floor((width - 16) / (n(row.length) + n(row.height) + n(row.takeUp) + plyAdd(row)));
+    return Math.max(minimum, Math.min(5, value));
+  };
+  const firstErp = kind === "PHP" ? 78000007 : 77000014;
+  const sec = (section: string, list: NpdField[]) => list.map((field) => ({ ...field, section }));
+  return [
+    ...sec("Item", [
+      {
+        key: "erpItemCode", label: "ERP Item Code", required: kind === "PHP",
+        initial: () => String(Math.max(firstErp - 1, ...rows.map((row) => n(row.erpItemCode)).filter((value) => value > 0 && value < 100000000)) + 1),
+      },
+      { key: "masterItemNameErpCode", label: "NPD Item (Master ERP)", type: "enum", options: npdOptions, required: true },
+      { key: "npdItemName", label: "NPD Item Name", formula: (row) => s(npdOf(row)?.itemName || npdOf(row)?.name) },
+      { key: "company", label: "Company", formula: (row) => s(npdOf(row)?.customerName) || s(row.company) },
+      { key: "boxType", label: "Box Type", formula: (row) => s(npdOf(row)?.boxType) || s(row.boxType) },
+      {
+        key: "category", label: "Category", type: "enum", required: true,
+        options: kind === "PHP" ? categories.filter((value) => value.toUpperCase().includes("PHP")) : categories,
+      },
+      ...(kind === "PLATE" ? [{ key: "typeOfPlate", label: "Type of Plate" } as NpdField] : []),
+      {
+        key: "itemName", label: "Item Name", required: kind === "PHP",
+        // AppSheet initial value: NPD item name - Category (kept as typed for an existing item).
+        formula: (row) => (s(row.id) ? s(row.itemName) : [s(npdOf(row)?.itemName || npdOf(row)?.name), s(row.category)].filter(Boolean).join(" - ")),
+      },
+      { key: "rate", label: "Rate" },
+    ]),
+    ...sec("Size", [
+      { key: "length", label: "Length", type: "number", required: kind === "PHP" },
+      { key: "breadth", label: "Breadth", type: "number", required: kind === "PHP", showIf: kind === "PLATE" ? (row) => cat(row) === "H PLATE" : undefined },
+      { key: "height", label: "Height", type: "number", required: kind === "PHP", showIf: kind === "PLATE" ? (row) => cat(row) !== "H PLATE" : undefined },
+      {
+        key: "creasor1", label: "Creasor 1", type: kind === "PHP" ? "number" : "text",
+        showIf: (row) => (kind === "PHP" ? ["C PLATE", "U PLATE", "Z PLATE"].includes(cat(row)) : !["H PLATE", "V PLATE"].includes(cat(row))),
+      },
+      {
+        key: "creasor2", label: "Creasor 2", type: kind === "PHP" ? "number" : "text",
+        showIf: (row) => (kind === "PHP" ? ["C PLATE", "U PLATE", "Z PLATE"].includes(cat(row)) : !["H PLATE", "V PLATE"].includes(cat(row))),
+      },
+      { key: "numberOfSetsPerBox", label: "Number of Sets / Pcs per Box", type: "number", required: kind === "PHP" },
+    ]),
+    ...sec("Board", [
+      { key: "fluteType", label: "Flute Type", type: "enum", options: ["A", "B", "C", "E", "B+C", "B+E"] },
+      { key: "noOfPly", label: "No. of Ply", formula: plyOf },
+      { key: "takeUp", label: "Take Up", formula: (row) => TAKE_UP[up(row.fluteType)] ?? "" },
+      { key: "l1", label: "L1", type: "number", required: kind === "PHP" }, { key: "l1Bf", label: "L1 BF", type: "number", required: kind === "PHP" },
+      { key: "f1", label: "F1", type: "number", required: kind === "PHP" }, { key: "f1Bf", label: "F1 BF", type: "number", required: kind === "PHP" },
+      { key: "l2", label: "L2", type: "number", required: kind === "PHP" }, { key: "l2Bf", label: "L2 BF", type: "number", required: kind === "PHP" },
+      { key: "f2", label: "F2", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
+      { key: "f2Bf", label: "F2 BF", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
+      { key: "l3", label: "L3", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
+      { key: "l3Bf", label: "L3 BF", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
+      { key: "boardGsmReq", label: "Board GSM (req) GM/m2", formula: (row) => Math.round((n(row.l1) + n(row.f1) * n(row.takeUp) + n(row.l2) + n(row.f2) * n(row.takeUp) + n(row.l3)) * 100) / 100 },
+      { key: "brustingStrengthReq", label: "Bursting Strength (Req) kg/cm2", formula: (row) => Math.round((n(row.l1) * n(row.l1Bf) / 1000 + n(row.f1) * n(row.f1Bf) / 2000 + n(row.l2) * n(row.l2Bf) / 1000 + n(row.f2) * n(row.f2Bf) / 2000 + n(row.l3) * n(row.l3Bf) / 1000) * 100) / 100 },
+      { key: "weightPerPcReq", label: "Weight Per Pc / Set (req)", type: "number" },
+      { key: "calculatedWeightPerPcReq", label: "Calculated Weight Per Pc / Set (req)", formula: (row) => Math.round(n(row.length) * n(row.breadth) * n(row.boardGsmReq) / 1000000000 * 10000) / 10000 },
+    ]),
+    ...(kind === "PHP" ? sec("Holes", [
+      { key: "holesOrientationL", label: "Holes Orientation (L)", type: "number" },
+      { key: "holesOrientationW", label: "Holes Orientation (W)", type: "number" },
+      { key: "numberOfHolesInPhp", label: "Number of Holes in PHP", formula: (row) => n(row.holesOrientationL) * n(row.holesOrientationW), showIf: (row) => cat(row) === "PHP" },
+      { key: "noOfLengthPlates", label: "No. of Length Plates", formula: (row) => (has(row.holesOrientationW) ? n(row.holesOrientationW) - 1 : "") },
+      { key: "noOfWidthPlates", label: "No. of Width Plates", formula: (row) => (has(row.holesOrientationL) ? n(row.holesOrientationL) - 1 : "") },
+    ]) : []),
+    ...sec("Production", [
+      { key: "noOfUpsForRapc", label: "No. of Ups for RAPC", formula: (row) => upsFor(row, 2100, 0) },
+      { key: "rapc", label: "RAPC", formula: (row) => (has(row.noOfUpsForRapc) ? n(row.noOfUpsForRapc) * n(row.height) + 16 : "") },
+      ...(kind === "PHP" ? [
+        { key: "noOfUpsForCuttingLengthPiece", label: "No. of Ups for Cutting (Length Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
+        { key: "cuttingSizeLengthPiece", label: "Cutting Size (Length Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingLengthPiece) ? n(row.noOfUpsForCuttingLengthPiece) * n(row.length) + 10 : "") },
+        { key: "noOfUpsForCuttingWidthPiece", label: "No. of Ups for Cutting (Width Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
+        { key: "cuttingSizeWidthPiece", label: "Cutting Size (Width Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingWidthPiece) ? n(row.noOfUpsForCuttingWidthPiece) * n(row.height) : "") },
+      ] as NpdField[] : [
+        { key: "noOfUpsForCutting", label: "No. of Ups for Cutting", formula: (row: any) => upsFor(row, 2100, 0) },
+        { key: "cuttingSizeLengthPiece", label: "Cutting Size (Length Piece)", type: "number" },
+      ] as NpdField[]),
+      { key: "cutterLocation", label: "Cutter Location", formula: (row) => (n(row.rapc) > 0 ? (n(row.rapc) - 16) / 2 : 0) },
+    ]),
+    ...sec("Commercial", [
+      { key: "focOrNonFoc", label: "FOC or Non FOC", type: "enum", options: ["FOC", "NON FOC"], required: kind === "PHP" },
+      { key: "nonFocRate", label: "If Non FOC then Rate", type: "number", showIf: (row) => up(row.focOrNonFoc) === "NON FOC", required: (row) => up(row.focOrNonFoc) === "NON FOC" },
+      ...(kind === "PLATE" ? [{ key: "deviation", label: "Deviation" } as NpdField] : []),
+    ]),
+  ];
+}
+
 function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const rows = kind === "PHP" ? phpItems : plateItems;
+  const [form, setForm] = useState<{ record: any | null } | null>(null);
+  const categories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
+  const fields = useMemo(() => partFields({ kind, npdItems, rows, categories }), [kind, npdItems, rows, categories]);
   const columns: NpdAppColumn<any>[] = [
     { key: "erpItemCode", label: "ERP Item Code" },
     { key: "itemName", label: "Item Name" },
@@ -323,7 +426,11 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const detail = useMemo(() => (kind === "PHP" ? PHP_ITEM_MASTER_COLUMNS : PLATE_ITEM_MASTER_COLUMNS).filter((column) => !STOCK_KEYS.has(column.key) && column.key !== "gstRate"), [kind]);
   const sorted = useMemo(() => [...rows].sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [rows]);
   return (
+    <>
+    {form && <NpdAppForm title={kind === "PHP" ? "PHP Item" : "Plate Item"} fields={fields} record={form.record} onClose={() => setForm(null)} />}
     <NpdAppList
+      onAdd={() => setForm({ record: null })}
+      onEdit={(row) => setForm({ record: row })}
       title={`NPD APP – ${kind === "PHP" ? "PHP" : "Plate"} Item`}
       subtitle={`${kind === "PHP" ? "PHP" : "Plate"} items linked to their NPD item. Tap a row for all details.`}
       rows={sorted}
@@ -341,6 +448,7 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
         },
       }]}
     />
+    </>
   );
 }
 
