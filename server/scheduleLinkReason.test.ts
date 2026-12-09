@@ -42,3 +42,18 @@ describe("AI Reason on Pending Schedule Linking", () => {
     assert.match(scheduleLinkReason(input, [order({ status: "Pending PH" })]), /is in Pending PH, not yet in Pending Scheduling/);
   });
 });
+
+describe("AI Reason when the item was not matched", () => {
+  it("finds the item on the PO under the other party and explains the party mismatch", () => {
+    const text = scheduleLinkReason(
+      { companyId: "c63", companyName: "EMAMI LIMITED", itemId: "", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD", poNumber: "6500667932", qty: 2000 },
+      [
+        order({ id: "a", orderNo: "LNCB-2/ORD/26-27/10961", companyId: "c64", itemId: "i86", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD 151037168", status: "Scheduled" }),
+        order({ id: "b", orderNo: "LNCB-2/ORD/26-27/11159", companyId: "c64", itemId: "i71", itemName: "PML-ZP-RG-LO-200ML-MB+DUAL ADD 151037170", left: 101 }),
+      ],
+    );
+    assert.match(text, /^Party mismatch: the AI read the party as "EMAMI LIMITED", but PO 6500667932 and this item are under "EMAMI LIMITED-\(PACHARIA\)"/);
+    assert.match(text, /LNCB-2\/ORD\/26-27\/10961 on PO 6500667932 is already fully scheduled/);
+    assert.doesNotMatch(text, /11159/);
+  });
+});

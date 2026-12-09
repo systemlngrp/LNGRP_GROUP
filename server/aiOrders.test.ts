@@ -290,3 +290,16 @@ describe("AI orders", () => {
     orders.setAiOrderDeps(null);
   });
 });
+
+describe("parties sharing a GSTIN", () => {
+  const a = { id: "c63", name: "EMAMI LIMITED", gstNo: "18AAACH7412G1ZS", orderFirmId: "" };
+  const b = { id: "c64", name: "EMAMI LIMITED-(PACHARIA)", gstNo: "18AAACH7412G1ZS", orderFirmId: "" };
+  const c = { id: "c1", name: "OTHER", gstNo: "19AAACH7412G1ZS", orderFirmId: "" };
+  it("searches all of them and takes the party from the PO's orders, then the items", () => {
+    assert.deepEqual(orders.gstSiblings([a, b, c], a).map((row) => row.id), ["c63", "c64"]);
+    assert.equal(orders.pickGstParty(a, [a, b], ["c64", "c64"], ["c63"]).company.id, "c64");
+    assert.equal(orders.pickGstParty(a, [a, b], [], ["c64"]).company.id, "c64");
+    assert.equal(orders.pickGstParty(a, [a, b], ["c63", "c64"], ["c63", "c64"]).company.id, "c63");
+    assert.equal(orders.pickGstParty(c, [c], ["c64"], []).company.id, "c1");
+  });
+});

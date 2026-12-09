@@ -12,6 +12,7 @@ export type ReasonOrder = {
   companyId: string;
   companyName: string;
   itemId: string;
+  itemName?: string;
   poNumber: string;
   /** Yet to Schedule qty (order qty less schedules and order-level cancels). */
   left: number;
@@ -31,6 +32,7 @@ export type ReasonInput = {
 const loosePo = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(PO|PONO|PONUMBER)(?=\d)/, "");
 const samePo = (a: unknown, b: unknown) => Boolean(loosePo(a)) && loosePo(a) === loosePo(b);
 const showQty = (value: number) => Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+const nameKey = (value: unknown) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const num = (value: unknown) => { const n = Number(String(value ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n : 0; };
 
 /** The POs named in one PO field: "4500879276,4500879974" is two POs. */
@@ -56,7 +58,30 @@ export function scheduleLinkReason(input: ReasonInput, candidates: ReasonOrder[]
   const poLabel = pos.length ? `PO ${pos.join(" / ")}` : "";
 
   if (!input.itemId) {
-    notes.push(`The item "${input.itemName}" was not matched to an ERP item, so no order could be found for it.`);
+    // The item was not matched: find it among the orders on this PO by its name.
+    const poOrders = pos.length ? active.filter(onAnyPo) : [];
+    const wanted = nameKey(input.itemName);
+    const byName = wanted.length >= 8 ? poOrders.filter((order) => nameKey(order.itemName).startsWith(wanted) || nameKey(order.itemName).includes(wanted)) : [];
+    const itemIds = [...new Set(byName.map((order) => order.itemId).filter(Boolean))];
+    if (itemIds.length === 1) {
+      const found = byName.find((order) => order.itemId === itemIds[0])!;
+      if (found.companyId !== input.companyId) {
+        notes.push(`Party mismatch: the AI read the party as "${input.companyName}", but ${poLabel} and this item are under "${found.companyName}", so the item was looked for in the wrong party's items.`);
+      } else {
+        notes.push(`The item "${input.itemName}" was not matched to its ERP item by the AI, though ${poLabel} has it (${found.itemName}).`);
+      }
+      const rest = scheduleLinkReason({ ...input, companyId: found.companyId, companyName: found.companyName, itemId: found.itemId, poNumber: input.poNumber }, candidates);
+      return [...notes, rest.replace(multi, "").trim(), multi].filter(Boolean).join(" ");
+    }
+    const otherParty = poOrders.filter((order) => order.companyId !== input.companyId);
+    if (otherParty.length && !poOrders.some((order) => order.companyId === input.companyId)) {
+      notes.push(`Party mismatch: the AI read the party as "${input.companyName}", but the orders on ${poLabel} are under "${otherParty[0].companyName}", so the item was looked for in the wrong party's items.`);
+      notes.push(`No order on this PO has an item named like "${input.itemName}".`);
+    } else if (poOrders.length) {
+      notes.push(`The item "${input.itemName}" was not matched to an ERP item, and no order on ${poLabel} has an item named like it.`);
+    } else {
+      notes.push(`The item "${input.itemName}" was not matched to an ERP item${pos.length ? `, and no order found for ${poLabel}` : ""}.`);
+    }
     return finish();
   }
   const sameItem = active.filter((order) => order.companyId === input.companyId && order.itemId === input.itemId);
@@ -110,7 +135,7 @@ export async function loadReasonOrders(db: Db, input: Pick<ReasonInput, "company
     params.push(`%${digits}%`);
   }
   if (!where.length) return [];
-  const [rows] = await db.query(`SELECT o.\`id\`, o.\`orderNo\`, o.\`orderDate\`, o.\`status\`, o.\`companyId\`, o.\`itemId\`, o.\`qty\`, o.\`cancelledQty\`, o.\`poNumber\` FROM \`orders\` o WHERE ${where.join(" OR ")} LIMIT 300`, params);
+  const [rows] = await db.query(`SELECT o.\`id\`, o.\`orderNo\`, o.\`orderDate\`, o.\`status\`, o.\`companyId\`, o.\`itemId\`, o.\`itemDescription\`, o.\`qty\`, o.\`cancelledQty\`, o.\`poNumber\` FROM \`orders\` o WHERE ${where.join(" OR ")} LIMIT 300`, params);
   const orders = rows as any[];
   if (!orders.length) return [];
   const ids = orders.map((row) => String(row.id));
@@ -120,6 +145,12 @@ export async function loadReasonOrders(db: Db, input: Pick<ReasonInput, "company
     const list = byOrder.get(String(row.orderId)) || [];
     list.push(row);
     byOrder.set(String(row.orderId), list);
+  }
+  const itemIds = [...new Set(orders.map((row) => String(row.itemId || "")).filter(Boolean))];
+  const itemNames = new Map<string, string>();
+  if (itemIds.length) {
+    const [npdRows] = await db.query("SELECT `id`, `itemName` FROM `npd` WHERE `id` IN (?)", [itemIds]).catch(() => [[]]);
+    for (const row of npdRows as any[]) itemNames.set(String(row.id), String(row.itemName || ""));
   }
   const companyIds = [...new Set(orders.map((row) => String(row.companyId || "")).filter(Boolean))];
   const names = new Map<string, string>();
@@ -134,6 +165,7 @@ export async function loadReasonOrders(db: Db, input: Pick<ReasonInput, "company
     companyId: String(row.companyId || ""),
     companyName: names.get(String(row.companyId || "")) || "",
     itemId: String(row.itemId || ""),
+    itemName: itemNames.get(String(row.itemId || "")) || String(row.itemDescription || ""),
     poNumber: String(row.poNumber || ""),
     left: orderScheduleUse({ qty: num(row.qty), orderDate: row.orderDate, cancelledQty: row.cancelledQty }, byOrder.get(String(row.id)) || []).yetToSchedule,
   }));
