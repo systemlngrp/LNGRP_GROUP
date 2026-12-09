@@ -21,8 +21,6 @@ export function splitPoNumbers(value) {
  * party's item with the same name (exact, else the one item starting with it).
  */
 export function fixScheduleParty(row, siblings, poOwnerIds, items) {
-    if (siblings.length < 2)
-        return null;
     const byId = new Map(siblings.map((company) => [company.id, company]));
     const key = nameKey(row.itemName);
     const sameName = (party) => {
@@ -33,6 +31,12 @@ export function fixScheduleParty(row, siblings, poOwnerIds, items) {
         const starts = key.length >= 10 ? own.filter((item) => nameKey(item.itemName).startsWith(key) || key.startsWith(nameKey(item.itemName))) : [];
         return starts.length === 1 ? starts[0] : undefined;
     };
+    if (siblings.length < 2) {
+        // One party: only an unmatched item is looked for again (e.g. a liner in the Plate Item Master).
+        const own = byId.get(row.companyId);
+        const item = own && !row.itemId ? sameName(own.id) : undefined;
+        return own && item ? { company: own, item, why: "" } : null;
+    }
     const owners = [...new Set(poOwnerIds)].filter((id) => byId.has(id));
     let target = owners.length === 1 ? owners[0] : "";
     let why = target && target !== row.companyId ? "the PO's orders are under this party" : "";
@@ -50,16 +54,28 @@ export function fixScheduleParty(row, siblings, poOwnerIds, items) {
         return null;
     return { company: byId.get(target), item, why };
 }
+// Masters read by the recheck are kept for a minute, so one list load does not read them once per row.
+const masterCache = new Map();
+async function cached(key, load) {
+    const hit = masterCache.get(key);
+    if (hit && Date.now() - hit.at < 60_000)
+        return hit.rows;
+    const rows = (await load()) || [];
+    masterCache.set(key, { at: Date.now(), rows });
+    return rows;
+}
 /** Loads what fixScheduleParty needs and applies it to the row in the database. Returns a note, or "". */
 export async function recheckScheduleParty(db, row) {
-    const [companyRows] = await db.query("SELECT `id`, `name`, `gstNo`, `active` FROM `companies`");
+    const companyRows = await cached("companies", () => db.query("SELECT `id`, `name`, `gstNo`, `active` FROM `companies`").then(([rows]) => rows));
     const gstOf = (value) => String(value || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
     const own = companyRows.find((company) => String(company.id) === row.companyId);
-    const gst = gstOf(own?.gstNo);
-    if (gst.length !== 15)
+    if (!own)
         return "";
-    const siblings = companyRows.filter((company) => gstOf(company.gstNo) === gst && String(company.active || "") !== "No").map((company) => ({ id: String(company.id), name: String(company.name || "") }));
-    if (siblings.length < 2)
+    const gst = gstOf(own.gstNo);
+    const siblings = gst.length === 15 ? companyRows.filter((company) => gstOf(company.gstNo) === gst && String(company.active || "") !== "No").map((company) => ({ id: String(company.id), name: String(company.name || "") })) : [];
+    if (!siblings.some((company) => company.id === row.companyId))
+        siblings.push({ id: String(own.id), name: String(own.name || "") });
+    if (siblings.length < 2 && row.itemId)
         return "";
     const ids = siblings.map((company) => company.id);
     const pos = splitPoNumbers(row.poNumber).map(loosePo).filter((po) => po.length >= 4);
@@ -69,13 +85,25 @@ export async function recheckScheduleParty(db, row) {
         owners = orderRows.filter((order) => splitPoNumbers(order.poNumber).some((po) => pos.includes(loosePo(po)))).map((order) => String(order.companyId));
     }
     const [itemRows] = await db.query("SELECT `id`, `erp`, `itemName`, `companyId` FROM `npd` WHERE `companyId` IN (?)", [ids]);
-    const items = itemRows.map((item) => ({ id: String(item.id), erp: String(item.erp || ""), itemName: String(item.itemName || ""), companyId: String(item.companyId || "") }));
+    const items = itemRows.map((item) => ({ id: String(item.id), erp: String(item.erp || ""), itemName: String(item.itemName || ""), companyId: String(item.companyId || ""), source: "FG" }));
+    // PHP and Plate Item Masters name the party in "company", not by id.
+    const partyKey = (value) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    for (const [table, source] of [["php_item_master", "PHP"], ["plate_item_master", "PLATE"]]) {
+        const extra = await cached(table, () => db.query(`SELECT \`id\`, \`erpItemCode\`, \`itemName\`, \`company\`, \`syncStatus\` FROM \`${table}\``).then(([rows]) => rows).catch(() => []));
+        for (const item of extra) {
+            if (["inactive", "removed", "deleted"].includes(String(item.syncStatus || "").toLowerCase()))
+                continue;
+            const party = siblings.find((company) => partyKey(company.name) && partyKey(company.name) === partyKey(item.company));
+            if (party)
+                items.push({ id: String(item.id), erp: String(item.erpItemCode || ""), itemName: String(item.itemName || ""), companyId: party.id, source });
+        }
+    }
     const fix = fixScheduleParty(row, siblings, owners, items);
     if (!fix)
         return "";
     const moved = fix.company.id !== row.companyId;
-    await db.query("UPDATE `unlinked_schedules` SET companyId = ?, companyName = ?, itemId = ?, itemName = ?, erpCode = ? WHERE id = ?", [
-        fix.company.id, fix.company.name, fix.item ? fix.item.id : (moved ? null : row.itemId || null), fix.item ? fix.item.itemName : row.itemName, fix.item ? fix.item.erp : null, row.id,
+    await db.query("UPDATE `unlinked_schedules` SET companyId = ?, companyName = ?, itemSource = ?, itemId = ?, itemName = ?, erpCode = ? WHERE id = ?", [
+        fix.company.id, fix.company.name, fix.item?.source || "FG", fix.item ? fix.item.id : (moved ? null : row.itemId || null), fix.item ? fix.item.itemName : row.itemName, fix.item ? fix.item.erp : null, row.id,
     ]);
     return [moved ? `Party corrected to "${fix.company.name}" (${fix.why}).` : "", fix.item ? `Item matched to ${fix.item.itemName}${fix.item.erp ? ` (${fix.item.erp})` : ""}.` : ""].filter(Boolean).join(" ");
 }
