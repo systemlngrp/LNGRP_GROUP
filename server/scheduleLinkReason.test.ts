@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { scheduleLinkReason, splitPoNumbers, type ReasonOrder } from "./scheduleLinkReason.js";
+import { fixScheduleParty, scheduleLinkReason, splitPoNumbers, type ReasonOrder } from "./scheduleLinkReason.js";
 
 const order = (over: Partial<ReasonOrder>): ReasonOrder => ({ id: "o", orderNo: "ORD/1", status: "Pending Scheduling", companyId: "c1", companyName: "EMAMI LIMITED-(PACHARIA)", itemId: "i1", poNumber: "6500667932", left: 0, ...over });
 const input = { companyId: "c1", companyName: "EMAMI LIMITED-(PACHARIA)", itemId: "i1", itemName: "PML-ZP-RG-LQ-650ML", poNumber: "6500667932", qty: 2000 };
@@ -57,5 +57,40 @@ describe("AI Reason when the item was not matched", () => {
     assert.match(text, /^Party mismatch: the AI read the party as "EMAMI LIMITED", but PO 6500667932 and this item are under "EMAMI LIMITED-\(PACHARIA\)"/);
     assert.match(text, /LNCB-2\/ORD\/26-27\/10961 on PO 6500667932 is already fully scheduled/);
     assert.doesNotMatch(text, /11159/);
+  });
+});
+
+describe("schedules saved under the wrong one of two parties sharing a GSTIN", () => {
+  const am = { id: "abcd63", name: "EMAMI LIMITED" };
+  const pa = { id: "abcd64", name: "EMAMI LIMITED-(PACHARIA)" };
+  const items = [
+    { id: "n1", erp: "90130064", itemName: "PML-ZCP 450 GM MBOX -151008171", companyId: "abcd64" },
+    { id: "n2", erp: "90130001", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD", companyId: "abcd64" },
+    { id: "n3", erp: "90130002", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD", companyId: "abcd63" },
+  ];
+  it("splits slash-separated POs only when each piece is a long number", () => {
+    assert.deepEqual(splitPoNumbers("6500676276/6500671997/6500667923"), ["6500676276", "6500671997", "6500667923"]);
+    assert.deepEqual(splitPoNumbers("PO/26-27/15"), ["PO/26-27/15"]);
+  });
+  it("moves it to the party the PO's orders are under and matches that party's item", () => {
+    const fix = fixScheduleParty({ companyId: "abcd63", itemId: "", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD" }, [am, pa], ["abcd64", "abcd64"], items);
+    assert.equal(fix?.company.id, "abcd64");
+    assert.equal(fix?.item?.id, "n2");
+    assert.match(fix?.why || "", /PO's orders/);
+  });
+  it("takes the one item that starts with the mail's name", () => {
+    assert.equal(fixScheduleParty({ companyId: "abcd63", itemId: "", itemName: "PML-ZCP 450 GM MBOX" }, [am, pa], ["abcd64"], items)?.item?.id, "n1");
+  });
+  it("with no order on the PO, uses the one party that has the item; both or neither leaves it", () => {
+    assert.equal(fixScheduleParty({ companyId: "abcd63", itemId: "", itemName: "PML-ZCP 450 GM MBOX" }, [am, pa], [], items)?.company.id, "abcd64");
+    assert.equal(fixScheduleParty({ companyId: "abcd63", itemId: "", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD" }, [am, pa], [], items), null);
+    assert.equal(fixScheduleParty({ companyId: "abcd63", itemId: "", itemName: "NEW ITEM" }, [am, pa], [], items), null);
+  });
+  it("moves the party even when the item is not found, and leaves a right row alone", () => {
+    const fix = fixScheduleParty({ companyId: "abcd63", itemId: "", itemName: "NEW ITEM" }, [am, pa], ["abcd64"], items);
+    assert.equal(fix?.company.id, "abcd64");
+    assert.equal(fix?.item, undefined);
+    assert.equal(fixScheduleParty({ companyId: "abcd64", itemId: "n2", itemName: "PML-ZP-RG-LQ-650ML-MB+DUAL ADD" }, [am, pa], ["abcd64"], items), null);
+    assert.equal(fixScheduleParty({ companyId: "c1", itemId: "", itemName: "X" }, [{ id: "c1", name: "ONE" }], [], items), null);
   });
 });
