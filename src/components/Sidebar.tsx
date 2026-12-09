@@ -508,6 +508,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Unmatched Mails", href: "/tasks/unmatched", icon: Database },
       { name: "All Tasks", href: "/tasks/all", icon: Database },
       { name: "Task Tags Master", href: "/tasks/tags", icon: Database },
+      { name: "AI Knowledge Base", href: "/tasks/ai-knowledge", icon: Database },
     ],
   },
   {
