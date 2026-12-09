@@ -14,6 +14,7 @@ import { SortHeader, useTableSort } from "../lib/tableSort";
 import { normalizeProductionJobNumber } from "../lib/jobNumber";
 import { calculateSamplingPlanQty } from "../lib/samplingPlanQty";
 import { boardlineWhatsappSaveMessage } from "../lib/boardlineWhatsappFeedback";
+import { loadNpdFullRecord } from "../lib/npdFullRecord";
 import { createQcGroupKey, getChunkFilledFields, getChunkTimestamp, getQcGroupKey, nextQcChunkNo, type QcChunkStatus } from "../lib/qcChunks";
 // ?param= from the URL (HashRouter: the query sits after "#/path?").
 const hashParam = (name: string) => { try { return new URLSearchParams(window.location.hash.split("?")[1] || "").get(name) || ""; } catch { return ""; } };
@@ -170,6 +171,28 @@ const formSections: FieldSection[] = [
     fields: [{ key: "boardlineRemarks", label: "BOARDLINE REMARKS", type: "textarea", wide: true }],
   },
 ];
+
+// Owner, 9-Dec-2026: OD sizes from the full NPD record (the item catalog has no sizes).
+const npdOdSizes = (full: any, plyFallback: unknown) => {
+  const num = (...values: unknown[]) => { for (const value of values) { const n = Number(value); if (value !== null && value !== undefined && String(value).trim() !== "" && Number.isFinite(n) && n > 0) return n; } return undefined; };
+  const ply = num(plyFallback, full?.ply, full?.noOfPly);
+  const pick = (od: unknown[], id: unknown[]) => num(...od) ?? (num(...id) !== undefined && ply !== undefined ? (num(...id) as number) + ply : undefined);
+  return {
+    ply,
+    heightOd: pick([full?.hOd, full?.heightOd], [full?.heightId, full?.hId]),
+    width: pick([full?.wOd, full?.breadthOd, full?.widthOd], [full?.breadthId, full?.widthId, full?.wId]),
+    length: pick([full?.lOd, full?.lengthOd], [full?.lengthId, full?.lId]),
+  };
+};
+const withNpdOd = <T extends Record<string, any>>(prev: T, full: any): T => {
+  const sizes = npdOdSizes(full, prev.ply);
+  const next: any = { ...prev };
+  if (sizes.heightOd !== undefined) next.heightOd = sizes.heightOd;
+  if (sizes.width !== undefined) next.width = sizes.width;
+  if (sizes.length !== undefined) next.length = sizes.length;
+  if ((next.ply === "" || next.ply === undefined || next.ply === null) && sizes.ply !== undefined) next.ply = sizes.ply;
+  return next;
+};
 
 const BOARDLINE_CHUNK_FIELD_KEYS = [
   "flapHeightFlapOperatorSide",
@@ -654,6 +677,10 @@ export function BoardLineQcForm() {
       return calculateBoardLineForm(next, settings[0]);
     });
     setEditedChunkFields(new Set());
+    loadNpdFullRecord(erp).then((full) => {
+      if (!full) return;
+      setForm((prev) => (normalizeProductionJobNumber(prev.jobNo) === jobNo ? calculateBoardLineForm(withNpdOd(prev, full), settings[0]) : prev));
+    });
   };
 
   const canSubmit =
@@ -954,7 +981,9 @@ export function BoardLineQcMaster() {
     return active.sort((a, b) => a.label.localeCompare(b.label));
   }, [editForm.qcPerson, users]);
 
-  const openEdit = (row: BoardLineQcCheck) => {
+  const openEditToken = useRef(0);
+  const openEdit = (row: BoardLineQcCheck, full?: any) => {
+    const token = full ? openEditToken.current : ++openEditToken.current;
     setEditingRow(row);
     const selected = productions.find((production) => normalizeProductionJobNumber(production.transactionNo || production.jobCardNo) === normalizeProductionJobNumber(row.jobNo));
     setEditSelectedProductionId(String(selected?.id || ""));
@@ -975,6 +1004,7 @@ export function BoardLineQcMaster() {
       if (wOd !== "") base.width = wOd;
       if (lOd !== "") base.length = lOd;
     }
+    if (full) Object.assign(base, withNpdOd(base as Record<string, any>, full));
     const recalculated = calculateBoardLineForm(base, settings[0]);
     const rebuilt = (["flapAchievedOs", "heightAchievedOs", "flapAchievedDs", "heightAchievedDs"] as const).every((key) => {
       const saved = (row as any)[key];
@@ -994,6 +1024,11 @@ export function BoardLineQcMaster() {
       flap: recalculated.flap,
       cuttingSizeRequired: recalculated.cuttingSizeRequired,
     } : { ...row, timestamp: base.timestamp });
+    if (!full) {
+      loadNpdFullRecord(row.erp || selected?.erpCode || selected?.masterErp).then((record) => {
+        if (record && openEditToken.current === token) openEdit(row, record);
+      });
+    }
   };
 
   const handleEditJobSelect = (productionId: string) => {
@@ -1019,6 +1054,10 @@ export function BoardLineQcMaster() {
     const part = firstText(rawItem.part, rawItem.noOfParts, production.noOfParts);
     const boardGsm = toOptionalNumber(production.boardGsmReq, production.gsm, rawItem.boardGsmReq, rawItem.gsm, rawItem.calculatedBGsm, rawItem.standardBGsm);
     setEditForm((prev) => calculateBoardLineForm({ ...prev, jobNo, partyName, itemName, erp, heightOd: height, width, length, ply, part, typeOfFlute: firstText(production.flute, production.fluteType, rawItem.flute), boardGsm, sheetWeightGrams: toOptionalNumber(production.sheetWeight, rawItem.sheetWeightGrams, rawItem.calculatedWeightPerBox), planQty: toOptionalNumber(production.plannedQty, production.qty, rawItem.planQty, rawItem.orderQuantity), printingArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, prev.printingArtwork) }, settings[0]));
+    loadNpdFullRecord(erp).then((full) => {
+      if (!full) return;
+      setEditForm((prev) => (normalizeProductionJobNumber(prev.jobNo) === jobNo ? calculateBoardLineForm(withNpdOd(prev, full), settings[0]) : prev));
+    });
   };
 
   const updateEditField = (key: keyof BoardLineQcCheck, value: string | number | "") => {
