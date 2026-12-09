@@ -476,6 +476,8 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
     { key: "size", label: "Size (L × B × H)", value: (row) => size(row.length, row.breadth, row.height) },
   ];
   const detail = useMemo(() => (kind === "PHP" ? PHP_ITEM_MASTER_COLUMNS : PLATE_ITEM_MASTER_COLUMNS).filter((column) => !STOCK_KEYS.has(column.key) && column.key !== "gstRate"), [kind]);
+  // Owner, 9-Dec-2026: the table shows every column of the master (main ones first), like NPD Item.
+  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))], [detail]);
   const sorted = useMemo(() => [...rows].sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [rows]);
   return (
     <>
@@ -486,7 +488,7 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
       subtitle={`${kind === "PHP" ? "PHP" : "Plate"} items linked to their NPD item. To add one, open NPD Item → Edit → Related ${kind === "PHP" ? "PHP" : "Plate"} Items → + Add.`}
       rows={sorted}
       loading={loading}
-      columns={columns}
+      columns={tableColumns}
       detailColumns={detail as NpdAppColumn<any>[]}
       searchPlaceholder="Search ERP, item, company…"
       titleOf={(row) => `${s(row.erpItemCode)} · ${s(row.itemName)}`}
