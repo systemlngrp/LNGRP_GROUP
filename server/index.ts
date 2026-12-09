@@ -19875,7 +19875,13 @@ app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
     for (const part of parts) {
       const [orderRows] = await conn.query("SELECT companyId FROM `orders` WHERE id = ? LIMIT 1", [part.orderId]);
       const companyId = String((orderRows as any[])[0]?.companyId || "");
-      if (companyId && usch.companyId && companyId !== String(usch.companyId)) { await conn.rollback(); return res.status(400).json({ error: "An order of another company cannot be linked." }); }
+      if (companyId && usch.companyId && companyId !== String(usch.companyId)) {
+        // A party with the same GSTIN (e.g. EMAMI LIMITED and EMAMI LIMITED-(PACHARIA)) may be linked (owner, 9-Dec-2026).
+        const [gstRows] = await conn.query("SELECT id, gstNo FROM `companies` WHERE id IN (?, ?)", [companyId, String(usch.companyId)]);
+        const gsts = (gstRows as any[]).map((row) => String(row.gstNo || "").replace(/[^A-Z0-9]/gi, "").toUpperCase());
+        const sameGst = gsts.length === 2 && gsts[0].length === 15 && gsts[0] === gsts[1];
+        if (!sameGst) { await conn.rollback(); return res.status(400).json({ error: "An order of another company cannot be linked." }); }
+      }
       const result = await addScheduleToOrder(conn, { orderId: part.orderId, scheduledDate, qty: part.qty, who });
       if ("error" in result) { await conn.rollback(); return res.status(400).json({ error: result.error }); }
       links.push({ orderId: part.orderId, orderNo: result.orderNo, scheduleId: result.id, scheduleNo: result.scheduleNo, qty: part.qty, scheduledDate });
