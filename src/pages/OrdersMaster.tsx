@@ -15,7 +15,8 @@ import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders }
 import { Company, DispatchPlan, Firm, LoadingSlip, Order, OrderSchedule, Setting, User, Supplier } from "../types";
 import { cancelOrderQty, useScheduleCancels } from "../lib/scheduleCancel";
 import { orderScheduleTotals, usesOrderLevelCancel } from "../lib/orderCancelRule";
-import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY } from "../lib/specialPermissions";
+import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY, PERMISSION_EDIT_ORDER } from "../lib/specialPermissions";
+import { OrderEditModal } from "../components/OrderEditModal";
 
 type OrderMasterRow = {
   order: Order;
@@ -61,6 +62,9 @@ export function OrdersMaster() {
   const { user } = useAuth();
   // Order-level Cancel Qty (owner, 8-Dec-2026): Admin and users with the Cancel Order Qty permission.
   const canCancelOrderQty = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_CANCEL_ORDER_QTY);
+  const canEditOrder = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_EDIT_ORDER);
+  const [orderEdit, setOrderEdit] = useState<Order | null>(null);
+  const [editOverrides, setEditOverrides] = useState<Record<string, Partial<Order>>>({});
   const [orderCancel, setOrderCancel] = useState<null | { order: Order; max: number; qty: string; remark: string; error?: string }>(null);
   const [orderCancelSaving, setOrderCancelSaving] = useState(false);
   const saveOrderCancel = async () => {
@@ -233,7 +237,8 @@ export function OrdersMaster() {
   }, [dispatchPlanToOrderMap, loadingSlips]);
 
   const rows = useMemo<OrderMasterRow[]>(() => {
-    return orders.map((rawOrder) => {
+    return orders.map((sourceOrder) => {
+      const rawOrder = editOverrides[sourceOrder.id] ? ({ ...sourceOrder, ...editOverrides[sourceOrder.id] } as Order) : sourceOrder;
       const override = qtyOverrides[rawOrder.id];
       const order = override ? { ...rawOrder, qty: override.qty, orderAmount: override.orderAmount, status: (override.status || rawOrder.status) as Order["status"] } : rawOrder;
       const totals = orderScheduleTotals(order, schedulesByOrderId.get(order.id) || []);
@@ -263,7 +268,7 @@ export function OrdersMaster() {
         orderAmount,
       };
     });
-  }, [schedulesByOrderId, companyMap, firmMap, invoicedQtyByOrderId, itemMap, orders, qtyOverrides, userMap]);
+  }, [schedulesByOrderId, companyMap, firmMap, invoicedQtyByOrderId, itemMap, orders, qtyOverrides, editOverrides, userMap]);
 
   // Search text of each row from the table's visible columns: built only while
   // something is typed, once per row list.
@@ -597,7 +602,12 @@ export function OrdersMaster() {
                     </div>
                     {pendingQtyByOrder[row.order.id] ? <div className="mt-0.5 whitespace-nowrap rounded bg-yellow-100 px-1 text-[11px] font-bold text-yellow-800">{pendingQtyByOrder[row.order.id] > 0 ? "+" : "−"}{formatAmount(Math.abs(pendingQtyByOrder[row.order.id]))} pending approval</div> : null}
                   </td>
-                  <td className="border border-black px-3 py-2 text-right">{formatAmount(toNumber(row.order.rate))}</td>
+                  <td className="border border-black px-3 py-2 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      <span>{formatAmount(toNumber(row.order.rate))}</span>
+                      {canEditOrder && row.order.status !== "Cancelled" && row.invoicedQty <= 0 ? <button type="button" title="Edit Qty / PO / Rate (no qty invoiced yet)" aria-label="Edit Order" onClick={() => setOrderEdit(row.order)} className="whitespace-nowrap rounded border border-indigo-600 px-1.5 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50">Edit</button> : null}
+                    </div>
+                  </td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.orderAmount)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.invoicedQty)}</td>
                   <td className="border border-black px-3 py-2 text-right">
@@ -670,6 +680,20 @@ export function OrdersMaster() {
         </div>
       ) : null}
 
+      {orderEdit ? (
+        <OrderEditModal
+          order={orderEdit}
+          onClose={() => setOrderEdit(null)}
+          onSaved={(result) => {
+            const id = orderEdit.id;
+            setEditOverrides((current) => ({ ...current, [id]: { qty: result.qty, rate: result.rate, orderAmount: result.orderAmount, poType: result.poType, poNumber: result.poNumber, poDate: result.poDate, status: result.status } as Partial<Order> }));
+            setQtyOverrides((current) => { const next = { ...current }; delete next[id]; return next; });
+            setPoOverrides((current) => { const next = { ...current }; delete next[id]; return next; });
+            setOrderEdit(null);
+            alert(`Order updated.${result.slipsChanged ? ` New rate applied to ${result.slipsChanged} loading slip(s) not yet invoiced.` : ""}`);
+          }}
+        />
+      ) : null}
       {poEdit ? (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" onClick={() => { if (!poSaving) setPoEdit(null); }}>
           <div className="w-full max-w-md rounded border-2 border-black bg-white p-5 shadow-2xl" onClick={(event) => event.stopPropagation()}>

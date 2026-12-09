@@ -12,9 +12,14 @@ export const PERMISSION_APPROVE_VENDOR = "permission:vendor-approve";
 // Managed only from COA menu > COA Edit Rights (not listed in Users).
 export const PERMISSION_COA_EDIT_FETCHED = "permission:coa-edit-fetched";
 
+// Owner's rule (9-Dec-2026): besides Admin, users given this permission may Edit an order
+// (Qty, PO Type / No / Date, Rate) in Orders Master while its invoiced qty is 0.
+export const PERMISSION_EDIT_ORDER = "permission:orders-edit-uninvoiced";
+
 export const SPECIAL_PERMISSIONS: Array<{ key: string; label: string }> = [
   { key: PERMISSION_CANCEL_ORDER_QTY, label: "Cancel Order Qty (Orders Master / Pending Scheduling)" },
   { key: PERMISSION_APPROVE_VENDOR, label: "Approve Vendors (Approved By)" },
+  { key: PERMISSION_EDIT_ORDER, label: "Edit Order – Qty / PO / Rate while invoiced qty is 0 (Orders Master)" },
 ];
 
 export const isSpecialPermissionKey = (key: string) => String(key || "").startsWith("permission:");

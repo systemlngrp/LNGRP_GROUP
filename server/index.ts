@@ -27,6 +27,7 @@ import { changeFirm, FirmChangeError } from "./firmChange.js";
 import { mrrItemChangeStockError } from "./mrrStockGuard.js";
 import { changeParty, PartyChangeError, partyMismatchError } from "./partyChange.js";
 import { cancelScheduleQty, ensureScheduleCancelTable, listScheduleCancels, logScheduleCancels, ScheduleCancelError } from "./scheduleCancel.js";
+import { editUninvoicedOrder, ensureOrderEditLogTable, OrderEditError, orderLoadAndInvoice, PERMISSION_EDIT_ORDER } from "./orderEdit.js";
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
@@ -19724,6 +19725,59 @@ app.post("/api/orders/:id/cancel-qty", async (req, res) => {
     try { await conn.rollback(); } catch {}
     console.error("[order-cancel-qty] failed", (error as Error).message);
     return res.status(500).json({ error: "Unable to cancel the qty." });
+  } finally {
+    conn.release();
+  }
+});
+
+// Orders Master "Edit" for orders with invoiced qty 0 (owner, 9-Dec-2026): Admin + permission users.
+const canEditUninvoicedOrder = (user: any) => user?.role === "Admin" || (user?.status === "Active" && (user?.menuAccess || []).includes(PERMISSION_EDIT_ORDER));
+app.get("/api/orders/:id/edit-info", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!canEditUninvoicedOrder(user)) return res.status(403).json({ error: "You do not have permission to edit orders." });
+  const db = await getPool().catch(() => null);
+  if (!db) return res.status(503).json({ error: "DB connection not available" });
+  try {
+    await ensureOrderEditLogTable(db);
+    const orderId = String(req.params.id || "");
+    const usage = await orderLoadAndInvoice(db, orderId);
+    const [scheduleRows] = await db.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [orderId]);
+    const [orderRows] = await db.query("SELECT qty, orderDate, cancelledQty FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
+    const order = (orderRows as any[])[0];
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    const use = orderScheduleUse(order, scheduleRows as any[]);
+    const [logRows] = await db.query("SELECT at, changes, reason, byName FROM `order_edit_logs` WHERE orderId = ? ORDER BY at DESC", [orderId]);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json({
+      invoiced: usage.invoiced,
+      loaded: usage.loaded,
+      minQty: Math.max(use.used + use.orderCancelled, usage.loaded),
+      history: (logRows as any[]).map((row) => { let changes: any[] = []; try { changes = JSON.parse(String(row.changes || "[]")); } catch { changes = []; } return { at: row.at, reason: row.reason, byName: row.byName, changes }; }),
+    });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+app.post("/api/orders/:id/edit", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!canEditUninvoicedOrder(user)) return res.status(403).json({ error: "You do not have permission to edit orders." });
+  const db = await getPool().catch(() => null);
+  if (!db) return res.status(503).json({ error: "DB connection not available" });
+  await ensureOrderEditLogTable(db);
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await editUninvoicedOrder(conn, String(req.params.id || ""), req.body || {}, String(user.name || user.email || "User"), String(user.id || ""));
+    await conn.commit();
+    publishRealtimeDataChange(result.slipsChanged ? ["orders", "loading_slips"] : ["orders"]);
+    return res.json({ ok: true, ...result });
+  } catch (error) {
+    try { await conn.rollback(); } catch {}
+    if (error instanceof OrderEditError) return res.status(error.status).json({ error: error.message });
+    console.error("[order-edit] failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to edit the order." });
   } finally {
     conn.release();
   }
