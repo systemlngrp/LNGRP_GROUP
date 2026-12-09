@@ -115,9 +115,13 @@ export function scheduleLinkReason(input: ReasonInput, candidates: ReasonOrder[]
     else notes.push(`Order ${order.orderNo} can take it now (${showQty(order.left)} left to schedule); use Link.`);
   } else if (pending.length) {
     notes.push(`${pending.slice(0, 3).map((order) => `Order ${order.orderNo} on PO ${order.poNumber || "-"} has only ${showQty(Math.max(0, order.left))} left to schedule`).join("; ")}; this schedule asks ${qty}.`);
+    const top = pending[0];
+    if (pos.length) notes.push(`If the customer raised the PO qty, open Link and request +${showQty(Math.ceil(input.qty - Math.max(0, top.left)))} on ${top.orderNo}; it links itself once approved. Otherwise use + Order.`);
   } else {
     const list = onPo.slice(0, 3).map((order) => `Order ${order.orderNo} on PO ${order.poNumber || "-"} is ${statusText(order)}`).join("; ");
-    notes.push(`${list}. No order on this PO can take ${qty}; a new order (+ Order) or a qty increase is needed.`);
+    notes.push(`${list}. No order on this PO can take ${qty}.`);
+    const raisable = onPo.find((order) => order.status === "Scheduled");
+    notes.push(raisable && pos.length ? `If the customer raised the PO qty, open Link and request +${qty} on ${raisable.orderNo}; it links itself once approved. Otherwise use + Order.` : "A new order (+ Order) is needed.");
   }
   return finish();
 }

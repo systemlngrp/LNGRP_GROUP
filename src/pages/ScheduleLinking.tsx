@@ -5,7 +5,9 @@ import { useData } from "../hooks/useData";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { Spinner } from "../components/Spinner";
 import type { Company, Order, OrderSchedule } from "../types";
-import { computePendingScheduleOrders, fmtDmy, fmtQty, fmtRate, indiaToday, type PendingScheduleOrder } from "../lib/scheduleEntry";
+import { computePendingScheduleOrders, fmtDmy, fmtQty, fmtRate, indiaToday, orderItemKey, type PendingScheduleOrder } from "../lib/scheduleEntry";
+import { orderScheduleTotals } from "../lib/orderCancelRule";
+import { getOrderItemDisplayName } from "../lib/orderItems";
 
 type UnlinkedSchedule = {
   id: string;
@@ -29,9 +31,18 @@ type UnlinkedSchedule = {
   links: Array<{ orderNo: string; scheduleNo: string; qty: number }>;
   whatsappSendStatus?: string | null;
   aiReason?: string | null;
+  qtyRequestId?: string | null;
 };
 
-const poKey = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toUpperCase();
+/** PO numbers compared loosely ("PO-4521" = "4521"); one field can hold several ("a, b" or "a/b"). */
+const loosePo = (value: unknown) => String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(PO|PONO|PONUMBER)(?=\d)/, "");
+const splitPos = (value: unknown) => {
+  const text = String(value ?? "");
+  const slashParts = text.split("/");
+  const list = slashParts.length > 1 && slashParts.every((part) => /^\s*\d{6,}\s*$/.test(part)) ? slashParts : text.split(/[,;&]|\band\b/i);
+  return list.map(loosePo).filter(Boolean);
+};
+const nameKey = (value: unknown) => String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const itemKeyOf = (row: UnlinkedSchedule) => (row.itemId ? `${String(row.itemSource || "FG").toUpperCase()}:${row.itemId}` : `OTHER:${String(row.itemName || "").replace(/^OTHER:\s*/i, "").trim().replace(/\s+/g, " ").toLowerCase()}`);
 const dmyTime = (value: unknown) => { const date = new Date(String(value || "")); return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
 
@@ -59,6 +70,7 @@ export function ScheduleLinking() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
+  const [showOther, setShowOther] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -79,19 +91,77 @@ export function ScheduleLinking() {
 
   const pendingAll = useMemo(() => computePendingScheduleOrders({ orders, schedules, companies, resolveOrderItem }), [companies, orders, resolveOrderItem, schedules]);
 
-  // Orders of the same company, the same item first; an order with the same PO is marked.
+  // Parties sharing this party's GSTIN (e.g. EMAMI LIMITED and EMAMI LIMITED-(PACHARIA)).
+  const gstParties = useCallback((companyId: string) => {
+    const gst = (id: string) => String(companies.find((company) => String(company.id) === id)?.gstNo || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+    const own = gst(companyId);
+    const ids = new Set([companyId]);
+    if (own.length === 15) companies.forEach((company) => { if (gst(String(company.id)) === own) ids.add(String(company.id)); });
+    return ids;
+  }, [companies]);
+
+  // Orders of this party and parties with its GSTIN: same PO and item first, then same item,
+  // then same PO; the party's other items are behind a toggle.
   const candidatesFor = useCallback((row: UnlinkedSchedule) => {
     const key = itemKeyOf(row);
+    const parties = gstParties(String(row.companyId));
+    const pos = splitPos(row.poNumber);
+    const wantedName = nameKey(row.itemName);
     return pendingAll
-      .filter((order) => String(order.order.companyId) === String(row.companyId))
-      .map((order) => ({ ...order, sameItem: order.itemKey === key || (row.erpCode && order.erp === row.erpCode), samePo: Boolean(row.poNumber) && poKey(order.order.poNumber) === poKey(row.poNumber) }))
-      .sort((a, b) => Number(b.samePo) - Number(a.samePo) || Number(b.sameItem) - Number(a.sameItem));
-  }, [pendingAll]);
+      .filter((order) => parties.has(String(order.order.companyId)))
+      .map((order) => {
+        const sameItem = Boolean(order.itemKey === key || (row.erpCode && order.erp === row.erpCode) || (!row.itemId && wantedName.length >= 8 && nameKey(order.itemName).includes(wantedName)));
+        const samePo = pos.some((po) => loosePo(order.order.poNumber) === po);
+        const otherParty = String(order.order.companyId) !== String(row.companyId);
+        return { ...order, sameItem, samePo, otherParty, rank: samePo && sameItem ? 0 : sameItem ? 1 : samePo ? 2 : 3 };
+      })
+      .sort((a, b) => a.rank - b.rank || b.yetToSchedule - a.yetToSchedule);
+  }, [gstParties, pendingAll]);
+
+  // Extra PO qty (owner, 9-Dec-2026): approved orders on the same PO and item (also fully
+  // scheduled ones) whose qty can be raised for what this schedule needs beyond the balance.
+  const raiseTargetsFor = useCallback((row: UnlinkedSchedule) => {
+    const parties = gstParties(String(row.companyId));
+    const pos = splitPos(row.poNumber);
+    if (!pos.length) return [];
+    const key = itemKeyOf(row);
+    const wantedName = nameKey(row.itemName);
+    return orders
+      .filter((order) => (order.status === "Pending Scheduling" || order.status === "Scheduled") && parties.has(String(order.companyId)) && pos.some((po) => loosePo(order.poNumber) === po))
+      .map((order) => {
+        const item = resolveOrderItem(order);
+        const itemName = item ? getOrderItemDisplayName(item) : String(order.itemDescription || "");
+        const erp = String(item?.erp || order.erpCode || "").trim();
+        const sameItem = orderItemKey(order) === key || Boolean(row.erpCode && erp === row.erpCode) || (!row.itemId && wantedName.length >= 8 && nameKey(itemName).includes(wantedName));
+        const left = orderScheduleTotals(order, schedules.filter((schedule) => String(schedule.orderId) === String(order.id))).yetToSchedule;
+        return { order, itemName, sameItem, left: Math.max(0, left) };
+      })
+      .filter((entry) => entry.sameItem && entry.left < row.qty)
+      .sort((a, b) => b.left - a.left);
+  }, [gstParties, orders, resolveOrderItem, schedules]);
+
+  const raiseQty = async (row: UnlinkedSchedule, orderId: string) => {
+    setBusy(true);
+    setActionError("");
+    try {
+      const body = await post(`/api/unlinked-schedules/${encodeURIComponent(row.id)}/qty-request`, { orderId });
+      setNotice(body.linked
+        ? `${row.uschNo}: qty +${fmtQty(body.extra)} approved on ${body.orderNo} and linked (${body.linked}).`
+        : `${row.uschNo}: qty increase of ${fmtQty(body.extra)} requested on ${body.orderNo}. It links itself once Admin approves it in Pending Qty Approval.`);
+      setOpenId(null);
+      await load();
+    } catch (error) {
+      setActionError((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const openLink = (row: UnlinkedSchedule) => {
     const candidates = candidatesFor(row).filter((order) => order.sameItem);
     const preferred = candidates.find((order) => order.samePo && order.yetToSchedule >= row.qty) || (candidates.length === 1 && candidates[0].yetToSchedule >= row.qty ? candidates[0] : undefined);
     setSplitQty(preferred ? { [preferred.order.id]: String(row.qty) } : {});
+    setShowOther(false);
     const today = indiaToday();
     setLinkDate(row.scheduledDate < today ? today : row.scheduledDate);
     setOpenId(row.id);
@@ -191,7 +261,7 @@ export function ScheduleLinking() {
             return (
               <React.Fragment key={row.id}>
                 <tr className={`border-t border-slate-200 align-top ${open ? "bg-amber-50" : "hover:bg-slate-50"}`}>
-                  <td className="px-2 py-2 font-black whitespace-nowrap text-amber-800">{row.uschNo}</td>
+                  <td className="px-2 py-2 font-black whitespace-nowrap text-amber-800">{row.uschNo}{row.qtyRequestId && <div className="mt-1 w-fit rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-violet-800">Qty request pending</div>}</td>
                   <td className="px-2 py-2 font-bold text-slate-900">{row.companyName}</td>
                   <td className="px-2 py-2 text-slate-700">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</td>
                   <td className="px-2 py-2 whitespace-nowrap">{fmtDmy(row.scheduledDate)}</td>
@@ -228,15 +298,38 @@ export function ScheduleLinking() {
                         Linked qty: <span className={Math.abs(splitTotal - row.qty) < 1e-9 ? "text-emerald-700" : "text-red-600"}>{fmtQty(splitTotal)}</span> / {fmtQty(row.qty)}
                       </div>
                     </div>
+                    {(() => {
+                      const matches = candidates.filter((order) => order.sameItem);
+                      if (!matches.length) return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">No pending order of this item{row.poNumber ? ` on PO ${row.poNumber}` : ""}. Use “+ Order” to create one, then link.</div>;
+                      if (matches[0].yetToSchedule >= row.qty) return null;
+                      const room = matches.reduce((sum, order) => sum + Math.max(0, order.yetToSchedule), 0);
+                      return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">The matching order{matches.length === 1 ? "" : "s"} can take only {fmtQty(room)} of {fmtQty(row.qty)}.{room < row.qty ? " Use “+ Order” for the rest, or raise the order qty." : " Split the qty across them."}</div>;
+                    })()}
+                    {(() => {
+                      if (candidates.some((order) => order.sameItem && order.yetToSchedule >= row.qty)) return null;
+                      const targets = raiseTargetsFor(row);
+                      if (!targets.length) return null;
+                      return (
+                        <div className="space-y-1 rounded-lg border border-violet-300 bg-violet-50 p-2 text-xs text-violet-900">
+                          <div className="font-bold">Customer raised the PO qty? Raise it on the order; the schedule links itself once Admin approves.</div>
+                          {targets.slice(0, 3).map((target) => (
+                            <div key={target.order.id} className="flex flex-wrap items-center gap-2">
+                              <span><b>{target.order.orderNo}</b> ({target.order.status}) • {target.itemName} • Qty {fmtQty(target.order.qty)} • {fmtQty(target.left)} left</span>
+                              <button type="button" disabled={busy} onClick={() => raiseQty(row, String(target.order.id))} className="rounded-md bg-violet-600 px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-50">Request +{fmtQty(Math.ceil(row.qty - target.left))} on {target.order.orderNo}</button>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
                     {candidates.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-sm font-semibold text-slate-600">No pending order of this company. Use “+ Order” to create one, then link.</div>
+                      <div className="rounded-lg border border-dashed border-slate-300 p-3 text-center text-sm font-semibold text-slate-600">No pending order of this party. Use “+ Order” to create one, then link.</div>
                     ) : (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-slate-600">Enter the qty on the order (split across orders if one is not enough):</p>
-                        {candidates.map((order: PendingScheduleOrder & { sameItem: boolean | "" | null; samePo: boolean }) => (
+                        {candidates.filter((order) => order.sameItem || order.samePo || showOther).map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
                           <div key={order.order.id} className={`flex flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center ${order.samePo ? "border-emerald-400 bg-emerald-50" : order.sameItem ? "border-sky-300 bg-sky-50" : "border-slate-200 bg-white opacity-80"}`}>
                             <div className="min-w-0 flex-1 text-xs">
-                              <div className="text-sm font-black">{order.order.orderNo} {order.samePo && <span className="ml-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] text-white">SAME PO</span>}{!order.sameItem && <span className="ml-1 rounded bg-slate-500 px-1.5 py-0.5 text-[10px] text-white">OTHER ITEM</span>}</div>
+                              <div className="text-sm font-black">{order.order.orderNo} {order.samePo && <span className="ml-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] text-white">SAME PO</span>}{order.sameItem ? <span className="ml-1 rounded bg-sky-600 px-1.5 py-0.5 text-[10px] text-white">SAME ITEM</span> : <span className="ml-1 rounded bg-slate-500 px-1.5 py-0.5 text-[10px] text-white">OTHER ITEM</span>}{order.otherParty && <span className="ml-1 rounded bg-violet-600 px-1.5 py-0.5 text-[10px] text-white">{order.companyName} · same GSTIN</span>}</div>
                               <div className="text-slate-600">{order.itemName}{order.erp ? ` (${order.erp})` : ""}</div>
                               <div className="text-slate-600">PO {order.order.poNumber || "-"} • {fmtDmy((order.order as any).poDate || order.order.orderDate)} • {fmtRate(order.order.rate)} • Qty {fmtQty(order.orderQty)} • Scheduled {fmtQty(order.scheduledQty)} • <b className="text-emerald-700">Yet {fmtQty(order.yetToSchedule)}</b></div>
                             </div>
@@ -252,6 +345,10 @@ export function ScheduleLinking() {
                             />
                           </div>
                         ))}
+                        {(() => {
+                          const hidden = candidates.filter((order) => !order.sameItem && !order.samePo).length;
+                          return hidden ? <button type="button" onClick={() => setShowOther((value) => !value)} className="text-xs font-bold text-sky-700 underline">{showOther ? "Hide" : "Show"} {hidden} other item order{hidden === 1 ? "" : "s"} of this party</button> : null;
+                        })()}
                       </div>
                     )}
                     {actionError && <div className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm font-semibold text-red-700">{actionError}</div>}
