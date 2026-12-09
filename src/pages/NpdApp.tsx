@@ -1,4 +1,5 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
+import { NpdAppForm, type NpdField } from "../components/NpdAppForm";
 import { NpdAppLinkedList, NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import { useData } from "../hooks/useData";
 import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
@@ -50,8 +51,38 @@ const childrenOf = (npd: any, rows: any[]) => rows.filter((row) => (s(row.npdId)
 const parentOf = (row: any, npdItems: any[]) => npdItems.find((npd) => (s(row.npdId) && s(row.npdId) === s(npd.id)) || (s(row.masterItemNameErpCode) && s(row.masterItemNameErpCode) === s(npd.erp)));
 const childLabel = (row: any) => <><b>{s(row.erpItemCode) || "-"}</b> · {s(row.itemName)} {s(row.category) ? <span className="text-slate-500">({s(row.category)})</span> : null}</>;
 
+// Companies_Form in AppSheet: same order, required fields and options.
+function companyFields(states: string[]): NpdField[] {
+  return [
+    { key: "name", label: "Company", required: true },
+    { key: "email", label: "Email", type: "email", validIf: (row) => (s(row.email) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s(row.email)) ? "Email is not valid." : "") },
+    { key: "contactPerson", label: "Contact Person", required: true },
+    { key: "contactNumber", label: "Contact Number", type: "number", required: true },
+    { key: "salesPerson", label: "Sales Person", required: true },
+    { key: "address", label: "Address", type: "longtext", required: true },
+    { key: "district", label: "District", required: true },
+    { key: "pin", label: "PIN", type: "number", required: true },
+    { key: "state", label: "State", type: "enum", options: states, required: true },
+    { key: "gstType", label: "GST Type", type: "enum", options: ["Registered", "Un-Registered"], required: true },
+    { key: "panNo", label: "PAN No" },
+    { key: "gstNo", label: "GST NO" },
+    { key: "paymentTerms", label: "Payment Terms", type: "number" },
+    { key: "openingBalance", label: "Opening Balance", type: "number" },
+    { key: "overdues", label: "Overdues" },
+    { key: "target", label: "Target" },
+    { key: "reffPerson", label: "Reff. Person" },
+    { key: "priority", label: "Priority" },
+    { key: "followupFrequency", label: "Followup Frequency" },
+    { key: "autoEmail", label: "Auto Email", type: "email" },
+    { key: "followupApproval", label: "Followup Approval" },
+  ];
+}
+
 export function NpdAppCompanies() {
   const [companies, , loading] = useData<Company>("companies", []);
+  const [form, setForm] = useState<{ record: Company | null } | null>(null);
+  const states = useMemo(() => [...new Set(companies.map((company) => s(company.state)).filter(Boolean))].sort(), [companies]);
+  const fields = useMemo(() => companyFields(states), [states]);
   const { npdItems } = useNpdAppData();
   const columns: NpdAppColumn<Company>[] = [
     { key: "name", label: "Company" },
@@ -65,9 +96,13 @@ export function NpdAppCompanies() {
   ];
   const sorted = useMemo(() => [...companies].sort((a, b) => s(a.name).localeCompare(s(b.name))), [companies]);
   return (
+    <>
+    {form && <NpdAppForm title="Company" fields={fields} record={form.record as any} onClose={() => setForm(null)} />}
     <NpdAppList
+      onAdd={() => setForm({ record: null })}
+      onEdit={(row) => setForm({ record: row })}
       title="NPD APP – Companies"
-      subtitle="Customers with their contact, GST and follow-up details. Add / Edit comes in the next step."
+      subtitle="Customers with their contact, GST and follow-up details. Add / Edit work in trial mode until switch-over from AppSheet."
       rows={sorted}
       loading={Boolean(loading)}
       columns={columns}
@@ -83,6 +118,7 @@ export function NpdAppCompanies() {
         },
       }]}
     />
+    </>
   );
 }
 

@@ -28,6 +28,8 @@ export function NpdAppList<T extends { id?: string }>({
   searchPlaceholder,
   titleOf,
   linked = [],
+  onAdd,
+  onEdit,
 }: {
   title: string;
   subtitle?: string;
@@ -39,6 +41,8 @@ export function NpdAppList<T extends { id?: string }>({
   searchPlaceholder?: string;
   titleOf: (row: T) => string;
   linked?: NpdAppLinked<T>[];
+  onAdd?: () => void;
+  onEdit?: (row: T) => void;
 }) {
   const [search, setSearch] = useState("");
   const [filterValues, setFilterValues] = useState<Record<string, string>>({});
@@ -65,9 +69,12 @@ export function NpdAppList<T extends { id?: string }>({
 
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-xl font-black uppercase tracking-tight text-black">{title}</h2>
-        {subtitle && <p className="text-xs text-slate-600">{subtitle}</p>}
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-black uppercase tracking-tight text-black">{title}</h2>
+          {subtitle && <p className="text-xs text-slate-600">{subtitle}</p>}
+        </div>
+        {onAdd && <button type="button" onClick={onAdd} className="shrink-0 rounded-lg bg-orange-600 px-4 py-2 text-sm font-bold text-white shadow">+ Add</button>}
       </div>
 
       <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
@@ -128,7 +135,10 @@ export function NpdAppList<T extends { id?: string }>({
                 <div className="text-xs font-bold uppercase text-slate-500">{title}</div>
                 <h3 className="text-lg font-black text-slate-900 break-words">{titleOf(open) || "-"}</h3>
               </div>
-              <button type="button" onClick={() => setOpen(null)} className="rounded-full p-1 hover:bg-slate-100" aria-label="Close"><X className="h-6 w-6" /></button>
+              <div className="flex items-center gap-2">
+                {onEdit && <button type="button" onClick={() => { const row = open; setOpen(null); onEdit(row); }} className="rounded-lg border border-orange-500 px-3 py-1.5 text-sm font-bold text-orange-700">Edit</button>}
+                <button type="button" onClick={() => setOpen(null)} className="rounded-full p-1 hover:bg-slate-100" aria-label="Close"><X className="h-6 w-6" /></button>
+              </div>
             </div>
             <div className="space-y-5 p-4">
               <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-[minmax(0,14rem)_1fr]">
