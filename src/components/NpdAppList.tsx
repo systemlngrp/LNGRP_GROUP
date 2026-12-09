@@ -1,0 +1,164 @@
+import React, { useMemo, useState } from "react";
+import { Search, X } from "lucide-react";
+import { ClientPagination } from "./ClientPagination";
+import { useClientPagination } from "../hooks/useClientPagination";
+
+// NPD APP (owner, 9-Dec-2026): one list page shape for Companies, NPD Item, PHP Item and
+// Plate Item, modelled on the AppSheet NPD app. Step 1 is view only; Add / Edit forms follow.
+
+export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => unknown };
+export type NpdAppFilter<T> = { key: string; label: string; value?: (row: T) => unknown };
+export type NpdAppLinked<T> = { title: string; render: (row: T) => React.ReactNode };
+
+const text = (value: unknown) => {
+  if (value === null || value === undefined) return "";
+  if (Array.isArray(value)) return value.join(", ");
+  if (typeof value === "object") return "";
+  return String(value).trim();
+};
+
+export function NpdAppList<T extends { id?: string }>({
+  title,
+  subtitle,
+  rows,
+  loading,
+  columns,
+  detailColumns,
+  filters = [],
+  searchPlaceholder,
+  titleOf,
+  linked = [],
+}: {
+  title: string;
+  subtitle?: string;
+  rows: T[];
+  loading?: boolean;
+  columns: NpdAppColumn<T>[];
+  detailColumns: NpdAppColumn<T>[];
+  filters?: NpdAppFilter<T>[];
+  searchPlaceholder?: string;
+  titleOf: (row: T) => string;
+  linked?: NpdAppLinked<T>[];
+}) {
+  const [search, setSearch] = useState("");
+  const [filterValues, setFilterValues] = useState<Record<string, string>>({});
+  const [open, setOpen] = useState<T | null>(null);
+
+  const cell = (row: T, column: NpdAppColumn<T>) => text(column.value ? column.value(row) : (row as any)[column.key]);
+  const filterValue = (row: T, filter: NpdAppFilter<T>) => text(filter.value ? filter.value(row) : (row as any)[filter.key]);
+
+  const filterOptions = useMemo(() => filters.map((filter) => ({
+    ...filter,
+    options: [...new Set(rows.map((row) => filterValue(row, filter)).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+  })), [filters, rows]);
+
+  const visible = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (filters.some((filter) => filterValues[filter.key] && filterValue(row, filter) !== filterValues[filter.key])) return false;
+      if (!term) return true;
+      return columns.some((column) => cell(row, column).toLowerCase().includes(term));
+    });
+  }, [columns, filterValues, filters, rows, search]);
+
+  const pagination = useClientPagination(visible, 50);
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-black uppercase tracking-tight text-black">{title}</h2>
+        {subtitle && <p className="text-xs text-slate-600">{subtitle}</p>}
+      </div>
+
+      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center">
+        <div className="relative md:w-80">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input value={search} onChange={(event) => { setSearch(event.target.value); pagination.setPage(1); }} placeholder={searchPlaceholder || "Search..."} className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm" />
+        </div>
+        {filterOptions.map((filter) => (
+          <select key={filter.key} value={filterValues[filter.key] || ""} onChange={(event) => { setFilterValues((prev) => ({ ...prev, [filter.key]: event.target.value })); pagination.setPage(1); }} className="h-10 rounded-lg border border-slate-300 bg-white px-2 text-sm md:max-w-[220px]">
+            <option value="">{filter.label}: All</option>
+            {filter.options.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+        ))}
+        <span className="text-xs font-semibold text-slate-600">{loading ? "Loading…" : `${visible.length} of ${rows.length}`}</span>
+      </div>
+
+      {/* Phone: cards */}
+      <div className="space-y-2 md:hidden">
+        {pagination.paginatedItems.map((row, index) => (
+          <button key={row.id || index} type="button" onClick={() => setOpen(row)} className="w-full rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm active:bg-slate-50">
+            <div className="text-sm font-black text-slate-900">{titleOf(row) || "-"}</div>
+            <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-xs">
+              {columns.slice(0, 6).map((column) => (
+                <React.Fragment key={column.key}>
+                  <span className="text-slate-500">{column.label}</span>
+                  <span className="truncate text-right font-semibold text-slate-800">{cell(row, column) || "-"}</span>
+                </React.Fragment>
+              ))}
+            </div>
+          </button>
+        ))}
+      </div>
+
+      {/* Wider screens: table */}
+      <div className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
+        <table className="w-full border-collapse text-sm">
+          <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
+            <tr>{columns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}</tr>
+          </thead>
+          <tbody>
+            {pagination.paginatedItems.map((row, index) => (
+              <tr key={row.id || index} onClick={() => setOpen(row)} className="cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
+                {columns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{cell(row, column)}</td>)}
+              </tr>
+            ))}
+            {!pagination.paginatedItems.length && <tr><td colSpan={columns.length} className="p-6 text-center text-sm text-slate-500">{loading ? "Loading…" : "No records."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <ClientPagination page={pagination.page} pageSize={pagination.pageSize} totalItems={pagination.totalItems} onPageChange={pagination.setPage} onPageSizeChange={pagination.setPageSize} />
+
+      {open && (
+        <div className="fixed inset-0 z-[120] flex justify-end bg-black/40" onClick={() => setOpen(null)}>
+          <div className="h-full w-full max-w-2xl overflow-y-auto bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
+            <div className="sticky top-0 z-10 flex items-start justify-between gap-3 border-b bg-white p-4">
+              <div className="min-w-0">
+                <div className="text-xs font-bold uppercase text-slate-500">{title}</div>
+                <h3 className="text-lg font-black text-slate-900 break-words">{titleOf(open) || "-"}</h3>
+              </div>
+              <button type="button" onClick={() => setOpen(null)} className="rounded-full p-1 hover:bg-slate-100" aria-label="Close"><X className="h-6 w-6" /></button>
+            </div>
+            <div className="space-y-5 p-4">
+              <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-[minmax(0,14rem)_1fr]">
+                {detailColumns.map((column) => (
+                  <React.Fragment key={column.key}>
+                    <dt className="pt-1 text-xs font-bold uppercase text-slate-500">{column.label}</dt>
+                    <dd className="border-b border-slate-100 pb-1 font-semibold text-slate-900 break-words">{cell(open, column) || <span className="text-slate-300">—</span>}</dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+              {linked.map((section) => (
+                <div key={section.title}>
+                  <h4 className="mb-2 text-sm font-black uppercase text-slate-700">{section.title}</h4>
+                  {section.render(open)}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Small list of linked records inside a detail panel. */
+export function NpdAppLinkedList({ rows, empty, label }: { rows: any[]; empty: string; label: (row: any) => React.ReactNode }) {
+  if (!rows.length) return <div className="rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-500">{empty}</div>;
+  return (
+    <ul className="divide-y rounded-lg border border-slate-200">
+      {rows.map((row, index) => <li key={row.id || index} className="px-3 py-2 text-sm">{label(row)}</li>)}
+    </ul>
+  );
+}

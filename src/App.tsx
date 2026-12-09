@@ -99,6 +99,10 @@ const ProductionForm = lazy(() => import("./pages/ProductionForm").then((module)
 const PendingProduction = lazy(() => import("./pages/PendingProduction").then((module) => ({ default: module.PendingProduction })));
 const NewEntry = lazy(() => import("./pages/NewEntry").then((module) => ({ default: module.NewEntry })));
 const NewSchedule = lazy(() => import("./pages/NewSchedule").then((module) => ({ default: module.NewSchedule })));
+const NpdAppCompanies = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppCompanies })));
+const NpdAppNpdItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppNpdItems })));
+const NpdAppPhpItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPhpItems })));
+const NpdAppPlateItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPlateItems })));
 const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((module) => ({ default: module.ScheduleLinking })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
 const OrdersPendingAiApproval = lazy(() => import("./pages/OrdersPendingAiApproval").then((module) => ({ default: module.OrdersPendingAiApproval })));
@@ -399,6 +403,10 @@ export default function App() {
           <Route path="orders/new-entry" element={<NewEntry />} />
           <Route path="orders/new-schedule" element={<NewSchedule />} />
           <Route path="orders/schedule-linking" element={<ScheduleLinking />} />
+          <Route path="npd-app/companies" element={<NpdAppCompanies />} />
+          <Route path="npd-app/npd-items" element={<NpdAppNpdItems />} />
+          <Route path="npd-app/php-items" element={<NpdAppPhpItems />} />
+          <Route path="npd-app/plate-items" element={<NpdAppPlateItems />} />
           <Route path="orders/pending-scheduling" element={<OrdersPendingScheduling />} />
           <Route path="orders/master" element={<OrdersMaster />} />
           <Route path="orders/scheduled" element={<ScheduledOrdersMaster />} />
