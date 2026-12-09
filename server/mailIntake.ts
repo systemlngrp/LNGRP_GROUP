@@ -1,6 +1,7 @@
 // Mail intake: receives the mails collected by the "Email to Task" Google script and
 // stores them in tables of their own (mail_messages, mail_attachments). Nothing here
 // reads or writes any existing ERP table. The whole feature is off unless MAIL_TASKS=on.
+import { withZipContents } from "./mailZip.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -300,7 +301,8 @@ export async function saveMail(db: Pick<mysql.Pool, "query">, mail: MailInput): 
   }
   if (mail.attachments.length) {
     const [rows] = await db.query("SELECT `id`, `filename`, `sizeBytes`, `driveUrl`, `localPath` FROM `mail_attachments` WHERE `mailId` = ? ORDER BY `filename`", [id]);
-    const count = await addAttachments(db, id, mail, rows as any[]);
+    // Files inside a zip are kept as attachments of their own, so the AI reads them too.
+    const count = await addAttachments(db, id, { ...mail, attachments: await withZipContents(mail.attachments) }, rows as any[]);
     await db.query("UPDATE `mail_messages` SET `attachmentCount` = ? WHERE `id` = ?", [count, id]);
   }
   return { uniqueKey: mail.uniqueKey, status, id };
