@@ -116,8 +116,20 @@ export function ScheduleLinking() {
         const otherParty = String(order.order.companyId) !== String(row.companyId);
         return { ...order, sameItem, samePo, otherParty, rank: samePo && sameItem ? 0 : sameItem ? 1 : samePo ? 2 : 3 };
       })
+      .concat(orders
+        // Fully scheduled orders on the same PO and item: they can take the schedule with an Additional Qty.
+        .filter((order) => order.status === "Scheduled" && parties.has(String(order.companyId)) && pos.some((po) => loosePo(order.poNumber) === po))
+        .map((order) => {
+          const item = resolveOrderItem(order);
+          const itemName = item ? getOrderItemDisplayName(item) : String(order.itemDescription || "");
+          const erp = String(item?.erp || order.erpCode || "").trim();
+          const totals = orderScheduleTotals(order, schedules.filter((schedule) => String(schedule.orderId) === String(order.id)));
+          const sameItem = orderItemKey(order) === key || Boolean(row.erpCode && erp === row.erpCode) || (!row.itemId && wantedName.length >= 8 && nameKey(itemName).includes(wantedName));
+          return { order, companyName: companies.find((company) => String(company.id) === String(order.companyId))?.name || "", itemKey: orderItemKey(order), itemName, erp, orderQty: Number(order.qty || 0), scheduledQty: totals.activeScheduled, yetToSchedule: Math.max(0, totals.yetToSchedule), sameItem, samePo: true, otherParty: String(order.companyId) !== String(row.companyId), rank: 0 };
+        })
+        .filter((entry) => entry.sameItem))
       .sort((a, b) => a.rank - b.rank || b.yetToSchedule - a.yetToSchedule);
-  }, [gstParties, pendingAll]);
+  }, [companies, gstParties, orders, pendingAll, resolveOrderItem, schedules]);
 
   // Extra PO qty (owner, 9-Dec-2026): approved orders on the same PO and item (also fully
   // scheduled ones) whose qty can be raised for what this schedule needs beyond the balance.
@@ -160,7 +172,9 @@ export function ScheduleLinking() {
 
   const openLink = (row: UnlinkedSchedule) => {
     const candidates = candidatesFor(row).filter((order) => order.sameItem);
-    const preferred = candidates.find((order) => order.samePo && order.yetToSchedule >= row.qty) || (candidates.length === 1 && candidates[0].yetToSchedule >= row.qty ? candidates[0] : undefined);
+    const samePoItem = candidates.filter((order) => order.samePo);
+    // No order can take it all: the one order on the same PO and item takes it with an Additional Qty.
+    const preferred = candidates.find((order) => order.samePo && order.yetToSchedule >= row.qty) || (candidates.length === 1 && candidates[0].yetToSchedule >= row.qty ? candidates[0] : undefined) || (!candidates.some((order) => order.yetToSchedule >= row.qty) && samePoItem.length === 1 ? samePoItem[0] : undefined);
     setSplitQty(preferred ? { [preferred.order.id]: String(row.qty) } : {});
     setShowOther(false);
     const today = indiaToday();
@@ -184,6 +198,14 @@ export function ScheduleLinking() {
     if (!parts.length) return setActionError("Enter the qty on the order(s) to link.");
     if (Math.abs(total - row.qty) > 1e-9) return setActionError(`Linked qty ${fmtQty(total)} must equal ${fmtQty(row.qty)}.`);
     if (!linkDate || linkDate < indiaToday()) return setActionError("Previous date scheduling is not allowed.");
+    // Link Qty above Yet: the extra goes to Admin as Additional Qty; the schedule links itself once approved.
+    const rowsById = new Map(candidatesFor(row).map((order) => [String(order.order.id), order]));
+    const over = parts.filter((part) => part.qty > (rowsById.get(part.orderId)?.yetToSchedule || 0) + 1e-9);
+    if (over.length) {
+      const target = rowsById.get(over[0].orderId);
+      if (parts.length > 1 || !target?.samePo || !target.sameItem) return setActionError("Additional Qty works only with the whole qty on one order of the same PO and item. Otherwise keep each Link Qty within Yet.");
+      return raiseQty(row, over[0].orderId);
+    }
     setBusy(true);
     setActionError("");
     try {
@@ -329,23 +351,7 @@ export function ScheduleLinking() {
                       if (!matches.length) return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">No pending order of this item{row.poNumber ? ` on PO ${row.poNumber}` : ""}. Use “+ Order” to create one, then link.</div>;
                       if (matches[0].yetToSchedule >= row.qty) return null;
                       const room = matches.reduce((sum, order) => sum + Math.max(0, order.yetToSchedule), 0);
-                      return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">The matching order{matches.length === 1 ? "" : "s"} can take only {fmtQty(room)} of {fmtQty(row.qty)}.{room < row.qty ? " Use “+ Order” for the rest, or raise the order qty." : " Split the qty across them."}</div>;
-                    })()}
-                    {(() => {
-                      if (candidates.some((order) => order.sameItem && order.yetToSchedule >= row.qty)) return null;
-                      const targets = raiseTargetsFor(row);
-                      if (!targets.length) return null;
-                      return (
-                        <div className="space-y-1 rounded-lg border border-violet-300 bg-violet-50 p-2 text-xs text-violet-900">
-                          <div className="font-bold">Customer raised the PO qty? Raise it on the order; the schedule links itself once Admin approves.</div>
-                          {targets.slice(0, 3).map((target) => (
-                            <div key={target.order.id} className="flex flex-wrap items-center gap-2">
-                              <span><b>{target.order.orderNo}</b> ({target.order.status}) • {target.itemName} • Qty {fmtQty(target.order.qty)} • {fmtQty(target.left)} left</span>
-                              <button type="button" disabled={busy} onClick={() => raiseQty(row, String(target.order.id))} className="rounded-md bg-violet-600 px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-50">Request +{fmtQty(Math.ceil(row.qty - target.left))} on {target.order.orderNo}</button>
-                            </div>
-                          ))}
-                        </div>
-                      );
+                      return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">The matching order{matches.length === 1 ? "" : "s"} can take only {fmtQty(room)} of {fmtQty(row.qty)}.{room < row.qty ? " If the customer raised the PO qty, put the full qty in Link Qty: the extra shows as Additional Qty and goes for Admin approval, then the schedule links itself. Otherwise use “+ Order”." : " Split the qty across them."}</div>;
                     })()}
                     {candidates.length === 0 ? (
                       <div className="rounded-lg border border-dashed border-black p-3 text-center text-sm font-semibold text-black">No pending order of this party. Use “+ Order” to create one, then link.</div>
@@ -366,6 +372,7 @@ export function ScheduleLinking() {
                               <col className="w-[66px]" />
                               <col className="w-[66px]" />
                               <col className="w-[58px]" />
+                              <col className="w-[70px]" />
                               <col className="w-[84px]" />
                             </colgroup>
                             <thead className="bg-emerald-100 text-[10px] font-black uppercase text-emerald-900">
@@ -381,6 +388,7 @@ export function ScheduleLinking() {
                                 <th className="!text-right px-1 py-1">Order Qty</th>
                                 <th className="!text-right px-1 py-1">Scheduled</th>
                                 <th className="!text-right px-1 py-1">Yet</th>
+                                <th className="!text-right px-1 py-1">Add. Qty</th>
                                 <th className="!text-left px-1 py-1">Link Qty</th>
                               </tr>
                             </thead>
@@ -403,16 +411,20 @@ export function ScheduleLinking() {
                                   <td className="!text-right px-1 py-1 text-black">{fmtQty(order.orderQty)}</td>
                                   <td className="!text-right px-1 py-1 text-black">{fmtQty(order.scheduledQty)}</td>
                                   <td className="!text-right px-1 py-1 font-black text-emerald-700">{fmtQty(order.yetToSchedule)}</td>
+                                  <td className="!text-right px-1 py-1 font-black text-violet-800">{(() => {
+                                    const extra = Math.ceil(Number(splitQty[order.order.id] || 0) - order.yetToSchedule - 1e-9);
+                                    if (extra <= 0) return "-";
+                                    return order.samePo && order.sameItem ? `+${fmtQty(extra)}` : <span className="text-red-600">over Yet</span>;
+                                  })()}</td>
                                   <td className="!text-left px-1 py-0.5">
                                     <input
                                       type="number"
                                       inputMode="numeric"
                                       min={0}
-                                      max={order.yetToSchedule}
                                       value={splitQty[order.order.id] || ""}
                                       onChange={(event) => setSplitQty((prev) => ({ ...prev, [order.order.id]: event.target.value }))}
                                       placeholder="Qty"
-                                      className={`w-full rounded border px-1 py-0.5 text-xs ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-black"}`}
+                                      className={`w-full rounded border px-1 py-0.5 text-xs ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule && !(order.samePo && order.sameItem) ? "border-red-500" : "border-black"}`}
                                     />
                                   </td>
                                 </tr>
@@ -427,7 +439,7 @@ export function ScheduleLinking() {
                       </div>
                     )}
                     {actionError && <div className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm font-semibold text-red-700">{actionError}</div>}
-                    <button type="button" disabled={busy || candidates.length === 0} onClick={() => doLink(row)} className="w-full rounded-lg bg-emerald-600 px-6 py-3 text-base font-bold text-white disabled:opacity-50 sm:w-auto">{busy ? <Spinner /> : "Link and create schedule"}</button>
+                    <button type="button" disabled={busy || candidates.length === 0} onClick={() => doLink(row)} className="w-full rounded-lg bg-emerald-600 px-6 py-3 text-base font-bold text-white disabled:opacity-50 sm:w-auto">{busy ? <Spinner /> : candidates.some((order) => Number(splitQty[order.order.id] || 0) > order.yetToSchedule + 1e-9) ? "Request Additional Qty and link" : "Link and create schedule"}</button>
                   </div>
                     </td>
                   </tr>
