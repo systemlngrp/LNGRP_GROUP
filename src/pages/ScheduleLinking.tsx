@@ -359,7 +359,7 @@ export function ScheduleLinking() {
                 <tr className={`border-t border-black align-top ${open ? "bg-amber-50" : "hover:bg-amber-50"}`}>
                   <td className="!text-left px-1.5 py-1">
                     <div className="font-black text-amber-800">{row.uschNo}</div>
-                    {row.remarks && !/^Saved by AI/i.test(row.remarks) && <div className="text-[10px] font-semibold leading-tight text-black">{row.remarks}</div>}
+                    {(() => { const note = String(row.remarks || "").replace(/^Saved by AI from mail\.?\s*/i, ""); return note ? <div className="text-[10px] font-semibold leading-tight text-violet-800">{note}</div> : null; })()}
                   </td>
                   <td className="!text-left px-1.5 py-1 font-semibold text-black">{dmyTime(row.enteredAt)}{row.enteredBy && row.enteredBy !== "AI" ? <div className="text-[10px]">{row.enteredBy}</div> : null}</td>
                   <td className="!text-left px-1.5 py-1 font-bold text-black">{row.companyName}</td>

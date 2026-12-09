@@ -19,7 +19,7 @@ import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { registerMailIntake } from "./mailIntake.js";
 import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
-import { explainUnlinkedSchedule } from "./scheduleLinkReason.js";
+import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkReason.js";
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
@@ -19848,6 +19848,14 @@ app.get("/api/unlinked-schedules", async (req, res) => {
       : await db.query("SELECT * FROM `unlinked_schedules` WHERE status = ? ORDER BY enteredAt DESC LIMIT 1000", [status]);
     // Pending AI schedules: the AI Reason is checked again against today's orders on every load.
     for (const row of (rows as any[]).filter((entry) => entry.status === "Pending" && !entry.qtyRequestId && /^Saved by AI/i.test(String(entry.remarks || ""))).slice(0, 50)) {
+      // Saved under the wrong one of two parties sharing a GSTIN? Move it to the PO's party and match the item there.
+      const fixNote = await recheckScheduleParty(db, { id: String(row.id), companyId: String(row.companyId || ""), companyName: String(row.companyName || ""), itemId: String(row.itemId || ""), itemName: String(row.itemName || ""), poNumber: String(row.poNumber || "") }).catch((error) => { console.warn("[unlinked-schedules] party recheck failed", (error as Error).message); return ""; });
+      if (fixNote) {
+        const [fresh] = await db.query("SELECT companyId, companyName, itemId, itemName, erpCode FROM `unlinked_schedules` WHERE id = ?", [row.id]);
+        Object.assign(row, (fresh as any[])[0] || {});
+        row.remarks = `Saved by AI from mail. ${fixNote}`.slice(0, 500);
+        await db.query("UPDATE `unlinked_schedules` SET remarks = ? WHERE id = ?", [row.remarks, row.id]);
+      }
       const reason = await explainUnlinkedSchedule(db, { companyId: String(row.companyId || ""), companyName: String(row.companyName || ""), itemId: String(row.itemId || ""), itemName: String(row.itemName || ""), poNumber: String(row.poNumber || ""), qty: Number(row.qty || 0) });
       if (!reason) continue;
       row.aiReason = `${reason} (checked ${showDmy(indiaTodayKey())})`;
