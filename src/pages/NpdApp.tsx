@@ -133,7 +133,7 @@ const has = (value: unknown) => s(value) !== "";
 const plyOf = (row: any) => (["A", "B", "C", "E"].includes(up(row.fluteType)) ? 3 : ["B+C", "B+E", "B+B"].includes(up(row.fluteType)) ? 5 : "");
 const odOf = (row: any, id: unknown) => (has(id) ? n(id) + (Number(row.ply) === 3 ? 3 : Number(row.ply) === 5 ? 5 : 0) : "");
 
-export type NpdPartLinks = { phpItems: any[]; plateItems: any[]; open: (kind: "PHP" | "PLATE", record: any | null, npd: any) => void };
+export type NpdPartLinks = { phpItems: any[]; plateItems: any[]; open: (kind: "PHP" | "PLATE", record: any | null, npd: any) => void; remove?: (draftKey: string) => void };
 
 // AppSheet "Related PLATE / PHP ITEM MASTERs" (owner, 9-Dec-2026): linked items listed inside the NPD form,
 // with Edit and + Add (filled with this NPD's ERP and company); needed when the item says Yes.
@@ -145,12 +145,15 @@ function RelatedParts({ kind, npd, links }: { kind: "PHP" | "PLATE"; npd: any; l
       {rows.length ? (
         <ul className="divide-y divide-slate-200">
           {rows.map((part) => (
-            <li key={s(part.id) || s(part.erpItemCode)} className="flex items-start justify-between gap-2 p-2 text-sm text-black">
+            <li key={s(part.draftKey) || s(part.id) || s(part.erpItemCode)} className={`flex items-start justify-between gap-2 p-2 text-sm text-black ${part.draftKey ? "bg-yellow-50" : ""}`}>
               <div>
-                <div>{childLabel(part)}</div>
-                <div className="text-xs text-slate-700">Size {size(part.length, part.breadth, part.height) || "-"} · Ply {s(part.noOfPly) || "-"} · Rate {s(part.rate) || "-"}</div>
+                <div>{childLabel(part)}{part.draftKey ? <span className="ml-2 rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-bold text-black">New line</span> : null}</div>
+                <div className="text-xs text-black">Size {size(part.length, part.breadth, part.height) || "-"} · Ply {s(part.noOfPly) || "-"} · Rate {s(part.rate) || "-"}</div>
               </div>
-              <button type="button" onClick={() => links.open(kind, part, npd)} className="shrink-0 rounded border border-orange-600 px-2 py-1 text-xs font-bold text-orange-700">Edit</button>
+              <div className="flex shrink-0 gap-1">
+                <button type="button" onClick={() => links.open(kind, part, npd)} className="rounded border border-orange-600 px-2 py-1 text-xs font-bold text-orange-700">Edit</button>
+                {part.draftKey && links.remove ? <button type="button" onClick={() => links.remove!(s(part.draftKey))} className="rounded border border-red-600 px-2 py-1 text-xs font-bold text-red-700">Remove</button> : null}
+              </div>
             </li>
           ))}
         </ul>
@@ -305,19 +308,37 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
 export function NpdAppNpdItems() {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const [companies] = useData<Company>("companies", []);
-  const [form, setForm] = useState<{ record: any | null } | null>(null);
+  const [form, setFormState] = useState<{ record: any | null } | null>(null);
+  // Child line items (owner, 9-Dec-2026): PHP / Plate items added inside the open NPD form; any number
+  // of each. In trial mode they live only in the open form; at switch-over they save with the NPD.
+  const [drafts, setDrafts] = useState<Array<{ draftKey: string; kind: "PHP" | "PLATE"; row: any }>>([]);
+  const setForm = (next: { record: any | null } | null) => { setDrafts([]); setFormState(next); };
   // Printing colours come from the Printing Colour Master (NPD APP), plus any colour already used on an item.
   const [colourMaster] = useData<any>("printing_color_masters", []);
   const colours = useMemo(() => [...new Set([...colourMaster.map((row: any) => s(row.name)), ...npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2)])].filter(Boolean))].sort(), [colourMaster, npdItems]);
   const [partForm, setPartForm] = useState<{ kind: "PHP" | "PLATE"; record: any | null; prefill?: any } | null>(null);
+  const draftRows = (kind: "PHP" | "PLATE") => drafts.filter((draft) => draft.kind === kind).map((draft) => ({ ...draft.row, draftKey: draft.draftKey }));
+  const allPhp = useMemo(() => [...phpItems, ...draftRows("PHP")], [phpItems, drafts]);
+  const allPlate = useMemo(() => [...plateItems, ...draftRows("PLATE")], [plateItems, drafts]);
   const links = useMemo<NpdPartLinks>(() => ({
-    phpItems,
-    plateItems,
+    phpItems: allPhp,
+    plateItems: allPlate,
     open: (kind, record, npd) => setPartForm({ kind, record, prefill: record ? undefined : { masterItemNameErpCode: s(npd.erp), company: s(npd.customerName), npdId: s(npd.id), npdItemName: s(npd.itemName || npd.name), boxType: s(npd.boxType) } }),
-  }), [phpItems, plateItems]);
+    remove: (draftKey) => setDrafts((prev) => prev.filter((draft) => draft.draftKey !== draftKey)),
+  }), [allPhp, allPlate]);
+  const acceptPart = (row: any) => {
+    if (!partForm) return;
+    const kind = partForm.kind;
+    const key = s(partForm.record?.draftKey) || `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setDrafts((prev) => {
+      const line = { draftKey: key, kind, row: { ...row, draftKey: key } };
+      return prev.some((draft) => draft.draftKey === key) ? prev.map((draft) => (draft.draftKey === key ? line : draft)) : [...prev, line];
+    });
+    setPartForm(null);
+  };
   const fields = useMemo(() => npdFields({ companies, npdItems, colours, links }), [companies, npdItems, colours, links]);
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
-  const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? phpItems : plateItems, categories: partCategories }) : []), [partForm, npdItems, phpItems, plateItems, partCategories]);
+  const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories]);
   const columns: NpdAppColumn<any>[] = [
     { key: "erp", label: "ERP" },
     { key: "itemName", label: "Item Name", value: (row) => row.itemName || row.name },
@@ -336,7 +357,7 @@ export function NpdAppNpdItems() {
   return (
     <>
     {form && <NpdAppForm title="NPD Item" fields={fields} record={form.record} onClose={() => setForm(null)} />}
-    {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} />}
+    {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
     <NpdAppList
       onAdd={() => setForm({ record: null })}
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}
@@ -382,7 +403,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       // a saved item keeps its code. Master ERP is locked to the NPD the item was added from.
       {
         key: "erpItemCode", label: "ERP Item Code",
-        formula: (row) => (has(row.id) ? s(row.erpItemCode) : String(Math.max(firstErp - 1, ...rows.map((part) => s(part.erpItemCode)).filter((code) => code.startsWith(series) && code.length === 8).map(Number)) + 1)),
+        formula: (row) => (has(row.id) || has(row.draftKey) ? s(row.erpItemCode) : String(Math.max(firstErp - 1, ...rows.map((part) => s(part.erpItemCode)).filter((code) => code.startsWith(series) && code.length === 8).map(Number)) + 1)),
       },
       { key: "masterItemNameErpCode", label: "NPD Item (Master ERP)", formula: (row) => s(row.masterItemNameErpCode) },
       { key: "npdItemName", label: "NPD Item Name", formula: (row) => s(npdOf(row)?.itemName || npdOf(row)?.name) || s(row.npdItemName) },

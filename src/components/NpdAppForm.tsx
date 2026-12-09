@@ -55,6 +55,8 @@ export function NpdAppForm({
   onClose,
   saveEnabled = false,
   prefill,
+  onAccept,
+  acceptLabel = "Add",
 }: {
   title: string;
   fields: NpdField[];
@@ -63,6 +65,9 @@ export function NpdAppForm({
   saveEnabled?: boolean;
   /** Values for a new record on top of the initial values (e.g. a PHP item added from its NPD). */
   prefill?: NpdRow;
+  /** Child line mode: when the checks pass, hands the row back (e.g. a PHP line added to its NPD). */
+  onAccept?: (row: NpdRow) => void;
+  acceptLabel?: string;
 }) {
   const isNew = !record;
   const [values, setValues] = useState<NpdRow>(() => {
@@ -103,6 +108,7 @@ export function NpdAppForm({
   const check = () => {
     setTried(true);
     const first = visible.find((field) => fieldProblem(field));
+    if (!first && onAccept) { onAccept(row); return; }
     if (first) window.setTimeout(() => bodyRef.current?.querySelector(`[data-field="${first.key}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
   };
 
@@ -179,9 +185,9 @@ export function NpdAppForm({
         </div>
         <div className="flex flex-col gap-2 border-t-2 border-slate-300 bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-end">
           {tried && problems.length > 0 && <div className="text-sm font-bold text-red-700 sm:mr-auto">{problems.length} problem(s): {problems.slice(0, 2).join(" ")}</div>}
-          {tried && problems.length === 0 && !saveEnabled && <div className="text-sm font-bold text-emerald-800 sm:mr-auto">All checks pass. Saving opens at switch-over.</div>}
+          {tried && problems.length === 0 && !saveEnabled && !onAccept && <div className="text-sm font-bold text-emerald-800 sm:mr-auto">All checks pass. Saving opens at switch-over.</div>}
           <button type="button" onClick={onClose} className="rounded-lg border-2 border-black px-5 py-2.5 text-sm font-bold text-black">Close</button>
-          <button type="button" onClick={check} className="rounded-lg bg-orange-600 px-6 py-2.5 text-sm font-bold text-white">{saveEnabled ? "Save" : "Check"}</button>
+          <button type="button" onClick={check} className="rounded-lg bg-orange-600 px-6 py-2.5 text-sm font-bold text-white">{onAccept ? acceptLabel : saveEnabled ? "Save" : "Check"}</button>
         </div>
       </div>
     </div>
