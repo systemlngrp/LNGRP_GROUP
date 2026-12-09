@@ -306,6 +306,7 @@ const billingItems: NavItem[] = [
   { name: "Pending Invoicing", href: "/billing/pending", icon: Receipt, countKey: "/billing/pending" },
   { name: "Pending Tally Posting", href: "/billing/pending-tally", icon: CheckCircle, countKey: "/billing/pending-tally" },
   { name: "Billing Master", href: "/billing/master", icon: FileText },
+  { name: "Last Billing", href: "/billing/last-billing", icon: FileText },
 ];
 
 const physicalStockItems: NavItem[] = [
