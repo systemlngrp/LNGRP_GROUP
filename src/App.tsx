@@ -63,6 +63,7 @@ const DailyConsumptionIssueForm = lazy(() => import("./pages/DailyConsumptionIss
 const DailyConsumptionMaster = lazy(() => import("./pages/DailyConsumptionMaster").then((module) => ({ default: module.DailyConsumptionMaster })));
 const Suppliers = lazy(() => import("./pages/Suppliers").then((module) => ({ default: module.Suppliers })));
 const AiKnowledgeBase = lazy(() => import("./pages/AiKnowledgeBase").then((module) => ({ default: module.AiKnowledgeBase })));
+const PasswordMaster = lazy(() => import("./pages/PasswordMaster").then((module) => ({ default: module.PasswordMaster })));
 const TaskTagsMaster = lazy(() => import("./pages/TaskTagsMaster").then((module) => ({ default: module.TaskTagsMaster })));
 const TasksDashboard = lazy(() => import("./pages/TasksDashboard").then((module) => ({ default: module.TasksDashboard })));
 const TasksView = lazy(() => import("./pages/TasksView").then((module) => ({ default: module.TasksView })));
@@ -322,6 +323,7 @@ export default function App() {
           <Route path="tasks/unmapped-tags" element={<TaskTagsMaster key="unmapped" unmappedOnly />} />
           <Route path="tasks/tags" element={<TaskTagsMaster key="all" />} />
           <Route path="tasks/ai-knowledge" element={<AiKnowledgeBase />} />
+          <Route path="tasks/password-master" element={<PasswordMaster />} />
           <Route path="vendors/rate-list" element={<VendorRateList />} />
           <Route path="vendors/approval-history" element={<ApprovalHistory />} />
           <Route path="masters/states" element={<States />} />

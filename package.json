@@ -16,9 +16,11 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@cantoo/pdf-lib": "^2.11.1",
     "@google/genai": "^1.29.0",
     "@tailwindcss/vite": "^4.1.14",
     "@vitejs/plugin-react": "^5.0.4",
+    "@zip.js/zip.js": "^2.25.1",
     "clsx": "^2.1.1",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
