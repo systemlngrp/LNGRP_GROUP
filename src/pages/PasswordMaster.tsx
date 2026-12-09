@@ -11,8 +11,9 @@ import type { Company } from "../types";
 type Row = { id: string; companyId: string; partyName: string; documentType: string; masked: string; readable: boolean; active: string; addedBy: string; addedAt: string; updatedBy: string; updatedAt: string };
 type Draft = { companyId: string; documentType: string; password: string; active: string };
 
-const TYPES = ["All files", "PDF", "Zip"];
-const blank: Draft = { companyId: "", documentType: "All files", password: "", active: "Yes" };
+// Business documents; a new type can be typed in.
+const TYPES = ["Purchase Order", "Bank Statement", "Invoice", "Delivery Schedule", "Debit Note", "Credit Note", "Ledger Statement"];
+const blank: Draft = { companyId: "", documentType: "Purchase Order", password: "", active: "Yes" };
 const token = () => localStorage.getItem("authToken") || "";
 const when = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
 const cell = "border border-black px-2 py-1.5 align-middle text-sm text-black";
@@ -29,6 +30,7 @@ export function PasswordMaster() {
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<Record<string, string>>({});
 
+  const types = useMemo(() => [...new Set([...TYPES, ...rows.map((row) => row.documentType)])].filter(Boolean), [rows]);
   const parties = useMemo(() => [...companies].filter((company) => String((company as any).active || "Yes") !== "No").sort((a, b) => String(a.name).localeCompare(String(b.name))), [companies]);
 
   const load = useCallback(async () => {
@@ -118,9 +120,8 @@ export function PasswordMaster() {
         </select>
       </td>
       <td className={cell}>
-        <select value={draft.documentType} onChange={(event) => setDraft((prev) => ({ ...prev, documentType: event.target.value }))} className={input} aria-label="Document Type">
-          {TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
-        </select>
+        <input type="text" list="password-doc-types" maxLength={40} value={draft.documentType} onChange={(event) => setDraft((prev) => ({ ...prev, documentType: event.target.value }))} placeholder="e.g. Purchase Order" className={input} aria-label="Document Type" />
+        <datalist id="password-doc-types">{types.map((type) => <option key={type} value={type} />)}</datalist>
       </td>
       <td className={cell}>
         <input type="text" autoComplete="off" spellCheck={false} value={draft.password} onChange={(event) => setDraft((prev) => ({ ...prev, password: event.target.value }))} placeholder={editId ? "Leave empty to keep" : "Password"} className={input} aria-label="Password" />
@@ -138,14 +139,14 @@ export function PasswordMaster() {
     <div className="w-full max-w-5xl space-y-4">
       <div className="border-b border-black pb-3">
         <h2 className="flex items-center gap-2 text-xl font-bold uppercase tracking-tight text-black"><KeyRound className="h-6 w-6 text-rose-700" /> Password Master</h2>
-        <p className="mt-1 text-xs font-semibold text-black">Passwords of parties that send password-protected POs. A locked PDF or zip from mail or WhatsApp is opened with these, and the AI reads the opened copy. A file no password opens stays on the task as it is, with a remark.</p>
+        <p className="mt-1 text-xs font-semibold text-black">Passwords of parties that send password-protected POs. Document Type (Purchase Order, Bank Statement, …) is for your reference; pick one or type a new one. A locked PDF or zip from mail or WhatsApp is tried with every saved password, and the AI reads the opened copy. A file no password opens stays on the task as it is, with a remark.</p>
       </div>
       {message ? <div role="status" className="rounded border-2 border-emerald-700 bg-emerald-100 px-4 py-2 text-sm font-bold text-emerald-900">{message}</div> : null}
       {error ? <div className="rounded border-2 border-red-600 bg-red-50 px-4 py-2 text-sm font-bold text-red-700">{error}</div> : null}
 
       <div data-plain-table>
         <table className="w-full table-fixed border-collapse bg-white">
-          <colgroup><col style={{ width: "34%" }} /><col style={{ width: "13%" }} /><col style={{ width: "22%" }} /><col style={{ width: "17%" }} /><col style={{ width: "14%" }} /></colgroup>
+          <colgroup><col style={{ width: "30%" }} /><col style={{ width: "17%" }} /><col style={{ width: "22%" }} /><col style={{ width: "17%" }} /><col style={{ width: "14%" }} /></colgroup>
           <thead>
             <tr className="bg-rose-700 text-left text-xs font-bold uppercase text-white">
               <th className="border border-black px-2 py-1.5">Party</th>

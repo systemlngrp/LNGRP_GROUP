@@ -27,7 +27,7 @@ const file = (filename: string, mimeType: string, data: Buffer | null) => ({ fil
 const dbWith = (rows: Array<{ secret: string; documentType: string }>) => ({
   query: async (sql: string) => {
     if (sql.startsWith("CREATE TABLE")) return [[]];
-    if (sql.startsWith("SELECT `secret`, `documentType` FROM `file_passwords`")) return [rows.map((row) => ({ ...row, active: "Yes" }))];
+    if (sql.startsWith("SELECT `secret` FROM `file_passwords`")) return [rows.map((row) => ({ ...row, active: "Yes" }))];
     throw new Error("Unexpected SQL: " + sql);
   },
 });
@@ -68,11 +68,11 @@ describe("Password Master", () => {
     assert.equal(unlockedName("a.b.PDF"), "a.b (unlocked).PDF");
   });
 
-  it("opens a password zip and the locked PDF inside it, with passwords for that document type", async () => {
+  it("opens a password zip and the locked PDF inside it, trying every saved password", async () => {
     const inner = await makePdf("PO inside zip", "pdfpass");
     const zipped = await makeZip({ "PO 1.pdf": inner, "rates.csv": Buffer.from("a,b") }, "zippass");
     assert.deepEqual((await openZip(file("Emami.zip", "application/zip", zipped), ["bad"])).locked, true);
-    const db = dbWith([{ secret: sealPassword("zippass"), documentType: "Zip" }, { secret: sealPassword("pdfpass"), documentType: "PDF" }, { secret: sealPassword("unused"), documentType: "All files" }]);
+    const db = dbWith([{ secret: sealPassword("unused"), documentType: "Bank Statement" }, { secret: sealPassword("zippass"), documentType: "Purchase Order" }, { secret: sealPassword("pdfpass"), documentType: "Purchase Order" }]);
     const locked: string[] = [];
     const out = await openMailFiles(db, [file("Emami.zip", "application/zip", zipped)], locked);
     assert.deepEqual(out.map((row) => row.filename), ["Emami.zip", "Emami - PO 1.pdf", "Emami - rates.csv", "Emami - PO 1 (unlocked).pdf"]);
@@ -83,7 +83,7 @@ describe("Password Master", () => {
   it("leaves a file no saved password opens on the task as it is", async () => {
     const lockedPdf = await makePdf("PO", "nobody-knows");
     const locked: string[] = [];
-    const out = await openMailFiles(dbWith([{ secret: sealPassword("po2026"), documentType: "All files" }]), [file("PO.pdf", "application/pdf", lockedPdf)], locked);
+    const out = await openMailFiles(dbWith([{ secret: sealPassword("po2026"), documentType: "Purchase Order" }]), [file("PO.pdf", "application/pdf", lockedPdf)], locked);
     assert.deepEqual(out.map((row) => row.filename), ["PO.pdf"]);
     assert.deepEqual(locked, ["PO.pdf"]);
     // Plain files: the Password Master is not even read.
