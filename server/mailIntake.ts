@@ -1,7 +1,7 @@
 // Mail intake: receives the mails collected by the "Email to Task" Google script and
 // stores them in tables of their own (mail_messages, mail_attachments). Nothing here
 // reads or writes any existing ERP table. The whole feature is off unless MAIL_TASKS=on.
-import { withZipContents } from "./mailZip.js";
+import { openMailFiles } from "./filePasswords.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -265,6 +265,15 @@ async function addAttachments(db: Pick<mysql.Pool, "query">, mailId: string, mai
   return index;
 }
 
+/** Adds files to a saved mail (e.g. a locked file opened later with a new password). */
+export async function addMailFiles(db: Pick<mysql.Pool, "query">, mailId: string, files: MailAttachmentInput[]) {
+  const [mailRows] = await db.query("SELECT `receivedAt` FROM `mail_messages` WHERE `id` = ? LIMIT 1", [mailId]);
+  const [rows] = await db.query("SELECT `id`, `filename`, `sizeBytes`, `driveUrl`, `localPath` FROM `mail_attachments` WHERE `mailId` = ? ORDER BY `filename`", [mailId]);
+  const count = await addAttachments(db, mailId, { attachments: files, receivedAt: String((mailRows as any[])[0]?.receivedAt || "") } as MailInput, rows as any[]);
+  await db.query("UPDATE `mail_messages` SET `attachmentCount` = ? WHERE `id` = ?", [count, mailId]);
+  return count;
+}
+
 export type MailSaveResult = { uniqueKey: string; status: "saved" | "updated" | "error"; id?: string; error?: string };
 
 /** Saves one mail. The same uniqueKey sent again only adds what is new (mailboxes, CC, files). */
@@ -301,8 +310,9 @@ export async function saveMail(db: Pick<mysql.Pool, "query">, mail: MailInput): 
   }
   if (mail.attachments.length) {
     const [rows] = await db.query("SELECT `id`, `filename`, `sizeBytes`, `driveUrl`, `localPath` FROM `mail_attachments` WHERE `mailId` = ? ORDER BY `filename`", [id]);
-    // Files inside a zip are kept as attachments of their own, so the AI reads them too.
-    const count = await addAttachments(db, id, { ...mail, attachments: await withZipContents(mail.attachments) }, rows as any[]);
+    // Files inside a zip are kept as attachments of their own, so the AI reads them too, and a
+    // locked PDF or zip is opened with the passwords of the Password Master.
+    const count = await addAttachments(db, id, { ...mail, attachments: await openMailFiles(db, mail.attachments) }, rows as any[]);
     await db.query("UPDATE `mail_messages` SET `attachmentCount` = ? WHERE `id` = ?", [count, id]);
   }
   return { uniqueKey: mail.uniqueKey, status, id };

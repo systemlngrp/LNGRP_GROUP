@@ -509,6 +509,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "All Tasks", href: "/tasks/all", icon: Database },
       { name: "Task Tags Master", href: "/tasks/tags", icon: Database },
       { name: "AI Knowledge Base", href: "/tasks/ai-knowledge", icon: Database },
+      { name: "Password Master", href: "/tasks/password-master", icon: Database },
     ],
   },
   {
