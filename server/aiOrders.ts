@@ -18,6 +18,7 @@
 import crypto from "node:crypto";
 import type express from "express";
 import { AI_ORDERS_ENABLED, AI_ORDERS_FROM } from "./config.js";
+import { explainUnlinkedSchedule } from "./scheduleLinkReason.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
 type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -43,7 +44,7 @@ export type AiOrderDeps = {
   /** Adds a schedule to an order in Pending Scheduling (same rules as New Schedule). */
   addSchedule: (input: { orderId: string; scheduledDate: string; qty: number; who: string }) => Promise<{ error?: string; scheduleNo?: string; orderNo?: string }>;
   /** Saves an Unlinked Schedule (same rules as New Schedule). */
-  addUnlinkedSchedule: (input: { companyId: string; itemId: string; itemName: string; erpCode: string; scheduledDate: string; qty: number; poNumber: string; remarks: string }, userId: string) => Promise<{ error?: string; uschNo?: string }>;
+  addUnlinkedSchedule: (input: { companyId: string; itemId: string; itemName: string; erpCode: string; scheduledDate: string; qty: number; poNumber: string; remarks: string; aiReason?: string }, userId: string) => Promise<{ error?: string; uschNo?: string }>;
   /** Raises a Change Qty request that waits for Admin approval (never applied directly). */
   requestQtyChange: (input: { orderId: string; additionalQty: number; reason: string; poNumber: string; poDate: string }, userId: string) => Promise<{ error?: string }>;
   /** Next order number in a firm's series. */
@@ -571,10 +572,11 @@ async function handleSchedule(db: Db, job: Job, ext: Extracted, company: Company
         const itemName = item?.name || line.description || line.customerCode;
         const [dupRows] = await db.query("SELECT `uschNo` FROM `unlinked_schedules` WHERE `status` = 'Pending' AND `companyId` = ? AND `itemName` = ? AND `scheduledDate` = ? AND `qty` = ? LIMIT 1", [company.id, itemName, delivery.date, delivery.qty]).catch(() => [[]]);
         if ((dupRows as any[]).length) { await note("Skipped", `Schedule not added by AI: ${(dupRows as any[])[0].uschNo} already has ${showQty(delivery.qty)} on ${delivery.date}.`); continue; }
-        const result = await deps!.addUnlinkedSchedule({ companyId: company.id, itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail" }, actor.id);
+        const aiReason = await explainUnlinkedSchedule(db, { companyId: company.id, companyName: company.name, itemId: item?.id || "", itemName, poNumber: po.poNumber, qty: delivery.qty, mailTotal: deliveries.length > 1 ? total : undefined });
+        const result = await deps!.addUnlinkedSchedule({ companyId: company.id, itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail", aiReason }, actor.id);
         if (result.error) { await note("Skipped", `Schedule not added by AI (${company.name}, ${label}, ${delivery.date}): ${result.error}`); continue; }
         const why = fits.length > 1 ? `${fits.length} pending orders could take it` : "no pending order found for it";
-        await note("Unlinked", `Unlinked Schedule saved by AI: ${result.uschNo || ""}, ${company.name}, ${label}, ${showQty(delivery.qty)} on ${delivery.date} (${why}); link it in Pending Schedule Linking.`);
+        await note("Unlinked", `Unlinked Schedule saved by AI: ${result.uschNo || ""}, ${company.name}, ${label}, ${showQty(delivery.qty)} on ${delivery.date} (${aiReason || why}); link it in Pending Schedule Linking.`);
       }
     }
   }

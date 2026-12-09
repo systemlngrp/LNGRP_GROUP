@@ -28,6 +28,7 @@ type UnlinkedSchedule = {
   rejectRemark?: string | null;
   links: Array<{ orderNo: string; scheduleNo: string; qty: number }>;
   whatsappSendStatus?: string | null;
+  aiReason?: string | null;
 };
 
 const poKey = (value: unknown) => String(value ?? "").replace(/\s+/g, "").toUpperCase();
@@ -149,12 +150,8 @@ export function ScheduleLinking() {
     navigate(`/orders/form?${query.toString()}`);
   };
 
-  const field = (labelText: string, value: React.ReactNode) => (
-    <><span className="text-slate-500">{labelText}</span><span className="text-right font-semibold text-slate-800 break-words">{value || "-"}</span></>
-  );
-
   return (
-    <div className="mx-auto max-w-6xl space-y-4">
+    <div className="mx-auto max-w-[1600px] space-y-4">
       <h2 className="flex items-center justify-center gap-2 text-xl font-bold uppercase tracking-tight text-black"><Link2 className="h-6 w-6 text-amber-600" /> Pending Schedule Linking</h2>
       <div className="flex flex-wrap justify-center gap-2">
         {(["Pending", "Linked", "Rejected"] as const).map((value) => (
@@ -166,42 +163,60 @@ export function ScheduleLinking() {
       {loading ? <div className="flex justify-center p-6"><Spinner /></div> : rows.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-sm font-semibold text-slate-500">No {tab.toLowerCase()} unlinked schedules.</div>
       ) : (
-        <div className="space-y-3">
+        <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm">
+          <table className="min-w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-emerald-800 text-left text-[11px] font-black uppercase text-white">
+                <th className="px-2 py-2">USCH No.</th>
+                <th className="px-2 py-2">Party</th>
+                <th className="px-2 py-2">Item</th>
+                <th className="px-2 py-2 whitespace-nowrap">Schedule Date</th>
+                <th className="px-2 py-2 text-right">Qty</th>
+                <th className="px-2 py-2">PO No.</th>
+                <th className="min-w-[280px] px-2 py-2">AI Reason</th>
+                <th className="px-2 py-2">Remarks</th>
+                <th className="px-2 py-2">Entered By</th>
+                {tab === "Linked" && <th className="px-2 py-2">Linked</th>}
+                {tab !== "Pending" && <th className="px-2 py-2">{tab === "Linked" ? "Linked By" : "Rejected By"}</th>}
+                {tab === "Rejected" && <th className="px-2 py-2">Reject Reason</th>}
+                {tab === "Pending" && <th className="px-2 py-2 text-center">Action</th>}
+              </tr>
+            </thead>
+            <tbody>
           {rows.map((row) => {
             const open = openId === row.id;
             const candidates = open ? candidatesFor(row) : [];
             const splitTotal = Object.values(splitQty).reduce((sum, value) => sum + (Number(value) || 0), 0);
+            const colCount = 9 + (tab === "Linked" ? 2 : tab === "Rejected" ? 2 : 1);
             return (
-              <div key={row.id} className={`rounded-xl border-2 bg-white p-3 shadow-sm sm:p-4 ${open ? "border-amber-400" : "border-slate-200"}`}>
-                <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-black text-amber-800">{row.uschNo}</span>
-                      <span className="rounded bg-amber-100 px-2 py-0.5 text-[11px] font-black uppercase text-amber-800">{row.status === "Pending" ? "Not linked" : row.status}</span>
-                    </div>
-                    <div className="text-sm font-bold text-slate-900">{row.companyName}</div>
-                    <div className="text-xs text-slate-600">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</div>
-                    <div className="mt-2 grid max-w-md grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                      {field("Schedule Date", fmtDmy(row.scheduledDate))}
-                      {field("Qty", <b className="text-emerald-700">{fmtQty(row.qty)}</b>)}
-                      {field("PO No.", row.poNumber)}
-                      {field("Remarks", row.remarks)}
-                      {field("Entered By", `${row.enteredBy} • ${dmyTime(row.enteredAt)}`)}
-                      {row.status === "Linked" && field("Linked", row.links.map((link) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", "))}
-                      {row.status !== "Pending" && field(row.status === "Linked" ? "Linked By" : "Rejected By", `${row.linkedBy || "-"} • ${dmyTime(row.linkedAt)}`)}
-                      {row.status === "Rejected" && field("Reason", row.rejectRemark)}
-                    </div>
-                  </div>
-                  {row.status === "Pending" && (
-                    <div className="grid grid-cols-3 gap-2 md:flex md:flex-col">
-                      <button type="button" onClick={() => (open ? setOpenId(null) : openLink(row))} className="rounded-lg bg-sky-600 px-3 py-2.5 text-sm font-bold text-white">{open ? "Close" : "Link"}</button>
-                      <button type="button" onClick={() => createOrder(row)} className="flex items-center justify-center gap-1 rounded-lg border border-emerald-400 bg-emerald-50 px-3 py-2.5 text-sm font-bold text-emerald-800"><Plus className="h-4 w-4" /> Order</button>
-                      <button type="button" onClick={() => { setRejectId(row.id); setRejectRemark(""); setActionError(""); }} className="rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-sm font-bold text-red-700">Reject</button>
-                    </div>
+              <React.Fragment key={row.id}>
+                <tr className={`border-t border-slate-200 align-top ${open ? "bg-amber-50" : "hover:bg-slate-50"}`}>
+                  <td className="px-2 py-2 font-black whitespace-nowrap text-amber-800">{row.uschNo}</td>
+                  <td className="px-2 py-2 font-bold text-slate-900">{row.companyName}</td>
+                  <td className="px-2 py-2 text-slate-700">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</td>
+                  <td className="px-2 py-2 whitespace-nowrap">{fmtDmy(row.scheduledDate)}</td>
+                  <td className="px-2 py-2 text-right font-bold text-emerald-700">{fmtQty(row.qty)}</td>
+                  <td className="px-2 py-2 whitespace-nowrap">{row.poNumber || "-"}</td>
+                  <td className="px-2 py-2 text-violet-900">{row.aiReason || "-"}</td>
+                  <td className="px-2 py-2">{row.remarks || "-"}</td>
+                  <td className="px-2 py-2 whitespace-nowrap">{row.enteredBy}<div className="text-slate-500">{dmyTime(row.enteredAt)}</div></td>
+                  {tab === "Linked" && <td className="px-2 py-2">{row.links.map((link) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", ") || "-"}</td>}
+                  {tab !== "Pending" && <td className="px-2 py-2 whitespace-nowrap">{row.linkedBy || "-"}<div className="text-slate-500">{dmyTime(row.linkedAt)}</div></td>}
+                  {tab === "Rejected" && <td className="px-2 py-2">{row.rejectRemark || "-"}</td>}
+                  {tab === "Pending" && (
+                    <td className="px-2 py-2">
+                      <div className="flex gap-1">
+                        <button type="button" onClick={() => (open ? setOpenId(null) : openLink(row))} className="rounded-md bg-sky-600 px-2.5 py-1.5 text-xs font-bold text-white">{open ? "Close" : "Link"}</button>
+                        <button type="button" onClick={() => createOrder(row)} className="flex items-center gap-0.5 whitespace-nowrap rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-800"><Plus className="h-3.5 w-3.5" /> Order</button>
+                        <button type="button" onClick={() => { setRejectId(row.id); setRejectRemark(""); setActionError(""); }} className="rounded-md border border-red-300 bg-red-50 px-2.5 py-1.5 text-xs font-bold text-red-700">Reject</button>
+                      </div>
+                    </td>
                   )}
-                </div>
-
+                </tr>
                 {open && (
+                  <tr className="bg-amber-50">
+                    <td colSpan={colCount} className="px-3 pb-3">
+
                   <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
@@ -242,10 +257,14 @@ export function ScheduleLinking() {
                     {actionError && <div className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm font-semibold text-red-700">{actionError}</div>}
                     <button type="button" disabled={busy || candidates.length === 0} onClick={() => doLink(row)} className="w-full rounded-lg bg-emerald-600 px-6 py-3 text-base font-bold text-white disabled:opacity-50 sm:w-auto">{busy ? <Spinner /> : "Link and create schedule"}</button>
                   </div>
+                    </td>
+                  </tr>
                 )}
-              </div>
+              </React.Fragment>
             );
           })}
+            </tbody>
+          </table>
         </div>
       )}
 

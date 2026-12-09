@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { scheduleLinkReason, splitPoNumbers, type ReasonOrder } from "./scheduleLinkReason.js";
+
+const order = (over: Partial<ReasonOrder>): ReasonOrder => ({ id: "o", orderNo: "ORD/1", status: "Pending Scheduling", companyId: "c1", companyName: "EMAMI LIMITED-(PACHARIA)", itemId: "i1", poNumber: "6500667932", left: 0, ...over });
+const input = { companyId: "c1", companyName: "EMAMI LIMITED-(PACHARIA)", itemId: "i1", itemName: "PML-ZP-RG-LQ-650ML", poNumber: "6500667932", qty: 2000 };
+
+describe("AI Reason on Pending Schedule Linking", () => {
+  it("splits a PO field with several POs", () => {
+    assert.deepEqual(splitPoNumbers("4500879276,4500879974"), ["4500879276", "4500879974"]);
+    assert.deepEqual(splitPoNumbers("PO-4521"), ["PO-4521"]);
+  });
+
+  it("says when the order on the PO is fully scheduled", () => {
+    const text = scheduleLinkReason(input, [order({ orderNo: "LNCB-2/ORD/26-27/10961", status: "Scheduled" })]);
+    assert.match(text, /LNCB-2\/ORD\/26-27\/10961 on PO 6500667932 is already fully scheduled/);
+    assert.match(text, /\+ Order/);
+  });
+
+  it("says when the order has too little left", () => {
+    assert.match(scheduleLinkReason(input, [order({ orderNo: "ORD/9", left: 60 })]), /Order ORD\/9 on PO 6500667932 has only 60 left to schedule; this schedule asks 2,000/);
+  });
+
+  it("says when several orders could take it", () => {
+    assert.match(scheduleLinkReason(input, [order({ orderNo: "A", left: 3000 }), order({ id: "b", orderNo: "B", left: 2500 })]), /^2 orders could take it \(A: 3,000 left, B: 2,500 left\)/);
+  });
+
+  it("says when the mail's total was too big for the one order", () => {
+    assert.match(scheduleLinkReason({ ...input, mailTotal: 5000 }, [order({ left: 3000 })]), /not for the mail's total of 5,000/);
+  });
+
+  it("finds the order under another party", () => {
+    const text = scheduleLinkReason({ ...input, companyId: "c9", companyName: "EMAMI LIMITED" }, [order({ orderNo: "ORD/5", left: 2000 })]);
+    assert.match(text, /Party not matched: order ORD\/5 .* under "EMAMI LIMITED-\(PACHARIA\)", but the AI read the party as "EMAMI LIMITED"/);
+  });
+
+  it("covers no order, other items, an unmatched item and two POs", () => {
+    assert.equal(scheduleLinkReason(input, []), "No order found for PO 6500667932.");
+    assert.match(scheduleLinkReason(input, [order({ itemId: "i2" })]), /has orders for other items, but none for this item/);
+    assert.match(scheduleLinkReason({ ...input, itemId: "" }, []), /not matched to an ERP item/);
+    assert.match(scheduleLinkReason({ ...input, poNumber: "4500879276,4500879974" }, []), /The PO field has 2 POs/);
+    assert.match(scheduleLinkReason(input, [order({ status: "Pending PH" })]), /is in Pending PH, not yet in Pending Scheduling/);
+  });
+});

@@ -19,6 +19,7 @@ import { registerSalesOrderSync } from "./salesOrderSync.js";
 import { registerMailIntake } from "./mailIntake.js";
 import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
+import { explainUnlinkedSchedule } from "./scheduleLinkReason.js";
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
 import { computeApprovalChanges, insertApprovalLogs, listApprovalLogs } from "./approvalLog.js";
@@ -19631,7 +19632,9 @@ function hasExactPage(user: AuthUser, page: string) {
 let unlinkedScheduleTableReady = false;
 async function ensureUnlinkedScheduleTable(db: mysql.Pool | mysql.PoolConnection) {
   if (unlinkedScheduleTableReady) return;
-  await db.query("CREATE TABLE IF NOT EXISTS `unlinked_schedules` (id VARCHAR(64) NOT NULL PRIMARY KEY, uschNo VARCHAR(50) NOT NULL, companyId VARCHAR(64) NULL, companyName VARCHAR(255) NULL, itemSource VARCHAR(20) NULL, itemId VARCHAR(64) NULL, itemName VARCHAR(500) NULL, erpCode VARCHAR(100) NULL, scheduledDate VARCHAR(20) NOT NULL, qty DECIMAL(15,2) NOT NULL, poNumber VARCHAR(100) NULL, remarks VARCHAR(500) NULL, status VARCHAR(20) NOT NULL DEFAULT 'Pending', enteredById VARCHAR(64) NULL, enteredBy VARCHAR(255) NULL, enteredAt VARCHAR(40) NULL, linkedBy VARCHAR(255) NULL, linkedAt VARCHAR(40) NULL, links TEXT NULL, rejectRemark VARCHAR(500) NULL, whatsappSendStatus VARCHAR(30) NULL, whatsappSendError TEXT NULL, whatsappSentAt VARCHAR(40) NULL, KEY idx_usch_status (status), UNIQUE KEY uq_usch_no (uschNo))");
+  await db.query("CREATE TABLE IF NOT EXISTS `unlinked_schedules` (id VARCHAR(64) NOT NULL PRIMARY KEY, uschNo VARCHAR(50) NOT NULL, companyId VARCHAR(64) NULL, companyName VARCHAR(255) NULL, itemSource VARCHAR(20) NULL, itemId VARCHAR(64) NULL, itemName VARCHAR(500) NULL, erpCode VARCHAR(100) NULL, scheduledDate VARCHAR(20) NOT NULL, qty DECIMAL(15,2) NOT NULL, poNumber VARCHAR(100) NULL, remarks VARCHAR(500) NULL, status VARCHAR(20) NOT NULL DEFAULT 'Pending', enteredById VARCHAR(64) NULL, enteredBy VARCHAR(255) NULL, enteredAt VARCHAR(40) NULL, linkedBy VARCHAR(255) NULL, linkedAt VARCHAR(40) NULL, links TEXT NULL, rejectRemark VARCHAR(500) NULL, whatsappSendStatus VARCHAR(30) NULL, whatsappSendError TEXT NULL, whatsappSentAt VARCHAR(40) NULL, aiReason VARCHAR(1000) NULL, KEY idx_usch_status (status), UNIQUE KEY uq_usch_no (uschNo))");
+  // AI Reason (owner, 9-Dec-2026): why the AI did not add the schedule to an order.
+  await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN aiReason VARCHAR(1000) NULL").catch((error) => { if ((error as any)?.code !== "ER_DUP_FIELDNAME") throw error; });
   unlinkedScheduleTableReady = true;
 }
 async function generateUschNo(db: mysql.Pool | mysql.PoolConnection, dateKey: string) {
@@ -19784,6 +19787,13 @@ app.get("/api/unlinked-schedules", async (req, res) => {
     const [rows] = status === "All"
       ? await db.query("SELECT * FROM `unlinked_schedules` ORDER BY enteredAt DESC LIMIT 1000")
       : await db.query("SELECT * FROM `unlinked_schedules` WHERE status = ? ORDER BY enteredAt DESC LIMIT 1000", [status]);
+    // AI schedules saved before the AI Reason existed get one worked out now, once.
+    for (const row of (rows as any[]).filter((entry) => entry.status === "Pending" && !entry.aiReason && /^Saved by AI/i.test(String(entry.remarks || ""))).slice(0, 50)) {
+      const reason = await explainUnlinkedSchedule(db, { companyId: String(row.companyId || ""), companyName: String(row.companyName || ""), itemId: String(row.itemId || ""), itemName: String(row.itemName || ""), poNumber: String(row.poNumber || ""), qty: Number(row.qty || 0) });
+      if (!reason) continue;
+      row.aiReason = `${reason} (checked ${showDmy(indiaTodayKey())})`;
+      await db.query("UPDATE `unlinked_schedules` SET aiReason = ? WHERE id = ? AND aiReason IS NULL", [row.aiReason.slice(0, 1000), row.id]);
+    }
     return res.json((rows as any[]).map((row) => { let links: any[] = []; try { links = JSON.parse(String(row.links || "[]")); } catch { links = []; } return { ...row, qty: Number(row.qty || 0), links }; }));
   } catch (error) {
     console.error("[unlinked-schedules] list failed", (error as Error).message);
@@ -19812,8 +19822,8 @@ async function insertUnlinkedSchedule(db: mysql.Pool, body: any, user: { id: str
     uschNo = await generateUschNo(db, scheduledDate);
     try {
       await db.query(
-        "INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending')",
-        [id, uschNo, companyId, String(company.name || ""), String(body?.itemSource || "FG").slice(0, 20), String(body?.itemId || "").slice(0, 64) || null, itemName, String(body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(body?.poNumber || "").trim().slice(0, 100) || null, String(body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString()]
+        "INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus, aiReason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending', ?)",
+        [id, uschNo, companyId, String(company.name || ""), String(body?.itemSource || "FG").slice(0, 20), String(body?.itemId || "").slice(0, 64) || null, itemName, String(body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(body?.poNumber || "").trim().slice(0, 100) || null, String(body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString(), String(body?.aiReason || "").trim().slice(0, 1000) || null]
       );
       break;
     } catch (error) {
