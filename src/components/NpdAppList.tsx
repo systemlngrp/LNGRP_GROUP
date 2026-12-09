@@ -149,7 +149,7 @@ export function NpdAppList<T extends { id?: string }>({
       <div className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
-            <tr>{onEdit && <th rowSpan={2} className="sticky left-0 z-[2] border border-slate-600 px-2 py-2 text-center">Edit</th>}{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}</tr>
+            <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}{onEdit && <th rowSpan={2} className="sticky right-0 z-[2] w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
             <tr>{shownColumns.map((column) => (
               <th key={column.key} className="border border-slate-600 bg-slate-700 p-1">
                 <input value={columnFilters[column.key] || ""} onChange={(event) => { setColumnFilters((prev) => ({ ...prev, [column.key]: event.target.value })); pagination.setPage(1); }} placeholder="Filter…" className="h-7 w-full min-w-[70px] rounded border border-slate-400 bg-white px-1.5 text-xs font-normal normal-case text-slate-900" />
@@ -159,12 +159,12 @@ export function NpdAppList<T extends { id?: string }>({
           <tbody>
             {pagination.paginatedItems.map((row, index) => (
               <tr key={row.id || index} onClick={() => setOpen(row)} className="group cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
+                {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{cell(row, column)}</td>)}
                 {onEdit && (
-                  <td className="sticky left-0 z-[1] border border-slate-300 bg-white px-1.5 py-1.5 text-center align-top group-odd:bg-white group-even:bg-slate-50 group-hover:bg-sky-50">
+                  <td className="sticky right-0 z-[1] w-[1%] whitespace-nowrap border border-slate-300 bg-white px-1.5 py-1.5 text-center align-top group-odd:bg-white group-even:bg-slate-50 group-hover:bg-sky-50">
                     <button type="button" onClick={(event) => { event.stopPropagation(); onEdit(row); }} className="rounded-lg border-2 border-orange-600 bg-white px-2.5 py-0.5 text-xs font-bold text-orange-700 hover:bg-orange-50">Edit</button>
                   </td>
                 )}
-                {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{cell(row, column)}</td>)}
               </tr>
             ))}
             {!pagination.paginatedItems.length && <tr><td colSpan={Math.max(shownColumns.length + (onEdit ? 1 : 0), 1)} className="p-6 text-center text-sm text-slate-500">{loading ? "Loading…" : "No records."}</td></tr>}
