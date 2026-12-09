@@ -10,10 +10,10 @@ import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { ColorMaster } from "../types";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
-export function ColorMasters() {
+export function ColorMasters({ entity = "color_masters", title = "Color Master" }: { entity?: string; title?: string } = {}) {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
-  const [colors, setColors] = useData<ColorMaster>("color_masters", []);
+  const [colors, setColors] = useData<ColorMaster>(entity, []);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -82,7 +82,7 @@ export function ColorMasters() {
       {isFormOpen ? (
         <h2 className="text-center text-xl font-bold uppercase tracking-tight text-black">{editingId ? "Edit Color" : "New Color"}</h2>
       ) : (
-        <MasterHeader title="Color Master" addLabel="Add Color" onAdd={() => setIsFormOpen(true)} />
+        <MasterHeader title={title} addLabel="Add Color" onAdd={() => setIsFormOpen(true)} />
       )}
 
       {isFormOpen ? (
