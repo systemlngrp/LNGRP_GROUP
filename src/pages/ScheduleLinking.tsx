@@ -45,7 +45,7 @@ const splitPos = (value: unknown) => {
   return list.map(loosePo).filter(Boolean);
 };
 const STATUSES = [
-  { key: "Qty request pending", tile: "bg-violet-600", badge: "bg-violet-100 text-violet-900 border-violet-400" },
+  { key: "Waiting Admin qty approval", tile: "bg-violet-600", badge: "bg-violet-100 text-violet-900 border-violet-400" },
   { key: "Party mismatch", tile: "bg-fuchsia-600", badge: "bg-fuchsia-100 text-fuchsia-900 border-fuchsia-400" },
   { key: "Item not matched", tile: "bg-orange-600", badge: "bg-orange-100 text-orange-900 border-orange-400" },
   { key: "No order / new PO", tile: "bg-red-600", badge: "bg-red-100 text-red-900 border-red-400" },
@@ -59,7 +59,7 @@ type LinkStatus = (typeof STATUSES)[number]["key"];
 // One short status per pending row, read from the AI Reason, so the tiles show where things are stuck.
 const statusOf = (row: { qtyRequestId?: string | null; aiReason?: string | null; poNumber?: string | null }): LinkStatus => {
   const reason = String(row.aiReason || "");
-  if (row.qtyRequestId || /^Qty increase of/i.test(reason)) return "Qty request pending";
+  if (row.qtyRequestId || /^Qty increase of/i.test(reason)) return "Waiting Admin qty approval";
   if (/^Party (mismatch|not matched)/i.test(reason)) return "Party mismatch";
   if (/was not matched to (an|its) ERP item/i.test(reason)) return "Item not matched";
   if (/No order found for|has orders for other items|No PO number in the mail/i.test(reason)) return "No order / new PO";
@@ -98,7 +98,6 @@ export function ScheduleLinking() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [notice, setNotice] = useState("");
-  const [showOther, setShowOther] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [statusFilter, setStatusFilter] = useState<LinkStatus | null>(null);
 
@@ -157,6 +156,8 @@ export function ScheduleLinking() {
           return { order, companyName: companies.find((company) => String(company.id) === String(order.companyId))?.name || "", itemKey: orderItemKey(order), itemName, erp, orderQty: Number(order.qty || 0), scheduledQty: totals.activeScheduled, yetToSchedule: Math.max(0, totals.yetToSchedule), sameItem, samePo: true, otherParty: String(order.companyId) !== String(row.companyId), rank: 0 };
         })
         .filter((entry) => entry.sameItem))
+      // Only orders of the same item are offered (PKJ: other items of the party only confuse).
+      .filter((order) => order.sameItem)
       .sort((a, b) => a.rank - b.rank || b.yetToSchedule - a.yetToSchedule);
   }, [companies, gstParties, orders, pendingAll, resolveOrderItem, schedules]);
 
@@ -205,7 +206,7 @@ export function ScheduleLinking() {
     // No order can take it all: the one order on the same PO and item takes it with an Additional Qty.
     const preferred = candidates.find((order) => order.samePo && order.yetToSchedule >= row.qty) || (candidates.length === 1 && candidates[0].yetToSchedule >= row.qty ? candidates[0] : undefined) || (!candidates.some((order) => order.yetToSchedule >= row.qty) && samePoItem.length === 1 ? samePoItem[0] : undefined);
     setSplitQty(preferred ? { [preferred.order.id]: String(row.qty) } : {});
-    setShowOther(false);
+    
     const today = indiaToday();
     setLinkDate(row.scheduledDate < today ? today : row.scheduledDate);
     setOpenId(row.id);
@@ -349,7 +350,6 @@ export function ScheduleLinking() {
           {(tab === "Pending" && statusFilter ? rows.filter((row) => statusOf(row) === statusFilter) : rows).map((row) => {
             const open = openId === row.id;
             const candidates = open ? candidatesFor(row) : [];
-            const splitTotal = Object.values(splitQty).reduce((sum, value) => sum + (Number(value) || 0), 0);
             const colCount = tab === "Pending" ? 11 : 10;
             const status = statusOf(row);
             const reason = row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "";
@@ -402,26 +402,30 @@ export function ScheduleLinking() {
                     <td colSpan={colCount} className="!text-left px-3 pb-3">
 
                   <div className="mt-3 space-y-3 border-t border-black pt-3 text-left">
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
                       <div>
                         <label className="mb-1 block text-xs font-bold uppercase text-black">Schedule Date</label>
                         <input type="date" min={indiaToday()} value={linkDate} onChange={(event) => setLinkDate(event.target.value)} className="w-full rounded-lg border border-black px-3 py-2.5 text-base sm:max-w-xs sm:text-sm" />
                         {row.scheduledDate < indiaToday() && <p className="mt-1 text-xs font-semibold text-amber-700">Entered for {fmtDmy(row.scheduledDate)}, which has passed — pick today or later.</p>}
                       </div>
-                      <div className="self-end text-sm font-bold">
-                        Linked qty: <span className={Math.abs(splitTotal - row.qty) < 1e-9 ? "text-emerald-700" : "text-red-600"}>{fmtQty(splitTotal)}</span> / {fmtQty(row.qty)}
-                      </div>
                     </div>
                     {(() => {
-                      const matches = candidates.filter((order) => order.sameItem);
-                      if (!matches.length) return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">No pending order of this item{row.poNumber ? ` on PO ${row.poNumber}` : ""}. Use “+ Order” to create one, then link.</div>;
-                      if (matches[0].yetToSchedule >= row.qty) return null;
-                      const room = matches.reduce((sum, order) => sum + Math.max(0, order.yetToSchedule), 0);
-                      return <div className="rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900">The matching order{matches.length === 1 ? "" : "s"} can take only {fmtQty(room)} of {fmtQty(row.qty)}.{room < row.qty ? " If the customer raised the PO qty, put the full qty in Link Qty: the extra shows as Additional Qty and goes for Admin approval, then the schedule links itself. Otherwise use “+ Order”." : " Split the qty across them."}</div>;
+                      const note = "rounded-lg border border-amber-300 bg-amber-100 p-2 text-xs font-semibold text-amber-900";
+                      if (row.qtyRequestId) return <div className="rounded-lg border border-violet-300 bg-violet-100 p-2 text-xs font-semibold text-violet-900">{reason || "A qty increase for this schedule"} Nothing more to do here until Admin decides.</div>;
+                      if (!candidates.length) return <div className={note}>No pending order of this item{row.poNumber ? ` on PO ${row.poNumber}` : ""}. Use “+ Order” to create one, then link.</div>;
+                      if (candidates[0].yetToSchedule >= row.qty) return null;
+                      const room = candidates.reduce((sum, order) => sum + Math.max(0, order.yetToSchedule), 0);
+                      if (room >= row.qty) return <div className={note}>No single order has {fmtQty(row.qty)} left. Together they have {fmtQty(room)}: split the qty across them.</div>;
+                      const top = candidates.find((order) => order.samePo) || candidates[0];
+                      const extra = Math.ceil(row.qty - Math.max(0, top.yetToSchedule) - 1e-9);
+                      return (
+                        <div className={note}>
+                          Order {top.order.orderNo} has {fmtQty(Math.max(0, top.yetToSchedule))} left; this schedule is {fmtQty(row.qty)}.
+                          {top.samePo ? <> Enter {fmtQty(row.qty)} in its Link Qty to raise the order by {fmtQty(extra)}: Admin approves the extra, then the schedule links itself. For a new lot, use “+ Order” instead.</> : <> Use “+ Order” to create an order for this PO.</>}
+                        </div>
+                      );
                     })()}
-                    {candidates.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-black p-3 text-center text-sm font-semibold text-black">No pending order of this party. Use “+ Order” to create one, then link.</div>
-                    ) : (
+                    {row.qtyRequestId || candidates.length === 0 ? null : (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-black">Enter the qty on the order (split across orders if one is not enough):</p>
                         <div data-plain-table className="rounded-lg border border-black bg-white">
@@ -459,13 +463,13 @@ export function ScheduleLinking() {
                               </tr>
                             </thead>
                             <tbody>
-                              {candidates.filter((order) => order.sameItem || order.samePo || showOther).map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
+                              {candidates.map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
                                 <tr key={order.order.id} className={`align-top ${order.samePo && order.sameItem ? "bg-emerald-50" : order.sameItem ? "bg-sky-50" : "bg-white"}`}>
                                   <td className="!text-left px-1 py-1 font-black text-black">{order.order.orderNo}</td>
                                   <td className="!text-left px-1 py-1">
                                     <div className="flex flex-wrap gap-0.5">
                                       {order.samePo && <span className="rounded bg-emerald-600 px-1 text-[9px] font-bold text-white">PO</span>}
-                                      {order.sameItem ? <span className="rounded bg-sky-600 px-1 text-[9px] font-bold text-white">ITEM</span> : <span className="rounded bg-orange-600 px-1 text-[9px] font-bold text-white">OTHER ITEM</span>}
+                                      <span className="rounded bg-sky-600 px-1 text-[9px] font-bold text-white">ITEM</span>
                                     </div>
                                   </td>
                                   <td className={`!text-left px-1 py-1 font-semibold ${order.otherParty ? "text-violet-800" : "text-black"}`}>{order.companyName}</td>
@@ -498,14 +502,10 @@ export function ScheduleLinking() {
                             </tbody>
                           </table>
                         </div>
-                        {(() => {
-                          const hidden = candidates.filter((order) => !order.sameItem && !order.samePo).length;
-                          return hidden ? <button type="button" onClick={() => setShowOther((value) => !value)} className="text-xs font-bold text-sky-700 underline">{showOther ? "Hide" : "Show"} {hidden} other item order{hidden === 1 ? "" : "s"} of this party</button> : null;
-                        })()}
                       </div>
                     )}
                     {actionError && <div className="rounded-lg border border-red-300 bg-red-50 p-2 text-sm font-semibold text-red-700">{actionError}</div>}
-                    <button type="button" disabled={busy || candidates.length === 0} onClick={() => doLink(row)} className="w-full rounded-lg bg-emerald-600 px-6 py-3 text-base font-bold text-white disabled:opacity-50 sm:w-auto">{busy ? <Spinner /> : candidates.some((order) => Number(splitQty[order.order.id] || 0) > order.yetToSchedule + 1e-9) ? "Request Additional Qty and link" : "Link and create schedule"}</button>
+                    {!row.qtyRequestId && candidates.length > 0 && <button type="button" disabled={busy} onClick={() => doLink(row)} className="w-full rounded-lg bg-emerald-600 px-6 py-3 text-base font-bold text-white disabled:opacity-50 sm:w-auto">{busy ? <Spinner /> : candidates.some((order) => Number(splitQty[order.order.id] || 0) > order.yetToSchedule + 1e-9) ? "Request Additional Qty and link" : "Link and create schedule"}</button>}
                   </div>
                     </td>
                   </tr>
