@@ -19113,9 +19113,9 @@ async function createOrderQtyRequest(db, user, input, options = {}) {
             await db.query("DELETE FROM `order_qty_requests` WHERE id = ? AND status = 'Pending'", [request.id]);
             return qtyFail({ error });
         }
-        return qtyOk({ ok: true, status: "Approved", newQty: request.currentQty + additionalQty });
+        return qtyOk({ ok: true, id: request.id, status: "Approved", newQty: request.currentQty + additionalQty });
     }
-    return qtyOk({ ok: true, status: "Pending" });
+    return qtyOk({ ok: true, id: request.id, status: "Pending" });
 }
 app.post("/api/order-qty-requests", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
@@ -19159,12 +19159,14 @@ app.post("/api/order-qty-requests/:id/decision", async (req, res) => {
         const who = String(user.name || user.email || "Admin");
         if (decision === "Reject") {
             await db.query("UPDATE `order_qty_requests` SET status = 'Rejected', decidedBy = ?, decidedAt = ?, decisionRemark = ? WHERE id = ? AND status = 'Pending'", [who, new Date().toISOString(), remark.slice(0, 500), request.id]);
+            await unlinkedAfterQtyRejected(db, String(request.id), remark).catch((error) => console.warn("[unlinked-schedules] qty reject note failed", error.message));
             return res.json({ ok: true, status: "Rejected" });
         }
         const error = await applyOrderQtyRequest(db, request, who, remark);
         if (error)
             return res.status(400).json({ error });
-        return res.json({ ok: true, status: "Approved" });
+        const linked = await linkUnlinkedAfterQty(db, String(request.id)).catch((linkError) => { console.warn("[unlinked-schedules] auto-link failed", linkError.message); return ""; });
+        return res.json({ ok: true, status: "Approved", linked });
     }
     catch (error) {
         console.error("[order-qty-requests] decision failed", error.message);
@@ -19194,6 +19196,11 @@ async function ensureUnlinkedScheduleTable(db) {
     await db.query("CREATE TABLE IF NOT EXISTS `unlinked_schedules` (id VARCHAR(64) NOT NULL PRIMARY KEY, uschNo VARCHAR(50) NOT NULL, companyId VARCHAR(64) NULL, companyName VARCHAR(255) NULL, itemSource VARCHAR(20) NULL, itemId VARCHAR(64) NULL, itemName VARCHAR(500) NULL, erpCode VARCHAR(100) NULL, scheduledDate VARCHAR(20) NOT NULL, qty DECIMAL(15,2) NOT NULL, poNumber VARCHAR(100) NULL, remarks VARCHAR(500) NULL, status VARCHAR(20) NOT NULL DEFAULT 'Pending', enteredById VARCHAR(64) NULL, enteredBy VARCHAR(255) NULL, enteredAt VARCHAR(40) NULL, linkedBy VARCHAR(255) NULL, linkedAt VARCHAR(40) NULL, links TEXT NULL, rejectRemark VARCHAR(500) NULL, whatsappSendStatus VARCHAR(30) NULL, whatsappSendError TEXT NULL, whatsappSentAt VARCHAR(40) NULL, aiReason VARCHAR(1000) NULL, KEY idx_usch_status (status), UNIQUE KEY uq_usch_no (uschNo))");
     // AI Reason (owner, 9-Dec-2026): why the AI did not add the schedule to an order.
     await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN aiReason VARCHAR(1000) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME")
+        throw error; });
+    // Extra PO qty (owner, 9-Dec-2026): the Change Qty request raised for this schedule; on approval it links itself.
+    await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN qtyRequestId VARCHAR(64) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME")
+        throw error; });
+    await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN qtyRequestOrderId VARCHAR(64) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME")
         throw error; });
     unlinkedScheduleTableReady = true;
 }
@@ -19381,7 +19388,7 @@ app.get("/api/unlinked-schedules", async (req, res) => {
             ? await db.query("SELECT * FROM `unlinked_schedules` ORDER BY enteredAt DESC LIMIT 1000")
             : await db.query("SELECT * FROM `unlinked_schedules` WHERE status = ? ORDER BY enteredAt DESC LIMIT 1000", [status]);
         // Pending AI schedules: the AI Reason is checked again against today's orders on every load.
-        for (const row of rows.filter((entry) => entry.status === "Pending" && /^Saved by AI/i.test(String(entry.remarks || ""))).slice(0, 50)) {
+        for (const row of rows.filter((entry) => entry.status === "Pending" && !entry.qtyRequestId && /^Saved by AI/i.test(String(entry.remarks || ""))).slice(0, 50)) {
             const reason = await explainUnlinkedSchedule(db, { companyId: String(row.companyId || ""), companyName: String(row.companyName || ""), itemId: String(row.itemId || ""), itemName: String(row.itemName || ""), poNumber: String(row.poNumber || ""), qty: Number(row.qty || 0) });
             if (!reason)
                 continue;
@@ -19455,6 +19462,99 @@ app.post("/api/unlinked-schedules", async (req, res) => {
         return res.status(500).json({ error: "Unable to save the unlinked schedule." });
     }
 });
+/** Links an Unlinked Schedule to the order of its approved Change Qty request (whole qty). Returns the schedule no., or "". */
+async function linkUnlinkedAfterQty(db, requestId) {
+    await ensureUnlinkedScheduleTable(db);
+    const [rows] = await db.query("SELECT * FROM `unlinked_schedules` WHERE qtyRequestId = ? AND status = 'Pending' LIMIT 1", [requestId]);
+    const usch = rows[0];
+    if (!usch)
+        return "";
+    const today = indiaTodayKey();
+    const scheduledDate = String(usch.scheduledDate || "") < today ? today : String(usch.scheduledDate || "");
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const result = await addScheduleToOrder(conn, { orderId: String(usch.qtyRequestOrderId || ""), scheduledDate, qty: Number(usch.qty || 0), who: "Auto-link after qty approval" });
+        if ("error" in result) {
+            await conn.rollback();
+            await db.query("UPDATE `unlinked_schedules` SET qtyRequestId = NULL, aiReason = ? WHERE id = ?", [`Qty increase approved, but the schedule could not be linked: ${result.error} Link it by hand.`.slice(0, 1000), usch.id]);
+            return "";
+        }
+        const links = [{ orderId: String(usch.qtyRequestOrderId), orderNo: result.orderNo, scheduleId: result.id, scheduleNo: result.scheduleNo, qty: Number(usch.qty || 0), scheduledDate }];
+        await conn.query("UPDATE `unlinked_schedules` SET status = 'Linked', linkedBy = ?, linkedAt = ?, links = ? WHERE id = ? AND status = 'Pending'", ["Auto-link after qty approval", new Date().toISOString(), JSON.stringify(links), usch.id]);
+        await conn.commit();
+        publishRealtimeDataChange(["orders", "orders_schedule"]);
+        return String(result.scheduleNo || "");
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { /* ignore */ }
+        throw error;
+    }
+    finally {
+        conn.release();
+    }
+}
+async function unlinkedAfterQtyRejected(db, requestId, remark) {
+    await ensureUnlinkedScheduleTable(db);
+    await db.query("UPDATE `unlinked_schedules` SET qtyRequestId = NULL, aiReason = ? WHERE qtyRequestId = ? AND status = 'Pending'", [`The qty increase was rejected (${remark}). Use + Order, or link it another way.`.slice(0, 1000), requestId]);
+}
+// Extra PO qty (owner, 9-Dec-2026): raises a Change Qty request on the order for what the
+// schedule needs beyond its balance; when Admin approves, the schedule links itself.
+app.post("/api/unlinked-schedules/:id/qty-request", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!hasExactPage(user, SCHEDULE_LINKING_PAGE))
+        return res.status(403).json({ error: "You do not have access to link schedules." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        await ensureUnlinkedScheduleTable(db);
+        const [rows] = await db.query("SELECT * FROM `unlinked_schedules` WHERE id = ? LIMIT 1", [String(req.params.id || "")]);
+        const usch = rows[0];
+        if (!usch)
+            return res.status(404).json({ error: "Unlinked schedule not found." });
+        if (String(usch.status) !== "Pending")
+            return res.status(400).json({ error: `${usch.uschNo} is already ${usch.status}.` });
+        if (usch.qtyRequestId)
+            return res.status(400).json({ error: `${usch.uschNo} already has a qty request waiting for approval.` });
+        const orderId = String(req.body?.orderId || "").trim();
+        const [orderRows] = await db.query("SELECT o.id, o.orderNo, o.qty, o.orderDate, o.cancelledQty, o.status, o.companyId, c.gstNo FROM `orders` o LEFT JOIN `companies` c ON c.id = o.companyId WHERE o.id = ? LIMIT 1", [orderId]);
+        const order = orderRows[0];
+        if (!order)
+            return res.status(404).json({ error: "Order not found." });
+        if (String(order.companyId || "") !== String(usch.companyId || "")) {
+            const [gstRows] = await db.query("SELECT gstNo FROM `companies` WHERE id = ? LIMIT 1", [String(usch.companyId || "")]);
+            const gst = (value) => String(value || "").replace(/[^A-Z0-9]/gi, "").toUpperCase();
+            const own = gst(gstRows[0]?.gstNo);
+            if (own.length !== 15 || own !== gst(order.gstNo))
+                return res.status(400).json({ error: "An order of another company cannot be used." });
+        }
+        if (!["Pending Scheduling", "Scheduled"].includes(String(order.status || "")))
+            return res.status(400).json({ error: `${order.orderNo} is ${order.status || "-"}; the qty can be raised only on an approved order.` });
+        const [scheduleRows] = await db.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [orderId]);
+        const { yetToSchedule } = orderScheduleUse(order, scheduleRows);
+        const extra = Math.ceil(Number(usch.qty || 0) - Math.max(0, yetToSchedule) - 1e-9);
+        if (extra <= 0)
+            return res.status(400).json({ error: `${order.orderNo} can already take this schedule; use Link.` });
+        const result = await createOrderQtyRequest(db, user, { orderId, additionalQty: extra, reason: `Extra PO qty for ${usch.uschNo} (schedule ${Number(usch.qty || 0)} on ${showDmy(usch.scheduledDate)})` });
+        if (result.code >= 400)
+            return res.status(result.code).json(result.body);
+        await db.query("UPDATE `unlinked_schedules` SET qtyRequestId = ?, qtyRequestOrderId = ?, aiReason = ? WHERE id = ?", [String(result.body.id), orderId, `Qty increase of ${extra.toLocaleString("en-IN")} requested on ${order.orderNo} by ${user.name || user.email || "User"}; waiting for Admin approval in Pending Qty Approval. It links itself once approved.`, usch.id]);
+        let linked = "";
+        if (result.body.status === "Approved")
+            linked = await linkUnlinkedAfterQty(db, String(result.body.id));
+        return res.json({ ok: true, status: result.body.status, extra, orderNo: order.orderNo, linked });
+    }
+    catch (error) {
+        console.error("[unlinked-schedules] qty request failed", error.message);
+        return res.status(500).json({ error: "Unable to raise the qty request." });
+    }
+});
 app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
@@ -19496,8 +19596,14 @@ app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
             const [orderRows] = await conn.query("SELECT companyId FROM `orders` WHERE id = ? LIMIT 1", [part.orderId]);
             const companyId = String(orderRows[0]?.companyId || "");
             if (companyId && usch.companyId && companyId !== String(usch.companyId)) {
-                await conn.rollback();
-                return res.status(400).json({ error: "An order of another company cannot be linked." });
+                // A party with the same GSTIN (e.g. EMAMI LIMITED and EMAMI LIMITED-(PACHARIA)) may be linked (owner, 9-Dec-2026).
+                const [gstRows] = await conn.query("SELECT id, gstNo FROM `companies` WHERE id IN (?, ?)", [companyId, String(usch.companyId)]);
+                const gsts = gstRows.map((row) => String(row.gstNo || "").replace(/[^A-Z0-9]/gi, "").toUpperCase());
+                const sameGst = gsts.length === 2 && gsts[0].length === 15 && gsts[0] === gsts[1];
+                if (!sameGst) {
+                    await conn.rollback();
+                    return res.status(400).json({ error: "An order of another company cannot be linked." });
+                }
             }
             const result = await addScheduleToOrder(conn, { orderId: part.orderId, scheduledDate, qty: part.qty, who });
             if ("error" in result) {
