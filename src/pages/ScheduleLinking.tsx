@@ -237,18 +237,24 @@ export function ScheduleLinking() {
         <div data-plain-table className="rounded-xl border border-black bg-white shadow-sm">
           <table className="w-full table-fixed border-collapse text-xs [&_td]:border [&_th]:border [&_td]:border-black [&_th]:border-black">
             <colgroup>
-              <col className="w-[125px]" />
-              <col className="w-[230px]" />
+              <col className="w-[112px]" />
+              <col className="w-[96px]" />
+              <col className="w-[12%]" />
+              <col />
+              <col className="w-[74px]" />
               <col className="w-[82px]" />
               <col className="w-[58px]" />
-              <col className="w-[96px]" />
-              <col />
-              <col className={tab === "Pending" ? "w-[176px]" : "w-[18%]"} />
+              <col className="w-[100px]" />
+              <col className="w-[28%]" />
+              <col className={tab === "Pending" ? "w-[172px]" : "w-[18%]"} />
             </colgroup>
             <thead>
               <tr className="bg-emerald-800 text-[11px] font-black uppercase text-white">
-                <th className="!text-left px-1.5 py-1">USCH No. / Entered</th>
-                <th className="!text-left px-1.5 py-1">Party / Item</th>
+                <th className="!text-left px-1.5 py-1">USCH No.</th>
+                <th className="!text-left px-1.5 py-1">Entry Time</th>
+                <th className="!text-left px-1.5 py-1">Party</th>
+                <th className="!text-left px-1.5 py-1">Item</th>
+                <th className="!text-left px-1.5 py-1">ERP</th>
                 <th className="!text-left px-1.5 py-1">Sch. Date</th>
                 <th className="!text-right px-1.5 py-1">Qty</th>
                 <th className="!text-left px-1.5 py-1">PO No.</th>
@@ -261,28 +267,28 @@ export function ScheduleLinking() {
             const open = openId === row.id;
             const candidates = open ? candidatesFor(row) : [];
             const splitTotal = Object.values(splitQty).reduce((sum, value) => sum + (Number(value) || 0), 0);
-            const colCount = 7;
+            const colCount = 10;
             const reason = row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "";
-            const long = reason.length > 200;
+            const long = reason.length > 150;
             return (
               <React.Fragment key={row.id}>
                 <tr className={`border-t border-black align-top ${open ? "bg-amber-50" : "hover:bg-amber-50"}`}>
                   <td className="!text-left px-1.5 py-1">
                     <div className="font-black text-amber-800">{row.uschNo}</div>
-                    <div className="text-[10px] font-semibold leading-tight text-black">{row.enteredBy} • {dmyTime(row.enteredAt)}{row.remarks ? ` • ${row.remarks}` : ""}</div>
+                    {row.remarks && !/^Saved by AI/i.test(row.remarks) && <div className="text-[10px] font-semibold leading-tight text-black">{row.remarks}</div>}
                     {row.qtyRequestId && <div className="mt-1 w-fit rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black uppercase text-violet-800">Qty request pending</div>}
                   </td>
-                  <td className="!text-left px-1.5 py-1">
-                    <div className="font-bold text-black">{row.companyName}</div>
-                    <div className="break-words font-semibold text-black">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</div>
-                  </td>
+                  <td className="!text-left px-1.5 py-1 font-semibold text-black">{dmyTime(row.enteredAt)}{row.enteredBy && row.enteredBy !== "AI" ? <div className="text-[10px]">{row.enteredBy}</div> : null}</td>
+                  <td className="!text-left px-1.5 py-1 font-bold text-black">{row.companyName}</td>
+                  <td className="!text-left px-1.5 py-1 break-words font-semibold text-black">{row.itemName}</td>
+                  <td className="!text-left px-1.5 py-1 text-black">{row.erpCode || "-"}</td>
                   <td className="!text-left px-1.5 py-1">{fmtDmy(row.scheduledDate)}</td>
                   <td className="!text-right px-1.5 py-1 font-bold text-emerald-700">{fmtQty(row.qty)}</td>
                   <td className="!text-left px-1.5 py-1 break-all">{row.poNumber || "-"}</td>
                   <td className="!text-left px-1.5 py-1 font-semibold leading-snug text-violet-900" title={reason}>
                     {reason ? (
                       <>
-                        <span className={long && !expanded[row.id] ? "line-clamp-2" : ""}>{reason}</span>
+                        <span className={long && !expanded[row.id] ? "line-clamp-3" : ""}>{reason}</span>
                         {long && <button type="button" onClick={() => setExpanded((prev) => ({ ...prev, [row.id]: !prev[row.id] }))} className="ml-1 text-[11px] font-bold text-sky-700 underline">{expanded[row.id] ? "Less" : "More"}</button>}
                       </>
                     ) : "-"}
@@ -349,45 +355,55 @@ export function ScheduleLinking() {
                         <div data-plain-table className="rounded-lg border border-black bg-white">
                           <table className="w-full table-fixed border-collapse text-xs [&_td]:border [&_th]:border [&_td]:border-black [&_th]:border-black">
                             <colgroup>
-                              <col className="w-[18%]" />
+                              <col className="w-[150px]" />
+                              <col className="w-[84px]" />
+                              <col className="w-[12%]" />
                               <col />
-                              <col className="w-[8%]" />
-                              <col className="w-[8%]" />
-                              <col className="w-[8%]" />
-                              <col className="w-[9%]" />
-                              <col className="w-[110px]" />
+                              <col className="w-[74px]" />
+                              <col className="w-[92px]" />
+                              <col className="w-[80px]" />
+                              <col className="w-[62px]" />
+                              <col className="w-[66px]" />
+                              <col className="w-[66px]" />
+                              <col className="w-[58px]" />
+                              <col className="w-[84px]" />
                             </colgroup>
-                            <thead className="bg-emerald-100 text-[11px] font-black uppercase text-black">
+                            <thead className="bg-emerald-100 text-[10px] font-black uppercase text-emerald-900">
                               <tr>
-                                <th className="!text-left px-2 py-1.5">Order No. / Match</th>
-                                <th className="!text-left px-2 py-1.5">Item (ERP) / PO / Date</th>
-                                <th className="!text-right px-2 py-1.5">Rate</th>
-                                <th className="!text-right px-2 py-1.5">Order Qty</th>
-                                <th className="!text-right px-2 py-1.5">Scheduled</th>
-                                <th className="!text-right px-2 py-1.5">Yet</th>
-                                <th className="!text-left px-2 py-1.5">Link Qty</th>
+                                <th className="!text-left px-1 py-1">Order No.</th>
+                                <th className="!text-left px-1 py-1">Match</th>
+                                <th className="!text-left px-1 py-1">Party</th>
+                                <th className="!text-left px-1 py-1">Item</th>
+                                <th className="!text-left px-1 py-1">ERP</th>
+                                <th className="!text-left px-1 py-1">PO No.</th>
+                                <th className="!text-left px-1 py-1">PO Date</th>
+                                <th className="!text-right px-1 py-1">Rate</th>
+                                <th className="!text-right px-1 py-1">Order Qty</th>
+                                <th className="!text-right px-1 py-1">Scheduled</th>
+                                <th className="!text-right px-1 py-1">Yet</th>
+                                <th className="!text-left px-1 py-1">Link Qty</th>
                               </tr>
                             </thead>
                             <tbody>
                               {candidates.filter((order) => order.sameItem || order.samePo || showOther).map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
-                                <tr key={order.order.id} className={`border-t border-black align-top ${order.samePo && order.sameItem ? "bg-emerald-50" : order.sameItem ? "bg-sky-50" : "bg-white text-black"}`}>
-                                  <td className="!text-left px-2 py-1.5">
-                                    <div className="font-black text-black">{order.order.orderNo}</div>
-                                    <div className="mt-0.5 flex flex-wrap gap-1">
-                                      {order.samePo && <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">SAME PO</span>}
-                                      {order.sameItem ? <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white">SAME ITEM</span> : <span className="rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-bold text-white">OTHER ITEM</span>}
-                                      {order.otherParty && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[10px] font-bold text-white">{order.companyName}</span>}
+                                <tr key={order.order.id} className={`align-top ${order.samePo && order.sameItem ? "bg-emerald-50" : order.sameItem ? "bg-sky-50" : "bg-white"}`}>
+                                  <td className="!text-left px-1 py-1 font-black text-black">{order.order.orderNo}</td>
+                                  <td className="!text-left px-1 py-1">
+                                    <div className="flex flex-wrap gap-0.5">
+                                      {order.samePo && <span className="rounded bg-emerald-600 px-1 text-[9px] font-bold text-white">PO</span>}
+                                      {order.sameItem ? <span className="rounded bg-sky-600 px-1 text-[9px] font-bold text-white">ITEM</span> : <span className="rounded bg-orange-600 px-1 text-[9px] font-bold text-white">OTHER ITEM</span>}
                                     </div>
                                   </td>
-                                  <td className="!text-left px-2 py-1.5">
-                                    <div className="break-words font-semibold">{order.itemName}{order.erp ? <span className="text-black"> ({order.erp})</span> : ""}</div>
-                                    <div className="text-[11px] text-black">PO {order.order.poNumber || "-"} • {fmtDmy((order.order as any).poDate || order.order.orderDate)}</div>
-                                  </td>
-                                  <td className="!text-right px-2 py-1.5">{fmtRate(order.order.rate)}</td>
-                                  <td className="!text-right px-2 py-1.5">{fmtQty(order.orderQty)}</td>
-                                  <td className="!text-right px-2 py-1.5">{fmtQty(order.scheduledQty)}</td>
-                                  <td className="!text-right px-2 py-1.5 font-black text-emerald-700">{fmtQty(order.yetToSchedule)}</td>
-                                  <td className="!text-left px-2 py-1">
+                                  <td className={`!text-left px-1 py-1 font-semibold ${order.otherParty ? "text-violet-800" : "text-black"}`}>{order.companyName}</td>
+                                  <td className="!text-left px-1 py-1 break-words font-semibold text-black">{order.itemName}</td>
+                                  <td className="!text-left px-1 py-1 text-black">{order.erp || "-"}</td>
+                                  <td className="!text-left px-1 py-1 break-all text-black">{order.order.poNumber || "-"}</td>
+                                  <td className="!text-left px-1 py-1 text-black">{fmtDmy((order.order as any).poDate || order.order.orderDate)}</td>
+                                  <td className="!text-right px-1 py-1 text-black">{fmtRate(order.order.rate)}</td>
+                                  <td className="!text-right px-1 py-1 text-black">{fmtQty(order.orderQty)}</td>
+                                  <td className="!text-right px-1 py-1 text-black">{fmtQty(order.scheduledQty)}</td>
+                                  <td className="!text-right px-1 py-1 font-black text-emerald-700">{fmtQty(order.yetToSchedule)}</td>
+                                  <td className="!text-left px-1 py-0.5">
                                     <input
                                       type="number"
                                       inputMode="numeric"
@@ -396,7 +412,7 @@ export function ScheduleLinking() {
                                       value={splitQty[order.order.id] || ""}
                                       onChange={(event) => setSplitQty((prev) => ({ ...prev, [order.order.id]: event.target.value }))}
                                       placeholder="Qty"
-                                      className={`w-full rounded-md border px-2 py-1.5 text-sm ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-black"}`}
+                                      className={`w-full rounded border px-1 py-0.5 text-xs ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-black"}`}
                                     />
                                   </td>
                                 </tr>
