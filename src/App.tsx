@@ -407,7 +407,7 @@ export default function App() {
           <Route path="npd-app/npd-items" element={<NpdAppNpdItems />} />
           <Route path="npd-app/php-items" element={<NpdAppPhpItems />} />
           <Route path="npd-app/plate-items" element={<NpdAppPlateItems />} />
-          <Route path="npd-app/printing-colours" element={<ColorMasters />} />
+          <Route path="npd-app/printing-colours" element={<ColorMasters entity="printing_color_masters" title="Printing Colour Master" />} />
           <Route path="orders/pending-scheduling" element={<OrdersPendingScheduling />} />
           <Route path="orders/master" element={<OrdersMaster />} />
           <Route path="orders/scheduled" element={<ScheduledOrdersMaster />} />

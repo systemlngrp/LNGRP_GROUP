@@ -13,6 +13,9 @@ import type { Company } from "../types";
 const s = (value: unknown) => String(value ?? "").trim();
 const norm = (value: unknown) => s(value).replace(/\s+/g, " ").toUpperCase();
 const size = (l: unknown, b: unknown, h: unknown) => [l, b, h].map(s).filter(Boolean).join(" × ");
+const NPD_HIDDEN_KEYS = new Set(["approvedRateOfSupplier", "poPdf", "chargeableToCustomer", "amount", "poPdfApproval", "emailSentToSupplier", "emailTimestamp", "invoiceNo", "invoiceDate", "invoiceAmount", "geNo", "mrrNo", "dateOfReceipt", "supplierInvoiceNoMrr", "itemValueMrr", "invoiceValueMrr", "approvalStatus", "debitNoteNo", "debitNoteDate", "debitNoteAmount", "customerPoNo", "customerPoDate", "orderQuantity", "orderRate", "customerPoAmount", "colorId1", "colorId2"]);
+// Owner, 9-Dec-2026: Artwork Upload and URL always come last (table and details).
+const NPD_LAST_KEYS = ["artworkUpload", "url"];
 const STOCK_KEYS = new Set(["opening", "receipt", "production", "invoiced", "balance", "tallyStock", "tallyTimestamp", "stockValue", "output", "loadedQty", "openingQty", "hostingerSync", "syncInItemMaster", "planQty"]);
 
 const COMPANY_DETAIL: NpdAppColumn<Company>[] = [
@@ -270,7 +273,7 @@ export function NpdAppNpdItems() {
   const [companies] = useData<Company>("companies", []);
   const [form, setForm] = useState<{ record: any | null } | null>(null);
   // Printing colours come from the Printing Colour Master (NPD APP), plus any colour already used on an item.
-  const [colourMaster] = useData<any>("color_masters", []);
+  const [colourMaster] = useData<any>("printing_color_masters", []);
   const colours = useMemo(() => [...new Set([...colourMaster.map((row: any) => s(row.name)), ...npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2)])].filter(Boolean))].sort(), [colourMaster, npdItems]);
   const fields = useMemo(() => npdFields({ companies, npdItems, colours }), [companies, npdItems, colours]);
   const columns: NpdAppColumn<any>[] = [
@@ -283,7 +286,10 @@ export function NpdAppNpdItems() {
     { key: "idSize", label: "Size ID (L × B × H)", value: (row) => size(row.lengthId, row.breadthId, row.heightId) },
     { key: "uom", label: "UOM" },
   ];
-  const detail = useMemo(() => NPD_COLUMNS.filter((column) => !STOCK_KEYS.has(column.key)), []);
+  // Owner, 9-Dec-2026: the table shows every NPD column except the printing-block PO / MRR / debit note /
+  // customer PO columns below (also left out of the details).
+  const detail = useMemo(() => { const shown = NPD_COLUMNS.filter((column) => !STOCK_KEYS.has(column.key) && !NPD_HIDDEN_KEYS.has(column.key)); return [...shown.filter((column) => !NPD_LAST_KEYS.includes(column.key)), ...NPD_LAST_KEYS.map((key) => shown.find((column) => column.key === key)).filter((column): column is (typeof shown)[number] => Boolean(column))]; }, []);
+  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))], [detail]);
   const sorted = useMemo(() => [...npdItems].sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems]);
   return (
     <>
@@ -295,7 +301,7 @@ export function NpdAppNpdItems() {
       subtitle="Every NPD item with its specs. Tap a row for all details and its PHP / Plate items."
       rows={sorted}
       loading={loading}
-      columns={columns}
+      columns={tableColumns}
       detailColumns={detail}
       filters={[{ key: "customerName", label: "Customer" }, { key: "boxType", label: "Box Type" }, { key: "fluteType", label: "Flute" }, { key: "status", label: "Status" }]}
       searchPlaceholder="Search ERP, item, customer…"
