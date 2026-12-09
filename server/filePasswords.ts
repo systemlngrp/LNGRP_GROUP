@@ -14,8 +14,10 @@ type Db = { query: (sql: string, params?: any[]) => Promise<any> };
 type User = { id?: string; name?: string | null; email?: string | null; role?: string | null; status?: string | null; menuAccess?: string[] | null };
 
 export const PASSWORD_MASTER_MENU = "/tasks/password-master";
-export const DOCUMENT_TYPES = ["All files", "PDF", "Zip"] as const;
-export type DocumentType = (typeof DOCUMENT_TYPES)[number];
+// Document Type is the business document (owner, 9-Dec-2026); new types can be typed in.
+export const DOCUMENT_TYPES = ["Purchase Order", "Bank Statement", "Invoice", "Delivery Schedule", "Debit Note", "Credit Note", "Ledger Statement"];
+const OLD_TYPES = new Set(["All files", "PDF", "Zip"]); // file types saved by the first version
+const cleanType = (value: unknown) => { const text = String(value ?? "").replace(/\s+/g, " ").trim().slice(0, 40); return !text || OLD_TYPES.has(text) ? "Purchase Order" : text; };
 const UNLOCKED_SUFFIX = " (unlocked)";
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
@@ -50,20 +52,19 @@ let ready = false;
 export function resetPasswordMasterForTests() { ready = false; }
 export async function ensurePasswordMasterTable(db: Db) {
   if (ready) return;
-  await db.query("CREATE TABLE IF NOT EXISTS `file_passwords` (id VARCHAR(64) NOT NULL PRIMARY KEY, companyId VARCHAR(64) NULL, partyName VARCHAR(255) NULL, documentType VARCHAR(40) NOT NULL DEFAULT 'All files', secret TEXT NOT NULL, active VARCHAR(5) NOT NULL DEFAULT 'Yes', addedBy VARCHAR(255) NULL, addedAt VARCHAR(40) NULL, updatedBy VARCHAR(255) NULL, updatedAt VARCHAR(40) NULL)");
+  await db.query("CREATE TABLE IF NOT EXISTS `file_passwords` (id VARCHAR(64) NOT NULL PRIMARY KEY, companyId VARCHAR(64) NULL, partyName VARCHAR(255) NULL, documentType VARCHAR(40) NOT NULL DEFAULT 'Purchase Order', secret TEXT NOT NULL, active VARCHAR(5) NOT NULL DEFAULT 'Yes', addedBy VARCHAR(255) NULL, addedAt VARCHAR(40) NULL, updatedBy VARCHAR(255) NULL, updatedAt VARCHAR(40) NULL)");
   ready = true;
 }
 
-export type SavedPassword = { password: string; documentType: string };
-/** The active saved passwords for one file type (PDF or Zip), newest first. */
-export async function loadPasswords(db: Db, kind: "PDF" | "Zip"): Promise<string[]> {
+/**
+ * Every active saved password, newest first. The document type is only a label: what a locked
+ * file is cannot be known until it is open, so each file is tried with all of them.
+ */
+export async function loadPasswords(db: Db): Promise<string[]> {
   try {
     await ensurePasswordMasterTable(db);
-    const [rows] = await db.query("SELECT `secret`, `documentType` FROM `file_passwords` WHERE `active` = 'Yes' ORDER BY `updatedAt` DESC");
-    const list = (rows as any[])
-      .filter((row) => { const type = String(row.documentType || "All files"); return type === "All files" || type === kind; })
-      .map((row) => openPassword(String(row.secret)))
-      .filter((value): value is string => typeof value === "string" && value.length > 0);
+    const [rows] = await db.query("SELECT `secret` FROM `file_passwords` WHERE `active` = 'Yes' ORDER BY `updatedAt` DESC");
+    const list = (rows as any[]).map((row) => openPassword(String(row.secret))).filter((value): value is string => typeof value === "string" && value.length > 0);
     return [...new Set(list)];
   } catch (error) {
     console.warn("[password-master] passwords not loaded", (error as Error).message);
@@ -157,7 +158,7 @@ type RouteDeps = {
 const toRow = (row: any) => {
   const plain = openPassword(String(row.secret || "")) || "";
   return {
-    id: String(row.id), companyId: String(row.companyId || ""), partyName: String(row.partyName || ""), documentType: String(row.documentType || "All files"),
+    id: String(row.id), companyId: String(row.companyId || ""), partyName: String(row.partyName || ""), documentType: cleanType(row.documentType),
     masked: maskPassword(plain), readable: Boolean(plain), active: String(row.active || "Yes"),
     addedBy: String(row.addedBy || ""), addedAt: String(row.addedAt || ""), updatedBy: String(row.updatedBy || ""), updatedAt: String(row.updatedAt || ""),
   };
@@ -183,7 +184,7 @@ export function registerPasswordMaster(app: express.Express, deps: RouteDeps) {
     const password = String(body?.password ?? "");
     if (!editing && !password) return { error: "Enter the password." };
     if (password.length > 200) return { error: "The password is too long." };
-    const documentType = DOCUMENT_TYPES.includes(body?.documentType) ? String(body.documentType) : "All files";
+    const documentType = cleanType(body?.documentType);
     const companyId = String(body?.companyId || "").trim();
     let partyName = "";
     if (companyId) {
@@ -275,10 +276,10 @@ export function registerPasswordMaster(app: express.Express, deps: RouteDeps) {
 export async function openMailFiles<T extends FileIn>(db: Db, files: T[], lockedNames: string[] = []): Promise<T[]> {
   const { withZipContents, isZip, zipIsLocked } = await import("./mailZip.js");
   let zipPasswords: string[] = [];
-  for (const file of files) if (isZip(file) && file.data && (await zipIsLocked(file.data))) { zipPasswords = await loadPasswords(db, "Zip"); break; }
+  for (const file of files) if (isZip(file) && file.data && (await zipIsLocked(file.data))) { zipPasswords = await loadPasswords(db); break; }
   const all = await withZipContents(files, zipPasswords, lockedNames);
   if (!all.some((file) => isPdf(file) && !isUnlockedCopy(file.filename) && pdfIsLocked(file.data))) return all;
-  return withUnlockedPdfs(all, await loadPasswords(db, "PDF"), lockedNames);
+  return withUnlockedPdfs(all, await loadPasswords(db), lockedNames);
 }
 
 const RETRY_DAYS = 45;
