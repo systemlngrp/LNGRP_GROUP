@@ -133,7 +133,36 @@ const has = (value: unknown) => s(value) !== "";
 const plyOf = (row: any) => (["A", "B", "C", "E"].includes(up(row.fluteType)) ? 3 : ["B+C", "B+E", "B+B"].includes(up(row.fluteType)) ? 5 : "");
 const odOf = (row: any, id: unknown) => (has(id) ? n(id) + (Number(row.ply) === 3 ? 3 : Number(row.ply) === 5 ? 5 : 0) : "");
 
-export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[] }): NpdField[] {
+export type NpdPartLinks = { phpItems: any[]; plateItems: any[]; open: (kind: "PHP" | "PLATE", record: any | null, npd: any) => void };
+
+// AppSheet "Related PLATE / PHP ITEM MASTERs" (owner, 9-Dec-2026): linked items listed inside the NPD form,
+// with Edit and + Add (filled with this NPD's ERP and company); needed when the item says Yes.
+function RelatedParts({ kind, npd, links }: { kind: "PHP" | "PLATE"; npd: any; links: NpdPartLinks }) {
+  const rows = childrenOf(npd, kind === "PHP" ? links.phpItems : links.plateItems);
+  const name = kind === "PHP" ? "PHP" : "Plate";
+  return (
+    <div className="rounded-lg border border-slate-300">
+      {rows.length ? (
+        <ul className="divide-y divide-slate-200">
+          {rows.map((part) => (
+            <li key={s(part.id) || s(part.erpItemCode)} className="flex items-start justify-between gap-2 p-2 text-sm text-black">
+              <div>
+                <div>{childLabel(part)}</div>
+                <div className="text-xs text-slate-700">Size {size(part.length, part.breadth, part.height) || "-"} · Ply {s(part.noOfPly) || "-"} · Rate {s(part.rate) || "-"}</div>
+              </div>
+              <button type="button" onClick={() => links.open(kind, part, npd)} className="shrink-0 rounded border border-orange-600 px-2 py-1 text-xs font-bold text-orange-700">Edit</button>
+            </li>
+          ))}
+        </ul>
+      ) : <div className="p-2 text-sm text-slate-700">No {name} item linked yet.</div>}
+      <div className="border-t border-slate-200 p-2">
+        <button type="button" onClick={() => links.open(kind, null, npd)} className="rounded bg-orange-600 px-3 py-1.5 text-xs font-bold text-white">+ Add {name} Item</button>
+      </div>
+    </div>
+  );
+}
+
+export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks }): NpdField[] {
   const { companies, npdItems, colours } = args;
   const companyOptions = companies.map((company) => s(company.name)).filter(Boolean).sort();
   const company = (row: any) => companies.find((entry) => norm(entry.name) === norm(row.customerName));
@@ -230,6 +259,14 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
     ...sec("Plate / PHP", [
       { key: "whetherPlateApplicable", label: "Whether Plate Applicable", type: "enum", options: YES_NO, required: req },
       { key: "whetherPhpApplicable", label: "Whether PHP Applicable", type: "enum", options: YES_NO, required: req },
+      ...(args.links ? [
+        { key: "relatedPlateItems", label: "Related Plate Items", type: "custom", showIf: (row) => s(row.whetherPlateApplicable) === "Yes",
+          validIf: (row) => (s(row.whetherPlateApplicable) === "Yes" && !childrenOf(row, args.links!.plateItems).length ? "Whether Plate Applicable is Yes: add at least one Plate item." : ""),
+          render: (row) => <RelatedParts kind="PLATE" npd={row} links={args.links!} /> } as NpdField,
+        { key: "relatedPhpItems", label: "Related PHP Items", type: "custom", showIf: (row) => s(row.whetherPhpApplicable) === "Yes",
+          validIf: (row) => (s(row.whetherPhpApplicable) === "Yes" && !childrenOf(row, args.links!.phpItems).length ? "Whether PHP Applicable is Yes: add at least one PHP item." : ""),
+          render: (row) => <RelatedParts kind="PHP" npd={row} links={args.links!} /> } as NpdField,
+      ] : []),
     ]),
     ...sec("Production", [
       { key: "dieCutUps", label: "No Of Die Cut Ups (Boxes in One Die Sheet)", type: "number", showIf: (row) => boxType(row) === "DIE CUT" },
@@ -272,7 +309,15 @@ export function NpdAppNpdItems() {
   // Printing colours come from the Printing Colour Master (NPD APP), plus any colour already used on an item.
   const [colourMaster] = useData<any>("printing_color_masters", []);
   const colours = useMemo(() => [...new Set([...colourMaster.map((row: any) => s(row.name)), ...npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2)])].filter(Boolean))].sort(), [colourMaster, npdItems]);
-  const fields = useMemo(() => npdFields({ companies, npdItems, colours }), [companies, npdItems, colours]);
+  const [partForm, setPartForm] = useState<{ kind: "PHP" | "PLATE"; record: any | null; prefill?: any } | null>(null);
+  const links = useMemo<NpdPartLinks>(() => ({
+    phpItems,
+    plateItems,
+    open: (kind, record, npd) => setPartForm({ kind, record, prefill: record ? undefined : { masterItemNameErpCode: s(npd.erp), company: s(npd.customerName), npdId: s(npd.id) } }),
+  }), [phpItems, plateItems]);
+  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links }), [companies, npdItems, colours, links]);
+  const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
+  const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? phpItems : plateItems, categories: partCategories }) : []), [partForm, npdItems, phpItems, plateItems, partCategories]);
   const columns: NpdAppColumn<any>[] = [
     { key: "erp", label: "ERP" },
     { key: "itemName", label: "Item Name", value: (row) => row.itemName || row.name },
@@ -291,6 +336,7 @@ export function NpdAppNpdItems() {
   return (
     <>
     {form && <NpdAppForm title="NPD Item" fields={fields} record={form.record} onClose={() => setForm(null)} />}
+    {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} />}
     <NpdAppList
       onAdd={() => setForm({ record: null })}
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}

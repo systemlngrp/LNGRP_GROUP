@@ -11,7 +11,9 @@ export type NpdRow = Record<string, any>;
 export type NpdField = {
   key: string;
   label: string;
-  type?: "text" | "longtext" | "number" | "email" | "enum" | "date";
+  type?: "text" | "longtext" | "number" | "email" | "enum" | "date" | "custom";
+  /** type "custom": a block drawn by the page (e.g. Related PHP / Plate items), full width. */
+  render?: (row: NpdRow) => React.ReactNode;
   options?: string[] | ((row: NpdRow) => string[]);
   /** Automatic value (AppSheet App Formula): shown read only. */
   formula?: (row: NpdRow) => unknown;
@@ -52,19 +54,22 @@ export function NpdAppForm({
   record,
   onClose,
   saveEnabled = false,
+  prefill,
 }: {
   title: string;
   fields: NpdField[];
   record: NpdRow | null;
   onClose: () => void;
   saveEnabled?: boolean;
+  /** Values for a new record on top of the initial values (e.g. a PHP item added from its NPD). */
+  prefill?: NpdRow;
 }) {
   const isNew = !record;
   const [values, setValues] = useState<NpdRow>(() => {
     if (record) return { ...record };
     const start: NpdRow = {};
     fields.forEach((field) => { if (field.initial) start[field.key] = field.initial(start); });
-    return start;
+    return prefill ? { ...start, ...prefill } : start;
   });
   const [tried, setTried] = useState(false);
   const row = useMemo(() => computeNpdRow(fields, values), [fields, values]);
@@ -102,6 +107,18 @@ export function NpdAppForm({
             const missing = tried && !field.formula && required && blank(row[field.key]);
             const invalid = tried && field.validIf ? field.validIf(row) : "";
             const options = typeof field.options === "function" ? field.options(row) : field.options || [];
+            if (field.type === "custom") {
+              return (
+                <React.Fragment key={field.key}>
+                  {sectionHeader && <div className="mt-2 border-b border-slate-300 pb-1 text-sm font-black uppercase text-orange-800 sm:col-span-2">{sectionHeader}</div>}
+                  <div className="sm:col-span-2">
+                    <span className="mb-1 block text-xs font-bold uppercase text-slate-600">{field.label}</span>
+                    {field.render ? field.render(row) : null}
+                    {invalid && <span className="mt-0.5 block text-xs font-bold text-red-600">{invalid}</span>}
+                  </div>
+                </React.Fragment>
+              );
+            }
             return (
               <React.Fragment key={field.key}>
                 {sectionHeader && <div className="mt-2 border-b border-slate-300 pb-1 text-sm font-black uppercase text-orange-800 sm:col-span-2">{sectionHeader}</div>}
