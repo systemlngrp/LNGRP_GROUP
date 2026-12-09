@@ -221,7 +221,7 @@ export function ScheduleLinking() {
   };
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-4">
+    <div className="w-full space-y-4">
       <h2 className="flex items-center justify-center gap-2 text-xl font-bold uppercase tracking-tight text-black"><Link2 className="h-6 w-6 text-amber-600" /> Pending Schedule Linking</h2>
       <div className="flex flex-wrap justify-center gap-2">
         {(["Pending", "Linked", "Rejected"] as const).map((value) => (
@@ -234,22 +234,22 @@ export function ScheduleLinking() {
         <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-sm font-semibold text-slate-500">No {tab.toLowerCase()} unlinked schedules.</div>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-sm">
-          <table className="min-w-full border-collapse text-xs">
+          <table className="min-w-full border-collapse text-xs [&_td]:text-left [&_th]:text-left">
             <thead>
               <tr className="bg-emerald-800 text-left text-[11px] font-black uppercase text-white">
                 <th className="px-2 py-2">USCH No.</th>
                 <th className="px-2 py-2">Party</th>
                 <th className="px-2 py-2">Item</th>
                 <th className="px-2 py-2 whitespace-nowrap">Schedule Date</th>
-                <th className="px-2 py-2 text-right">Qty</th>
+                <th className="px-2 py-2 !text-right">Qty</th>
                 <th className="px-2 py-2">PO No.</th>
-                <th className="min-w-[280px] px-2 py-2">AI Reason</th>
+                <th className="min-w-[420px] px-2 py-2">AI Reason</th>
                 <th className="px-2 py-2">Remarks</th>
                 <th className="px-2 py-2">Entered By</th>
                 {tab === "Linked" && <th className="px-2 py-2">Linked</th>}
                 {tab !== "Pending" && <th className="px-2 py-2">{tab === "Linked" ? "Linked By" : "Rejected By"}</th>}
                 {tab === "Rejected" && <th className="px-2 py-2">Reject Reason</th>}
-                {tab === "Pending" && <th className="px-2 py-2 text-center">Action</th>}
+                {tab === "Pending" && <th className="px-2 py-2 !text-center">Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -265,9 +265,9 @@ export function ScheduleLinking() {
                   <td className="px-2 py-2 font-bold text-slate-900">{row.companyName}</td>
                   <td className="px-2 py-2 text-slate-700">{row.itemName}{row.erpCode ? ` (${row.erpCode})` : ""}</td>
                   <td className="px-2 py-2 whitespace-nowrap">{fmtDmy(row.scheduledDate)}</td>
-                  <td className="px-2 py-2 text-right font-bold text-emerald-700">{fmtQty(row.qty)}</td>
+                  <td className="px-2 py-2 !text-right font-bold text-emerald-700">{fmtQty(row.qty)}</td>
                   <td className="px-2 py-2 whitespace-nowrap">{row.poNumber || "-"}</td>
-                  <td className="px-2 py-2 text-violet-900">{row.aiReason || "-"}</td>
+                  <td className="px-2 py-2 leading-snug text-violet-900">{row.aiReason ? String(row.aiReason).replace(/\s*\(checked [^)]*\)\s*$/, "") : "-"}</td>
                   <td className="px-2 py-2">{row.remarks || "-"}</td>
                   <td className="px-2 py-2 whitespace-nowrap">{row.enteredBy}<div className="text-slate-500">{dmyTime(row.enteredAt)}</div></td>
                   {tab === "Linked" && <td className="px-2 py-2">{row.links.map((link) => `${link.scheduleNo} on ${link.orderNo} (${fmtQty(link.qty)})`).join(", ") || "-"}</td>}
@@ -287,11 +287,11 @@ export function ScheduleLinking() {
                   <tr className="bg-amber-50">
                     <td colSpan={colCount} className="px-3 pb-3">
 
-                  <div className="mt-3 space-y-3 border-t border-slate-200 pt-3">
+                  <div className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-left">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-xs font-bold uppercase text-slate-600">Schedule Date</label>
-                        <input type="date" min={indiaToday()} value={linkDate} onChange={(event) => setLinkDate(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base sm:text-sm" />
+                        <input type="date" min={indiaToday()} value={linkDate} onChange={(event) => setLinkDate(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-base sm:max-w-xs sm:text-sm" />
                         {row.scheduledDate < indiaToday() && <p className="mt-1 text-xs font-semibold text-amber-700">Entered for {fmtDmy(row.scheduledDate)}, which has passed — pick today or later.</p>}
                       </div>
                       <div className="self-end text-sm font-bold">
@@ -326,25 +326,57 @@ export function ScheduleLinking() {
                     ) : (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-slate-600">Enter the qty on the order (split across orders if one is not enough):</p>
-                        {candidates.filter((order) => order.sameItem || order.samePo || showOther).map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
-                          <div key={order.order.id} className={`flex flex-col gap-2 rounded-lg border p-2 sm:flex-row sm:items-center ${order.samePo ? "border-emerald-400 bg-emerald-50" : order.sameItem ? "border-sky-300 bg-sky-50" : "border-slate-200 bg-white opacity-80"}`}>
-                            <div className="min-w-0 flex-1 text-xs">
-                              <div className="text-sm font-black">{order.order.orderNo} {order.samePo && <span className="ml-1 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] text-white">SAME PO</span>}{order.sameItem ? <span className="ml-1 rounded bg-sky-600 px-1.5 py-0.5 text-[10px] text-white">SAME ITEM</span> : <span className="ml-1 rounded bg-slate-500 px-1.5 py-0.5 text-[10px] text-white">OTHER ITEM</span>}{order.otherParty && <span className="ml-1 rounded bg-violet-600 px-1.5 py-0.5 text-[10px] text-white">{order.companyName} · same GSTIN</span>}</div>
-                              <div className="text-slate-600">{order.itemName}{order.erp ? ` (${order.erp})` : ""}</div>
-                              <div className="text-slate-600">PO {order.order.poNumber || "-"} • {fmtDmy((order.order as any).poDate || order.order.orderDate)} • {fmtRate(order.order.rate)} • Qty {fmtQty(order.orderQty)} • Scheduled {fmtQty(order.scheduledQty)} • <b className="text-emerald-700">Yet {fmtQty(order.yetToSchedule)}</b></div>
-                            </div>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min={0}
-                              max={order.yetToSchedule}
-                              value={splitQty[order.order.id] || ""}
-                              onChange={(event) => setSplitQty((prev) => ({ ...prev, [order.order.id]: event.target.value }))}
-                              placeholder="Qty"
-                              className={`w-full rounded-lg border px-3 py-2.5 text-base sm:w-32 sm:text-sm ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-slate-300"}`}
-                            />
-                          </div>
-                        ))}
+                        <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
+                          <table className="min-w-full text-left text-xs [&_td]:text-left [&_th]:text-left">
+                            <thead className="bg-slate-100 text-[11px] font-black uppercase text-slate-600">
+                              <tr>
+                                <th className="px-2 py-1.5">Order No.</th>
+                                <th className="px-2 py-1.5">Match</th>
+                                <th className="px-2 py-1.5">Item (ERP)</th>
+                                <th className="px-2 py-1.5">PO No.</th>
+                                <th className="px-2 py-1.5">PO / Order Date</th>
+                                <th className="px-2 py-1.5 !text-right">Rate</th>
+                                <th className="px-2 py-1.5 !text-right">Order Qty</th>
+                                <th className="px-2 py-1.5 !text-right">Scheduled</th>
+                                <th className="px-2 py-1.5 !text-right">Yet to Schedule</th>
+                                <th className="px-2 py-1.5">Link Qty</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {candidates.filter((order) => order.sameItem || order.samePo || showOther).map((order: PendingScheduleOrder & { sameItem: boolean; samePo: boolean; otherParty: boolean }) => (
+                                <tr key={order.order.id} className={`border-t border-slate-200 ${order.samePo && order.sameItem ? "bg-emerald-50" : order.sameItem ? "bg-sky-50" : "bg-white text-slate-500"}`}>
+                                  <td className="whitespace-nowrap px-2 py-1.5 font-black text-slate-900">{order.order.orderNo}</td>
+                                  <td className="px-2 py-1.5">
+                                    <div className="flex flex-wrap gap-1">
+                                      {order.samePo && <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">SAME PO</span>}
+                                      {order.sameItem ? <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white">SAME ITEM</span> : <span className="rounded bg-slate-500 px-1.5 py-0.5 text-[10px] font-bold text-white">OTHER ITEM</span>}
+                                      {order.otherParty && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-[10px] font-bold text-white">{order.companyName}</span>}
+                                    </div>
+                                  </td>
+                                  <td className="px-2 py-1.5">{order.itemName}{order.erp ? <span className="text-slate-500"> ({order.erp})</span> : ""}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5">{order.order.poNumber || "-"}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5">{fmtDmy((order.order as any).poDate || order.order.orderDate)}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right">{fmtRate(order.order.rate)}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right">{fmtQty(order.orderQty)}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right">{fmtQty(order.scheduledQty)}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5 !text-right font-black text-emerald-700">{fmtQty(order.yetToSchedule)}</td>
+                                  <td className="px-2 py-1">
+                                    <input
+                                      type="number"
+                                      inputMode="numeric"
+                                      min={0}
+                                      max={order.yetToSchedule}
+                                      value={splitQty[order.order.id] || ""}
+                                      onChange={(event) => setSplitQty((prev) => ({ ...prev, [order.order.id]: event.target.value }))}
+                                      placeholder="Qty"
+                                      className={`w-28 rounded-md border px-2 py-1.5 text-sm ${Number(splitQty[order.order.id] || 0) > order.yetToSchedule ? "border-red-500" : "border-slate-300"}`}
+                                    />
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
                         {(() => {
                           const hidden = candidates.filter((order) => !order.sameItem && !order.samePo).length;
                           return hidden ? <button type="button" onClick={() => setShowOther((value) => !value)} className="text-xs font-bold text-sky-700 underline">{showOther ? "Hide" : "Show"} {hidden} other item order{hidden === 1 ? "" : "s"} of this party</button> : null;
