@@ -52,6 +52,10 @@ function ensureTables(db: mysql.Pool) {
           INDEX \`idx_tally_sales_audit_firm_date\` (\`firmId\`, \`voucherDate\`)
         )
       `);
+      // Item lines and ledger split of the voucher (for the difference reasons).
+      await db.query("ALTER TABLE `tally_sales_audit` ADD COLUMN `detail` JSON NULL").catch((error: any) => {
+        if (!/duplicate column/i.test(String(error?.message || ""))) throw error;
+      });
       await db.query(`
         CREATE TABLE IF NOT EXISTS \`sales_audit_round_off_log\` (
           \`id\` VARCHAR(36) PRIMARY KEY,
@@ -156,6 +160,7 @@ export function registerSalesAudit(app: Express, deps: Deps) {
             guid.slice(0, 191),
             s(voucher.remoteId).slice(0, 191),
             now,
+            voucher.detail && typeof voucher.detail === "object" ? JSON.stringify(voucher.detail) : null,
           ];
         })
         .filter(Boolean) as any[][];
@@ -166,7 +171,7 @@ export function registerSalesAudit(app: Express, deps: Deps) {
         await conn.query("DELETE FROM `tally_sales_audit` WHERE firmId = ? AND voucherDate BETWEEN ? AND ?", [firmId, fromDate, toDate]);
         for (let i = 0; i < unique.length; i += 200) {
           await conn.query(
-            "INSERT INTO `tally_sales_audit` (id, firmId, voucherDate, voucherNo, voucherType, partyName, amount, guid, remoteId, syncedAt) VALUES ?",
+            "INSERT INTO `tally_sales_audit` (id, firmId, voucherDate, voucherNo, voucherType, partyName, amount, guid, remoteId, syncedAt, detail) VALUES ?",
             [unique.slice(i, i + 200)]
           );
         }
@@ -314,12 +319,34 @@ export function registerSalesAudit(app: Express, deps: Deps) {
       await ensureTables(db);
       const [invoiceRows] = await db.query(
         `SELECT inv.id, inv.firmId, inv.invoiceNo, LEFT(inv.\`date\`, 10) AS invDate, inv.totalAfterGst, inv.otherCharges, inv.otherChargesGstRate,
-                inv.tcsAmount, inv.roundOff, inv.tallyTimestamp, inv.tallyInvNo, inv.tallyInvId, c.name AS companyName
+                inv.tcsAmount, inv.roundOff, inv.totalBeforeGst, inv.cgst, inv.sgst, inv.igst, inv.otherChargesCgst, inv.otherChargesSgst, inv.otherChargesIgst, inv.tallyTimestamp, inv.tallyInvNo, inv.tallyInvId, c.name AS companyName
            FROM \`invoices\` inv
            LEFT JOIN \`companies\` c ON c.id = inv.companyId
           WHERE LEFT(inv.\`date\`, 10) BETWEEN ? AND ?`,
         [from, to]
       );
+      const [lineRows] = await db.query(
+        `SELECT ili.invoiceId, ili.itemSource, ili.qty, ili.rate, ili.amount, ili.gstRate,
+                n.itemName AS npdItemName, pm.itemName AS phpItemName, plm.itemName AS plateItemName, m.name AS materialName
+           FROM \`invoice_line_items\` ili
+           JOIN \`invoices\` inv ON inv.id = ili.invoiceId
+           LEFT JOIN \`npd\` n ON n.id = COALESCE(NULLIF(ili.npdId, ''), NULLIF(ili.itemId, ''))
+           LEFT JOIN \`php_item_master\` pm ON pm.id = ili.itemId
+           LEFT JOIN \`plate_item_master\` plm ON plm.id = ili.itemId
+           LEFT JOIN \`materials\` m ON m.id = ili.itemId
+          WHERE LEFT(inv.\`date\`, 10) BETWEEN ? AND ?`,
+        [from, to]
+      );
+      const linesByInvoice = new Map<string, any[]>();
+      (lineRows as any[]).forEach((row) => {
+        const source = s(row.itemSource).toUpperCase();
+        const name =
+          (source === "PHP" ? s(row.phpItemName) : source === "PLATE" ? s(row.plateItemName) : source === "MATERIAL" ? s(row.materialName) : s(row.npdItemName)) ||
+          s(row.npdItemName) || s(row.phpItemName) || s(row.plateItemName) || s(row.materialName) || "Unknown Item";
+        const list = linesByInvoice.get(s(row.invoiceId)) || [];
+        list.push({ name, qty: n(row.qty), rate: n(row.rate), amount: round2(n(row.amount)), gstRate: n(row.gstRate) });
+        linesByInvoice.set(s(row.invoiceId), list);
+      });
       const [voucherRows] = await db.query("SELECT * FROM `tally_sales_audit` WHERE voucherDate BETWEEN ? AND ?", [from, to]);
       const [syncRows] = await db.query("SELECT * FROM `tally_sales_audit_sync`");
       const [firmRows] = await db.query("SELECT id, firmName, shortName, tallyPortNo FROM `firms`");
@@ -338,6 +365,21 @@ export function registerSalesAudit(app: Express, deps: Deps) {
           postedToTally: s(row.tallyTimestamp) !== "",
           tallyInvNo: s(row.tallyInvNo),
           tallyInvId: s(row.tallyInvId),
+          detail: (() => {
+            const otherCharges = n(row.otherCharges);
+            const taxableOther = otherCharges !== 0 && n(row.otherChargesGstRate) > 0;
+            return {
+              // Taxable value of the items only (other charges shown on their own).
+              sales: round2(n(row.totalBeforeGst) - (taxableOther ? otherCharges : 0)),
+              cgst: round2(n(row.cgst)),
+              sgst: round2(n(row.sgst)),
+              igst: round2(n(row.igst)),
+              other: round2(otherCharges),
+              tcs: round2(n(row.tcsAmount)),
+              roundOff: round2(n(row.roundOff)),
+              items: linesByInvoice.get(s(row.id)) || [],
+            };
+          })(),
         })),
         vouchers: (voucherRows as any[]).map((row) => ({
           id: s(row.id),
@@ -349,6 +391,11 @@ export function registerSalesAudit(app: Express, deps: Deps) {
           amount: round2(n(row.amount)),
           guid: s(row.guid),
           remoteId: s(row.remoteId),
+          detail: (() => {
+            if (!row.detail) return null;
+            if (typeof row.detail === "object") return row.detail;
+            try { return JSON.parse(String(row.detail)); } catch { return null; }
+          })(),
         })),
         sync: (syncRows as any[]).map((row) => ({
           firmId: s(row.firmId),

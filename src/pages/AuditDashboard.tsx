@@ -9,6 +9,9 @@ import {
   computeSalesAudit,
   salesAuditDateRange,
   type SalesAuditAppInvoice,
+  type SalesAuditDetail,
+  type SalesAuditReasonType,
+  type SalesAuditRow,
   type SalesAuditStatus,
   type SalesAuditTallyVoucher,
 } from "../lib/reports/salesAudit";
@@ -62,6 +65,8 @@ export function AuditDashboard() {
   const [firmTab, setFirmTab] = useState("");
   const [selectedDay, setSelectedDay] = useState("");
   const [statusFilter, setStatusFilter] = useState<"" | "issues" | SalesAuditStatus>("issues");
+  const [reasonFilter, setReasonFilter] = useState<"" | SalesAuditReasonType>("");
+  const [openRow, setOpenRow] = useState("");
 
   const load = useCallback(async () => {
     if (!from || !to || from > to) return;
@@ -110,11 +115,19 @@ export function AuditDashboard() {
     () =>
       (result?.rows || []).filter((row) => {
         if (selectedDay && row.date !== selectedDay) return false;
+        if (reasonFilter && !row.reasons.some((reason) => reason.type === reasonFilter)) return false;
         if (statusFilter === "issues") return row.status !== "Matched" && row.status !== "Round off";
         return !statusFilter || row.status === statusFilter;
       }),
-    [result, selectedDay, statusFilter]
+    [reasonFilter, result, selectedDay, statusFilter]
   );
+  const reasonCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    (result?.rows || [])
+      .filter((row) => !selectedDay || row.date === selectedDay)
+      .forEach((row) => new Set(row.reasons.map((reason) => reason.type)).forEach((type) => counts.set(type, (counts.get(type) || 0) + 1)));
+    return counts;
+  }, [result, selectedDay]);
   const statusCounts = useMemo(() => {
     const counts = new Map<string, number>();
     (result?.rows || []).filter((row) => !selectedDay || row.date === selectedDay).forEach((row) => counts.set(row.status, (counts.get(row.status) || 0) + 1));
@@ -191,6 +204,7 @@ export function AuditDashboard() {
         "Tally Value": row.tallyValue ?? "",
         Difference: row.difference,
         Status: row.status,
+        Reason: row.reasons.map((reason) => `${reason.type}: ${reason.text}`).join(" | "),
       })),
     [activeFirmName, result]
   );
@@ -346,6 +360,16 @@ export function AuditDashboard() {
               {applying ? "Updating…" : `Apply Tally date in App (${count(dateRows.length)})`}
             </button>
           ) : null}
+          {reasonCounts.size ? (
+            <select value={reasonFilter} onChange={(event) => setReasonFilter(event.target.value as any)} className="rounded border border-white/40 bg-white px-2 py-1 text-[11px] font-bold normal-case tracking-normal text-slate-900">
+              <option value="">All reasons</option>
+              {Array.from(reasonCounts.entries()).map(([type, value]) => (
+                <option key={type} value={type}>
+                  {type} ({count(value)})
+                </option>
+              ))}
+            </select>
+          ) : null}
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as any)} className="rounded border border-white/40 bg-white px-2 py-1 text-[11px] font-bold normal-case tracking-normal text-slate-900">
             <option value="issues">Only issues ({count(issueCount)})</option>
             <option value="">All ({count(Array.from(statusCounts.values()).reduce((a, b) => a + b, 0))})</option>
@@ -369,18 +393,20 @@ export function AuditDashboard() {
                 <th className={`${TH} text-right`}>Tally Value</th>
                 <th className={`${TH} text-right`}>Difference</th>
                 <th className={`${TH} text-left`}>Status</th>
+                <th className={`${TH} text-left`}>Reason (click row for lines)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-300">
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-8 text-center text-xs font-black uppercase text-emerald-700">
+                  <td colSpan={9} className="px-6 py-8 text-center text-xs font-black uppercase text-emerald-700">
                     {statusFilter === "issues" ? "No issues — everything matches." : "No invoices."}
                   </td>
                 </tr>
               ) : (
                 rows.map((row) => (
-                  <tr key={row.key} className="divide-x divide-slate-300">
+                  <React.Fragment key={row.key}>
+                  <tr onClick={() => setOpenRow(openRow === row.key ? "" : row.key)} className={cn("cursor-pointer divide-x divide-slate-300 hover:bg-indigo-50", openRow === row.key && "bg-indigo-50")}>
                     <td className={TD}>
                       {formatDate(row.date)}
                       {row.status === "Date differs" ? <div className="text-[10px] text-amber-800">Tally: {formatDate(row.tallyDate)}</div> : null}
@@ -394,13 +420,87 @@ export function AuditDashboard() {
                     <td className={TD}>
                       <span className={cn("inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-black uppercase", STATUS_STYLE[row.status])}>{row.status}</span>
                     </td>
+                    <td className={`${TD} min-w-[260px]`}>
+                      {row.reasons.length ? (
+                        <ul className="space-y-0.5">
+                          {row.reasons.map((reason, index) => (
+                            <li key={index}>
+                              <span className="mr-1 rounded bg-red-100 px-1 text-[10px] font-black uppercase text-red-800">{reason.type}</span>
+                              {reason.text}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : row.status === "Value differs" ? (
+                        <span className="text-[11px] text-slate-500">{row.tallyDetail ? "Not found in lines" : "Run the updated Tally script to see why"}</span>
+                      ) : null}
+                    </td>
                   </tr>
+                  {openRow === row.key ? (
+                    <tr>
+                      <td colSpan={9} className="bg-slate-50 px-3 py-3">
+                        <CompareLines row={row} />
+                      </td>
+                    </tr>
+                  ) : null}
+                  </React.Fragment>
                 ))
               )}
             </tbody>
           </table>
         </div>
       </section>
+    </div>
+  );
+}
+
+function DetailBlock({ title, detail }: { title: string; detail?: SalesAuditDetail | null }) {
+  if (!detail) return <div className="flex-1 rounded border border-slate-300 bg-white p-2 text-xs font-bold text-slate-500">{title}: no details{title === "Tally" ? " (run the updated Tally script)" : ""}</div>;
+  const total = detail.sales + detail.cgst + detail.sgst + detail.igst + detail.other + detail.tcs + detail.roundOff;
+  return (
+    <div className="flex-1 overflow-x-auto rounded border border-slate-300 bg-white p-2">
+      <div className="mb-1 text-[11px] font-black uppercase text-slate-700">{title}</div>
+      <table className="min-w-full text-[11px]">
+        <thead>
+          <tr className="border-b border-slate-300 text-left text-[10px] uppercase text-slate-500">
+            <th className="py-1 pr-2">Item</th>
+            <th className="py-1 pr-2 text-right">Qty</th>
+            <th className="py-1 pr-2 text-right">Rate</th>
+            <th className="py-1 pr-2 text-right">Amount</th>
+            {title === "App" ? <th className="py-1 text-right">GST %</th> : null}
+          </tr>
+        </thead>
+        <tbody>
+          {detail.items.map((line, index) => (
+            <tr key={index} className="border-b border-slate-100">
+              <td className="py-1 pr-2 font-bold">{line.name}</td>
+              <td className="py-1 pr-2 text-right">{Number(line.qty || 0).toLocaleString("en-IN", { maximumFractionDigits: 3 })}</td>
+              <td className="py-1 pr-2 text-right">{Number(line.rate || 0).toLocaleString("en-IN", { maximumFractionDigits: 4 })}</td>
+              <td className="py-1 pr-2 text-right">{money(line.amount)}</td>
+              {title === "App" ? <td className="py-1 text-right">{line.gstRate ?? "-"}</td> : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="mt-2 grid grid-cols-2 gap-x-4 text-[11px] font-bold sm:grid-cols-4">
+        <span>Taxable: {money(detail.sales)}</span>
+        <span>CGST: {money(detail.cgst)}</span>
+        <span>SGST: {money(detail.sgst)}</span>
+        <span>IGST: {money(detail.igst)}</span>
+        <span>Other charges: {money(detail.other)}</span>
+        <span>TCS: {money(detail.tcs)}</span>
+        <span>Round off: {money(detail.roundOff)}</span>
+        <span className="font-black">Total: {money(Number(total.toFixed(2)))}</span>
+      </div>
+      {detail.others?.length ? <div className="mt-1 text-[11px] text-slate-600">Other ledgers: {detail.others.map((other) => `${other.name} ${money(other.amount)}`).join(", ")}</div> : null}
+    </div>
+  );
+}
+
+function CompareLines({ row }: { row: SalesAuditRow }) {
+  return (
+    <div className="flex flex-col gap-3 lg:flex-row">
+      <DetailBlock title="App" detail={row.appDetail} />
+      <DetailBlock title="Tally" detail={row.tallyDetail} />
     </div>
   );
 }

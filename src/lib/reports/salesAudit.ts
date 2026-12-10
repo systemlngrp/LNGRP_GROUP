@@ -2,6 +2,22 @@
 // from each firm's Tally company by TallyCodes/TallyAudit/sales_audit_sync.py.
 // Shared by the server endpoint and the page.
 
+export type SalesAuditLine = { name: string; qty: number; rate: number; amount: number; gstRate?: number };
+/** Value split of one invoice / voucher: items' taxable value, taxes, other charges, TCS, round off. */
+export type SalesAuditDetail = {
+  sales: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  other: number;
+  tcs: number;
+  roundOff: number;
+  items: SalesAuditLine[];
+  others?: Array<{ name: string; amount: number }>;
+};
+export type SalesAuditReasonType = "Qty" | "Rate" | "GST rate" | "GST amount" | "Item" | "Taxable value" | "Other charges" | "TCS" | "Round off";
+export type SalesAuditReason = { type: SalesAuditReasonType; text: string };
+
 export type SalesAuditAppInvoice = {
   id: string;
   firmId: string;
@@ -12,6 +28,7 @@ export type SalesAuditAppInvoice = {
   postedToTally: boolean;
   tallyInvNo: string;
   tallyInvId: string;
+  detail?: SalesAuditDetail;
 };
 
 export type SalesAuditTallyVoucher = {
@@ -24,6 +41,7 @@ export type SalesAuditTallyVoucher = {
   amount: number;
   guid: string;
   remoteId: string;
+  detail?: SalesAuditDetail | null;
 };
 
 export type SalesAuditStatus = "Matched" | "Round off" | "Value differs" | "Date differs" | "Not posted to Tally" | "Missing in Tally" | "Missing in App";
@@ -42,6 +60,10 @@ export type SalesAuditRow = {
   tallyValue: number | null;
   difference: number;
   status: SalesAuditStatus;
+  /** Why the value differs (only for "Value differs" with Tally details). */
+  reasons: SalesAuditReason[];
+  appDetail?: SalesAuditDetail;
+  tallyDetail?: SalesAuditDetail | null;
 };
 
 export type SalesAuditDay = {
@@ -82,6 +104,92 @@ function eachDate(from: string, to: string) {
   if (Number.isNaN(start) || Number.isNaN(end) || end < start) return out;
   for (let t = start; t <= end && out.length < 400; t += 864e5) out.push(new Date(t).toISOString().slice(0, 10));
   return out;
+}
+
+const fmt = (value: number, digits = 2) => Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: digits });
+const itemKey = (name: string) => String(name || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+function groupLines(lines: SalesAuditLine[]) {
+  const map = new Map<string, SalesAuditLine & { gstRates: Set<number> }>();
+  lines.forEach((line) => {
+    const key = itemKey(line.name);
+    const entry = map.get(key) || { name: line.name, qty: 0, rate: 0, amount: 0, gstRates: new Set<number>() };
+    entry.qty += Number(line.qty || 0);
+    entry.amount += Number(line.amount || 0);
+    if (line.gstRate != null) entry.gstRates.add(Number(line.gstRate));
+    map.set(key, entry);
+  });
+  map.forEach((entry) => {
+    entry.rate = entry.qty ? entry.amount / entry.qty : 0;
+  });
+  return map;
+}
+
+/** Works out what makes an app invoice and its Tally voucher differ. */
+export function salesAuditReasons(app?: SalesAuditDetail, tally?: SalesAuditDetail | null): SalesAuditReason[] {
+  if (!app || !tally) return [];
+  const reasons: SalesAuditReason[] = [];
+  const appItems = groupLines(app.items || []);
+  const tallyItems = groupLines(tally.items || []);
+  type Grouped = SalesAuditLine & { gstRates: Set<number> };
+  const pairs: Array<[Grouped, Grouped]> = [];
+  const leftApp: Grouped[] = [];
+  const leftTally = new Map(tallyItems);
+  appItems.forEach((line, key) => {
+    const match = leftTally.get(key);
+    if (match) {
+      pairs.push([line, match]);
+      leftTally.delete(key);
+    } else leftApp.push(line);
+  });
+  // Different names on the two sides (e.g. Unit-1 -> Unit-2 posted as "Corrugated Boards"):
+  // pair what is left by closest amount.
+  const onlyApp: Grouped[] = [];
+  leftApp.forEach((line) => {
+    let bestKey = "";
+    leftTally.forEach((candidate, key) => {
+      if (!bestKey || Math.abs(candidate.amount - line.amount) < Math.abs(leftTally.get(bestKey)!.amount - line.amount)) bestKey = key;
+    });
+    if (bestKey) {
+      pairs.push([line, leftTally.get(bestKey)!]);
+      leftTally.delete(bestKey);
+    } else onlyApp.push(line);
+  });
+
+  pairs.forEach(([a, t]) => {
+    const label = itemKey(a.name) === itemKey(t.name) ? a.name : `${a.name} / Tally: ${t.name}`;
+    if (Math.abs(a.qty - t.qty) >= 0.001) reasons.push({ type: "Qty", text: `${label}: App ${fmt(a.qty, 3)} / Tally ${fmt(t.qty, 3)}` });
+    if (Math.abs(a.rate - t.rate) >= 0.005) reasons.push({ type: "Rate", text: `${label}: App ${fmt(a.rate, 4)} / Tally ${fmt(t.rate, 4)}` });
+    else if (Math.abs(a.amount - t.amount) >= 1 && Math.abs(a.qty - t.qty) < 0.001) reasons.push({ type: "Taxable value", text: `${label}: App ${fmt(a.amount)} / Tally ${fmt(t.amount)}` });
+  });
+  onlyApp.forEach((line) => reasons.push({ type: "Item", text: `Only in App: ${line.name} (${fmt(line.qty, 3)} x ${fmt(line.rate, 4)} = ${fmt(line.amount)})` }));
+  leftTally.forEach((line) => reasons.push({ type: "Item", text: `Only in Tally: ${line.name} (${fmt(line.qty, 3)} x ${fmt(line.rate, 4)} = ${fmt(line.amount)})` }));
+
+  const taxableGap = round2(tally.sales - app.sales);
+  if (Math.abs(taxableGap) >= 1 && !reasons.length) reasons.push({ type: "Taxable value", text: `App ${fmt(app.sales)} / Tally ${fmt(tally.sales)}` });
+
+  const appTax = round2(app.cgst + app.sgst + app.igst);
+  const tallyTax = round2(tally.cgst + tally.sgst + tally.igst);
+  const taxBase = (detail: SalesAuditDetail) => detail.sales + (detail.other || 0);
+  const effectiveRate = (tax: number, base: number) => (base > 0 ? Math.round((tax / base) * 1000) / 10 : 0);
+  const appRates = new Set<number>();
+  (app.items || []).forEach((line) => line.gstRate != null && appRates.add(Number(line.gstRate)));
+  const appRate = appRates.size === 1 ? Array.from(appRates)[0] : effectiveRate(appTax, taxBase(app));
+  const tallyRate = effectiveRate(tallyTax, taxBase(tally));
+  const nearest = [0, 5, 12, 18, 28].reduce((best, rate) => (Math.abs(rate - tallyRate) < Math.abs(best - tallyRate) ? rate : best), 0);
+  if (Math.abs(appTax - tallyTax) >= 1) {
+    if (Math.abs(nearest - tallyRate) <= 0.3 && Math.abs(nearest - appRate) > 0.3) reasons.push({ type: "GST rate", text: `App ${fmt(appRate)}% / Tally ${fmt(nearest)}% (tax App ${fmt(appTax)} / Tally ${fmt(tallyTax)})` });
+    else if (Math.abs(tallyTax - (taxBase(tally) * appRate) / 100) >= 1 || (app.igst > 0) !== (tally.igst > 0)) reasons.push({ type: "GST amount", text: `App ${fmt(appTax)} / Tally ${fmt(tallyTax)}${app.igst && !tally.igst ? " (App IGST, Tally CGST+SGST)" : !app.igst && tally.igst ? " (App CGST+SGST, Tally IGST)" : ""}` });
+  } else if ((app.igst > 0) !== (tally.igst > 0) && (appTax || tallyTax)) {
+    reasons.push({ type: "GST amount", text: app.igst > 0 ? "App IGST, Tally CGST+SGST" : "App CGST+SGST, Tally IGST" });
+  }
+  if (Math.abs(round2(tally.other - app.other)) >= 0.01) {
+    const names = (tally.others || []).map((other) => `${other.name} ${fmt(other.amount)}`).join(", ");
+    reasons.push({ type: "Other charges", text: `App ${fmt(app.other)} / Tally ${fmt(tally.other)}${names ? ` (${names})` : ""}` });
+  }
+  if (Math.abs(round2(tally.tcs - app.tcs)) >= 0.01) reasons.push({ type: "TCS", text: `App ${fmt(app.tcs)} / Tally ${fmt(tally.tcs)}` });
+  if (Math.abs(round2(tally.roundOff - app.roundOff)) >= 0.01) reasons.push({ type: "Round off", text: `App ${fmt(app.roundOff)} / Tally ${fmt(tally.roundOff)}` });
+  return reasons;
 }
 
 export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers: SalesAuditTallyVoucher[], from: string, to: string): SalesAuditResult {
@@ -131,6 +239,9 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
       tallyValue,
       difference: round2((tallyValue || 0) - appValue),
       status,
+      reasons: voucher && status === "Value differs" ? salesAuditReasons(invoice.detail, voucher.detail) : [],
+      appDetail: invoice.detail,
+      tallyDetail: voucher?.detail,
     });
   });
 
@@ -151,6 +262,8 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
       tallyValue,
       difference: tallyValue,
       status: "Missing in App",
+      reasons: [],
+      tallyDetail: voucher.detail,
     });
   });
 

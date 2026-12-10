@@ -146,6 +146,8 @@ def sales_vouchers_xml(company, from_date, to_date):
             <FETCH>Date, VoucherNumber, VoucherTypeName, PartyLedgerName, GUID, RemoteID, Amount</FETCH>
             <FETCH>AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllLedgerEntries.IsPartyLedger</FETCH>
             <FETCH>LedgerEntries.LedgerName, LedgerEntries.Amount, LedgerEntries.IsPartyLedger</FETCH>
+            <FETCH>AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.ActualQty, AllInventoryEntries.Rate, AllInventoryEntries.Amount, AllInventoryEntries.AccountingAllocations.LedgerName, AllInventoryEntries.AccountingAllocations.Amount</FETCH>
+            <FETCH>InventoryEntries.StockItemName, InventoryEntries.BilledQty, InventoryEntries.ActualQty, InventoryEntries.Rate, InventoryEntries.Amount</FETCH>
             <FILTER>LNGRPSalesAuditFilter</FILTER>
           </COLLECTION>
           <SYSTEM TYPE="Formulae" NAME="LNGRPSalesAuditFilter">$$IsSales:$VoucherTypeName AND NOT $IsCancelled AND NOT $IsOptional</SYSTEM>
@@ -186,6 +188,83 @@ def voucher_amount(voucher, party):
     return abs(to_number(child_text(voucher, "AMOUNT")))
 
 
+def leading_number(value):
+    """'1,200.00 Nos' -> 1200.0, '12.50/Nos' -> 12.5"""
+    match = re.search(r"-?[\d,]*\.?\d+", str(value or ""))
+    return to_number(match.group(0)) if match else 0.0
+
+
+def ledger_kind(name):
+    key = (name or "").upper()
+    if "CGST" in key:
+        return "cgst"
+    if "SGST" in key or "UTGST" in key:
+        return "sgst"
+    if "IGST" in key:
+        return "igst"
+    if "ROUND" in key:
+        return "roundOff"
+    if "TCS" in key:
+        return "tcs"
+    if key.startswith("SALES") or key.startswith("SALE "):
+        return "sales"
+    return "other"
+
+
+def voucher_detail(voucher, party):
+    """Items and ledger split of a Sales voucher, for the Audit Dashboard reasons.
+    Ledger amounts: credit is positive in Tally XML, so these are the sale-side values."""
+    items = []
+    seen_item_lists = set()
+    for list_tag in ("ALLINVENTORYENTRIES.LIST", "INVENTORYENTRIES.LIST"):
+        for entry in voucher.findall(list_tag):
+            name = child_text(entry, "STOCKITEMNAME")
+            if not name:
+                continue
+            key = (list_tag.startswith("ALL"), name)
+            qty = leading_number(child_text(entry, "BILLEDQTY") or child_text(entry, "ACTUALQTY"))
+            items.append({
+                "name": name,
+                "qty": round(abs(qty), 3),
+                "rate": round(abs(leading_number(child_text(entry, "RATE"))), 4),
+                "amount": round(abs(to_number(child_text(entry, "AMOUNT"))), 2),
+                "_list": list_tag,
+            })
+            seen_item_lists.add(list_tag)
+    # Use one list only (both can carry the same lines).
+    if "ALLINVENTORYENTRIES.LIST" in seen_item_lists:
+        items = [item for item in items if item["_list"] == "ALLINVENTORYENTRIES.LIST"]
+    for item in items:
+        item.pop("_list", None)
+
+    split = {"sales": 0.0, "cgst": 0.0, "sgst": 0.0, "igst": 0.0, "roundOff": 0.0, "tcs": 0.0, "other": 0.0}
+    others = []
+    party_key = party.strip().upper()
+    ledger_lists = ["ALLLEDGERENTRIES.LIST"] if voucher.findall("ALLLEDGERENTRIES.LIST") else ["LEDGERENTRIES.LIST"]
+    for list_tag in ledger_lists:
+        for entry in voucher.findall(list_tag):
+            name = child_text(entry, "LEDGERNAME")
+            amount = to_number(child_text(entry, "AMOUNT"))
+            if (party_key and name.strip().upper() == party_key) or child_text(entry, "ISPARTYLEDGER").lower() == "yes":
+                continue
+            kind = ledger_kind(name)
+            split[kind] += amount
+            if kind == "other":
+                others.append({"name": name, "amount": round(amount, 2)})
+    # Invoice-mode vouchers keep the sales ledger inside each item (accounting allocations).
+    if abs(split["sales"]) < 0.005:
+        for entry in voucher.findall("ALLINVENTORYENTRIES.LIST") or voucher.findall("INVENTORYENTRIES.LIST"):
+            for allocation in entry.findall("ACCOUNTINGALLOCATIONS.LIST"):
+                split["sales"] += to_number(child_text(allocation, "AMOUNT"))
+    if abs(split["sales"]) < 0.005 and items:
+        split["sales"] = sum(item["amount"] for item in items)
+    split["sales"] = abs(split["sales"])
+    detail = {key: round(value, 2) for key, value in split.items()}
+    detail["items"] = items
+    detail["others"] = others
+    return detail
+
+
 def tally_date(value):
     value = (value or "").strip()
     for fmt in ("%Y%m%d", "%d-%b-%Y", "%d-%b-%y", "%Y-%m-%d"):
@@ -219,6 +298,7 @@ def read_sales_vouchers(firm, from_date, to_date):
             "amount": round(voucher_amount(voucher, party), 2),
             "guid": child_text(voucher, "GUID") or voucher.get("GUID", ""),
             "remoteId": voucher.get("REMOTEID", "") or child_text(voucher, "REMOTEID"),
+            "detail": voucher_detail(voucher, party),
         })
     return vouchers
 
