@@ -219,6 +219,52 @@ async function attachReferencedMails(db, taskId, referenced) {
         await db.query("UPDATE `mail_messages` SET `processStatus` = 'Tasked' WHERE `id` = ?", [String(row.id)]);
     }
 }
+// ---------- Forwards (owner, 10-Dec-2026) ----------
+// A forward is a new conversation in Gmail, so it used to make a second task for the same
+// mail. A forwarded mail now joins the open task (last 7 days) that already has the original:
+// same original sender and the same subject, leaving out Re: / Fwd: in front.
+const FORWARD_DAYS = 7;
+export function plainSubject(value) {
+    let text = String(value || "").trim();
+    for (let round = 0; round < 6; round += 1) {
+        const next = text.replace(/^\s*(re|fw|fwd|aw|wg|tr)\s*(\[\d+\])?\s*:\s*/i, "").replace(/^\s*\[external\]\s*/i, "").trim();
+        if (next === text)
+            break;
+        text = next;
+    }
+    return text.replace(/\s+/g, " ").toLowerCase();
+}
+/** The original sender and subject inside a forwarded mail, or null when it is not a forward. */
+export function forwardedOriginal(mail) {
+    const subject = String(mail.subject || "");
+    const body = String(mail.bodyText || "");
+    const marker = body.search(/-{2,}\s*Forwarded message\s*-{2,}|-{2,}\s*Original Message\s*-{2,}|^\s*Begin forwarded message:/im);
+    const forwardSubject = /^\s*(\[external\]\s*)?(fw|fwd)\s*:/i.test(subject);
+    if (!forwardSubject && marker < 0)
+        return null;
+    const header = marker >= 0 ? body.slice(marker, marker + 2000) : body.slice(0, 4000);
+    const from = header.match(/^\s*\*?From:\*?\s*(.+)$/im)?.[1] || "";
+    const original = header.match(/^\s*\*?Subject:\*?\s*(.+)$/im)?.[1] || subject;
+    return { sender: extractEmails(from)[0] || "", subject: plainSubject(original) };
+}
+/** The one open task (last 7 days) that holds the mail this forward carries, if any. */
+async function taskOfForwardedMail(db, mail) {
+    const original = forwardedOriginal(mail);
+    if (!original || original.subject.length < 6)
+        return "";
+    const since = new Date(Date.parse(String(mail.receivedAt || nowIso())) - FORWARD_DAYS * 86_400_000).toISOString();
+    const [rows] = await db.query("SELECT t.`id` AS taskId, m.`sender`, m.`subject` FROM `tasks` t JOIN `task_mails` tm ON tm.`taskId` = t.`id` JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE t.`status` <> 'Done' AND t.`lastMailAt` >= ? AND m.`id` <> ?", [since, String(mail.id)]);
+    const matches = new Set();
+    for (const row of rows) {
+        if (plainSubject(row.subject) !== original.subject)
+            continue;
+        // With the original sender known, it must be the same; without it, the subject alone.
+        if (original.sender && !extractEmails(row.sender).includes(original.sender))
+            continue;
+        matches.add(String(row.taskId));
+    }
+    return matches.size === 1 ? [...matches][0] : "";
+}
 /** Turns one stored mail into a task, or adds it to the task of its conversation. */
 export async function processMailIntoTask(db, mail, users) {
     const userIdByEmail = new Map(users.map((user) => [user.email, user.id]));
@@ -247,7 +293,18 @@ export async function processMailIntoTask(db, mail, users) {
             const [children] = await db.query("SELECT t.`id`, t.`reassigned` FROM `mail_messages` m JOIN `task_mails` tm ON tm.`mailId` = m.`id` JOIN `tasks` t ON t.`id` = tm.`taskId` WHERE m.`inReplyTo` = ? LIMIT 1", [ownId]);
             child = children[0] || null;
         }
-        if (!parent && child) {
+        // A forward of a mail that already has an open task joins that task.
+        const forwardTask = !parent && !child && !decided.sentOnly ? await taskOfForwardedMail(db, mail) : "";
+        if (forwardTask) {
+            taskId = forwardTask;
+            const [taskRows] = await db.query("SELECT `reassigned` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
+            await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
+            await addPeople(db, taskId, decided, users, Number(taskRows[0]?.reassigned || 0) === 1);
+            await db.query("UPDATE `tasks` SET `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?", [mail.receivedAt || now, now, taskId]);
+            await addSystemRemark(db, taskId, `Forward of the same mail added to this task (from ${String(mail.sender || "unknown sender")}), instead of a new task.`);
+            await markAiStale(db, taskId);
+        }
+        else if (!parent && child) {
             taskId = String(child.id);
             await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
             await addPeople(db, taskId, decided, users, Number(child.reassigned || 0) === 1);
@@ -356,7 +413,7 @@ export async function processPendingMails(db, limit = 100) {
         await ensureMailTaskSchema(db);
         do {
             processAgain = false;
-            const [rows] = await db.query("SELECT `id`, `internetMessageId`, `inReplyTo`, `referencesIds`, `sender`, `toList`, `ccList`, `subject`, `receivedAt`, `seenInMailboxes` FROM `mail_messages` WHERE `processStatus` = 'New' ORDER BY `receivedAt`, `collectedAt` LIMIT ?", [limit]);
+            const [rows] = await db.query("SELECT `id`, `internetMessageId`, `inReplyTo`, `referencesIds`, `sender`, `toList`, `ccList`, `subject`, `bodyText`, `receivedAt`, `seenInMailboxes` FROM `mail_messages` WHERE `processStatus` = 'New' ORDER BY `receivedAt`, `collectedAt` LIMIT ?", [limit]);
             const mails = rows;
             if (!mails.length)
                 break;
