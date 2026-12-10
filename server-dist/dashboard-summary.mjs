@@ -1884,7 +1884,7 @@ function firstBy(rows, getKey) {
   });
   return index;
 }
-function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders) {
+function getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders) {
   const today = /* @__PURE__ */ new Date();
   today.setHours(0, 0, 0, 0);
   const cutoffDate = new Date(today);
@@ -1895,12 +1895,15 @@ function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJob
     Number(schedule.qty || 0) - Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0) - Number(schedule.canceledQty || 0),
     0
   );
-  return schedules.filter((schedule) => {
-    if (getPendingProductionQty(schedule) <= 0) return false;
+  return schedules.map((schedule) => ({ schedule, pendingQty: getPendingProductionQty(schedule) })).filter(({ schedule, pendingQty }) => {
+    if (pendingQty <= 0) return false;
     const scheduledDate = parseLocalYmd(schedule.scheduledDate);
     if (!scheduledDate) return false;
     return scheduledDate.getTime() <= cutoffDate.getTime();
-  }).length;
+  });
+}
+function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders) {
+  return getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders).length;
 }
 function getPendingLinkedPlanningCount(source, schedules, orders, _fgProductions, phpJobs, plateJobs, resolveOrderItem, itemsBySource = {}) {
   return computePendingLinkedPlanningRows({
