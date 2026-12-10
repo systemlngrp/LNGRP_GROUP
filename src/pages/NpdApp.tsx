@@ -125,8 +125,8 @@ export function NpdAppCompanies() {
 
 // NPD Item form = AppSheet "Add Item" form, with the owner's fixes (9-Dec-2026): B+B flute is 5 ply,
 // B+C take-up 1.33, cutting size (L + B) OD x 2 + 40.
-const TAKE_UP: Record<string, number> = { A: 1.5, B: 1.35, C: 1.42, E: 1.26, "B+C": 1.33, "B+E": 1.3, "B+B": 1.38 };
-const BOX_TYPES = ["RSC", "DIE CUT", "NON - CONVENTIONAL", "ONE SIDE FLAP", "2 PLY ROLL", "SEPARATOR PLATE"];
+export const TAKE_UP: Record<string, number> = { A: 1.5, B: 1.35, C: 1.42, E: 1.26, "B+C": 1.33, "B+E": 1.3, "B+B": 1.38 };
+export const BOX_TYPES = ["RSC", "DIE CUT", "NON - CONVENTIONAL", "ONE SIDE FLAP", "2 PLY ROLL", "SEPARATOR PLATE"];
 const YES_NO = ["Yes", "No"];
 const up = (value: unknown) => s(value).toUpperCase();
 const n = (value: unknown) => { const parsed = Number(String(value ?? "").replace(/,/g, "")); return Number.isFinite(parsed) ? parsed : 0; };

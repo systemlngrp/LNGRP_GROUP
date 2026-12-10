@@ -106,6 +106,7 @@ const NpdAppNpdItems = lazy(() => import("./pages/NpdApp").then((module) => ({ d
 const NpdAppPhpItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPhpItems })));
 const NpdAppPlateItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPlateItems })));
 const NpdAppPendingApproval = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPendingApproval })));
+const NpdAppParameters = lazy(() => import("./pages/NpdAppParameters"));
 const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((module) => ({ default: module.ScheduleLinking })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
 const OrdersDashboard = lazy(() => import("./pages/OrdersDashboard").then((module) => ({ default: module.OrdersDashboard })));
@@ -417,6 +418,7 @@ export default function App() {
           <Route path="npd-app/plate-items" element={<NpdAppPlateItems />} />
           <Route path="npd-app/incomplete-items" element={<NpdAppNpdItems incomplete />} />
           <Route path="npd-app/pending-approval" element={<NpdAppPendingApproval />} />
+          <Route path="npd-app/parameters" element={<NpdAppParameters />} />
           <Route path="npd-app/printing-colours" element={<ColorMasters entity="printing_color_masters" title="Printing Colour Master" />} />
           <Route path="orders/pending-scheduling" element={<OrdersPendingScheduling />} />
           <Route path="orders/master" element={<OrdersMaster />} />
