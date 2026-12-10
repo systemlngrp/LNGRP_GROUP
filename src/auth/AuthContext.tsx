@@ -107,9 +107,16 @@ function getEffectiveMenuAccess(user: AuthUser | null) {
 
 const TALLY_POSTING_TAB_PATHS = ["/material-receipt/pending-tally", "/material-receipt/pending-credit-note", "/material-receipt/pending-debit-note"];
 
+// Password Master (owner, 10-Dec-2026): only the Super Admin and users with its tick, not every Admin.
+const PASSWORD_MASTER_PATH = "/tasks/password-master";
+function isSuperAdmin(user: AuthUser) {
+  return user.role === "Admin" && [user.userId, (user as any).email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+}
+
 function isDirectlyAllowed(user: AuthUser | null, href: string) {
   if (!user) return false;
   if (href === "/") return true;
+  if (href === PASSWORD_MASTER_PATH) return isSuperAdmin(user) || (user.status === "Active" && normalizeMenuAccess(user.menuAccess).includes(PASSWORD_MASTER_PATH));
   if (user.role === "Admin") return true;
   if (user.status !== "Active") return false;
   if (user.role === "TruckDriver") return href === "/" || TRUCK_DRIVER_ALLOWED_PATHS.includes(href);

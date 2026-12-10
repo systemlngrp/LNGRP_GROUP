@@ -41,8 +41,13 @@ describe("Password Master", () => {
     assert.equal(maskPassword("Emami@123"), "E••••••••");
   });
 
-  it("is open to Admin and to users given the menu", () => {
-    assert.equal(canUsePasswordMaster({ role: "Admin" }), true);
+  it("is open to the Super Admin and to users given the menu, not to every Admin", () => {
+    // Not every Admin (owner, 10-Dec-2026): the Super Admin, and users (Admins too) with the tick.
+    assert.equal(canUsePasswordMaster({ role: "Admin" }), false);
+    assert.equal(canUsePasswordMaster({ role: "Admin", email: "system.lngrp.in" } as any), true);
+    assert.equal(canUsePasswordMaster({ role: "Admin", userId: "SYSTEM.LNGRP.IN" } as any), true);
+    assert.equal(canUsePasswordMaster({ role: "Admin", status: "Active", menuAccess: ["/tasks/password-master"] }), true);
+    assert.equal(canUsePasswordMaster({ role: "User", status: "Inactive", menuAccess: ["/tasks/password-master"] }), false);
     assert.equal(canUsePasswordMaster({ role: "User", menuAccess: ["/tasks/password-master"] }), true);
     assert.equal(canUsePasswordMaster({ role: "User", menuAccess: ["/tasks/ai-knowledge"] }), false);
     assert.equal(canUsePasswordMaster(null), false);

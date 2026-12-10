@@ -21,12 +21,16 @@ const cleanType = (value: unknown) => { const text = String(value ?? "").replace
 const UNLOCKED_SUFFIX = " (unlocked)";
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 
+/**
+ * Password Master (owner, 10-Dec-2026): not for every Admin. Only the Super Admin (System Admin
+ * login) and users who have the Password Master tick in Users, Admins included.
+ */
 export function canUsePasswordMaster(user: User | null | undefined) {
   if (!user) return false;
-  if (user.role === "Admin") return true;
+  const login = [(user as any).userId, (user as any).email].map((value) => String(value || "").trim().toLowerCase());
+  if (user.role === "Admin" && login.includes("system.lngrp.in")) return true;
   if (String(user.status || "Active") !== "Active") return false;
-  const list = user.menuAccess || [];
-  return list.includes("*") || list.includes(PASSWORD_MASTER_MENU);
+  return (user.menuAccess || []).includes(PASSWORD_MASTER_MENU);
 }
 
 // ---- Encryption of stored passwords ----
