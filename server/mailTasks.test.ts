@@ -380,11 +380,16 @@ describe("automatic notices", () => {
     const before = count("SELECT COUNT(*) AS n FROM tasks");
     await intake.saveMail(db, mail({ uniqueKey: "i1", messageId: "i1", internetMessageId: "<i1@itc>", sender: "ITC Sourcing <noreply@itcportal.com>", to: "npd@lngrp.in", subject: "228542 - RFQ/40502 accepted", body: "Dear vendor, your bid for 9,000 EA is accepted. Confirm at https://itc.example/x?u=npd or write to npd@lngrp.in", receivedAt: now }));
     await intake.saveMail(db, mail({ uniqueKey: "i2", messageId: "i2", internetMessageId: "<i2@itc>", sender: "ITC Sourcing <noreply@itcportal.com>", to: "operations@lngrp.in", subject: "228542 - RFQ/40502 accepted", body: "Dear vendor, your bid for 9,000 EA is accepted. Confirm at https://itc.example/x?u=ops or write to operations@lngrp.in", receivedAt: now }));
+    // Same sender, subject and text, but another file attached (another PO): its own task.
+    await intake.saveMail(db, mail({ uniqueKey: "p1", messageId: "p1", internetMessageId: "<p1@cust>", sender: "Buyer <buyer@cust.com>", to: "npd@lngrp.in", subject: "Purchase order", body: "Dear sir, please find the purchase order attached.", receivedAt: now, attachments: [{ filename: "PO-111.pdf", mimeType: "application/pdf", size: 1000 }] }));
+    await intake.saveMail(db, mail({ uniqueKey: "p2", messageId: "p2", internetMessageId: "<p2@cust>", sender: "Buyer <buyer@cust.com>", to: "npd@lngrp.in", subject: "Purchase order", body: "Dear sir, please find the purchase order attached.", receivedAt: now, attachments: [{ filename: "PO-222.pdf", mimeType: "application/pdf", size: 1200 }] }));
+    // The same mail with the same file, sent to a second address: joins.
+    await intake.saveMail(db, mail({ uniqueKey: "p3", messageId: "p3", internetMessageId: "<p3@cust>", sender: "Buyer <buyer@cust.com>", to: "operations@lngrp.in", subject: "Purchase order", body: "Dear sir, please find the purchase order attached.", receivedAt: now, attachments: [{ filename: "PO-222.pdf", mimeType: "application/pdf", size: 1200 }] }));
     // An alert with the same subject but another amount stays its own task.
     await intake.saveMail(db, mail({ uniqueKey: "i3", messageId: "i3", internetMessageId: "<i3@itc>", sender: "ITC Sourcing <noreply@itcportal.com>", to: "npd@lngrp.in", subject: "228542 - RFQ/40502 accepted", body: "Dear vendor, your bid for 8,000 EA is accepted. Confirm at https://itc.example/x?u=npd", receivedAt: now }));
     await tasks.processPendingMails(db);
-    assert.equal(count("SELECT COUNT(*) AS n FROM tasks") - before, 2);
-    assert.equal(count("SELECT COUNT(*) AS n FROM task_remarks WHERE remark LIKE 'The same mail, sent separately%'"), 1);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks") - before, 4);
+    assert.equal(count("SELECT COUNT(*) AS n FROM task_remarks WHERE remark LIKE 'The same mail, sent separately%'"), 2);
 
     // A finished task does not take forwards.
     sqlite.exec("UPDATE tasks SET status = 'Done'");
