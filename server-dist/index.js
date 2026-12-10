@@ -13170,6 +13170,43 @@ async function sendGateEntryWhatsapp(db, config, gateEntryId) {
     return { result, fileName, notReady: false };
 }
 const NO_RATE_MARK = "__NO_RATE__";
+const PO_REQUIRED_FROM = "2026-12-08";
+/**
+ * One time (owner, 10-Dec-2026): open orders dated before 8-Dec-2026 with no PO Number are marked
+ * Verbal, with the Verbal PO Number VERBAL-DD/MM/YY-ERP (as Update PO gives it). An order without
+ * an ERP, or whose Verbal number is already on another active order of the same party and item,
+ * is left as it is. What was done is kept in `once_jobs`.
+ */
+async function markOldOrdersVerbalOnce(db) {
+    const key = "old-orders-verbal-v1";
+    await db.query("CREATE TABLE IF NOT EXISTS `once_jobs` (jobKey VARCHAR(100) NOT NULL PRIMARY KEY, doneAt VARCHAR(40) NULL, note MEDIUMTEXT NULL)");
+    const [done] = await db.query("SELECT jobKey FROM `once_jobs` WHERE jobKey = ? LIMIT 1", [key]);
+    if (done.length)
+        return;
+    const [rows] = await db.query("SELECT o.id, o.orderNo, o.orderDate, o.companyId, o.itemId, COALESCE(NULLIF(TRIM(o.erpCode), ''), n.erp) AS erp FROM `orders` o LEFT JOIN `npd` n ON n.id = o.itemId WHERE LEFT(COALESCE(o.orderDate, ''), 10) < ? AND LEFT(COALESCE(o.orderDate, ''), 10) <> '' AND TRIM(COALESCE(o.poNumber, '')) = '' AND COALESCE(o.status, '') NOT REGEXP 'cancel|reject|close'", [PO_REQUIRED_FROM]);
+    const changed = [];
+    const skipped = [];
+    const now = new Date().toISOString();
+    for (const order of rows) {
+        const [yyyy, mm, dd] = String(order.orderDate).slice(0, 10).split("-");
+        const erp = String(order.erp || "").trim();
+        if (!erp) {
+            skipped.push(`${order.orderNo}: no ERP`);
+            continue;
+        }
+        const poNumber = `VERBAL-${dd}/${mm}/${yyyy.slice(-2)}-${erp}`;
+        const [dup] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [order.id, poNumber.replace(/\s+/g, "").toUpperCase(), String(order.companyId || ""), String(order.itemId || "")]);
+        if (dup[0]) {
+            skipped.push(`${order.orderNo}: ${poNumber} already on ${dup[0].orderNo}`);
+            continue;
+        }
+        await db.query("UPDATE `orders` SET poType = 'Verbal', poNumber = ?, updatedBy = 'System', updateTimestamp = ? WHERE id = ? AND TRIM(COALESCE(poNumber, '')) = ''", [poNumber, now, order.id]);
+        changed.push(`${order.orderNo} -> ${poNumber}`);
+    }
+    const note = JSON.stringify({ changed, skipped });
+    await db.query("INSERT IGNORE INTO `once_jobs` (jobKey, doneAt, note) VALUES (?, ?, ?)", [key, now, note]);
+    console.log(`[ORDERS] Old orders marked Verbal: ${changed.length}; left as they are: ${skipped.length}`, skipped.join("; "));
+}
 /** How an order or schedule reached us (owner, 10-Dec-2026). Anything not from the AI is Manual. */
 function orderModeOf(value) {
     const mode = String(value || "").trim();
@@ -15277,11 +15314,13 @@ const createHandlers = (tableName) => {
                             orderId = String(schRows[0]?.orderId || "").trim();
                         }
                         if (orderId) {
-                            const [blockRows] = await db.query("SELECT o.orderNo, o.status, o.poType, o.poNumber, o.itemId, o.itemDescription, c.poApplicable FROM `orders` o LEFT JOIN `companies` c ON c.id = o.companyId WHERE o.id = ? LIMIT 1", [orderId]);
+                            const [blockRows] = await db.query("SELECT o.orderNo, o.status, o.orderDate, o.poType, o.poNumber, o.itemId, o.itemDescription, c.poApplicable FROM `orders` o LEFT JOIN `companies` c ON c.id = o.companyId WHERE o.id = ? LIMIT 1", [orderId]);
                             const blockOrder = blockRows[0];
                             if (blockOrder && !/cancel|reject|close/i.test(String(blockOrder.status || ""))) {
                                 const erpPending = !String(blockOrder.itemId || "").trim() && Boolean(String(blockOrder.itemDescription || "").trim());
-                                const poPending = !String(blockOrder.poNumber || "").trim() || (String(blockOrder.poType || "") === "Verbal" && String(blockOrder.poApplicable || "") === "Yes");
+                                // The PO is checked only on orders dated from 8-Dec-2026 (owner, 10-Dec-2026).
+                                const poChecked = String(blockOrder.orderDate || "").slice(0, 10) >= PO_REQUIRED_FROM;
+                                const poPending = poChecked && (!String(blockOrder.poNumber || "").trim() || (String(blockOrder.poType || "") === "Verbal" && String(blockOrder.poApplicable || "") === "Yes"));
                                 const blocks = [...(poPending && tableName !== "dispatch_plans" ? ["PO"] : []), ...(erpPending ? ["ERP"] : [])];
                                 if (blocks.length)
                                     return res.status(400).json({ error: `${blockOrder.orderNo || "This order"}: fill the ${blocks.join(" and ")} in Pending PO & ERP Selection first.` });
@@ -20041,6 +20080,25 @@ app.post("/api/unlinked-schedules/:id/reject", async (req, res) => {
     catch (error) {
         console.error("[unlinked-schedules] reject failed", error.message);
         return res.status(500).json({ error: "Unable to reject the schedule." });
+    }
+});
+// What the one-time Verbal marking of old orders did (Admin).
+app.get("/api/orders/old-verbal-result", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Admin only." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const [rows] = await db.query("SELECT doneAt, note FROM `once_jobs` WHERE jobKey = 'old-orders-verbal-v1' LIMIT 1").catch(() => [[]]);
+        const row = rows[0];
+        if (!row)
+            return res.json({ done: false });
+        return res.json({ done: true, doneAt: row.doneAt, ...JSON.parse(String(row.note || "{}")) });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
     }
 });
 app.post("/api/orders/:id/po", async (req, res) => {
@@ -24806,6 +24864,7 @@ async function startServer() {
             void runWhatsappReportSchedules();
         }, 60_000);
         void retryPrintingShiftReports();
+        void getPool().then((db) => (db ? markOldOrdersVerbalOnce(db) : undefined)).catch((error) => console.warn("[ORDERS] Marking old orders Verbal failed:", error.message));
         // Add missing filter/join indexes only at night (1-5 AM India time) so the
         // index build never competes with users. Set PERF_INDEXES=off to disable,
         // or PERF_INDEXES=now to run it a few minutes after startup.

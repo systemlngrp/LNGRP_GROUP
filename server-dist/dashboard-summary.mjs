@@ -845,8 +845,11 @@ var isClosedOrder = (order) => /cancel|reject|close/i.test(String(order.status |
 function isErpPending(order) {
   return Boolean(order) && !String(order?.itemId || "").trim() && Boolean(String(order?.itemDescription || "").trim());
 }
+var PO_REQUIRED_FROM = "2026-12-08";
+var poRequiredFor = (order) => String(order.orderDate || "").slice(0, 10) >= PO_REQUIRED_FROM;
 function pendingPoReason(order, poApplicableCompanyIds2) {
   if (isClosedOrder(order)) return null;
+  if (!poRequiredFor(order)) return null;
   if (!String(order.poNumber || "").trim()) return "PO missing";
   if (String(order.poType || "").trim() === "Verbal" && poApplicableCompanyIds2.has(String(order.companyId || ""))) return "Verbal PO";
   return null;
