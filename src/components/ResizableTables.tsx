@@ -1137,6 +1137,8 @@ function positionFloatingHeader(state: FloatingHeader, viewTop: number) {
     cell.style.zIndex = "41";
   });
   // Pinned-right header cells (e.g. the NPD APP Edit column): keep them at the right edge of the view.
+  // (Measured while the box is shown, since a hidden box has no size.)
+  if (box.hidden) box.hidden = false;
   clone.querySelectorAll<HTMLElement>("[data-frozen-right]").forEach((cell) => {
     cell.style.position = "relative";
     cell.style.left = "0px";
