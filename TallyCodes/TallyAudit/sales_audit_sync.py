@@ -4,13 +4,13 @@ them to the app (Audit Dashboard -> Sales).
 
 For every firm that has a Tally port (firms.tallyPortNo), the script reads all
 Sales vouchers (any voucher type under Sales, not cancelled, not optional) of
-the last N days (default 10) and uploads them. Each upload replaces that
+the last N days (default 15) and uploads them. Each upload replaces that
 firm's vouchers for those dates, so a voucher deleted or changed in Tally is
 corrected on the next run. If Tally cannot be read, the error is shown on the
 Audit Dashboard and the previous figures are kept.
 
 Usage:
-    python sales_audit_sync.py                 # once, all firms, last 10 days
+    python sales_audit_sync.py                 # once, all firms, last 15 days
     python sales_audit_sync.py --watch         # every 15 minutes
     python sales_audit_sync.py --days 30       # a longer window
     python sales_audit_sync.py --firm LNKI     # one firm (short name, name or id)
@@ -272,7 +272,7 @@ def run_once(days, firm_filter, dry_run):
 
 def main():
     parser = argparse.ArgumentParser(description="Send Tally Sales vouchers to the Audit Dashboard.")
-    parser.add_argument("--days", type=int, default=10, help="how many days back, including today (default 10)")
+    parser.add_argument("--days", type=int, default=15, help="how many days back, including today (default 15)")
     parser.add_argument("--firm", default="", help="only this firm (short name, name or id)")
     parser.add_argument("--watch", action="store_true", help="keep running")
     parser.add_argument("--interval", type=float, default=15, help="minutes between runs with --watch (default 15)")

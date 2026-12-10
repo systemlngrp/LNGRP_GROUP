@@ -16,7 +16,7 @@ import {
  * Audit Dashboard — Sales only (for now): app sale invoices vs the Sales
  * vouchers in each firm's Tally company, day-wise and invoice-wise.
  * The Tally side is uploaded by TallyCodes/TallyAudit/sales_audit_sync.py on
- * the Tally PC (last 10 days, every 15 minutes). The earlier all-time audit
+ * the Tally PC (last 15 days, every 15 minutes). The earlier all-time audit
  * (Invoice / Consumption / Manufacturing / Debit Note) is kept in
  * AuditDashboardLegacy.tsx to bring back one at a time.
  */
@@ -154,7 +154,7 @@ export function AuditDashboard() {
               <input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} className="mt-1 block rounded border-2 border-black px-2 py-1.5 text-sm" />
             </label>
             <button type="button" onClick={() => { const range = salesAuditDateRange(); setFrom(range.from); setTo(range.to); }} className="rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase hover:bg-slate-100">
-              Last 10 days
+              Last 15 days
             </button>
             <button type="button" onClick={() => void load()} disabled={loading} className="rounded border-2 border-black bg-indigo-700 px-3 py-2 text-xs font-black uppercase text-white disabled:opacity-60">
               {loading ? "Loading…" : "Refresh"}

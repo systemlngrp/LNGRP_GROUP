@@ -1,6 +1,6 @@
 # Sales Audit sync (Audit Dashboard → Sales)
 
-Reads the **Sales vouchers** of the last 10 days from each firm's Tally company
+Reads the **Sales vouchers** of the last 15 days from each firm's Tally company
 (Unit-1, Unit-2, LNKI — port from `firms.tallyPortNo`) and sends them to the app.
 The Audit Dashboard compares them with the app's sale invoices, day-wise and invoice-wise.
 

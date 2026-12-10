@@ -60,7 +60,7 @@ export type SalesAuditResult = {
 };
 
 export const SALES_AUDIT_REMOTE_ID_PREFIX = "LNGRP-INV-";
-export const SALES_AUDIT_DEFAULT_DAYS = 10;
+export const SALES_AUDIT_DEFAULT_DAYS = 15;
 
 const round2 = (value: number) => Number(Number(value || 0).toFixed(2));
 const norm = (value: unknown) => String(value ?? "").trim().toUpperCase().replace(/\s+/g, "");
