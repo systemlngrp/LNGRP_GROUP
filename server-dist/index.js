@@ -2886,8 +2886,30 @@ app.post("/api/npd-sync", async (req, res) => {
             mapped,
         };
     });
+    // PHP / Plate rows get a "Hostinger Sync" value from AppSheet (initial value
+    // NOW()) as soon as they are created, so "skip when Hostinger Sync is filled"
+    // alone made every new row skip the app (31 Plate + 15 PHP missing on
+    // 10-Dec). A filled row is still taken when the app does not have it yet,
+    // by its sync ID or its ERP Item Code; rows the app already has keep
+    // being skipped so app-side edits are not overwritten.
+    let itemMasterExisting = null;
+    if (config.skipIfHostingerSynced &&
+        (config.table === "php_item_master" || config.table === "plate_item_master") &&
+        normalizedRows.some((entry) => stringOrEmpty(entry.mapped.hostingerSync) !== "")) {
+        itemMasterExisting = await loadItemMasterSyncKeys_(db, config.table, config.idColumn);
+    }
     const eligibleRows = config.skipIfHostingerSynced
-        ? normalizedRows.filter((entry) => stringOrEmpty(entry.mapped.hostingerSync) === "")
+        ? normalizedRows.filter((entry) => {
+            if (stringOrEmpty(entry.mapped.hostingerSync) === "")
+                return true;
+            if (!itemMasterExisting)
+                return false;
+            const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
+            const code = stringOrEmpty(entry.mapped.erpItemCode);
+            if (!syncId)
+                return false;
+            return !itemMasterExisting.ids.has(syncId) && !(code && itemMasterExisting.codes.has(code));
+        })
         : normalizedRows;
     const invalidRows = eligibleRows
         .filter((entry) => !entry.mapped[config.idColumn])
@@ -3039,6 +3061,54 @@ app.post("/api/npd-sync", async (req, res) => {
     }
     finally {
         conn.release();
+    }
+});
+async function loadItemMasterSyncKeys_(db, table, idColumn) {
+    const [rows] = await db.query(`SELECT \`${idColumn}\` AS syncId, \`erpItemCode\` AS code FROM \`${table}\``);
+    const ids = new Set();
+    const codes = new Set();
+    rows.forEach((row) => {
+        const syncId = stringOrEmpty(row.syncId);
+        const code = stringOrEmpty(row.code);
+        if (syncId)
+            ids.add(syncId);
+        if (code)
+            codes.add(code);
+    });
+    return { ids, codes };
+}
+// Lets the sheet script see which PHP / Plate rows the app already has, so it
+// sends only the missing ones (a row with "Hostinger Sync" filled by AppSheet
+// is otherwise never sent).
+app.get("/api/npd-sync/ids", async (req, res) => {
+    const providedSecret = stringOrEmpty(req.headers["x-npd-sync-secret"] ||
+        req.headers["x-sync-secret"] ||
+        req.query.secret);
+    if (!NPD_SYNC_SECRET) {
+        return res.status(503).json({ error: "NPD sync is not configured." });
+    }
+    if (!providedSecret || providedSecret !== NPD_SYNC_SECRET) {
+        return res.status(401).json({ error: "Invalid sync secret." });
+    }
+    const tabName = stringOrEmpty(req.query.tabName || req.query.tab);
+    const target = tabName === "PHP ITEM MASTER"
+        ? { table: "php_item_master", idColumn: "phpId" }
+        : tabName === "PLATE ITEM MASTER"
+            ? { table: "plate_item_master", idColumn: "plateId" }
+            : null;
+    if (!target) {
+        return res.status(400).json({ error: "tabName must be PHP ITEM MASTER or PLATE ITEM MASTER." });
+    }
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const keys = await loadItemMasterSyncKeys_(db, target.table, target.idColumn);
+        res.json({ ok: true, tabName, ids: [...keys.ids], erpItemCodes: [...keys.codes] });
+    }
+    catch (error) {
+        console.error(`${NPD_SYNC_LOG_PREFIX} Failed to list existing IDs`, error);
+        res.status(500).json({ error: error.message });
     }
 });
 app.get("/api/npd-sync/rates", async (req, res) => {
