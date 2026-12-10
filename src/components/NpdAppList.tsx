@@ -1,7 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Columns3, Filter, Search, X } from "lucide-react";
-import { ClientPagination } from "./ClientPagination";
-import { useClientPagination } from "../hooks/useClientPagination";
 
 // NPD APP (owner, 9-Dec-2026): one list page shape for Companies, NPD Item, PHP Item and
 // Plate Item, modelled on the AppSheet NPD app. Step 1 is view only; Add / Edit forms follow.
@@ -80,7 +78,17 @@ export function NpdAppList<T extends { id?: string }>({
     });
   }, [columns, filterValues, filters, rows, search, columnFilters, hidden]);
 
-  const pagination = useClientPagination(visible, 50);
+  // Owner, 10-Dec-2026: no pages — one long list. Rows are drawn 200 at a time as you scroll (speed).
+  const [limit, setLimit] = useState(200);
+  const pagination = { setPage: (_page: number) => setLimit(200), paginatedItems: visible.slice(0, limit) };
+  const moreRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = moreRef.current;
+    if (!node || limit >= visible.length) return;
+    const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) setLimit((value) => value + 200); }, { rootMargin: "600px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [limit, visible.length]);
 
   return (
     <div className="space-y-4">
@@ -179,7 +187,7 @@ export function NpdAppList<T extends { id?: string }>({
         </table>
       </div>
 
-      <ClientPagination page={pagination.page} pageSize={pagination.pageSize} totalItems={pagination.totalItems} onPageChange={pagination.setPage} onPageSizeChange={pagination.setPageSize} />
+      <div ref={moreRef} className="py-2 text-center text-xs font-semibold text-black">{limit < visible.length ? `Showing ${limit} of ${visible.length} – scroll for more…` : visible.length ? `All ${visible.length} rows shown` : ""}</div>
 
       {open && (
         <div className="fixed inset-0 z-[120] flex justify-end bg-black/40" onClick={() => setOpen(null)}>
