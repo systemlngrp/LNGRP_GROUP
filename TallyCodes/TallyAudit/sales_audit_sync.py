@@ -57,7 +57,7 @@ def load_env():
 
 
 LOADED_ENV = load_env()
-API_URL = os.getenv("TALLY_SYNC_API_URL", "https://darkred-lobster-409686.hostingersite.com").strip().rstrip("/")
+API_URL = os.getenv("TALLY_SYNC_API_URL", "https://system.lngrp.in").strip().rstrip("/")
 TALLY_HOST = os.getenv("TALLY_HOST", "127.0.0.1").strip()
 TALLY_TIMEOUT = float(os.getenv("TALLY_READ_TIMEOUT", "120"))
 
@@ -94,6 +94,12 @@ def api(method, path, payload=None):
     try:
         body = response.json()
     except ValueError:
+        if response.status_code < 400:
+            content_type = response.headers.get("Content-Type", "unknown")
+            raise RuntimeError(
+                f"App returned a non-JSON response for {method} {path} "
+                f"(HTTP {response.status_code}, content-type {content_type})"
+            )
         body = {"error": response.text[:500]}
     if response.status_code >= 400:
         raise RuntimeError(f"App answered HTTP {response.status_code}: {body.get('error') if isinstance(body, dict) else body}")
@@ -225,7 +231,10 @@ def firm_matches(firm, wanted):
 def run_once(days, firm_filter, dry_run):
     to_date = date.today()
     from_date = to_date - timedelta(days=max(1, days) - 1)
-    firms = [firm for firm in api("GET", "/api/tally-sync/sales-audit/firms") if firm_matches(firm, firm_filter)]
+    response = api("GET", "/api/tally-sync/sales-audit/firms")
+    if not isinstance(response, list) or any(not isinstance(firm, dict) for firm in response):
+        raise RuntimeError("App returned an invalid firm list; expected a JSON array of firm objects.")
+    firms = [firm for firm in response if firm_matches(firm, firm_filter)]
     if not firms:
         log("WARN", "No firm with a Tally port matched.")
         return False
