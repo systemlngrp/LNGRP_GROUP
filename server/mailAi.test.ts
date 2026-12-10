@@ -378,3 +378,40 @@ describe("reading order", () => {
     assert.deepEqual(seen, ["new", "mid"]);
   });
 });
+
+describe("other requests in an order mail", () => {
+  it("gives artwork asked in an order mail its own task, once, and tells it of later mails", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    ai.resetAiPauseForTests();
+    const { db, sqlite } = makeDb();
+    sqlite.prepare("INSERT INTO users VALUES ('u1', 'Abhijit', 'misdesk@lngrp.in', '', 'Employee', 'Active')").run();
+    await tasks.ensureMailTaskSchema(db);
+    await intake.saveMail(db, intake.parseMailPayload({ uniqueKey: "o1", mailbox: "misdesk@lngrp.in", messageId: "o1", internetMessageId: "<o1@c>", sender: "Buyer <b@emami.com>", to: "misdesk@lngrp.in", subject: "PO 4521", body: "PO attached. Also please share the revised artwork for approval.", receivedAt: "2026-12-10T10:00:00Z", seenInMailboxes: "misdesk@lngrp.in" }) as any);
+    await tasks.processPendingMails(db);
+    const reply = JSON.stringify({ tags: [{ name: "Purchase Order", isNew: true, description: "d", reason: "r" }], summary: "New PO 4521", noAction: false, references: {}, orderMail: "new_order", otherRequests: [
+      { kind: "artwork", title: "Artwork approval – Emami", detail: "Share the revised artwork for approval.", tag: "Artwork Approval" },
+      { kind: "artwork", title: "duplicate kind", detail: "", tag: "x" },
+      { kind: "dispatch", title: "not a kind we split", detail: "", tag: "x" },
+    ], needFiles: [] });
+    ai.setAiGenerateForTests(async () => reply);
+    assert.equal(await ai.runMailAi(db, "m"), 1);
+    const rows = sqlite.prepare("SELECT id, title FROM tasks ORDER BY createdAt").all() as any[];
+    assert.deepEqual(rows.map((row) => row.title), ["PO 4521", "Artwork approval – Emami"]);
+    const [orderTask, artTask] = rows.map((row) => String(row.id));
+    const tagsOf = (id: string) => (sqlite.prepare("SELECT g.name FROM task_tag_links l JOIN task_tags g ON g.id = l.tagId WHERE l.taskId = ?").all(id) as any[]).map((row) => row.name);
+    assert.deepEqual(tagsOf(orderTask), ["Purchase Order"]);
+    assert.deepEqual(tagsOf(artTask), ["Artwork Approval"]);
+    assert.equal((sqlite.prepare("SELECT aiStatus FROM task_ai WHERE taskId = ?").get(artTask) as any).aiStatus, "Done");
+    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = ?").all(orderTask) as any[]).some((row) => /moved to its own task by AI: "Artwork approval – Emami"/.test(row.remark)));
+    // Read again: no second task.
+    sqlite.prepare("UPDATE task_ai SET aiStatus = 'Stale', updatedAt = '2000-01-01T00:00:00.000Z' WHERE taskId = ?").run(orderTask);
+    await ai.runMailAi(db, "m");
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n, 2);
+    // A reply joins the order task; the artwork task is told.
+    await intake.saveMail(db, intake.parseMailPayload({ uniqueKey: "o2", mailbox: "misdesk@lngrp.in", messageId: "o2", internetMessageId: "<o2@c>", inReplyTo: "<o1@c>", sender: "Buyer <b@emami.com>", to: "misdesk@lngrp.in", subject: "Re: PO 4521", body: "Any update?", receivedAt: "2026-12-10T12:00:00Z", seenInMailboxes: "misdesk@lngrp.in" }) as any);
+    await tasks.processPendingMails(db);
+    assert.equal((sqlite.prepare("SELECT taskId FROM task_mails m JOIN mail_messages x ON x.id = m.mailId WHERE x.uniqueKey = 'o2'").get() as any).taskId, orderTask);
+    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = ?").all(artTask) as any[]).some((row) => /New mail in the conversation .*Re: PO 4521/.test(row.remark)));
+  });
+});
