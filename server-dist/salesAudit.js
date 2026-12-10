@@ -31,6 +31,21 @@ function ensureTables(db) {
         )
       `);
             await db.query(`
+        CREATE TABLE IF NOT EXISTS \`sales_audit_round_off_log\` (
+          \`id\` VARCHAR(36) PRIMARY KEY,
+          \`invoiceId\` VARCHAR(64) NOT NULL,
+          \`invoiceNo\` VARCHAR(100),
+          \`tallyVoucherNo\` VARCHAR(100),
+          \`oldRoundOff\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+          \`newRoundOff\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+          \`oldTotal\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+          \`tallyTotal\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+          \`updatedBy\` VARCHAR(255),
+          \`updateTimestamp\` VARCHAR(40),
+          INDEX \`idx_sales_audit_round_off_invoice\` (\`invoiceId\`)
+        )
+      `);
+            await db.query(`
         CREATE TABLE IF NOT EXISTS \`tally_sales_audit_sync\` (
           \`firmId\` VARCHAR(64) PRIMARY KEY,
           \`fromDate\` VARCHAR(10),
@@ -128,6 +143,74 @@ export function registerSalesAudit(app, deps) {
             }
             deps.publishRealtimeDataChange(["tally_sales_audit"]);
             return res.json({ ok: true, saved: unique.length });
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
+    // Page (Admin): make the app invoice's round off match Tally for invoices that
+    // differ from their Tally voucher by less than Rs 1. Each pair is checked again
+    // here; the change is logged in sales_audit_round_off_log.
+    app.post("/api/sales-audit/apply-round-off", deps.requireAuth, async (req, res) => {
+        const user = await deps.getRequestUser(req).catch(() => null);
+        if (!user || !deps.canApplyRoundOff(user))
+            return res.status(403).json({ error: "Only Admin can change invoice round off." });
+        const pairs = (Array.isArray(req.body?.pairs) ? req.body.pairs : [])
+            .map((pair) => ({ invoiceId: s(pair?.invoiceId), voucherId: s(pair?.voucherId) }))
+            .filter((pair) => pair.invoiceId && pair.voucherId)
+            .slice(0, 500);
+        if (!pairs.length)
+            return res.status(400).json({ error: "No invoices given." });
+        const db = await deps.getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const userName = s(user.name || user.userId || "User");
+        const now = new Date().toISOString();
+        const updated = [];
+        const skipped = [];
+        try {
+            await ensureTables(db);
+            const conn = await db.getConnection();
+            try {
+                await conn.beginTransaction();
+                for (const pair of pairs) {
+                    const [invoiceRows] = await conn.query("SELECT id, invoiceNo, firmId, totalAfterGst, otherCharges, otherChargesGstRate, tcsAmount, roundOff, tallyTimestamp FROM `invoices` WHERE id = ? FOR UPDATE", [pair.invoiceId]);
+                    const [voucherRows] = await conn.query("SELECT id, firmId, voucherNo, amount FROM `tally_sales_audit` WHERE id = ?", [pair.voucherId]);
+                    const invoice = invoiceRows[0];
+                    const voucher = voucherRows[0];
+                    if (!invoice || !voucher) {
+                        skipped.push({ ...pair, reason: "Invoice or Tally voucher not found" });
+                        continue;
+                    }
+                    if (s(invoice.firmId) !== s(voucher.firmId)) {
+                        skipped.push({ ...pair, invoiceNo: invoice.invoiceNo, reason: "Different firm" });
+                        continue;
+                    }
+                    const oldTotal = invoiceGrandTotal(invoice);
+                    const tallyTotal = round2(n(voucher.amount));
+                    const diff = round2(tallyTotal - oldTotal);
+                    if (Math.abs(diff) < 0.01 || Math.abs(diff) >= 1) {
+                        skipped.push({ ...pair, invoiceNo: invoice.invoiceNo, reason: `Difference ${diff} is not a round off` });
+                        continue;
+                    }
+                    const oldRoundOff = round2(n(invoice.roundOff));
+                    const newRoundOff = round2(oldRoundOff + diff);
+                    await conn.query("UPDATE `invoices` SET roundOff = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newRoundOff, `${userName} (Tally round off)`, now, invoice.id]);
+                    await conn.query("INSERT INTO `sales_audit_round_off_log` (id, invoiceId, invoiceNo, tallyVoucherNo, oldRoundOff, newRoundOff, oldTotal, tallyTotal, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?, ?, ?)", [invoice.id, s(invoice.invoiceNo), s(voucher.voucherNo), oldRoundOff, newRoundOff, oldTotal, tallyTotal, userName, now]);
+                    updated.push({ invoiceId: invoice.id, invoiceNo: s(invoice.invoiceNo), oldRoundOff, newRoundOff, oldTotal, tallyTotal });
+                }
+                await conn.commit();
+            }
+            catch (error) {
+                await conn.rollback().catch(() => undefined);
+                throw error;
+            }
+            finally {
+                conn.release();
+            }
+            if (updated.length)
+                deps.publishRealtimeDataChange(["invoices"]);
+            return res.json({ ok: true, updated, skipped });
         }
         catch (error) {
             return res.status(500).json({ error: error.message });
