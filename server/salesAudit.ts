@@ -2,7 +2,7 @@ import type { Express, Request, RequestHandler } from "express";
 import type mysql from "mysql2/promise";
 
 // Sales Audit (Audit Dashboard): Tally side of the sale invoices.
-// TallyCodes/salesaudit/sales_audit_sync.py runs on the Tally PC, reads every
+// TallyCodes/TallyAudit/sales_audit_sync.py runs on the Tally PC, reads every
 // Sales voucher of the last few days from each firm's Tally company and sends
 // them here. Each upload replaces that firm's vouchers for the dates it covers.
 // The page reads app invoices + these vouchers for a date range and compares

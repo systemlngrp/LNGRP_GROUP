@@ -1,5 +1,5 @@
 // Sales Audit (Audit Dashboard): app sale invoices vs Sales vouchers read
-// from each firm's Tally company by TallyCodes/salesaudit/sales_audit_sync.py.
+// from each firm's Tally company by TallyCodes/TallyAudit/sales_audit_sync.py.
 // Shared by the server endpoint and the page.
 
 export type SalesAuditAppInvoice = {

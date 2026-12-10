@@ -15,7 +15,7 @@ import {
 /**
  * Audit Dashboard — Sales only (for now): app sale invoices vs the Sales
  * vouchers in each firm's Tally company, day-wise and invoice-wise.
- * The Tally side is uploaded by TallyCodes/salesaudit/sales_audit_sync.py on
+ * The Tally side is uploaded by TallyCodes/TallyAudit/sales_audit_sync.py on
  * the Tally PC (last 10 days, every 15 minutes). The earlier all-time audit
  * (Invoice / Consumption / Manufacturing / Debit Note) is kept in
  * AuditDashboardLegacy.tsx to bring back one at a time.
