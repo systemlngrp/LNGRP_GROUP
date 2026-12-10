@@ -480,6 +480,22 @@ export async function lastPartyBilling(db, itemId, companyId, today = indiaToday
     return row && rate > 0 ? { rate, invoiceNo: String(row.invoiceNo || ""), date: String(row.date || "").slice(0, 10) } : null;
 }
 const dmy = (value) => { const [y, m, d] = String(value || "").slice(0, 10).split("-"); return y && m && d ? `${d}-${m}-${y}` : value; };
+/** Unlinked Schedules still waiting for this party and item, as a reminder line ("" if none). */
+export async function unlinkedSchedulesNote(db, companyId, itemId, itemName) {
+    try {
+        const [rows] = itemId
+            ? await db.query("SELECT `uschNo`, `scheduledDate`, `qty` FROM `unlinked_schedules` WHERE `status` = 'Pending' AND `companyId` = ? AND (`itemId` = ? OR `itemName` = ?) ORDER BY `scheduledDate` LIMIT 20", [companyId, itemId, itemName])
+            : await db.query("SELECT `uschNo`, `scheduledDate`, `qty` FROM `unlinked_schedules` WHERE `status` = 'Pending' AND `companyId` = ? AND `itemName` = ? ORDER BY `scheduledDate` LIMIT 20", [companyId, itemName]);
+        const list = rows;
+        if (!list.length)
+            return "";
+        const shown = list.slice(0, 5).map((row) => `${row.uschNo} (${dmy(String(row.scheduledDate))}, ${showQty(num(row.qty))})`).join(", ");
+        return `Reminder: ${list.length} Unlinked Schedule${list.length === 1 ? "" : "s"} waiting for this party and item: ${shown}${list.length > 5 ? ", …" : ""}. Link in Pending Schedule Linking if they belong to this order (avoid adding the same dates twice).`;
+    }
+    catch {
+        return "";
+    }
+}
 // ---------- the AI's actor ----------
 /** The app user the AI saves as: the System Admin login, else any active Admin. */
 async function aiActor(db) {
@@ -543,6 +559,9 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                     rateNote = `Rate not available (not in PO${item ? ", no bill of this item to this party in the last year" : ", item not matched"}); enter it in Pending AI Approval before approving.`;
                 }
             }
+            // Reminder (owner, 10-Dec-2026): a schedule that came before this order waits as an
+            // Unlinked Schedule; it is never linked automatically, only pointed out.
+            const waitingNote = await unlinkedSchedulesNote(db, company.id, item?.id || "", item?.name || line.description || line.customerCode);
             const id = crypto.randomUUID();
             const payload = {
                 id, firmId: firm.id, firmName: firm.name, orderDate, companyId: company.id,
@@ -553,7 +572,7 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 orderBy: "AI", remarks: `Punched by AI from mail: ${clean(mailSubject, 150)}`,
                 status: "Pending PH", whatsappSendStatus: "Pending",
                 aiApproval: "Pending", aiTaskId: job.taskId,
-                aiNote: [item ? `Item matched: ${label}.` : `${readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || `Item not matched with confidence ("${line.description}")`}; select the ERP in Pending PO & ERP Selection.`, rateNote, readNotes.get(job.id)?.read || ""].filter(Boolean).join(" "),
+                aiNote: [item ? `Item matched: ${label}.` : `${readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || `Item not matched with confidence ("${line.description}")`}; select the ERP in Pending PO & ERP Selection.`, rateNote, waitingNote, readNotes.get(job.id)?.read || ""].filter(Boolean).join(" "),
                 updatedBy: "AI", updateTimestamp: nowIso(),
             };
             const saved = await deps.saveRecord("orders", payload, actor.id, { aiOrderInternal: true });
@@ -587,6 +606,7 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 skippedDates.length ? `schedule dates not added (before today or above the qty): ${skippedDates.join(", ")}` : "",
                 item ? "" : (readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || "ERP not matched") + ": select it in Pending PO & ERP Selection",
                 readNotes.get(job.id)?.read || "",
+                waitingNote,
                 "Waiting in Orders → Pending AI Approval",
             ].filter(Boolean);
             await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", poNumber: po.poNumber, lineKey, orderId: id, outcome: "Punched", note: `${parts.map((part) => part.replace(/\.+$/, "")).join(". ")}.` });
