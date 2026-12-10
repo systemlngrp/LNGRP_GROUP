@@ -7,6 +7,7 @@ import { AI_ORDERS_ENABLED, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_A
 import { waSeen } from "./waStatus.js";
 import { MAX_TAGS_PER_TASK, aiLoopState, aiStoppedReason, aiUsage, cleanTagName, findMasterTag, loadMasterTags, parseAiMeta, parseOtherNames, startMailAi, tagKey } from "./mailAi.js";
 import { canApproveAiOrders, orderQueueSummary } from "./aiOrders.js";
+import { archiveOldTasksOnce } from "./taskArchive.js";
 import { AI_FINISHED, DASHBOARD_MENU, TAGS_MASTER_MENU, TAG_MAPPING_MENU, UNTAGGED_MENU, ensureRoutingSchema, forgetTagPeople, holdTask, loadTagPeople, markRouted, rerouteOpenTasksOnce, routeHeldTasksOfTag, routeTaskByTags, routingState, runRoutingAlert, setTagPeople, tagRoutingApplies, unmappedSummary } from "./mailRouting.js";
 import { ensureMailIntakeSchema, storedFilePath, mailIntakeSecretError, setMailSavedHook } from "./mailIntake.js";
 import { mergeTasks, splitTask } from "./taskMerge.js";
@@ -1199,6 +1200,8 @@ export function registerMailTasks(app, deps) {
             if (made)
                 console.log(`${LOG} Mails turned into tasks: ${made}`);
             await purgeNoiseTasks(db);
+            // Owner, 10-Dec-2026: tasks and mails from before 8 Dec out of the app (kept in archive_ tables).
+            await archiveOldTasksOnce(db).catch((error) => console.warn(`${LOG} Old tasks could not be archived:`, error.message));
             await rerouteOpenTasksOnce(db);
         })().catch((error) => console.warn(`${LOG} Task run failed:`, error.message));
     };
