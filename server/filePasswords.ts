@@ -185,13 +185,18 @@ export function registerPasswordMaster(app: express.Express, deps: RouteDeps) {
     if (!editing && !password) return { error: "Enter the password." };
     if (password.length > 200) return { error: "The password is too long." };
     const documentType = cleanType(body?.documentType);
+    // Party (owner, 9-Dec-2026): a buyer from Companies Master, a supplier ("supplier:<id>"), or a name typed in.
     const companyId = String(body?.companyId || "").trim();
     let partyName = "";
-    if (companyId) {
+    if (companyId.startsWith("supplier:")) {
+      const [rows] = await db.query("SELECT `name` FROM `suppliers` WHERE `id` = ? LIMIT 1", [companyId.slice(9)]);
+      partyName = String((rows as any[])[0]?.name || "");
+      if (!partyName) return { error: "Supplier not found in Vendors." };
+    } else if (companyId) {
       const [rows] = await db.query("SELECT `name` FROM `companies` WHERE `id` = ? LIMIT 1", [companyId]);
       partyName = String((rows as any[])[0]?.name || "");
       if (!partyName) return { error: "Party not found in Companies Master." };
-    }
+    } else partyName = String(body?.partyName || "").replace(/\s+/g, " ").trim().slice(0, 255);
     return { companyId: companyId || null, partyName: partyName || null, documentType, password, active: String(body?.active || "Yes") === "No" ? "No" : "Yes" };
   };
 
