@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { getDataAuthHeaders } from "../hooks/useData";
+import { useAuth } from "../auth/AuthContext";
 import { orderedFirmTabs } from "../components/FirmTabs";
 import { ExcelExport } from "../components/ExcelExport";
 import { formatDate } from "../lib/serial";
@@ -25,9 +26,10 @@ type SyncInfo = { firmId: string; fromDate: string; toDate: string; voucherCount
 type FirmInfo = { id: string; firmName: string; shortName: string; tallyPortNo: string };
 type ApiResult = { firms: FirmInfo[]; invoices: SalesAuditAppInvoice[]; vouchers: SalesAuditTallyVoucher[]; sync: SyncInfo[] };
 
-const STATUSES: SalesAuditStatus[] = ["Value differs", "Missing in Tally", "Missing in App", "Not posted to Tally", "Date differs", "Matched"];
+const STATUSES: SalesAuditStatus[] = ["Value differs", "Round off", "Missing in Tally", "Missing in App", "Not posted to Tally", "Date differs", "Matched"];
 const STATUS_STYLE: Record<SalesAuditStatus, string> = {
   Matched: "border-emerald-800 bg-emerald-50 text-emerald-700",
+  "Round off": "border-sky-800 bg-sky-50 text-sky-800",
   "Value differs": "border-red-800 bg-red-50 text-red-700",
   "Missing in Tally": "border-red-800 bg-red-50 text-red-700",
   "Missing in App": "border-red-800 bg-red-50 text-red-700",
@@ -47,6 +49,10 @@ const TH = "px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-sl
 const TD = "px-3 py-2 text-xs font-bold text-slate-900";
 
 export function AuditDashboard() {
+  const { user } = useAuth();
+  const isAdmin = String((user as any)?.role || "") === "Admin";
+  const [applying, setApplying] = useState(false);
+  const [notice, setNotice] = useState("");
   const initial = useMemo(() => salesAuditDateRange(), []);
   const [from, setFrom] = useState(initial.from);
   const [to, setTo] = useState(initial.to);
@@ -104,7 +110,7 @@ export function AuditDashboard() {
     () =>
       (result?.rows || []).filter((row) => {
         if (selectedDay && row.date !== selectedDay) return false;
-        if (statusFilter === "issues") return row.status !== "Matched";
+        if (statusFilter === "issues") return row.status !== "Matched" && row.status !== "Round off";
         return !statusFilter || row.status === statusFilter;
       }),
     [result, selectedDay, statusFilter]
@@ -114,7 +120,34 @@ export function AuditDashboard() {
     (result?.rows || []).filter((row) => !selectedDay || row.date === selectedDay).forEach((row) => counts.set(row.status, (counts.get(row.status) || 0) + 1));
     return counts;
   }, [result, selectedDay]);
-  const issueCount = Array.from(statusCounts.entries()).reduce((sum, [status, value]) => sum + (status === "Matched" ? 0 : value), 0);
+  const issueCount = Array.from(statusCounts.entries()).reduce((sum, [status, value]) => sum + (status === "Matched" || status === "Round off" ? 0 : value), 0);
+  const roundOffRows = useMemo(() => (result?.rows || []).filter((row) => row.status === "Round off" && row.appInvoiceId && row.tallyVoucherId), [result]);
+
+  const applyRoundOff = async () => {
+    if (!roundOffRows.length || applying) return;
+    const ok = window.confirm(
+      `Change the round off of ${roundOffRows.length} ${activeFirmName} invoice(s) so the app value equals Tally?\n\nOnly invoices that differ from Tally by less than Rs 1 are changed. Each change is logged.`
+    );
+    if (!ok) return;
+    setApplying(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/sales-audit/apply-round-off", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+        body: JSON.stringify({ pairs: roundOffRows.map((row) => ({ invoiceId: row.appInvoiceId, voucherId: row.tallyVoucherId })) }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
+      const skipped = (body.skipped || []) as Array<{ invoiceNo?: string; reason: string }>;
+      setNotice(`Round off updated on ${(body.updated || []).length} invoice(s).${skipped.length ? ` Skipped ${skipped.length}: ${skipped.map((item) => `${item.invoiceNo || "?"} (${item.reason})`).join(", ")}` : ""}`);
+      await load();
+    } catch (applyError) {
+      setNotice(`Could not update round off: ${(applyError as Error).message}`);
+    } finally {
+      setApplying(false);
+    }
+  };
 
   const exportRows = useMemo(
     () =>
@@ -165,6 +198,7 @@ export function AuditDashboard() {
       </section>
 
       {error ? <div className="rounded border-2 border-red-900 bg-red-50 px-3 py-2 text-sm font-bold text-red-800">{error}</div> : null}
+      {notice ? <div className="rounded border-2 border-sky-900 bg-sky-50 px-3 py-2 text-sm font-bold text-sky-900">{notice}</div> : null}
 
       <div className="flex flex-wrap gap-1 border-b-2 border-black" role="tablist">
         {tabs.map((tab) => {
@@ -192,12 +226,13 @@ export function AuditDashboard() {
       ) : null}
 
       {totals ? (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
           {[
             { label: "App invoices", value: `${count(totals.appCount)} | ${money(totals.appValue)}` },
             { label: "Tally vouchers", value: `${count(totals.tallyCount)} | ${money(totals.tallyValue)}` },
             { label: "Difference (Tally − App)", value: money(totals.difference), bad: Math.abs(totals.difference) >= 0.01 },
             { label: "Not posted to Tally", value: count(totals.notPosted), warn: totals.notPosted > 0 },
+            { label: "Round off (< Rs 1)", value: count(totals.roundOff), warn: totals.roundOff > 0 },
             { label: "Issues", value: count(totals.issues), bad: totals.issues > 0 },
           ].map((tile) => (
             <div key={tile.label} className={cn("rounded-lg border-2 border-slate-900 bg-white px-3 py-2", tile.bad && "border-red-800 bg-red-50", tile.warn && "border-amber-700 bg-amber-50")}>
@@ -272,6 +307,12 @@ export function AuditDashboard() {
               </button>
             ) : null}
           </span>
+          <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && roundOffRows.length ? (
+            <button type="button" onClick={() => void applyRoundOff()} disabled={applying} className="rounded border border-white bg-sky-600 px-2 py-1 text-[11px] font-black normal-case tracking-normal text-white hover:bg-sky-700 disabled:opacity-60">
+              {applying ? "Updating…" : `Apply Tally round off in App (${count(roundOffRows.length)})`}
+            </button>
+          ) : null}
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as any)} className="rounded border border-white/40 bg-white px-2 py-1 text-[11px] font-bold normal-case tracking-normal text-slate-900">
             <option value="issues">Only issues ({count(issueCount)})</option>
             <option value="">All ({count(Array.from(statusCounts.values()).reduce((a, b) => a + b, 0))})</option>
@@ -281,6 +322,7 @@ export function AuditDashboard() {
               </option>
             ))}
           </select>
+          </div>
         </div>
         <div className="max-h-[560px] overflow-auto">
           <table className="min-w-full border-collapse text-xs">
