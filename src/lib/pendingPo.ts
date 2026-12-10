@@ -27,8 +27,13 @@ export function isErpPending(order?: Order | null) {
   return Boolean(order) && !String(order?.itemId || "").trim() && Boolean(String(order?.itemDescription || "").trim());
 }
 
+/** The PO is checked only on orders dated from this day (owner, 10-Dec-2026); older ones were marked Verbal. */
+export const PO_REQUIRED_FROM = "2026-12-08";
+export const poRequiredFor = (order: Order) => String(order.orderDate || "").slice(0, 10) >= PO_REQUIRED_FROM;
+
 export function pendingPoReason(order: Order, poApplicableCompanyIds: Set<string>): PendingPoReason | null {
   if (isClosedOrder(order)) return null;
+  if (!poRequiredFor(order)) return null;
   if (!String(order.poNumber || "").trim()) return "PO missing";
   if (String(order.poType || "").trim() === "Verbal" && poApplicableCompanyIds.has(String(order.companyId || ""))) return "Verbal PO";
   return null;
