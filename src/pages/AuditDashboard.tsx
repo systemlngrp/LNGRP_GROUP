@@ -6,7 +6,7 @@ import { ExcelExport } from "../components/ExcelExport";
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import {
-  computeSalesAudit,
+  computeSalesAuditByFirm,
   salesAuditDateRange,
   type SalesAuditAppInvoice,
   type SalesAuditDetail,
@@ -29,10 +29,11 @@ type SyncInfo = { firmId: string; fromDate: string; toDate: string; voucherCount
 type FirmInfo = { id: string; firmName: string; shortName: string; tallyPortNo: string };
 type ApiResult = { firms: FirmInfo[]; invoices: SalesAuditAppInvoice[]; vouchers: SalesAuditTallyVoucher[]; sync: SyncInfo[] };
 
-const STATUSES: SalesAuditStatus[] = ["Value differs", "Round off", "Missing in Tally", "Missing in App", "Not posted to Tally", "Date differs", "Matched"];
+const STATUSES: SalesAuditStatus[] = ["Value differs", "Other firm Tally", "Round off", "Missing in Tally", "Missing in App", "Not posted to Tally", "Date differs", "Matched"];
 const STATUS_STYLE: Record<SalesAuditStatus, string> = {
   Matched: "border-emerald-800 bg-emerald-50 text-emerald-700",
   "Round off": "border-sky-800 bg-sky-50 text-sky-800",
+  "Other firm Tally": "border-purple-800 bg-purple-50 text-purple-800",
   "Value differs": "border-red-800 bg-red-50 text-red-700",
   "Missing in Tally": "border-red-800 bg-red-50 text-red-700",
   "Missing in App": "border-red-800 bg-red-50 text-red-700",
@@ -92,14 +93,9 @@ export function AuditDashboard() {
 
   // One result per firm: each firm's invoices go to its own Tally company.
   const perFirm = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof computeSalesAudit>>();
-    if (!data) return map;
+    if (!data) return new Map<string, ReturnType<typeof computeSalesAuditByFirm> extends Map<string, infer R> ? R : never>();
     const firmIds = new Set<string>([...data.firms.filter((firm) => firm.tallyPortNo).map((firm) => firm.id), ...data.invoices.map((row) => row.firmId), ...data.vouchers.map((row) => row.firmId)]);
-    firmIds.forEach((firmId) => {
-      if (!firmId) return;
-      map.set(firmId, computeSalesAudit(data.invoices.filter((row) => row.firmId === firmId), data.vouchers.filter((row) => row.firmId === firmId), from, to));
-    });
-    return map;
+    return computeSalesAuditByFirm(data.invoices, data.vouchers, from, to, Array.from(firmIds).filter(Boolean));
   }, [data, from, to]);
 
   const tabs = useMemo(() => orderedFirmTabs((data?.firms || []).filter((firm) => perFirm.has(firm.id))), [data, perFirm]);
@@ -107,6 +103,7 @@ export function AuditDashboard() {
   const result = perFirm.get(activeFirmId);
   const sync = data?.sync.find((row) => row.firmId === activeFirmId);
   const activeFirmName = tabs.find((tab) => tab.id === activeFirmId)?.label || "";
+  const firmLabel = (firmId: string) => orderedFirmTabs((data?.firms || []).filter((firm) => firm.id === firmId))[0]?.label || "other firm";
 
   useEffect(() => setSelectedDay(""), [activeFirmId, from, to]);
 
@@ -197,6 +194,7 @@ export function AuditDashboard() {
         Date: row.date,
         "App Invoice No": row.appInvoiceNo,
         "Tally Voucher No": row.tallyVoucherNo,
+        "Tally Company": row.tallyFirmId ? firmLabel(row.tallyFirmId) : activeFirmName,
         Party: row.party,
         "App Date": row.appDate,
         "Tally Date": row.tallyDate,
@@ -411,7 +409,10 @@ export function AuditDashboard() {
                       {row.status === "Date differs" ? <div className="text-[10px] text-amber-800">Tally: {formatDate(row.tallyDate)}</div> : null}
                     </td>
                     <td className={TD}>{row.appInvoiceNo || "-"}</td>
-                    <td className={TD}>{row.tallyVoucherNo || "-"}</td>
+                    <td className={TD}>
+                      {row.tallyVoucherNo || "-"}
+                      {row.tallyFirmId ? <div className="text-[10px] font-black text-purple-800">In {firmLabel(row.tallyFirmId)} Tally</div> : null}
+                    </td>
                     <td className={TD}>{row.party || "-"}</td>
                     <td className={`${TD} text-right`}>{money(row.appValue)}</td>
                     <td className={`${TD} text-right`}>{money(row.tallyValue)}</td>

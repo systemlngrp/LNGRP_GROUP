@@ -44,7 +44,7 @@ export type SalesAuditTallyVoucher = {
   detail?: SalesAuditDetail | null;
 };
 
-export type SalesAuditStatus = "Matched" | "Round off" | "Value differs" | "Date differs" | "Not posted to Tally" | "Missing in Tally" | "Missing in App";
+export type SalesAuditStatus = "Matched" | "Round off" | "Value differs" | "Other firm Tally" | "Date differs" | "Not posted to Tally" | "Missing in Tally" | "Missing in App";
 
 export type SalesAuditRow = {
   key: string;
@@ -53,6 +53,8 @@ export type SalesAuditRow = {
   appInvoiceNo: string;
   tallyVoucherId: string;
   tallyVoucherNo: string;
+  /** Firm whose Tally holds the voucher, when it is not the invoice's own firm. */
+  tallyFirmId: string;
   party: string;
   appDate: string;
   tallyDate: string;
@@ -192,7 +194,69 @@ export function salesAuditReasons(app?: SalesAuditDetail, tally?: SalesAuditDeta
   return reasons;
 }
 
-export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers: SalesAuditTallyVoucher[], from: string, to: string): SalesAuditResult {
+function voucherIndex(vouchers: SalesAuditTallyVoucher[]) {
+  const byRemote = new Map<string, SalesAuditTallyVoucher>();
+  const byGuid = new Map<string, SalesAuditTallyVoucher>();
+  const byNumber = new Map<string, SalesAuditTallyVoucher>();
+  vouchers.forEach((voucher) => {
+    const remote = String(voucher.remoteId || "").trim();
+    if (remote.startsWith(SALES_AUDIT_REMOTE_ID_PREFIX)) byRemote.set(remote.slice(SALES_AUDIT_REMOTE_ID_PREFIX.length), voucher);
+    if (voucher.guid) byGuid.set(norm(voucher.guid), voucher);
+    if (voucher.voucherNo) byNumber.set(norm(voucher.voucherNo), voucher);
+  });
+  return { byRemote, byGuid, byNumber };
+}
+
+/**
+ * All firms together. Each invoice is first matched in its own firm's Tally; an
+ * invoice not found there is looked for in the other firms' Tally by the app id,
+ * the Tally id and the saved Tally voucher no (status "Other firm Tally"). A voucher
+ * matched this way is not shown again as "Missing in App" in its own firm.
+ */
+export function computeSalesAuditByFirm(appInvoices: SalesAuditAppInvoice[], vouchers: SalesAuditTallyVoucher[], from: string, to: string, firmIds: string[]) {
+  const results = new Map<string, SalesAuditResult>();
+  const crossMatched = new Map<string, SalesAuditTallyVoucher>();
+  const usedVoucherIds = new Set<string>();
+  // Pass 1: own firm (same rules as computeSalesAudit).
+  firmIds.forEach((firmId) => {
+    const own = computeSalesAudit(appInvoices.filter((row) => row.firmId === firmId), vouchers.filter((row) => row.firmId === firmId), from, to);
+    own.rows.forEach((row) => row.appInvoiceId && row.tallyVoucherId && usedVoucherIds.add(row.tallyVoucherId));
+    results.set(firmId, own);
+  });
+  // Pass 2: invoices still missing, in the other firms' Tally.
+  const free = vouchers.filter((voucher) => !usedVoucherIds.has(voucher.id));
+  const index = voucherIndex(free);
+  const take = (voucher?: SalesAuditTallyVoucher) => (voucher && !usedVoucherIds.has(voucher.id) ? voucher : undefined);
+  appInvoices.forEach((invoice) => {
+    const own = results.get(invoice.firmId);
+    const row = own?.rows.find((item) => item.appInvoiceId === invoice.id);
+    if (!row || row.tallyVoucherId) return;
+    const voucher =
+      take(index.byRemote.get(invoice.id)) ||
+      take(invoice.tallyInvId ? index.byGuid.get(norm(invoice.tallyInvId)) : undefined) ||
+      take(invoice.tallyInvNo ? index.byNumber.get(norm(invoice.tallyInvNo)) : undefined);
+    if (!voucher || voucher.firmId === invoice.firmId) return;
+    usedVoucherIds.add(voucher.id);
+    crossMatched.set(invoice.id, voucher);
+  });
+  if (!crossMatched.size) return results;
+  // Pass 3: rebuild each firm with the cross-firm pairs.
+  firmIds.forEach((firmId) => {
+    results.set(
+      firmId,
+      computeSalesAudit(appInvoices.filter((row) => row.firmId === firmId), vouchers.filter((row) => row.firmId === firmId), from, to, { crossMatched, usedVoucherIds })
+    );
+  });
+  return results;
+}
+
+export function computeSalesAudit(
+  appInvoices: SalesAuditAppInvoice[],
+  vouchers: SalesAuditTallyVoucher[],
+  from: string,
+  to: string,
+  cross?: { crossMatched: Map<string, SalesAuditTallyVoucher>; usedVoucherIds: Set<string> }
+): SalesAuditResult {
   const inRange = (date: string) => date >= from && date <= to;
   const byRemote = new Map<string, SalesAuditTallyVoucher>();
   const byGuid = new Map<string, SalesAuditTallyVoucher>();
@@ -209,7 +273,9 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
   const take = (voucher?: SalesAuditTallyVoucher) => (voucher && !used.has(voucher.id) ? voucher : undefined);
 
   appInvoices.forEach((invoice) => {
+    const crossVoucher = cross?.crossMatched.get(invoice.id);
     const voucher =
+      crossVoucher ||
       take(byRemote.get(invoice.id)) ||
       take(invoice.tallyInvId ? byGuid.get(norm(invoice.tallyInvId)) : undefined) ||
       take(invoice.tallyInvNo ? byNumber.get(norm(invoice.tallyInvNo)) : undefined) ||
@@ -218,7 +284,8 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
     const appValue = round2(invoice.value);
     const tallyValue = voucher ? round2(voucher.amount) : null;
     let status: SalesAuditStatus;
-    if (voucher) {
+    if (crossVoucher) status = "Other firm Tally";
+    else if (voucher) {
       const gap = Math.abs(round2((tallyValue || 0) - appValue));
       if (gap >= SALES_AUDIT_ROUND_OFF_LIMIT) status = "Value differs";
       else if (gap >= 0.01) status = "Round off";
@@ -232,6 +299,7 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
       appInvoiceNo: invoice.invoiceNo,
       tallyVoucherId: voucher?.id || "",
       tallyVoucherNo: voucher?.voucherNo || invoice.tallyInvNo || "",
+      tallyFirmId: crossVoucher ? crossVoucher.firmId : "",
       party: invoice.companyName || voucher?.partyName || "",
       appDate: invoice.date,
       tallyDate: voucher?.voucherDate || "",
@@ -239,14 +307,17 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
       tallyValue,
       difference: round2((tallyValue || 0) - appValue),
       status,
-      reasons: voucher && status === "Value differs" ? salesAuditReasons(invoice.detail, voucher.detail) : [],
+      reasons:
+        voucher && (status === "Value differs" || (status === "Other firm Tally" && Math.abs(round2((tallyValue || 0) - appValue)) >= SALES_AUDIT_ROUND_OFF_LIMIT))
+          ? salesAuditReasons(invoice.detail, voucher.detail)
+          : [],
       appDetail: invoice.detail,
       tallyDetail: voucher?.detail,
     });
   });
 
   vouchers.forEach((voucher) => {
-    if (used.has(voucher.id) || !inRange(voucher.voucherDate)) return;
+    if (used.has(voucher.id) || (cross && cross.usedVoucherIds.has(voucher.id)) || !inRange(voucher.voucherDate)) return;
     const tallyValue = round2(voucher.amount);
     rows.push({
       key: `tally-${voucher.id}`,
@@ -255,6 +326,7 @@ export function computeSalesAudit(appInvoices: SalesAuditAppInvoice[], vouchers:
       appInvoiceNo: "",
       tallyVoucherId: voucher.id,
       tallyVoucherNo: voucher.voucherNo,
+      tallyFirmId: "",
       party: voucher.partyName,
       appDate: "",
       tallyDate: voucher.voucherDate,
