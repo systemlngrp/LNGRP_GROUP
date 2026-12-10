@@ -349,6 +349,40 @@ describe("conversations: sent mails and late originals", () => {
 });
 
 describe("automatic notices", () => {
+  it("a forward of a mail that already has an open task joins that task", async () => {
+    intake.resetMailIntakeSchemaForTests();
+    tasks.resetMailTaskSchemaForTests();
+    const { db, sqlite } = makeDb();
+    const insertUser = sqlite.prepare("INSERT INTO users (id, name, email, designation, role, status) VALUES (?, ?, ?, '', ?, ?)");
+    Object.values(users).forEach((user) => insertUser.run(user.id, user.name, user.email, user.role, user.status));
+    await tasks.ensureMailTaskSchema(db);
+    const count = (sql: string) => Number((sqlite.prepare(sql).get() as any).n);
+    assert.equal(tasks.plainSubject("RE: Fwd: [EXTERNAL] FW: Purchase order 4500018348 "), "purchase order 4500018348");
+    assert.deepEqual(tasks.forwardedOriginal({ subject: "Fwd: Purchase order 4500018348", bodyText: "see below\n---------- Forwarded message ---------\nFrom: Dipankar Kalita <Dipankar.Kalita@nenpl.in>\nDate: Tue\nSubject: Purchase order 4500018348\nTo: npd@lngrp.in" }), { sender: "dipankar.kalita@nenpl.in", subject: "purchase order 4500018348" });
+    assert.equal(tasks.forwardedOriginal({ subject: "Purchase order", bodyText: "Please supply" }), null);
+
+    const now = new Date().toISOString();
+    await intake.saveMail(db, mail({ uniqueKey: "o1", messageId: "o1", internetMessageId: "<o1@nenpl>", sender: "Dipankar Kalita <Dipankar.Kalita@nenpl.in>", subject: "Purchase order 4500018348", body: "PFA PO", receivedAt: now }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 1);
+    // Forwarded by a colleague from another mailbox: no second task.
+    await intake.saveMail(db, mail({ uniqueKey: "f1", messageId: "f1", internetMessageId: "<f1@lngrp>", sender: "Atwar Rehman <operations@lngrp.in>", subject: "Fwd: Purchase order 4500018348", body: "FYI\n---------- Forwarded message ---------\nFrom: Dipankar Kalita <Dipankar.Kalita@nenpl.in>\nSubject: Purchase order 4500018348\n", receivedAt: now }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 1);
+    assert.equal(count("SELECT COUNT(*) AS n FROM task_mails"), 2);
+    assert.equal(count("SELECT COUNT(*) AS n FROM task_remarks WHERE remark LIKE 'Forward of the same mail added to this task%'"), 1);
+    // A forward of a different mail, or from another sender with the same subject, is its own task.
+    await intake.saveMail(db, mail({ uniqueKey: "f2", messageId: "f2", internetMessageId: "<f2@lngrp>", sender: "Atwar Rehman <operations@lngrp.in>", subject: "Fwd: Purchase order 4500018348", body: "---------- Forwarded message ---------\nFrom: Someone <x@other.com>\nSubject: Purchase order 4500018348\n", receivedAt: now }));
+    await intake.saveMail(db, mail({ uniqueKey: "f3", messageId: "f3", internetMessageId: "<f3@lngrp>", sender: "Atwar Rehman <operations@lngrp.in>", subject: "Fwd: Artwork query", body: "---------- Forwarded message ---------\nFrom: Dipankar Kalita <Dipankar.Kalita@nenpl.in>\nSubject: Artwork query\n", receivedAt: now }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 3);
+    // A finished task does not take forwards.
+    sqlite.exec("UPDATE tasks SET status = 'Done'");
+    await intake.saveMail(db, mail({ uniqueKey: "f4", messageId: "f4", internetMessageId: "<f4@lngrp>", sender: "Atwar Rehman <operations@lngrp.in>", subject: "FW: Purchase order 4500018348", body: "---------- Forwarded message ---------\nFrom: Dipankar Kalita <Dipankar.Kalita@nenpl.in>\nSubject: Purchase order 4500018348\n", receivedAt: now }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 4);
+  });
+
   it("never become tasks, and the ones already made are removed once", async () => {
     intake.resetMailIntakeSchemaForTests();
     tasks.resetMailTaskSchemaForTests();
