@@ -58,13 +58,18 @@ function performFullSync_(config, skipAlreadySynced) {
   const duplicateRowIndices = [];
   const skippedMissingSyncKeyRows = [];
 
+  // PHP / Plate: AppSheet fills "Hostinger Sync" with NOW() when a row is
+  // created, so a filled cell does not mean the app has the row. Ask the app
+  // which rows it already has and send the filled rows it is missing.
+  const appExisting = skipAlreadySynced ? fetchAppExistingItemKeys_(config) : null;
+
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
     const isBlankRow = row.every((cell) => String(cell || '').trim() === '');
     if (isBlankRow) continue;
 
     const hostingerSyncValue = String(row[hostingerSyncIndex] || '').trim();
-    if (skipAlreadySynced && hostingerSyncValue !== '') {
+    if (skipAlreadySynced && hostingerSyncValue !== '' && !appExisting) {
       continue;
     }
 
@@ -77,6 +82,12 @@ function performFullSync_(config, skipAlreadySynced) {
     const canonicalIdValue = getSyncIdValue_(mapped, config);
     if (canonicalIdValue) {
       mapped[idHeader] = canonicalIdValue;
+    }
+
+    if (skipAlreadySynced && hostingerSyncValue !== '' && appExisting) {
+      const erpCode = String(mapped['ERP Item Code'] || '').trim();
+      if (!canonicalIdValue) continue;
+      if (appExisting.ids[canonicalIdValue] || (erpCode && appExisting.codes[erpCode])) continue;
     }
 
     if (!hasMeaningfulSyncData_(mapped, config)) {
@@ -143,6 +154,59 @@ function performFullSync_(config, skipAlreadySynced) {
     spreadsheetId: config.spreadsheetId,
   });
   return processBatchSync_(config, spreadsheet, sheet, allRowsToSync, allRowIndicesToUpdate, hostingerSyncIndex);
+}
+
+function fetchAppExistingItemKeys_(config) {
+  if (!config || (config.tabName !== 'PHP ITEM MASTER' && config.tabName !== 'PLATE ITEM MASTER')) return null;
+  const appTarget = (config.targets || []).find((target) => String(target.baseUrl || '').indexOf('system.lngrp.in') !== -1);
+  if (!appTarget) return null;
+  try {
+    const url = `${String(appTarget.baseUrl).replace(/\/$/, '')}/api/npd-sync/ids?tabName=${encodeURIComponent(config.tabName)}`;
+    const response = UrlFetchApp.fetch(url, {
+      method: 'get',
+      muteHttpExceptions: true,
+      headers: { 'x-npd-sync-secret': String(appTarget.secret || '').trim() },
+    });
+    if (response.getResponseCode() >= 400) {
+      logItemMasterSync_(config, 'Could not read app IDs; using the old skip rule', { code: response.getResponseCode() });
+      return null;
+    }
+    const parsed = JSON.parse(response.getContentText());
+    const ids = {};
+    const codes = {};
+    (parsed.ids || []).forEach((id) => { ids[String(id).trim()] = true; });
+    (parsed.erpItemCodes || []).forEach((code) => { codes[String(code).trim()] = true; });
+    return { ids: ids, codes: codes };
+  } catch (error) {
+    logItemMasterSyncError_(config, 'Could not read app IDs; using the old skip rule', error);
+    return null;
+  }
+}
+
+// Runs every 30 minutes (installSyncTriggers): sends new PHP / Plate rows the
+// app does not have yet. AppSheet edits do not fire the sheet's edit triggers.
+function syncNewItemMasterRows() {
+  [
+    typeof PHP_ITEM_MASTER_SYNC_CONFIG !== 'undefined' ? PHP_ITEM_MASTER_SYNC_CONFIG : null,
+    typeof PLATE_ITEM_MASTER_SYNC_CONFIG !== 'undefined' ? PLATE_ITEM_MASTER_SYNC_CONFIG : null,
+  ].forEach((config) => {
+    if (!config) return;
+    try {
+      performFullSync_(config, true);
+    } catch (error) {
+      Logger.log('syncNewItemMasterRows %s failed: %s', config.tabName, error);
+    }
+  });
+}
+
+function installItemMasterSyncTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter((trigger) => trigger.getHandlerFunction() === 'syncNewItemMasterRows')
+    .forEach((trigger) => ScriptApp.deleteTrigger(trigger));
+  ScriptApp.newTrigger('syncNewItemMasterRows')
+    .timeBased()
+    .everyMinutes(30)
+    .create();
 }
 
 function processBatchSync_(config, spreadsheet, sheet, allRowsToSync, allRowIndicesToUpdate, hostingerSyncIndex) {
@@ -786,6 +850,7 @@ function installSyncTriggers() {
     .create();
 
   installRateSyncTrigger();
+  installItemMasterSyncTrigger();
 }
 
 function getAllSheetSyncConfigs_() {
@@ -824,6 +889,8 @@ function onOpen() {
     .addItem('Sync Latest Rates', 'syncNpdRatesFromHostinger')
     .addItem('Format PDI Report', 'setupPdiReportConditionalFormatting')
     .addItem('Install Rate Trigger', 'installRateSyncTrigger')
+    .addItem('Sync New PHP / Plate Rows', 'syncNewItemMasterRows')
+    .addItem('Install PHP / Plate Sync Trigger', 'installItemMasterSyncTrigger')
     .addToUi();
 }
 
