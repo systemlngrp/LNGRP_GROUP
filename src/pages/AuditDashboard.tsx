@@ -123,6 +123,34 @@ export function AuditDashboard() {
   const issueCount = Array.from(statusCounts.entries()).reduce((sum, [status, value]) => sum + (status === "Matched" || status === "Round off" ? 0 : value), 0);
   const roundOffRows = useMemo(() => (result?.rows || []).filter((row) => row.status === "Round off" && row.appInvoiceId && row.tallyVoucherId), [result]);
 
+  const dateRows = useMemo(() => (result?.rows || []).filter((row) => row.status === "Date differs" && row.appInvoiceId && row.tallyVoucherId), [result]);
+
+  const applyTallyDate = async () => {
+    if (!dateRows.length || applying) return;
+    const ok = window.confirm(
+      `Change the invoice date of ${dateRows.length} ${activeFirmName} invoice(s) to the date in Tally?\n\n${dateRows.slice(0, 15).map((row) => `${row.appInvoiceNo}: ${formatDate(row.appDate)} -> ${formatDate(row.tallyDate)}`).join("\n")}${dateRows.length > 15 ? "\n…" : ""}\n\nOnly within the same financial year. Each change is logged.`
+    );
+    if (!ok) return;
+    setApplying(true);
+    setNotice("");
+    try {
+      const response = await fetch("/api/sales-audit/apply-tally-date", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+        body: JSON.stringify({ pairs: dateRows.map((row) => ({ invoiceId: row.appInvoiceId, voucherId: row.tallyVoucherId })) }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
+      const skipped = (body.skipped || []) as Array<{ invoiceNo?: string; reason: string }>;
+      setNotice(`Invoice date updated to Tally date on ${(body.updated || []).length} invoice(s).${skipped.length ? ` Skipped ${skipped.length}: ${skipped.map((item) => `${item.invoiceNo || "?"} (${item.reason})`).join(", ")}` : ""}`);
+      await load();
+    } catch (applyError) {
+      setNotice(`Could not update dates: ${(applyError as Error).message}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
   const applyRoundOff = async () => {
     if (!roundOffRows.length || applying) return;
     const ok = window.confirm(
@@ -311,6 +339,11 @@ export function AuditDashboard() {
           {isAdmin && roundOffRows.length ? (
             <button type="button" onClick={() => void applyRoundOff()} disabled={applying} className="rounded border border-white bg-sky-600 px-2 py-1 text-[11px] font-black normal-case tracking-normal text-white hover:bg-sky-700 disabled:opacity-60">
               {applying ? "Updating…" : `Apply Tally round off in App (${count(roundOffRows.length)})`}
+            </button>
+          ) : null}
+          {isAdmin && dateRows.length ? (
+            <button type="button" onClick={() => void applyTallyDate()} disabled={applying} className="rounded border border-white bg-amber-600 px-2 py-1 text-[11px] font-black normal-case tracking-normal text-white hover:bg-amber-700 disabled:opacity-60">
+              {applying ? "Updating…" : `Apply Tally date in App (${count(dateRows.length)})`}
             </button>
           ) : null}
           <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as any)} className="rounded border border-white/40 bg-white px-2 py-1 text-[11px] font-bold normal-case tracking-normal text-slate-900">
