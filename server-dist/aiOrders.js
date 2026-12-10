@@ -594,7 +594,7 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 itemSource: item?.source || "FG", itemId: item?.id || "", npdId: item && (item.source || "FG") === "FG" ? item.id : undefined, erpCode: item?.erp || "",
                 ...(item ? {} : { itemDescription: line.description || line.customerCode }),
                 qty: line.qty, rate, orderAmount: Math.round(line.qty * rate * 100) / 100,
-                orderBy: "AI", remarks: `Punched by AI from mail: ${clean(mailSubject, 150)}`,
+                orderBy: "AI", orderMode: readNotes.get(job.id)?.mode || "Email", remarks: `Punched by AI from ${readNotes.get(job.id)?.mode === "WhatsApp" ? "WhatsApp" : "mail"}: ${clean(mailSubject, 150)}`,
                 status: "Pending PH", whatsappSendStatus: "Pending",
                 aiApproval: "Pending", aiTaskId: job.taskId,
                 aiNote: [item ? `Item matched: ${label}.` : `${readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || `Item not matched with confidence ("${line.description}")`}; select the ERP in Pending PO & ERP Selection.`, rateNote, waitingNote, readNotes.get(job.id)?.read || ""].filter(Boolean).join(" "),
@@ -692,7 +692,7 @@ async function handleSchedule(db, job, ext, company, matched, actor) {
                     continue;
                 }
                 const aiReason = await explainUnlinkedSchedule(db, { companyId: company.id, companyName: company.name, itemId: item?.id || "", itemName, poNumber: po.poNumber, qty: delivery.qty, mailTotal: deliveries.length > 1 ? total : undefined });
-                const result = await deps.addUnlinkedSchedule({ companyId: company.id, itemSource: item?.source || "FG", itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail", aiReason }, actor.id);
+                const result = await deps.addUnlinkedSchedule({ companyId: company.id, itemSource: item?.source || "FG", itemId: item?.id || "", itemName, erpCode: item?.erp || "", scheduledDate: delivery.date, qty: delivery.qty, poNumber: po.poNumber, remarks: "Saved by AI from mail", aiReason, orderMode: readNotes.get(job.id)?.mode || "Email" }, actor.id);
                 if (result.error) {
                     await note("Skipped", `Schedule not added by AI (${company.name}, ${label}, ${delivery.date}): ${result.error}`);
                     continue;
@@ -822,7 +822,7 @@ async function processJob(db, job, generate, readFiles) {
             if (split)
                 partyJob = { ...job, taskId: split.taskId, mailId: split.mailId };
         }
-        results.push(await punchPartyOrder(db, partyJob, ext, { allCompanies, allNotes, actor, mailSubject: String(mail.subject || ""), readNote: readNoteFor(orders.length > 1 ? ext.files || [] : null), generate }));
+        results.push(await punchPartyOrder(db, partyJob, ext, { allCompanies, allNotes, actor, mailSubject: String(mail.subject || ""), readNote: readNoteFor(orders.length > 1 ? ext.files || [] : null), generate, mode: isWhatsappMail(mail) ? "WhatsApp" : "Email" }));
     }
     return results.join("; ");
 }
@@ -872,7 +872,7 @@ async function punchPartyOrder(db, job, ext, context) {
         if (why)
             await taskRemark(db, job.taskId, `AI: party taken as ${company.name} (not ${picked.name}, same GSTIN): ${why}.`);
     }
-    readNotes.set(job.id, { read: context.readNote, codes: codeNotes });
+    readNotes.set(job.id, { read: context.readNote, codes: codeNotes, mode: context.mode });
     if (ext.kind === "new_order")
         await handleNewOrder(db, job, ext, company, matched, actor, context.mailSubject);
     else if (ext.kind === "schedule")
@@ -991,6 +991,35 @@ export async function markTaskDoneIfComplete(db, taskId) {
     await taskRemark(db, taskId, `Marked Done by AI: ${[...new Set(parts)].join("; ")}.`);
     return true;
 }
+/**
+ * One time: AI orders punched before the mode was kept get it from their task's first mail
+ * (WhatsApp or Email). Orders are matched to tasks in code (the two tables differ in collation).
+ */
+export async function backfillOrderModesOnce(db) {
+    const key = "order-mode-backfill-v1";
+    const [done] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` = ? LIMIT 1", [key]);
+    if (done.length)
+        return 0;
+    const [orderRows] = await db.query("SELECT `id`, `aiTaskId` FROM `orders` WHERE `orderBy` = 'AI' AND COALESCE(`orderMode`, '') = '' AND COALESCE(`aiTaskId`, '') <> ''");
+    const orders = orderRows;
+    let fixed = 0;
+    if (orders.length) {
+        const taskIds = [...new Set(orders.map((row) => String(row.aiTaskId)))];
+        const [mailRows] = await db.query("SELECT t.`id`, m.`primaryMailbox`, m.`sender` FROM `tasks` t JOIN `mail_messages` m ON m.`id` = t.`firstMailId` WHERE t.`id` IN (?)", [taskIds]);
+        const modeOf = new Map(mailRows.map((row) => [String(row.id), isWhatsappMail(row) ? "WhatsApp" : "Email"]));
+        for (const order of orders) {
+            const mode = modeOf.get(String(order.aiTaskId));
+            if (!mode)
+                continue;
+            await db.query("UPDATE `orders` SET `orderMode` = ? WHERE `id` = ?", [mode, String(order.id)]);
+            fixed += 1;
+        }
+    }
+    await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [key, nowIso()]);
+    if (fixed)
+        console.log(`${LOG} Mode filled on ${fixed} earlier AI orders`);
+    return fixed;
+}
 // What was read for a job (files, code checks), added to its punch remarks.
 const readNotes = new Map();
 let running = false;
@@ -1017,6 +1046,7 @@ export async function processOrderQueue(db, generate, readFiles, isServiceError,
     running = true;
     try {
         await ensureAiOrderSchema(db);
+        await backfillOrderModesOnce(db).catch((error) => console.warn(`${LOG} Mode backfill failed:`, error.message));
         const [rows] = await db.query("SELECT `id`, `mailId`, `taskId`, `kind`, `attempts` FROM `ai_order_jobs` WHERE `status` = 'Waiting' ORDER BY `createdAt` LIMIT ?", [limit]);
         for (const row of rows) {
             const job = { id: String(row.id), mailId: String(row.mailId), taskId: String(row.taskId), kind: String(row.kind), attempts: Number(row.attempts || 0) };
@@ -1112,7 +1142,7 @@ export function registerAiOrders(app, routeDeps) {
             const status = String(req.query.status || "Pending");
             const where = status === "All" ? "o.`aiApproval` IS NOT NULL AND o.`aiApproval` <> ''" : "o.`aiApproval` = ? AND COALESCE(o.`status`, '') <> 'Cancelled'";
             const [rows] = await ctx.db.query(`SELECT o.\`id\`, o.\`orderNo\`, o.\`orderDate\`, o.\`firmId\`, o.\`firmName\`, o.\`companyId\`, c.\`name\` AS companyName, o.\`itemId\`, o.\`erpCode\`, o.\`itemDescription\`, n.\`itemName\`,
-                o.\`qty\`, o.\`rate\`, o.\`orderAmount\`, o.\`poNumber\`, o.\`poDate\`, o.\`status\`, o.\`aiApproval\`, o.\`aiTaskId\`, o.\`aiNote\`, o.\`aiApprovedBy\`, o.\`aiApprovedAt\`, o.\`remarks\`, o.\`whatsappSendStatus\`
+                o.\`qty\`, o.\`rate\`, o.\`orderAmount\`, o.\`poNumber\`, o.\`poDate\`, o.\`status\`, o.\`aiApproval\`, o.\`aiTaskId\`, o.\`orderMode\`, o.\`aiNote\`, o.\`aiApprovedBy\`, o.\`aiApprovedAt\`, o.\`remarks\`, o.\`whatsappSendStatus\`
            FROM \`orders\` o LEFT JOIN \`companies\` c ON c.\`id\` = o.\`companyId\` LEFT JOIN \`npd\` n ON n.\`id\` = o.\`itemId\`
           WHERE ${where} ORDER BY o.\`orderDate\` DESC, o.\`orderNo\` DESC LIMIT 500`, status === "All" ? [] : [status]);
             const ids = rows.map((row) => String(row.id));

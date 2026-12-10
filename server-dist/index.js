@@ -11059,6 +11059,8 @@ async function initDb(retries = 5) {
                 { table: "orders", column: "aiApproval", type: "VARCHAR(20) NULL" },
                 { table: "orders", column: "aiTaskId", type: "VARCHAR(64) NULL" },
                 { table: "orders", column: "aiNote", type: "TEXT NULL" },
+                // How the order reached us (owner, 10-Dec-2026): Email, WhatsApp or Manual.
+                { table: "orders", column: "orderMode", type: "VARCHAR(20) NULL" },
                 { table: "orders", column: "aiApprovedBy", type: "VARCHAR(255) NULL" },
                 { table: "orders", column: "aiApprovedAt", type: "VARCHAR(40) NULL" },
                 { table: "gate_entries", column: "whatsappSendStartedAt", type: "VARCHAR(255)" },
@@ -13168,6 +13170,27 @@ async function sendGateEntryWhatsapp(db, config, gateEntryId) {
     return { result, fileName, notReady: false };
 }
 const NO_RATE_MARK = "__NO_RATE__";
+/** How an order or schedule reached us (owner, 10-Dec-2026). Anything not from the AI is Manual. */
+function orderModeOf(value) {
+    const mode = String(value || "").trim();
+    return mode === "Email" || mode === "WhatsApp" ? mode : "Manual";
+}
+/** Puts "Mode: ..." into a message: at {{mode}} in the template, else after its Order By line, else at the end. */
+function withModeLine(message, mode) {
+    if (!mode)
+        return message.replace(/^.*(?:\{\{\s*mode\s*\}\}|\{mode\}).*\n?/gim, "");
+    if (/\{\{\s*mode\s*\}\}|\{mode\}/i.test(message))
+        return message.replace(/\{\{\s*mode\s*\}\}|\{mode\}/gi, mode);
+    const lines = message.split("\n");
+    const at = lines.findIndex((line) => /order\s*by|entered\s*by/i.test(line));
+    if (at >= 0) {
+        // Same look as that line: "*Order By:* AI" gives "*Mode:* Email".
+        const label = lines[at].match(/^(.*?(?:order|entered)\s*by\s*:[*_ ]*)/i)?.[1];
+        lines.splice(at + 1, 0, label ? `${label.replace(/(?:order|entered)\s*by/i, "Mode")}${mode}` : `Mode: ${mode}`);
+        return lines.join("\n");
+    }
+    return `${message}\nMode: ${mode}`;
+}
 /** New Order WhatsApp (owner, 7-Dec-2026): once per new order saved in the Order Form (marked Pending). */
 async function processNewOrderWhatsappDelivery(db, orderId) {
     const nowIso = new Date().toISOString();
@@ -13215,7 +13238,10 @@ async function processNewOrderWhatsappDelivery(db, orderId) {
             orderBy: String(order.orderBy || "").trim() === "AI" ? "AI" : order.orderByName || order.updatedBy || order.createdBy,
             scheduleLines: scheduleRows.length ? scheduleRows.map((row) => `• ${dmy(row.scheduledDate)} – ${Number(row.qty || 0).toLocaleString("en-IN")}`).join("\n") : "Not scheduled yet",
         };
-        const message = resolveWhatsappGateEntryTemplate(String(config.message || DEFAULT_NEW_ORDER_MESSAGE), values).trim()
+        // AI orders carry the mode of their mail; an older AI order without one leaves the line out.
+        const mode = String(order.orderMode || "").trim() || (String(order.orderBy || "").trim() === "AI" ? "" : "Manual");
+        const filledOrder = resolveWhatsappGateEntryTemplate(String(config.message || DEFAULT_NEW_ORDER_MESSAGE).replace(/\{\{\s*mode\s*\}\}|\{mode\}/gi, "__MODE__"), values).trim().replace(/__MODE__/g, "{mode}");
+        const message = withModeLine(filledOrder, mode)
             .replace(new RegExp(`(?:₹|Rs\\.?|INR)\\s*${NO_RATE_MARK}`, "g"), "Not available").split(NO_RATE_MARK).join("Not available");
         const result = await sendWhatsappGateEntryMessage({ loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message }, message, []);
         if (result.status === "Sent") {
@@ -19462,6 +19488,8 @@ async function ensureUnlinkedScheduleTable(db) {
     // AI Reason (owner, 9-Dec-2026): why the AI did not add the schedule to an order.
     await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN aiReason VARCHAR(1000) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME")
         throw error; });
+    await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN orderMode VARCHAR(20) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME")
+        throw error; });
     // Extra PO qty (owner, 9-Dec-2026): the Change Qty request raised for this schedule; on approval it links itself.
     await db.query("ALTER TABLE `unlinked_schedules` ADD COLUMN qtyRequestId VARCHAR(64) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME")
         throw error; });
@@ -19695,11 +19723,14 @@ async function processUnlinkedScheduleWhatsapp(db, id) {
         const template = String(templateRows[0]?.message || "").trim() || DEFAULT_UNLINKED_SCHEDULE_MESSAGE;
         const [rows] = await db.query("SELECT * FROM `unlinked_schedules` WHERE id = ? LIMIT 1", [id]);
         const row = rows[0] || {};
-        const message = fillQcTemplate(template, {
+        const filled = fillQcTemplate(template, {
             uschNo: String(row.uschNo || ""), customer: String(row.companyName || ""), itemName: String(row.itemName || ""), erpCode: String(row.erpCode || ""),
             scheduleDate: showDmy(row.scheduledDate), qty: Number(row.qty || 0).toLocaleString("en-IN"), poNumber: String(row.poNumber || ""),
-            remarks: String(row.remarks || ""), enteredBy: String(row.enteredBy || ""),
-        }).trim();
+            remarks: String(row.remarks || ""), enteredBy: String(row.enteredBy || ""), mode: "__MODE__",
+        }).trim().replace(/__MODE__/g, "{mode}");
+        // Saved by the AI before the mode was kept: the line is left out.
+        const scheduleMode = String(row.orderMode || "").trim() || (/^Saved by AI/i.test(String(row.remarks || "")) ? "" : "Manual");
+        const message = withModeLine(filled, scheduleMode);
         const result = await sendWhatsappGateEntryMessage({ loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message }, message, []);
         if (result.status === "Sent")
             await db.query("UPDATE `unlinked_schedules` SET whatsappSendStatus = 'Sent', whatsappSendError = NULL, whatsappSentAt = ? WHERE id = ?", [new Date().toISOString(), id]);
@@ -19792,7 +19823,7 @@ async function insertUnlinkedSchedule(db, body, user) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
         uschNo = await generateUschNo(db, scheduledDate);
         try {
-            await db.query("INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus, aiReason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending', ?)", [id, uschNo, companyId, String(company.name || ""), String(body?.itemSource || "FG").slice(0, 20), String(body?.itemId || "").slice(0, 64) || null, itemName, String(body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(body?.poNumber || "").trim().slice(0, 100) || null, String(body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString(), String(body?.aiReason || "").trim().slice(0, 1000) || null]);
+            await db.query("INSERT INTO `unlinked_schedules` (id, uschNo, companyId, companyName, itemSource, itemId, itemName, erpCode, scheduledDate, qty, poNumber, remarks, status, enteredById, enteredBy, enteredAt, whatsappSendStatus, aiReason, orderMode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, 'Pending', ?, ?)", [id, uschNo, companyId, String(company.name || ""), String(body?.itemSource || "FG").slice(0, 20), String(body?.itemId || "").slice(0, 64) || null, itemName, String(body?.erpCode || "").trim().slice(0, 100) || null, scheduledDate, qty, String(body?.poNumber || "").trim().slice(0, 100) || null, String(body?.remarks || "").trim().slice(0, 500) || null, String(user.id || ""), String(user.name || user.email || "User"), new Date().toISOString(), String(body?.aiReason || "").trim().slice(0, 1000) || null, orderModeOf(body?.orderMode)]);
             break;
         }
         catch (error) {
