@@ -280,7 +280,9 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "manualRapc", label: "Manual RAPC", type: "number", showIf: (row) => boxType(row) === "2 PLY ROLL", required: (row) => boxType(row) === "2 PLY ROLL" },
       {
         key: "rapcForSingleBox", label: "RAPC for single box",
-        formula: (row) => (["RSC", "DIE CUT"].includes(boxType(row)) ? 2 * n(row.flapSize) + 16 + n(row.heightOd)
+        // Owner, 10-Dec-2026: DIE CUT has no Height, so RAPC for single box / UPS / Cutting with Trimming /
+        // Reel Size stay blank (AppSheet gave meaningless numbers, e.g. UPS 117).
+        formula: (row) => (boxType(row) === "RSC" ? 2 * n(row.flapSize) + 16 + n(row.heightOd)
           : boxType(row) === "ONE SIDE FLAP" ? n(row.flapSize) + n(row.heightOd) + 16
           : boxType(row) === "NON - CONVENTIONAL" ? 2 * (n(row.lengthOd) + n(row.breadthOd)) + 50 + 16 : ""),
       },
@@ -295,7 +297,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       },
       {
         key: "cuttingWithTrimming", label: "Cutting with Trimming",
-        formula: (row) => (["ONE SIDE FLAP", "DIE CUT"].includes(boxType(row)) ? (n(row.lengthId) + 10) * n(row.ups) + 16
+        formula: (row) => (boxType(row) === "DIE CUT" ? "" : boxType(row) === "ONE SIDE FLAP" ? (n(row.lengthId) + 10) * n(row.ups) + 16
           : !n(row.breadthId) ? n(row.lengthId)
           : n(row.noOfParts) === 1 ? (n(row.lengthId) + n(row.breadthId)) * 2 + n(row.idToOd2) + 40
           : n(row.noOfParts) === 2 ? n(row.lengthId) + n(row.breadthId) + n(row.idToOd2) + 40 : ""),
@@ -305,7 +307,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
         formula: (row) => (!has(row.erp) ? "" : boxType(row) === "NON - CONVENTIONAL" ? 2 * n(row.flapSize) + n(row.heightOd) + 20
           : ["RSC", "DIE CUT", "ONE SIDE FLAP"].includes(boxType(row)) ? (n(row.lengthOd) + n(row.breadthOd)) * 2 + 40 : ""),
       },
-      { key: "reelSize", label: "Reel Size", formula: (row) => (n(row.ups) ? (2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + 16 : "") },
+      { key: "reelSize", label: "Reel Size", formula: (row) => (boxType(row) !== "DIE CUT" && n(row.ups) ? (2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + 16 : "") },
     ]),
   ];
 }

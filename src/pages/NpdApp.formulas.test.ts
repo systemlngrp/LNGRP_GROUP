@@ -20,6 +20,12 @@ test("NPD APP formulas follow AppSheet (with the owner's fixes)", () => {
   assert.equal(typed.reelSize, (2 * row.flapSize + row.heightOd) * 3 + 16);
   const cleared = computeNpdRow(fields, { ...row, ups: "", __typed: ["ups"] });
   assert.equal(cleared.ups, row.ups);
+  const die = computeNpdRow(fields, { erp: "1", boxType: "DIE CUT", fluteType: "B", lengthId: 525, breadthId: 420, noOfParts: 1 });
+  assert.equal(die.rapcForSingleBox, "");
+  assert.equal(die.ups, "");
+  assert.equal(die.cuttingWithTrimming, "");
+  assert.equal(die.reelSize, "");
+  assert.equal(die.rapc, (528 + 423) * 2 + 40);
   const bb = computeNpdRow(fields, { fluteType: "B+B" });
   assert.equal(bb.ply, 5);
 });
