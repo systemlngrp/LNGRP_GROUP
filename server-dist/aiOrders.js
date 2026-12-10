@@ -943,6 +943,54 @@ export async function splitTaskForParty(db, job, mail, ext, fileRows) {
     console.log(`${LOG} Task ${taskId} split from ${job.taskId} for ${partyName}`);
     return { taskId, mailId };
 }
+// ---------- task done by AI (owner, 10-Dec-2026) ----------
+/**
+ * Marks an order task Done when the AI's work on it is complete: every order it punched from
+ * the task is approved in Pending AI Approval, and every schedule it read was added to its
+ * order. The task stays open while any mail is still waiting to be read, a line was skipped,
+ * an order was rejected, a schedule went to linking or a revised PO waits for approval.
+ */
+export async function markTaskDoneIfComplete(db, taskId) {
+    if (!taskId)
+        return false;
+    await ensureAiOrderSchema(db);
+    const [taskRows] = await db.query("SELECT `status` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
+    const task = taskRows[0];
+    if (!task || String(task.status) === "Done")
+        return false;
+    const [waiting] = await db.query("SELECT `id` FROM `ai_order_jobs` WHERE `taskId` = ? AND `status` IN ('Waiting', 'Failed') LIMIT 1", [taskId]);
+    if (waiting.length)
+        return false;
+    const [lineRows] = await db.query("SELECT `outcome`, `orderId` FROM `ai_order_lines` WHERE `taskId` = ?", [taskId]);
+    const lines = lineRows;
+    if (!lines.length || lines.some((line) => !["Punched", "Scheduled"].includes(String(line.outcome))))
+        return false;
+    const ids = [...new Set(lines.map((line) => String(line.orderId || "")).filter(Boolean))];
+    if (!ids.length)
+        return false;
+    const [orderRows] = await db.query("SELECT `id`, `orderNo`, `status`, `aiApproval`, `aiApprovedBy` FROM `orders` WHERE `id` IN (?)", [ids]);
+    const byId = new Map(orderRows.map((row) => [String(row.id), row]));
+    const parts = [];
+    for (const line of lines) {
+        const order = byId.get(String(line.orderId || ""));
+        if (!order || String(order.status || "") === "Cancelled")
+            return false;
+        if (String(line.outcome) === "Punched") {
+            if (String(order.aiApproval || "") !== "Approved")
+                return false;
+            parts.push(`order ${order.orderNo} approved by ${order.aiApprovedBy || "the approver"}`);
+        }
+        else {
+            parts.push(`schedule added to order ${order.orderNo}`);
+        }
+    }
+    const now = nowIso();
+    const [result] = await db.query("UPDATE `tasks` SET `status` = 'Done', `statusByName` = 'AI', `lastUpdateAt` = ?, `lastUpdateBy` = 'AI' WHERE `id` = ? AND `status` <> 'Done'", [now, taskId]);
+    if (!Number(result?.affectedRows || 0))
+        return false;
+    await taskRemark(db, taskId, `Marked Done by AI: ${[...new Set(parts)].join("; ")}.`);
+    return true;
+}
 // What was read for a job (files, code checks), added to its punch remarks.
 const readNotes = new Map();
 let running = false;
@@ -974,10 +1022,15 @@ export async function processOrderQueue(db, generate, readFiles, isServiceError,
             const job = { id: String(row.id), mailId: String(row.mailId), taskId: String(row.taskId), kind: String(row.kind), attempts: Number(row.attempts || 0) };
             orderLoopState.job = job.mailId;
             orderLoopState.jobSince = nowIso();
+            const jobStart = nowIso();
             try {
                 const note = await processJob(db, job, generate, readFiles).finally(() => readNotes.delete(job.id));
                 orderLoopState.lastNote = String(note || "");
                 await db.query("UPDATE `ai_order_jobs` SET `status` = 'Done', `note` = ?, `updatedAt` = ? WHERE `id` = ?", [String(note || "").slice(0, 1000), nowIso(), job.id]);
+                // A schedule added to its order completes the task; split tasks too.
+                const [touched] = await db.query("SELECT DISTINCT `taskId` FROM `ai_order_lines` WHERE `createdAt` >= ?", [jobStart]);
+                for (const row of touched)
+                    await markTaskDoneIfComplete(db, String(row.taskId)).catch((error) => console.warn(`${LOG} Done check failed:`, error.message));
             }
             catch (error) {
                 const message = String(error.message || "AI error");
@@ -1163,6 +1216,8 @@ export function registerAiOrders(app, routeDeps) {
                     : `AI order ${after.orderNo || order.orderNo} approved by ${who}.${firmNote}${String(after.status) === "Pending PH" ? " Now in Pending Salesman Approval." : ` Status: ${after.status}.`}`;
                 await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, ?, ?, 'system', ?, ?)", [crypto.randomUUID(), String(order.aiTaskId), user.id, who, text.slice(0, 2000), nowIso()]).catch(() => undefined);
             }
+            if (order.aiTaskId && decision === "Approve")
+                await markTaskDoneIfComplete(db, String(order.aiTaskId)).catch((error) => console.warn(`${LOG} Done check failed:`, error.message));
             return res.json({ ok: true, orderNo: after.orderNo || order.orderNo, status: after.status || payload.status });
         }
         catch (error) {
