@@ -319,15 +319,15 @@ export function registerSalesAudit(app: Express, deps: Deps) {
     }
   });
 
-  // Page (Admin): set the app invoice's line rates and GST % to Tally's. Body:
+  // Page (Admin): set the app invoice's GST % to Tally's (line rates are kept). Body:
   // { preview, plans: [{ invoiceId, voucherId, interState, lines: [{ lineId, rate, gstRate }] }] }.
   // Lines, taxes and totals are recalculated like the invoice form; the round off
-  // makes the total equal the Tally voucher. An invoice whose new total would not
-  // come within Rs 1 of Tally is skipped. preview = true changes nothing.
+  // makes the total equal Tally when the new total is within Rs 1 of it, else the
+  // total is rounded to the rupee as usual. preview = true changes nothing.
   // A full copy before/after is kept in sales_audit_rate_log.
   app.post("/api/sales-audit/apply-tally-rate", deps.requireAuth, async (req, res) => {
     const user = await deps.getRequestUser(req).catch(() => null);
-    if (!user || !deps.canApplyRoundOff(user)) return res.status(403).json({ error: "Only Admin can change invoice rates." });
+    if (!user || !deps.canApplyRoundOff(user)) return res.status(403).json({ error: "Only Admin can change invoice GST %." });
     const preview = req.body?.preview === true;
     const plans = (Array.isArray(req.body?.plans) ? req.body.plans : []).slice(0, 300);
     if (!plans.length) return res.status(400).json({ error: "No invoices given." });
@@ -359,14 +359,14 @@ export function registerSalesAudit(app: Express, deps: Deps) {
             skipped.push({ invoiceId, invoiceNo: s(invoice.invoiceNo), reason: "Lines do not belong to the invoice" });
             continue;
           }
-          if ([...proposed.values()].some((line) => !(line.rate > 0) || ![0, 5, 12, 18, 28].includes(line.gstRate))) {
-            skipped.push({ invoiceId, invoiceNo: s(invoice.invoiceNo), reason: "Invalid rate or GST %" });
+          if ([...proposed.values()].some((line) => ![0, 5, 12, 18, 28].includes(line.gstRate))) {
+            skipped.push({ invoiceId, invoiceNo: s(invoice.invoiceNo), reason: "Invalid GST %" });
             continue;
           }
           const interState = plan?.interState === true;
           const newLines = lines.map((line) => {
             const change = proposed.get(s(line.id));
-            const rate = change ? change.rate : n(line.rate);
+            const rate = n(line.rate); // GST only: the app rate is never changed here
             const gstRate = change ? change.gstRate : n(line.gstRate);
             const amount = halfUp(n(line.qty) * rate);
             const tax = interState ? { cgst: 0, sgst: 0, igst: halfUp((amount * gstRate) / 100) } : (() => { const half = halfUp((amount * gstRate) / 100 / 2); return { cgst: half, sgst: half, igst: 0 }; })();
@@ -383,7 +383,8 @@ export function registerSalesAudit(app: Express, deps: Deps) {
           const tcsAmount = tcsRate > 0 ? halfUp((totalBeforeGst * tcsRate) / 100) : n(invoice.tcsAmount);
           const baseTotal = halfUp(totalAfterGst + (taxableOther ? 0 : otherCharges) + tcsAmount);
           const tallyTotal = round2(n(voucher.amount));
-          const roundOff = halfUp(tallyTotal - baseTotal);
+          const tallyGap = halfUp(tallyTotal - baseTotal);
+          const roundOff = Math.abs(tallyGap) < 1 ? tallyGap : halfUp(Math.round(baseTotal) - baseTotal);
           const oldTotal = invoiceGrandTotal(invoice);
           const summary = {
             invoiceId,
@@ -395,10 +396,6 @@ export function registerSalesAudit(app: Express, deps: Deps) {
             roundOff,
             lines: newLines.filter((line) => proposed.has(line.id)).map((line) => ({ id: line.id, qty: line.qty, oldRate: line.oldRate, rate: line.rate, oldGstRate: line.oldGstRate, gstRate: line.gstRate })),
           };
-          if (Math.abs(roundOff) >= 1) {
-            skipped.push({ ...summary, reason: `New total ${baseTotal.toFixed(2)} would still differ from Tally ${tallyTotal.toFixed(2)}` });
-            continue;
-          }
           results.push(summary);
           if (preview) continue;
           for (const line of newLines) {
@@ -407,7 +404,7 @@ export function registerSalesAudit(app: Express, deps: Deps) {
           const gstRates = Array.from(new Set(newLines.map((line) => line.gstRate)));
           await conn.query(
             "UPDATE `invoices` SET gstRate = ?, totalBeforeGst = ?, cgst = ?, sgst = ?, igst = ?, totalAfterGst = ?, tcsAmount = ?, roundOff = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?",
-            [gstRates.length === 1 ? gstRates[0] : n(invoice.gstRate), totalBeforeGst, cgst, sgst, igst, totalAfterGst, tcsAmount, roundOff, `${userName} (Tally rate/GST)`, now, invoiceId]
+            [gstRates.length === 1 ? gstRates[0] : n(invoice.gstRate), totalBeforeGst, cgst, sgst, igst, totalAfterGst, tcsAmount, roundOff, `${userName} (Tally GST %)`, now, invoiceId]
           );
           await conn.query(
             "INSERT INTO `sales_audit_rate_log` (id, invoiceId, invoiceNo, tallyVoucherNo, `before`, `after`, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?)",

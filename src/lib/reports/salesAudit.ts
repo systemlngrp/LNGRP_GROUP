@@ -387,18 +387,15 @@ export type TallyRateFixPlan = {
   problem: string;
 };
 
-/** Proposed change of an app invoice's line rates and GST % to Tally's (server re-checks the total). */
+/** Proposed change of an app invoice's GST % to Tally's (rates stay; server recalculates). */
 export function planTallyRateFix(row: SalesAuditRow): TallyRateFixPlan | null {
-  if (row.status !== "Value differs" || !row.appInvoiceId || !row.tallyVoucherId) return null;
-  const types = new Set(row.reasons.map((reason) => reason.type));
-  if (!types.has("Rate") && !types.has("GST rate")) return null;
+  if (!row.appInvoiceId || !row.tallyVoucherId) return null;
+  if (!row.reasons.some((reason) => reason.type === "GST rate")) return null;
   const base: TallyRateFixPlan = { invoiceId: row.appInvoiceId, voucherId: row.tallyVoucherId, invoiceNo: row.appInvoiceNo, interState: false, lines: [], problem: "" };
-  const blocking = (["Qty", "Item", "Other charges", "TCS", "Taxable value"] as SalesAuditReasonType[]).filter((type) => types.has(type));
-  if (blocking.length) return { ...base, problem: `Also differs in ${blocking.join(", ")}` };
   const app = row.appDetail;
   const tally = row.tallyDetail;
   if (!app || !tally) return { ...base, problem: "No details" };
-  if ((app.items || []).some((line) => !line.id)) return { ...base, problem: "Invoice lines not found" };
+  if (!(app.items || []).length || (app.items || []).some((line) => !line.id)) return { ...base, problem: "Invoice lines not found" };
   const appRates = new Set((app.items || []).map((line) => Number(line.gstRate || 0)));
   if (appRates.size > 1) return { ...base, problem: "More than one GST rate in the invoice" };
   const tallyTax = tally.cgst + tally.sgst + tally.igst;
@@ -406,15 +403,13 @@ export function planTallyRateFix(row: SalesAuditRow): TallyRateFixPlan | null {
   const effective = taxBase > 0 ? (tallyTax / taxBase) * 100 : 0;
   const slab = [0, 5, 12, 18, 28].reduce((best, rate) => (Math.abs(rate - effective) < Math.abs(best - effective) ? rate : best), 0);
   if (Math.abs(slab - effective) > 0.3) return { ...base, problem: `Tally GST ${effective.toFixed(2)}% is not a standard rate` };
-  const tallyItems = groupLines(tally.items || []);
-  const appKeys = new Set((app.items || []).map((line) => itemKey(line.name)));
-  const singlePair = appKeys.size === 1 && tallyItems.size === 1;
-  const lines: TallyRateFixPlan["lines"] = [];
-  for (const line of app.items || []) {
-    const match = tallyItems.get(itemKey(line.name)) || (singlePair ? Array.from(tallyItems.values())[0] : undefined);
-    if (!match || !match.qty) return { ...base, problem: `Item ${line.name} not found in Tally` };
-    const newRate = Math.round((match.amount / match.qty) * 10000) / 10000;
-    lines.push({ lineId: String(line.id), name: line.name, oldRate: Number(line.rate || 0), newRate, oldGstRate: Number(line.gstRate || 0), newGstRate: slab });
-  }
+  const lines = (app.items || []).map((line) => ({
+    lineId: String(line.id),
+    name: line.name,
+    oldRate: Number(line.rate || 0),
+    newRate: Number(line.rate || 0),
+    oldGstRate: Number(line.gstRate || 0),
+    newGstRate: slab,
+  }));
   return { ...base, interState: tally.igst > 0 && tally.cgst === 0, lines };
 }

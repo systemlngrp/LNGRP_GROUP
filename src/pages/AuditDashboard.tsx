@@ -190,7 +190,7 @@ export function AuditDashboard() {
       const clientSkipped = ratePlans.filter((plan) => plan.problem).map((plan) => ({ invoiceNo: plan.invoiceNo, reason: plan.problem }));
       setRateDialog({ updated: body.updated || [], skipped: [...clientSkipped, ...(body.skipped || [])], plans: ready });
     } catch (previewError) {
-      setNotice(`Could not prepare the rate/GST update: ${(previewError as Error).message}`);
+      setNotice(`Could not prepare the GST % update: ${(previewError as Error).message}`);
     } finally {
       setApplying(false);
     }
@@ -204,11 +204,11 @@ export function AuditDashboard() {
     setApplying(true);
     try {
       const body = await callRateFix(plans, false);
-      setNotice(`Rate / GST % updated from Tally on ${(body.updated || []).length} invoice(s).${body.skipped?.length ? ` Skipped ${body.skipped.length}.` : ""}`);
+      setNotice(`GST % updated from Tally on ${(body.updated || []).length} invoice(s).${body.skipped?.length ? ` Skipped ${body.skipped.length}.` : ""}`);
       setRateDialog(null);
       await load();
     } catch (applyError) {
-      setNotice(`Could not update rate / GST: ${(applyError as Error).message}`);
+      setNotice(`Could not update GST %: ${(applyError as Error).message}`);
     } finally {
       setApplying(false);
     }
@@ -407,7 +407,7 @@ export function AuditDashboard() {
           ) : null}
           {isAdmin && ratePlans.length ? (
             <button type="button" onClick={() => void previewRateFix()} disabled={applying} className="rounded border border-white bg-rose-600 px-2 py-1 text-[11px] font-black normal-case tracking-normal text-white hover:bg-rose-700 disabled:opacity-60">
-              {applying ? "Working…" : `Apply Tally rate/GST in App (${count(ratePlans.length)})`}
+              {applying ? "Working…" : `Apply Tally GST % in App (${count(ratePlans.length)})`}
             </button>
           ) : null}
           {isAdmin && dateRows.length ? (
@@ -511,13 +511,12 @@ export function AuditDashboard() {
       {rateDialog ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => !applying && setRateDialog(null)}>
           <div className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-lg border-2 border-black bg-white p-4" onClick={(event) => event.stopPropagation()}>
-            <h3 className="text-lg font-black uppercase">Apply Tally rate / GST % in App — {activeFirmName}</h3>
-            <p className="mt-1 text-xs font-semibold text-slate-600">Line rate and GST % become Tally's; amounts, taxes and totals are recalculated and the round off makes the total equal Tally. Qty is not changed. Nothing is saved until you click Apply.</p>
+            <h3 className="text-lg font-black uppercase">Apply Tally GST % in App — {activeFirmName}</h3>
+            <p className="mt-1 text-xs font-semibold text-slate-600">Only the GST % becomes Tally's. Rate and qty are not changed. Taxes and totals are recalculated; if the new total is within Rs 1 of Tally the round off makes it equal, else it is rounded to the rupee. Nothing is saved until you click Apply.</p>
             <table className="mt-3 min-w-full text-xs">
               <thead className="bg-slate-100 text-[10px] uppercase">
                 <tr>
                   <th className="px-2 py-1 text-left">Invoice</th>
-                  <th className="px-2 py-1 text-left">Rate (old → new)</th>
                   <th className="px-2 py-1 text-left">GST % (old → new)</th>
                   <th className="px-2 py-1 text-right">Old total</th>
                   <th className="px-2 py-1 text-right">New total</th>
@@ -526,11 +525,10 @@ export function AuditDashboard() {
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {rateDialog.updated.length === 0 ? (
-                  <tr><td colSpan={6} className="px-2 py-3 text-center font-bold text-slate-500">No invoice can be updated automatically.</td></tr>
+                  <tr><td colSpan={5} className="px-2 py-3 text-center font-bold text-slate-500">No invoice can be updated automatically.</td></tr>
                 ) : rateDialog.updated.map((item) => (
                   <tr key={item.invoiceId}>
                     <td className="px-2 py-1 font-bold">{item.invoiceNo}<div className="text-[10px] text-slate-500">{item.tallyVoucherNo}</div></td>
-                    <td className="px-2 py-1">{item.lines.map((line: any) => <div key={line.id}>{line.oldRate} → <b>{line.rate}</b> <span className="text-slate-500">(qty {line.qty})</span></div>)}</td>
                     <td className="px-2 py-1">{item.lines.map((line: any) => <div key={line.id}>{line.oldGstRate}% → <b>{line.gstRate}%</b></div>)}</td>
                     <td className="px-2 py-1 text-right">{money(item.oldTotal)}</td>
                     <td className="px-2 py-1 text-right font-black">{money(item.newTotal)}</td>
