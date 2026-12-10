@@ -11,13 +11,13 @@ import type { Company, Firm, Order, OrderSchedule } from "../types";
 
 // Orders Dashboard (owner, 10-Dec-2026): what is pending on orders and schedules at one glance.
 // One tile per pending stage (Production Plan left out, owner 10-Dec-2026) (count and qty, same rules as the stage's own page); a tap opens
-// that page. Last tile: open order tasks that are in no stage yet (not punched). Filters: Firm,
+// that page. Last tile: orders the AI could not punch (open tasks, with the AI's reason). Filters: Firm,
 // Party and Mode (Email, WhatsApp or Manual). For Admin and users given this page in Users.
 
 type Extra = {
   qtyRequests: { orderId: string; orderNo: string; qty: number }[];
   unlinked: { id: string; companyId: string; qty: number; mode: string; aiReason?: string | null; qtyRequestId?: string | null; poNumber?: string | null }[];
-  orderTasks: { id: string; title: string; status: string; lastMailAt: string; mode: string }[];
+  orderTasks: { id: string; title: string; status: string; lastMailAt: string; mode: string; reason?: string }[];
 };
 
 const fmt = (value: unknown) => Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
@@ -148,9 +148,9 @@ export function OrdersDashboard() {
           onClick={() => setShowTasks((value) => !value)}
           className={`rounded border-2 p-3 text-left transition hover:shadow ${orderTasks.length ? "border-red-600 bg-red-50" : "border-slate-300 bg-slate-50"}`}
         >
-          <div className="text-xs font-black uppercase tracking-wide text-slate-700">Order tasks not in any stage</div>
+          <div className="text-xs font-black uppercase tracking-wide text-slate-700">Orders AI could not punch</div>
           <div className={`mt-1 text-3xl font-black ${orderTasks.length ? "text-red-700" : "text-slate-400"}`}>{orderTasks.length}</div>
-          <div className="text-xs font-semibold text-slate-700">Open order / schedule tasks with nothing punched{firmId || companyId ? <span className="ml-1 text-amber-700">(not by firm or party)</span> : null}</div>
+          <div className="text-xs font-semibold text-slate-700">Open tasks to punch by hand; tap for the reasons{firmId || companyId ? <span className="ml-1 text-amber-700">(not by firm or party)</span> : null}</div>
         </button>
       </div>
       <div className="space-y-2">
@@ -172,13 +172,14 @@ export function OrdersDashboard() {
       </div>
       {showTasks ? (
         <div className="rounded border-2 border-black bg-white">
-          <div className="border-b-2 border-black bg-slate-100 px-3 py-2 text-xs font-black uppercase">Order tasks not in any stage ({orderTasks.length})</div>
+          <div className="border-b-2 border-black bg-slate-100 px-3 py-2 text-xs font-black uppercase">Orders AI could not punch ({orderTasks.length})</div>
           {orderTasks.length ? (
             <ul className="divide-y divide-slate-200">
               {orderTasks.map((task) => (
                 <li key={task.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
                   <a href={`#/tasks/all?task=${encodeURIComponent(task.id)}`} className="font-semibold text-indigo-700 underline">{task.title || "(no subject)"}</a>
                   <span className="text-xs text-slate-600">{task.mode} · {task.status} · {task.lastMailAt ? formatDate(task.lastMailAt.slice(0, 10)) : ""}</span>
+                  {task.reason ? <div className="w-full text-xs font-semibold text-red-800">{task.reason}</div> : null}
                 </li>
               ))}
             </ul>

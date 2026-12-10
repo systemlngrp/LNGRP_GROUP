@@ -1083,18 +1083,37 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
       const qtyRequests = await safe("SELECT `orderId`, `orderNo`, `additionalQty` FROM `order_qty_requests` WHERE `status` = 'Pending'");
       const unlinked = await safe("SELECT `id`, `companyId`, `qty`, `orderMode`, `remarks` FROM `unlinked_schedules` WHERE `status` = 'Pending'");
       await ensureAiOrderSchema(db);
-      // Open tasks tagged as orders or schedules, and the ones the AI has put into a stage.
-      const tasks = await safe(
-        "SELECT DISTINCT t.`id`, t.`title`, t.`status`, t.`lastMailAt`, t.`firstMailId` FROM `tasks` t JOIN `task_tag_links` l ON l.`taskId` = t.`id` JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE t.`status` <> 'Done' AND (g.`name` LIKE '%Order%' OR g.`name` LIKE '%Schedule%' OR g.`name` LIKE '%PO%')",
-      );
+      // Orders the AI could not punch (owner, 10-Dec-2026): open tasks whose mails the AI read as
+      // a customer's order, schedule or revised PO, where nothing reached a stage. With the reason.
+      const jobs = await safe("SELECT `taskId`, `status`, `note`, `updatedAt` FROM `ai_order_jobs`");
+      const staged = new Set((await safe("SELECT DISTINCT `taskId` FROM `ai_order_lines` WHERE `outcome` IN ('Punched', 'Scheduled', 'Unlinked', 'QtyRequest')")).map((row) => String(row.taskId)));
+      const jobsByTask = new Map<string, any[]>();
+      for (const job of jobs) if (!staged.has(String(job.taskId))) jobsByTask.set(String(job.taskId), [...(jobsByTask.get(String(job.taskId)) || []), job]);
+      // A task whose every mail turned out not to be an order on a closer look is left out.
+      for (const [taskId, list] of jobsByTask) if (list.every((job) => job.status === "Done" && /^Not an order/i.test(String(job.note || "")))) jobsByTask.delete(taskId);
+      const candidateIds = [...jobsByTask.keys()];
+      const tasks = candidateIds.length ? await safe("SELECT `id`, `title`, `status`, `lastMailAt`, `firstMailId` FROM `tasks` WHERE `id` IN (?) AND `status` <> 'Done'", [candidateIds]) : [];
+      const taskIds = tasks.map((task) => String(task.id));
+      const skips = taskIds.length ? await safe("SELECT `taskId`, `note`, `createdAt` FROM `ai_order_lines` WHERE `taskId` IN (?) ORDER BY `createdAt`", [taskIds]) : [];
+      const lastSkip = new Map<string, string>();
+      for (const row of skips) lastSkip.set(String(row.taskId), String(row.note || ""));
+      const reasonOf = (taskId: string) => {
+        if (lastSkip.has(taskId)) return lastSkip.get(taskId)!.replace(/^Not punched by AI:?\s*/i, "");
+        const list = jobsByTask.get(taskId) || [];
+        if (list.some((job) => job.status === "Waiting")) return "Waiting for the AI to read it.";
+        const failed = list.find((job) => job.status === "Failed");
+        if (failed) return "The AI could not read the order; punch it by hand.";
+        const note = list.map((job) => String(job.note || "")).filter(Boolean).pop() || "";
+        return note === "No order lines found" ? "No order lines could be read from the mail or its files." : note || "Nothing could be punched.";
+      };
       // The first mail of each, for its mode (read apart: no join across the mail tables).
       const firstIds = [...new Set(tasks.map((task) => String(task.firstMailId || "")).filter(Boolean))];
       const mails = firstIds.length ? await safe("SELECT `id`, `primaryMailbox`, `sender` FROM `mail_messages` WHERE `id` IN (?)", [firstIds]) : [];
       const mailById = new Map(mails.map((mail) => [String(mail.id), mail]));
-      const staged = new Set((await safe("SELECT DISTINCT `taskId` FROM `ai_order_lines` WHERE `outcome` IN ('Punched', 'Scheduled', 'Unlinked', 'QtyRequest')")).map((row) => String(row.taskId)));
-      const orderTasks = tasks.filter((task) => !staged.has(String(task.id))).map((task) => ({
+      const orderTasks = tasks.map((task) => ({
         id: String(task.id), title: String(task.title || ""), status: String(task.status || ""), lastMailAt: String(task.lastMailAt || ""),
         mode: isWhatsappMail(mailById.get(String(task.firstMailId || "")) || {}) ? "WhatsApp" : "Email",
+        reason: reasonOf(String(task.id)).slice(0, 400),
       })).sort((a, b) => b.lastMailAt.localeCompare(a.lastMailAt));
       return res.json({
         qtyRequests: qtyRequests.map((row) => ({ orderId: String(row.orderId), orderNo: String(row.orderNo || ""), qty: num(row.additionalQty) })),
