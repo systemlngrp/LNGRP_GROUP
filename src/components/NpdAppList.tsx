@@ -161,7 +161,7 @@ export function NpdAppList<T extends { id?: string }>({
       </div>
 
       {/* Wider screens: table */}
-      <div className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
+      <div data-disable-table-pagination="" className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
             <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}{onEdit && <th data-frozen-right="" rowSpan={filtersShown ? 2 : 1} style={{ position: "sticky", right: 0, zIndex: 32 }} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
