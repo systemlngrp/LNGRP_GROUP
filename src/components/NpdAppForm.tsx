@@ -45,7 +45,8 @@ export function computeNpdRow(fields: NpdField[], row: NpdRow) {
   for (let pass = 0; pass < 3; pass += 1) {
     fields.forEach((field) => {
       if (field.formula) next = { ...next, [field.key]: field.formula(next) };
-      else if (field.suggest && !(Array.isArray(next.__typed) && next.__typed.includes(field.key))) next = { ...next, [field.key]: field.suggest(next) };
+      // A typed value wins; emptying the box goes back to the formula.
+      else if (field.suggest && !(Array.isArray(next.__typed) && next.__typed.includes(field.key) && !blank(next[field.key]))) next = { ...next, [field.key]: field.suggest(next) };
     });
   }
   return next;

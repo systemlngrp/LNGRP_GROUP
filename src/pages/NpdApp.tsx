@@ -221,7 +221,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "psF2", label: "PS F2", type: "number", required: req }, { key: "psF2Bf", label: "PS F2-BF", type: "number", required: req },
       { key: "psL3", label: "PS L3", type: "number", required: req }, { key: "psL3Bf", label: "PS L3-BF", type: "number", required: req },
       { key: "takeUpFactor", label: "Take up Factor", formula: (row) => TAKE_UP[up(row.fluteType)] ?? "" },
-      { key: "calculatedBGsm", label: "Calculated B GSM", formula: (row) => (has(row.erp) ? n(row.psL1) + n(row.psF1) * n(row.takeUpFactor) + n(row.psL2) + n(row.psF2) * n(row.takeUpFactor) + n(row.psL3) : "") },
+      // AppSheet stores Calculated B GSM and Calculated Weight per Box as whole numbers (column type Number).
+      { key: "calculatedBGsm", label: "Calculated B GSM", formula: (row) => (has(row.erp) ? Math.round(n(row.psL1) + n(row.psF1) * n(row.takeUpFactor) + n(row.psL2) + n(row.psF2) * n(row.takeUpFactor) + n(row.psL3)) : "") },
       { key: "standardBGsm", label: "Standard B GSM", type: "number", required: req },
     ]),
     ...sec("Strength", [
@@ -232,8 +233,9 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "csKgTarget", label: "CS (Kg) Target", type: "number", required: req },
       { key: "bsKgCm2Std", label: "BS (kg/cm2) Std", type: "number", required: req },
       {
-        key: "bsKgCm2Calculated", label: "BS (kg/cm2) Calculated",
-        formula: (row) => Math.round(((has(row.psL1) ? n(row.psL1) * n(row.psL1Bf) / 1000 : 0) + (has(row.psF1) ? n(row.psF1) * n(row.psF1Bf) / 2000 : 0) + (has(row.psF2) ? n(row.psF2) * n(row.psF2Bf) / 2000 : 0) + (has(row.psL2) ? n(row.psL2) * n(row.psL2Bf) / 1000 : 0) + (has(row.psL3) ? n(row.psL3) * n(row.psL3Bf) / 1000 : 0)) * 100) / 100,
+        // AppSheet: initial value, editable (owner, 10-Dec-2026): follows the formula until typed in.
+        key: "bsKgCm2Calculated", label: "BS (kg/cm2) Calculated", type: "number",
+        suggest: (row) => Math.round(((has(row.psL1) ? n(row.psL1) * n(row.psL1Bf) / 1000 : 0) + (has(row.psF1) ? n(row.psF1) * n(row.psF1Bf) / 2000 : 0) + (has(row.psF2) ? n(row.psF2) * n(row.psF2Bf) / 2000 : 0) + (has(row.psL2) ? n(row.psL2) * n(row.psL2Bf) / 1000 : 0) + (has(row.psL3) ? n(row.psL3) * n(row.psL3Bf) / 1000 : 0)) * 100) / 100,
       },
     ]),
     ...sec("Weight", [
@@ -241,8 +243,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       {
         key: "calculatedWeightPerBox", label: "Calculated Weight per Box",
         formula: (row) => (boxType(row) === "RSC"
-          ? Math.round((2 * (n(row.lengthOd) + n(row.breadthOd) + 40)) * (2 * n(row.flapSize) + n(row.heightOd) + 16) * n(row.calculatedBGsm) / 1000000 * 100) / 100
-          : boxType(row) === "DIE CUT" && n(row.dieCutUps) > 0 ? Math.round(n(row.lengthOd) * n(row.breadthOd) * n(row.calculatedBGsm) / (1000000 * n(row.dieCutUps)) * 100) / 100 : 0),
+          ? Math.round((2 * (n(row.lengthOd) + n(row.breadthOd) + 40)) * (2 * n(row.flapSize) + n(row.heightOd) + 16) * n(row.calculatedBGsm) / 1000000)
+          : boxType(row) === "DIE CUT" && n(row.dieCutUps) > 0 ? Math.round(n(row.lengthOd) * n(row.breadthOd) * n(row.calculatedBGsm) / (1000000 * n(row.dieCutUps))) : 0),
       },
       { key: "stitchingGluing", label: "Stitching / Gluing", type: "enum", options: ["Stitching", "Gluing"], required: req },
       { key: "weightAndPackDetails", label: "Weight and Pack Details" },
@@ -281,7 +283,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
           : boxType(row) === "ONE SIDE FLAP" ? n(row.flapSize) + n(row.heightOd) + 16
           : boxType(row) === "NON - CONVENTIONAL" ? 2 * (n(row.lengthOd) + n(row.breadthOd)) + 50 + 16 : ""),
       },
-      { key: "ups", label: "UPS", formula: (row) => (n(row.rapcForSingleBox) > 0 ? Math.floor(2230 / n(row.rapcForSingleBox)) : "") },
+      // AppSheet: initial value, editable (owner, 10-Dec-2026): 2230 / RAPC for single box until typed in.
+      { key: "ups", label: "UPS", type: "number", suggest: (row) => (n(row.rapcForSingleBox) > 0 ? Math.floor(2230 / n(row.rapcForSingleBox)) : "") },
       {
         key: "rapc", label: "RAPC",
         formula: (row) => (!has(row.erp) ? "" : boxType(row) === "2 PLY ROLL" ? n(row.manualRapc)
@@ -391,13 +394,17 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
   const npdOf = (row: any) => npdItems.find((npd) => s(npd.erp) && s(npd.erp) === s(row.masterItemNameErpCode));
   const cat = (row: any) => up(row.category);
   const plyAdd = (row: any) => (Number(row.noOfPly) === 3 ? 1 : Number(row.noOfPly) === 5 ? 3 : 0);
+  // H Plate has no Height (hidden, as in AppSheet), so its Ups / RAPC use Breadth; AppSheet used the
+  // blank Height and gave RAPC 16 (owner, 10-Dec-2026).
+  const side = (row: any) => (kind === "PLATE" && cat(row) === "H PLATE" ? n(row.breadth) : n(row.height));
   const upsFor = (row: any, width: number, minimum: number) => {
     if (!has(row.length)) return "";
     const value = n(row.length) === 0
-      ? (n(row.height) > 0 ? Math.floor(width / n(row.height)) : 0)
-      : Math.floor((width - 16) / (n(row.length) + n(row.height) + n(row.takeUp) + plyAdd(row)));
+      ? (side(row) > 0 ? Math.floor(width / side(row)) : 0)
+      : Math.floor((width - 16) / (n(row.length) + side(row) + n(row.takeUp) + plyAdd(row)));
     return Math.max(minimum, Math.min(5, value));
   };
+  const boardGsm = (row: any) => Math.round((n(row.l1) + n(row.f1) * n(row.takeUp) + n(row.l2) + n(row.f2) * n(row.takeUp) + n(row.l3)) * 100) / 100;
   const firstErp = kind === "PHP" ? 78000007 : 77000014;
   const series = kind === "PHP" ? "78" : "77";
   const sec = (section: string, list: NpdField[]) => list.map((field) => ({ ...field, section }));
@@ -451,7 +458,10 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       { key: "f2Bf", label: "F2 BF", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
       { key: "l3", label: "L3", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
       { key: "l3Bf", label: "L3 BF", type: "number", required: kind === "PHP", showIf: kind === "PHP" ? (row) => Number(row.noOfPly) === 5 : undefined },
-      { key: "boardGsmReq", label: "Board GSM (req) GM/m2", formula: (row) => Math.round((n(row.l1) + n(row.f1) * n(row.takeUp) + n(row.l2) + n(row.f2) * n(row.takeUp) + n(row.l3)) * 100) / 100 },
+      // PHP: AppSheet initial value, editable (owner, 10-Dec-2026); Plate: automatic.
+      {
+        key: "boardGsmReq", label: "Board GSM (req) GM/m2", ...(kind === "PHP" ? { type: "number" as const, suggest: boardGsm } : { formula: boardGsm }),
+      },
       { key: "brustingStrengthReq", label: "Bursting Strength (Req) kg/cm2", formula: (row) => Math.round((n(row.l1) * n(row.l1Bf) / 1000 + n(row.f1) * n(row.f1Bf) / 2000 + n(row.l2) * n(row.l2Bf) / 1000 + n(row.f2) * n(row.f2Bf) / 2000 + n(row.l3) * n(row.l3Bf) / 1000) * 100) / 100 },
       { key: "weightPerPcReq", label: "Weight Per Pc / Set (req)", type: "number" },
       { key: "calculatedWeightPerPcReq", label: "Calculated Weight Per Pc / Set (req)", formula: (row) => Math.round(n(row.length) * n(row.breadth) * n(row.boardGsmReq) / 1000000000 * 10000) / 10000 },
@@ -465,7 +475,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
     ]) : []),
     ...sec("Production", [
       { key: "noOfUpsForRapc", label: "No. of Ups for RAPC", formula: (row) => upsFor(row, 2100, 0) },
-      { key: "rapc", label: "RAPC", formula: (row) => (has(row.noOfUpsForRapc) ? n(row.noOfUpsForRapc) * n(row.height) + 16 : "") },
+      { key: "rapc", label: "RAPC", formula: (row) => (has(row.noOfUpsForRapc) ? n(row.noOfUpsForRapc) * side(row) + 16 : "") },
       ...(kind === "PHP" ? [
         { key: "noOfUpsForCuttingLengthPiece", label: "No. of Ups for Cutting (Length Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
         { key: "cuttingSizeLengthPiece", label: "Cutting Size (Length Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingLengthPiece) ? n(row.noOfUpsForCuttingLengthPiece) * n(row.length) + 10 : "") },
