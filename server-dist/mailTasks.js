@@ -268,8 +268,9 @@ async function taskOfForwardedMail(db, mail) {
 // ---------- The same mail sent separately to two of our addresses (owner, 10-Dec-2026) ----------
 // Some senders (ITC's portal) send one copy to each address, each with its own message id, so
 // each made a task. A copy joins the open task that already has a mail with the same sender,
-// subject and text. Links and mail addresses are left out of the comparison, since each copy
-// can carry its own; alerts that differ only in amounts or dates stay separate.
+// subject, text and attached files (names and sizes). Links and mail addresses are left out of
+// the comparison, since each copy can carry its own; alerts that differ only in amounts or
+// dates, and mails with other files, stay separate.
 const SAME_MAIL_DAYS = 30;
 export function mailFingerprint(mail) {
     const sender = extractEmails(mail.sender)[0] || "";
@@ -281,16 +282,38 @@ export function mailFingerprint(mail) {
         return "";
     return `${sender}|${plainSubject(mail.subject)}|${body}`;
 }
+/** The attachments of mails, as "name|size" lists: copies of one mail carry the same files. */
+async function attachmentPrints(db, mailIds) {
+    const prints = new Map();
+    if (!mailIds.length)
+        return prints;
+    const [rows] = await db.query("SELECT `mailId`, `filename`, `sizeBytes` FROM `mail_attachments` WHERE `mailId` IN (?)", [mailIds]);
+    const lists = new Map();
+    for (const row of rows) {
+        const list = lists.get(String(row.mailId)) || [];
+        list.push(`${String(row.filename || "").trim().toLowerCase()}|${Number(row.sizeBytes || 0)}`);
+        lists.set(String(row.mailId), list);
+    }
+    for (const id of mailIds)
+        prints.set(id, (lists.get(id) || []).sort().join(";"));
+    return prints;
+}
 async function taskOfSameMail(db, mail) {
     const print = mailFingerprint(mail);
     if (!print)
         return "";
     const sender = print.split("|")[0];
     const since = new Date(Date.parse(String(mail.receivedAt || nowIso())) - SAME_MAIL_DAYS * 86_400_000).toISOString();
-    const [rows] = await db.query("SELECT t.`id` AS taskId, m.`sender`, m.`subject`, m.`bodyText` FROM `tasks` t JOIN `task_mails` tm ON tm.`taskId` = t.`id` JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE t.`status` <> 'Done' AND t.`lastMailAt` >= ? AND m.`id` <> ? AND LOWER(m.`sender`) LIKE ?", [since, String(mail.id), `%${sender}%`]);
+    const [rows] = await db.query("SELECT t.`id` AS taskId, m.`id` AS mailId, m.`sender`, m.`subject`, m.`bodyText` FROM `tasks` t JOIN `task_mails` tm ON tm.`taskId` = t.`id` JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE t.`status` <> 'Done' AND t.`lastMailAt` >= ? AND m.`id` <> ? AND LOWER(m.`sender`) LIKE ?", [since, String(mail.id), `%${sender}%`]);
+    const sameText = rows.filter((row) => mailFingerprint(row) === print);
+    if (!sameText.length)
+        return "";
+    // Same text but other files (another PO attached) is another mail: the files must match too.
+    const files = await attachmentPrints(db, [String(mail.id), ...sameText.map((row) => String(row.mailId))]);
+    const mine = files.get(String(mail.id)) || "";
     const matches = new Set();
-    for (const row of rows)
-        if (mailFingerprint(row) === print)
+    for (const row of sameText)
+        if ((files.get(String(row.mailId)) || "") === mine)
             matches.add(String(row.taskId));
     return matches.size === 1 ? [...matches][0] : "";
 }
