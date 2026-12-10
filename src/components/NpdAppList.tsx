@@ -4,7 +4,7 @@ import { Columns3, Filter, Search, X } from "lucide-react";
 // NPD APP (owner, 9-Dec-2026): one list page shape for Companies, NPD Item, PHP Item and
 // Plate Item, modelled on the AppSheet NPD app. Step 1 is view only; Add / Edit forms follow.
 
-export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => unknown };
+export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => unknown; render?: (row: T) => React.ReactNode };
 export type NpdAppFilter<T> = { key: string; label: string; value?: (row: T) => unknown };
 export type NpdAppLinked<T> = { title: string; render: (row: T) => React.ReactNode };
 
@@ -152,7 +152,7 @@ export function NpdAppList<T extends { id?: string }>({
               {shownColumns.slice(0, 6).map((column) => (
                 <React.Fragment key={column.key}>
                   <span className="text-slate-500">{column.label}</span>
-                  <span className="truncate text-right font-semibold text-slate-800">{cell(row, column) || "-"}</span>
+                  <span className="truncate text-right font-semibold text-slate-800">{column.render ? column.render(row) : cell(row, column) || "-"}</span>
                 </React.Fragment>
               ))}
             </div>
@@ -174,7 +174,7 @@ export function NpdAppList<T extends { id?: string }>({
           <tbody>
             {pagination.paginatedItems.map((row, index) => (
               <tr key={row.id || index} onClick={() => setOpen(row)} className="group cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
-                {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{cell(row, column)}</td>)}
+                {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{column.render ? column.render(row) : cell(row, column)}</td>)}
                 {onEdit && (
                   <td className="sticky right-0 z-[1] w-[1%] whitespace-nowrap border border-slate-300 bg-white px-1.5 py-1.5 text-center align-top group-odd:bg-white group-even:bg-slate-50 group-hover:bg-sky-50">
                     <button type="button" onClick={(event) => { event.stopPropagation(); onEdit(row); }} className="rounded-lg border-2 border-orange-600 bg-white px-2.5 py-0.5 text-xs font-bold text-orange-700 hover:bg-orange-50">Edit</button>

@@ -6,6 +6,8 @@ import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
 import { NPD_COLUMNS } from "../lib/npdCardConfig";
 import { PHP_ITEM_MASTER_COLUMNS, PLATE_ITEM_MASTER_COLUMNS } from "../lib/sheetMasterConfigs";
 import type { Company } from "../types";
+import { useAuth } from "../auth/AuthContext";
+import { hasSpecialPermission, PERMISSION_APPROVE_PHP_PLATE } from "../lib/specialPermissions";
 
 // NPD APP menu (owner, 9-Dec-2026): Companies, NPD Item, PHP Item and Plate Item, laid out like the
 // AppSheet NPD app. Step 1 = view only (list, search, filters, full details, linked records).
@@ -305,7 +307,10 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
   ];
 }
 
-export function NpdAppNpdItems() {
+// AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
+export const isIncompleteNpd = (row: any) => !s(row.boxType) && (!s(row.rapc) || Number(row.rapc) === 0);
+
+export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } = {}) {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const [companies] = useData<Company>("companies", []);
   const [form, setFormState] = useState<{ record: any | null } | null>(null);
@@ -353,16 +358,16 @@ export function NpdAppNpdItems() {
   // customer PO columns below (also left out of the details).
   const detail = useMemo(() => { const shown = NPD_COLUMNS.filter((column) => !STOCK_KEYS.has(column.key) && !NPD_HIDDEN_KEYS.has(column.key)); return [...shown.filter((column) => !NPD_LAST_KEYS.includes(column.key)), ...NPD_LAST_KEYS.map((key) => shown.find((column) => column.key === key)).filter((column): column is (typeof shown)[number] => Boolean(column))]; }, []);
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))], [detail]);
-  const sorted = useMemo(() => [...npdItems].sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems]);
+  const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || isIncompleteNpd(row)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
     {form && <NpdAppForm title="NPD Item" fields={fields} record={form.record} onClose={() => setForm(null)} />}
     {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
     <NpdAppList
-      onAdd={() => setForm({ record: null })}
+      onAdd={incomplete ? undefined : () => setForm({ record: null })}
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}
-      title="NPD APP – NPD Item"
-      subtitle="Every NPD item with its specs. Tap a row for all details and its PHP / Plate items."
+      title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
+      subtitle={incomplete ? "NPD items with no Box Type and no RAPC (AppSheet: Incomplete Item). Use Edit to complete them." : "Every NPD item with its specs. Tap a row for all details and its PHP / Plate items."}
       rows={sorted}
       loading={loading}
       columns={tableColumns}
@@ -528,3 +533,98 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
 
 export const NpdAppPhpItems = () => <PartItems kind="PHP" />;
 export const NpdAppPlateItems = () => <PartItems kind="PLATE" />;
+
+
+// Item Pending Approval (owner, 10-Dec-2026): every PHP and Plate item with no Approval Timestamp.
+// Approve / Reject (with reason) for Admin and users given the permission. Trial mode: decisions stay
+// on this screen only; nothing is saved until switch-over from AppSheet.
+export function NpdAppPendingApproval() {
+  const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
+  const { user } = useAuth();
+  const canApprove = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_APPROVE_PHP_PLATE);
+  const [decided, setDecided] = useState<Record<string, { action: "Approved" | "Rejected"; reason?: string }>>({});
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [rejecting, setRejecting] = useState<string[] | null>(null);
+  const [reason, setReason] = useState("");
+  const [view, setView] = useState<any | null>(null);
+  const keyOf = (row: any) => `${row.__type}:${s(row.id) || s(row.erpItemCode)}`;
+  const pending = useMemo(() => [
+    ...phpItems.map((row: any) => ({ ...row, __type: "PHP" })),
+    ...plateItems.map((row: any) => ({ ...row, __type: "Plate" })),
+  ].filter((row) => !s(row.approvalTimestamp)).sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [phpItems, plateItems]);
+  const rows = pending.filter((row) => !decided[keyOf(row)]);
+  const decide = (keys: string[], action: "Approved" | "Rejected", why?: string) => {
+    setDecided((prev) => { const next = { ...prev }; keys.forEach((key) => { next[key] = { action, reason: why }; }); return next; });
+    setTicked(new Set());
+  };
+  const doneCount = Object.keys(decided).length;
+  const columns: NpdAppColumn<any>[] = [
+    ...(canApprove ? [{ key: "__tick", label: "✓", render: (row: any) => (
+      <input type="checkbox" checked={ticked.has(keyOf(row))} onClick={(event) => event.stopPropagation()} onChange={(event) => setTicked((prev) => { const next = new Set(prev); if (event.target.checked) next.add(keyOf(row)); else next.delete(keyOf(row)); return next; })} className="h-4 w-4" />
+    ) } as any] : []),
+    { key: "__type", label: "Type" },
+    { key: "erpItemCode", label: "ERP Item Code" },
+    { key: "itemName", label: "Item Name" },
+    { key: "masterItemNameErpCode", label: "Master ERP (NPD)" },
+    { key: "company", label: "Company", value: (row: any) => s(row.company) || s(parentOf(row, npdItems)?.customerName) },
+    { key: "category", label: "Category" },
+    { key: "size", label: "Size (L × B × H)", value: (row: any) => size(row.length, row.breadth, row.height) },
+    { key: "noOfPly", label: "Ply" },
+    { key: "rate", label: "Rate" },
+    { key: "focOrNonFoc", label: "FOC / Non FOC" },
+    ...(canApprove ? [{ key: "__actions", label: "Approve / Reject", render: (row: any) => (
+      <div className="flex gap-1" onClick={(event) => event.stopPropagation()}>
+        <button type="button" onClick={() => decide([keyOf(row)], "Approved")} className="rounded border-2 border-emerald-700 bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800">Approve</button>
+        <button type="button" onClick={() => { setReason(""); setRejecting([keyOf(row)]); }} className="rounded border-2 border-red-700 bg-red-50 px-2 py-0.5 text-xs font-bold text-red-700">Reject</button>
+      </div>
+    ) } as any] : []),
+  ];
+  return (
+    <>
+      <div className="mb-2 space-y-2">
+        <div className="flex items-center gap-2 rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-2 text-sm font-bold text-black">
+          Trial mode – Approve / Reject work on this screen only; nothing is saved until switch-over from AppSheet.
+          {doneCount ? <button type="button" onClick={() => setDecided({})} className="ml-auto rounded border border-black bg-white px-2 py-0.5 text-xs font-bold">Undo all ({doneCount})</button> : null}
+        </div>
+        {canApprove && ticked.size > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold text-black">{ticked.size} selected</span>
+            <button type="button" onClick={() => decide([...ticked], "Approved")} className="rounded bg-emerald-700 px-3 py-1.5 text-sm font-bold text-white">Approve selected</button>
+            <button type="button" onClick={() => { setReason(""); setRejecting([...ticked]); }} className="rounded bg-red-700 px-3 py-1.5 text-sm font-bold text-white">Reject selected</button>
+          </div>
+        )}
+        {!canApprove && <div className="text-sm font-bold text-black">You can view this list. Approving needs the "Approve PHP / Plate items" permission.</div>}
+        {doneCount > 0 && (
+          <div className="rounded-lg border border-slate-300 bg-white p-2 text-sm text-black">
+            <b>Decided in this session (trial):</b>{" "}
+            {Object.entries(decided).map(([key, value]) => `${pending.find((row) => keyOf(row) === key)?.erpItemCode || key} ${value.action}${value.reason ? ` (${value.reason})` : ""}`).join(" · ")}
+          </div>
+        )}
+      </div>
+      <NpdAppList
+        title="NPD APP – Item Pending Approval"
+        subtitle="Every PHP and Plate item not yet approved (no Approval Timestamp)."
+        rows={rows}
+        loading={loading}
+        columns={columns}
+        detailColumns={columns.filter((column) => !String(column.key).startsWith("__") || column.key === "__type")}
+        searchPlaceholder="Search ERP, item, company…"
+        titleOf={(row) => `${s(row.erpItemCode)} · ${s(row.itemName)}`}
+        onEdit={(row) => setView(row)}
+      />
+      {view && <NpdAppForm title={view.__type === "PHP" ? "PHP Item" : "Plate Item"} fields={partFields({ kind: view.__type === "PHP" ? "PHP" : "PLATE", npdItems, rows: view.__type === "PHP" ? phpItems : plateItems, categories: [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort() })} record={view} onClose={() => setView(null)} />}
+      {rejecting && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/50 p-4" onClick={() => setRejecting(null)}>
+          <div className="w-full max-w-md rounded-xl border-2 border-black bg-white p-4" onClick={(event) => event.stopPropagation()}>
+            <h3 className="text-lg font-black uppercase text-black">Reject {rejecting.length} item(s)</h3>
+            <label className="mt-3 block text-sm font-bold text-black">Reason<input value={reason} onChange={(event) => setReason(event.target.value)} className="mt-1 h-10 w-full rounded-lg border-2 border-slate-400 bg-yellow-50 px-3 text-sm" placeholder="e.g. Wrong size, check GSM" /></label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setRejecting(null)} className="rounded-lg border-2 border-black px-4 py-2 text-sm font-bold">Close</button>
+              <button type="button" disabled={!reason.trim()} onClick={() => { decide(rejecting, "Rejected", reason.trim()); setRejecting(null); }} className="rounded-lg bg-red-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Reject</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
