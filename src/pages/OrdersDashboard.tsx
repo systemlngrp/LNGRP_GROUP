@@ -4,14 +4,13 @@ import { RefreshCw } from "lucide-react";
 import { Spinner } from "../components/Spinner";
 import { useData } from "../hooks/useData";
 import { computePendingPoRows } from "../lib/pendingPo";
-import { getPendingProductionPlanSchedules } from "../lib/pendingTaskCounts";
 import { orderScheduleTotals } from "../lib/orderCancelRule";
 import { formatDate } from "../lib/serial";
 import { STATUSES, statusOf } from "../lib/scheduleLinkStatus";
-import type { Company, DispatchPlan, Firm, LoadingSlip, Order, OrderSchedule, Production } from "../types";
+import type { Company, Firm, Order, OrderSchedule } from "../types";
 
 // Orders Dashboard (owner, 10-Dec-2026): what is pending on orders and schedules at one glance.
-// One tile per pending stage (count and qty, same rules as the stage's own page); a tap opens
+// One tile per pending stage (Production Plan left out, owner 10-Dec-2026) (count and qty, same rules as the stage's own page); a tap opens
 // that page. Last tile: open order tasks that are in no stage yet (not punched). Filters: Firm,
 // Party and Mode (Email, WhatsApp or Manual). For Admin and users given this page in Users.
 
@@ -32,11 +31,6 @@ export function OrdersDashboard() {
   const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", [], scope);
   const [companies] = useData<Company>("companies", [], scope);
   const [firms] = useData<Firm>("firms", [], scope);
-  const [productions, , productionsLoading] = useData<Production>("productions", [], scope);
-  const [phpJobs] = useData<Production>("php_job_master", [], scope);
-  const [plateJobs] = useData<Production>("plate_job_master", [], scope);
-  const [dispatchPlans] = useData<DispatchPlan>("dispatch_plans", [], scope);
-  const [loadingSlips] = useData<LoadingSlip>("loading_slips", [], scope);
   const [extra, setExtra] = useState<Extra>({ qtyRequests: [], unlinked: [], orderTasks: [] });
   const [extraError, setExtraError] = useState("");
   const [firmId, setFirmId] = useState("");
@@ -90,7 +84,6 @@ export function OrdersDashboard() {
       .filter((qty) => qty > 0);
     // Unlinked schedules have no firm: only the Party and Mode filters apply.
     const unlinked = extra.unlinked.filter((row) => (!companyId || row.companyId === companyId) && (!mode || row.mode === mode));
-    const production = getPendingProductionPlanSchedules(filteredSchedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders);
     const sum = (values: number[]) => values.reduce((total, value) => total + Number(value || 0), 0);
     return [
       { name: "Pending AI Approval", href: "/orders/pending-ai-approval", count: aiPending.length, qty: sum(aiPending.map((order) => Number(order.qty || 0))) },
@@ -99,9 +92,8 @@ export function OrdersDashboard() {
       { name: "Pending PO & ERP Selection", href: "/production/pending-po", count: pendingPo.length, qty: sum(pendingPo.map((row) => row.schedule ? Number(row.schedule.qty || 0) - Number(row.schedule.canceledQty || 0) : Number(row.order.qty || 0))) },
       { name: "Pending Scheduling", href: "/orders/pending-scheduling", count: scheduling.length, qty: sum(scheduling) },
       { name: "Pending Schedule Linking", href: "/orders/schedule-linking", count: unlinked.length, qty: sum(unlinked.map((row) => row.qty)), note: firmId ? "Not by firm" : "" },
-      { name: "Pending Production Plan", href: "/production/pending", count: production.length, qty: sum(production.map((row) => row.pendingQty)) },
     ];
-  }, [filteredOrders, filteredSchedules, extra, orderIds, companies, companyId, mode, firmId, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders]);
+  }, [filteredOrders, filteredSchedules, extra, orderIds, companies, companyId, mode, firmId]);
 
   // Pending Schedule Linking by group (same groups as the linking page).
   const linkGroups = useMemo(() => {
@@ -115,7 +107,7 @@ export function OrdersDashboard() {
 
   // Open order tasks in no stage: only the Mode filter applies (a task has no party yet).
   const orderTasks = useMemo(() => extra.orderTasks.filter((task) => !mode || task.mode === mode), [extra.orderTasks, mode]);
-  const loading = ordersLoading || schedulesLoading || productionsLoading;
+  const loading = ordersLoading || schedulesLoading;
   const select = "h-9 rounded border-2 border-black bg-yellow-50 px-2 text-xs font-semibold";
 
   return (
