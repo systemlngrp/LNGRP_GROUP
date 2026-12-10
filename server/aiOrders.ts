@@ -1078,23 +1078,29 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
     const db = await routeDeps.getPool().catch(() => null);
     if (!db) return res.status(503).json({ error: "DB connection not available" });
     try {
-      const safe = async (sql: string, params: any[] = []) => { try { const [rows] = await db.query(sql, params); return rows as any[]; } catch { return [] as any[]; } };
+      const warnings: string[] = [];
+      const safe = async (sql: string, params: any[] = []) => { try { const [rows] = await db.query(sql, params); return rows as any[]; } catch (error) { warnings.push(String((error as Error).message || error).slice(0, 200)); return [] as any[]; } };
       const qtyRequests = await safe("SELECT `orderId`, `orderNo`, `additionalQty` FROM `order_qty_requests` WHERE `status` = 'Pending'");
       const unlinked = await safe("SELECT `id`, `companyId`, `qty`, `orderMode`, `remarks` FROM `unlinked_schedules` WHERE `status` = 'Pending'");
       await ensureAiOrderSchema(db);
       // Open tasks tagged as orders or schedules, and the ones the AI has put into a stage.
       const tasks = await safe(
-        "SELECT DISTINCT t.`id`, t.`title`, t.`status`, t.`lastMailAt`, m.`primaryMailbox`, m.`sender` FROM `tasks` t JOIN `task_tag_links` l ON l.`taskId` = t.`id` JOIN `task_tags` g ON g.`id` = l.`tagId` LEFT JOIN `mail_messages` m ON m.`id` = t.`firstMailId` WHERE t.`status` <> 'Done' AND (g.`name` LIKE '%Order%' OR g.`name` LIKE '%Schedule%' OR g.`name` LIKE '%PO%')",
+        "SELECT DISTINCT t.`id`, t.`title`, t.`status`, t.`lastMailAt`, t.`firstMailId` FROM `tasks` t JOIN `task_tag_links` l ON l.`taskId` = t.`id` JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE t.`status` <> 'Done' AND (g.`name` LIKE '%Order%' OR g.`name` LIKE '%Schedule%' OR g.`name` LIKE '%PO%')",
       );
+      // The first mail of each, for its mode (read apart: no join across the mail tables).
+      const firstIds = [...new Set(tasks.map((task) => String(task.firstMailId || "")).filter(Boolean))];
+      const mails = firstIds.length ? await safe("SELECT `id`, `primaryMailbox`, `sender` FROM `mail_messages` WHERE `id` IN (?)", [firstIds]) : [];
+      const mailById = new Map(mails.map((mail) => [String(mail.id), mail]));
       const staged = new Set((await safe("SELECT DISTINCT `taskId` FROM `ai_order_lines` WHERE `outcome` IN ('Punched', 'Scheduled', 'Unlinked', 'QtyRequest')")).map((row) => String(row.taskId)));
       const orderTasks = tasks.filter((task) => !staged.has(String(task.id))).map((task) => ({
         id: String(task.id), title: String(task.title || ""), status: String(task.status || ""), lastMailAt: String(task.lastMailAt || ""),
-        mode: isWhatsappMail(task) ? "WhatsApp" : "Email",
+        mode: isWhatsappMail(mailById.get(String(task.firstMailId || "")) || {}) ? "WhatsApp" : "Email",
       })).sort((a, b) => b.lastMailAt.localeCompare(a.lastMailAt));
       return res.json({
         qtyRequests: qtyRequests.map((row) => ({ orderId: String(row.orderId), orderNo: String(row.orderNo || ""), qty: num(row.additionalQty) })),
         unlinked: unlinked.map((row) => ({ id: String(row.id), companyId: String(row.companyId || ""), qty: num(row.qty), mode: String(row.orderMode || "").trim() || (/^Saved by AI/i.test(String(row.remarks || "")) ? "" : "Manual") })),
         orderTasks,
+        ...(warnings.length ? { warnings } : {}),
       });
     } catch (error) {
       console.error(`${LOG} orders dashboard failed`, (error as Error).message);
