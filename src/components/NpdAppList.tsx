@@ -8,6 +8,8 @@ export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => 
 export type NpdAppFilter<T> = { key: string; label: string; value?: (row: T) => unknown };
 export type NpdAppLinked<T> = { title: string; render: (row: T) => React.ReactNode };
 
+const PAGE_SIZES = [100, 500, 1000, 2000, 3000];
+
 const text = (value: unknown) => {
   if (value === null || value === undefined) return "";
   if (Array.isArray(value)) return value.join(", ");
@@ -78,17 +80,25 @@ export function NpdAppList<T extends { id?: string }>({
     });
   }, [columns, filterValues, filters, rows, search, columnFilters, hidden]);
 
-  // Owner, 10-Dec-2026: no pages — one long list. Rows are drawn 200 at a time as you scroll (speed).
-  const [limit, setLimit] = useState(200);
-  const pagination = { setPage: (_page: number) => setLimit(200), paginatedItems: visible.slice(0, limit) };
-  const moreRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const node = moreRef.current;
-    if (!node || limit >= visible.length) return;
-    const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) setLimit((value) => value + 200); }, { rootMargin: "600px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [limit, visible.length]);
+  // Owner, 10-Dec-2026: pages of 100 / 500 / 1000 / 2000 / 3000 rows (default 100, remembered per table).
+  const sizeKey = `npd-app-page-size:${title}`;
+  const [pageSize, setPageSize] = useState<number>(() => { try { const saved = Number(window.localStorage.getItem(sizeKey)); return PAGE_SIZES.includes(saved) ? saved : 100; } catch { return 100; } });
+  useEffect(() => { try { window.localStorage.setItem(sizeKey, String(pageSize)); } catch { /* storage unavailable */ } }, [pageSize, sizeKey]);
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pagination = { setPage, paginatedItems: visible.slice((safePage - 1) * pageSize, safePage * pageSize) };
+  const pager = (compact = false) => (
+    <div className={`flex flex-wrap items-center gap-2 text-sm font-semibold text-black ${compact ? "" : "justify-end rounded-lg border border-slate-300 bg-white px-3 py-2"}`}>
+      <span>{visible.length} rows</span>
+      <select value={pageSize} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }} className="h-9 rounded-lg border border-slate-400 bg-white px-2 text-sm font-semibold" aria-label="Rows per page">
+        {PAGE_SIZES.map((size) => <option key={size} value={size}>{size} / page</option>)}
+      </select>
+      <button type="button" disabled={safePage <= 1} onClick={() => { setPage(safePage - 1); window.scrollTo({ top: 0 }); }} className="h-9 rounded-lg border border-slate-400 bg-white px-3 disabled:opacity-40" aria-label="Previous page">‹</button>
+      <span>Page {safePage} / {totalPages}</span>
+      <button type="button" disabled={safePage >= totalPages} onClick={() => { setPage(safePage + 1); window.scrollTo({ top: 0 }); }} className="h-9 rounded-lg border border-slate-400 bg-white px-3 disabled:opacity-40" aria-label="Next page">›</button>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
@@ -137,6 +147,7 @@ export function NpdAppList<T extends { id?: string }>({
           <Filter className="h-4 w-4" /> {filtersShown ? "Hide Filters" : "Filters"}{activeColumnFilters.length ? ` (${activeColumnFilters.length})` : ""}
         </button>
         {activeColumnFilters.length > 0 && <button type="button" onClick={() => { setColumnFilters({}); pagination.setPage(1); }} className="h-10 rounded-lg border border-red-300 bg-red-50 px-3 text-sm font-semibold text-red-700">Clear filters ({activeColumnFilters.length})</button>}
+        <div className="md:ml-auto">{pager(true)}</div>
         <span className="text-xs font-semibold text-slate-600">{loading ? "Loading…" : `${visible.length} of ${rows.length}`}</span>
       </div>
 
@@ -187,7 +198,7 @@ export function NpdAppList<T extends { id?: string }>({
         </table>
       </div>
 
-      <div ref={moreRef} className="py-2 text-center text-xs font-semibold text-black">{limit < visible.length ? `Showing ${limit} of ${visible.length} – scroll for more…` : visible.length ? `All ${visible.length} rows shown` : ""}</div>
+      <div className="mt-2">{pager()}</div>
 
       {open && (
         <div className="fixed inset-0 z-[120] flex justify-end bg-black/40" onClick={() => setOpen(null)}>
