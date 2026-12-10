@@ -7,6 +7,7 @@ import { computePendingPoRows } from "../lib/pendingPo";
 import { getPendingProductionPlanSchedules } from "../lib/pendingTaskCounts";
 import { orderScheduleTotals } from "../lib/orderCancelRule";
 import { formatDate } from "../lib/serial";
+import { STATUSES, statusOf } from "../lib/scheduleLinkStatus";
 import type { Company, DispatchPlan, Firm, LoadingSlip, Order, OrderSchedule, Production } from "../types";
 
 // Orders Dashboard (owner, 10-Dec-2026): what is pending on orders and schedules at one glance.
@@ -16,7 +17,7 @@ import type { Company, DispatchPlan, Firm, LoadingSlip, Order, OrderSchedule, Pr
 
 type Extra = {
   qtyRequests: { orderId: string; orderNo: string; qty: number }[];
-  unlinked: { id: string; companyId: string; qty: number; mode: string }[];
+  unlinked: { id: string; companyId: string; qty: number; mode: string; aiReason?: string | null; qtyRequestId?: string | null; poNumber?: string | null }[];
   orderTasks: { id: string; title: string; status: string; lastMailAt: string; mode: string }[];
 };
 
@@ -49,7 +50,13 @@ export function OrdersDashboard() {
       const response = await fetch("/api/orders/dashboard-extra", { headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` } });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || `Could not load (${response.status})`);
-      setExtra({ qtyRequests: body.qtyRequests || [], unlinked: body.unlinked || [], orderTasks: body.orderTasks || [] });
+      // Unlinked schedules from the linking page's own list (its AI Reasons are checked afresh), so the groups match the page.
+      const linkResponse = await fetch("/api/unlinked-schedules?status=Pending", { headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` } });
+      const linkRows = linkResponse.ok ? await linkResponse.json().catch(() => null) : null;
+      const unlinked = Array.isArray(linkRows)
+        ? linkRows.map((row: any) => ({ id: String(row.id), companyId: String(row.companyId || ""), qty: Number(row.qty || 0), mode: String(row.orderMode || "").trim() || (/^Saved by AI/i.test(String(row.remarks || "")) ? "" : "Manual"), aiReason: row.aiReason, qtyRequestId: row.qtyRequestId, poNumber: row.poNumber }))
+        : body.unlinked || [];
+      setExtra({ qtyRequests: body.qtyRequests || [], unlinked, orderTasks: body.orderTasks || [] });
     } catch (error) {
       setExtraError((error as Error).message);
     }
@@ -95,6 +102,16 @@ export function OrdersDashboard() {
       { name: "Pending Production Plan", href: "/production/pending", count: production.length, qty: sum(production.map((row) => row.pendingQty)) },
     ];
   }, [filteredOrders, filteredSchedules, extra, orderIds, companies, companyId, mode, firmId, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders]);
+
+  // Pending Schedule Linking by group (same groups as the linking page).
+  const linkGroups = useMemo(() => {
+    const rows = extra.unlinked.filter((row) => (!companyId || row.companyId === companyId) && (!mode || row.mode === mode));
+    const groups = STATUSES.map((entry) => {
+      const mine = rows.filter((row) => statusOf(row) === entry.key);
+      return { ...entry, count: mine.length, qty: mine.reduce((total, row) => total + Number(row.qty || 0), 0) };
+    }).filter((entry) => entry.count > 0);
+    return { total: rows.length, qty: rows.reduce((total, row) => total + Number(row.qty || 0), 0), groups };
+  }, [extra.unlinked, companyId, mode]);
 
   // Open order tasks in no stage: only the Mode filter applies (a task has no party yet).
   const orderTasks = useMemo(() => extra.orderTasks.filter((task) => !mode || task.mode === mode), [extra.orderTasks, mode]);
@@ -143,6 +160,23 @@ export function OrdersDashboard() {
           <div className={`mt-1 text-3xl font-black ${orderTasks.length ? "text-red-700" : "text-slate-400"}`}>{orderTasks.length}</div>
           <div className="text-xs font-semibold text-slate-700">Open order / schedule tasks with nothing punched{firmId || companyId ? <span className="ml-1 text-amber-700">(not by firm or party)</span> : null}</div>
         </button>
+      </div>
+      <div className="space-y-2">
+        <h2 className="text-sm font-black uppercase tracking-wide text-black">Pending Schedule Linking{firmId ? <span className="ml-2 text-xs font-semibold normal-case text-amber-700">(not by firm)</span> : null}</h2>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          <button type="button" onClick={() => navigate("/orders/schedule-linking")} className="rounded border-2 border-black bg-emerald-800 p-3 text-left text-white transition hover:shadow">
+            <div className="text-xs font-black uppercase tracking-wide">All pending</div>
+            <div className="mt-1 text-3xl font-black">{linkGroups.total}</div>
+            <div className="text-xs font-semibold">Qty {fmt(linkGroups.qty)}</div>
+          </button>
+          {linkGroups.groups.map((group) => (
+            <button key={group.key} type="button" onClick={() => navigate(`/orders/schedule-linking?status=${encodeURIComponent(group.key)}`)} className={`rounded border-2 border-black p-3 text-left text-white transition hover:shadow ${group.tile}`}>
+              <div className="text-xs font-black uppercase tracking-wide">{group.key}</div>
+              <div className="mt-1 text-3xl font-black">{group.count}</div>
+              <div className="text-xs font-semibold">Qty {fmt(group.qty)}</div>
+            </button>
+          ))}
+        </div>
       </div>
       {showTasks ? (
         <div className="rounded border-2 border-black bg-white">
