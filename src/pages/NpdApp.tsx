@@ -367,7 +367,7 @@ export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } 
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}
       title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
-      subtitle={incomplete ? "NPD items with no Box Type and no RAPC (AppSheet: Incomplete Item). Use Edit to complete them." : "Every NPD item with its specs. Tap a row for all details and its PHP / Plate items."}
+      subtitle={incomplete ? "NPD items with no Box Type and no RAPC (AppSheet: Incomplete Item). Use Edit to complete them." : undefined}
       rows={sorted}
       loading={loading}
       columns={tableColumns}
@@ -512,7 +512,6 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
     <NpdAppList
       onEdit={(row) => setForm({ record: row })}
       title={`NPD APP – ${kind === "PHP" ? "PHP" : "Plate"} Item`}
-      subtitle={`${kind === "PHP" ? "PHP" : "Plate"} items linked to their NPD item. To add one, open NPD Item → Edit → Related ${kind === "PHP" ? "PHP" : "Plate"} Items → + Add.`}
       rows={sorted}
       loading={loading}
       columns={tableColumns}
