@@ -48,7 +48,7 @@ function makeDb() {
     CREATE TABLE orders (id TEXT PRIMARY KEY, orderNo TEXT, orderDate TEXT, firmId TEXT, companyId TEXT, itemId TEXT, itemDescription TEXT, qty REAL, rate REAL, poNumber TEXT, poDate TEXT, status TEXT, aiApproval TEXT, aiTaskId TEXT, orderBy TEXT);
     CREATE TABLE orders_schedule (id TEXT PRIMARY KEY, orderId TEXT, scheduledDate TEXT, qty REAL);
     CREATE TABLE order_qty_requests (id TEXT PRIMARY KEY, orderId TEXT, status TEXT);
-    CREATE TABLE unlinked_schedules (id TEXT PRIMARY KEY, uschNo TEXT, companyId TEXT, itemName TEXT, scheduledDate TEXT, qty REAL, status TEXT);
+    CREATE TABLE unlinked_schedules (id TEXT PRIMARY KEY, uschNo TEXT, companyId TEXT, itemId TEXT, itemName TEXT, scheduledDate TEXT, qty REAL, status TEXT);
   `);
   sqlite.exec(`
     INSERT INTO users VALUES ('admin', 'System Admin', 'system.lngrp.in', 'system.lngrp.in', 'Admin', 'Active');
@@ -165,8 +165,12 @@ describe("AI orders", () => {
     // The party's last bill of the matched item, within a year: an older bill and another party's do not count.
     sqlite.exec(`INSERT INTO invoices VALUES ('v1', 'LNCB-2/26-27/02668', '${later(-20)}', 'c1'), ('v2', 'OLD/1', '${later(-400)}', 'c1'), ('v3', 'OTHER/1', '${later(-1)}', 'c2');
       INSERT INTO invoice_line_items VALUES ('l1', 'v1', 'i1', 'i1', 12.25), ('l2', 'v2', 'i1', 'i1', 9), ('l3', 'v3', 'i1', 'i1', 15);`);
+    // A schedule that came before the order waits as an Unlinked Schedule: only a reminder.
+    sqlite.exec(`INSERT INTO unlinked_schedules VALUES ('u1', 'USCH/26-27/0007', 'c1', 'i1', 'Emami 5 Ply Master Box 450x300x250', '${later(2)}', 400, 'Pending'), ('u2', 'USCH/26-27/0008', 'c1', 'i1', 'x', '${later(3)}', 100, 'Linked')`);
     assert.equal(await orders.processOrderQueue(db, generate, async () => [], () => false), "ok");
     assert.deepEqual(calls, ["extract", "match"]);
+    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't1'").all() as any[]).some((row) => /ORD\/1.*Reminder: 1 Unlinked Schedule waiting for this party and item: USCH\/26-27\/0007/.test(String(row.remark))));
+    assert.equal((sqlite.prepare("SELECT status FROM unlinked_schedules WHERE id = 'u1'").get() as any).status, "Pending");
 
     const made = sqlite.prepare("SELECT * FROM orders ORDER BY orderNo").all() as any[];
     assert.equal(made.length, 3);
