@@ -46,6 +46,19 @@ function ensureTables(db) {
         )
       `);
             await db.query(`
+        CREATE TABLE IF NOT EXISTS \`sales_audit_date_log\` (
+          \`id\` VARCHAR(36) PRIMARY KEY,
+          \`invoiceId\` VARCHAR(64) NOT NULL,
+          \`invoiceNo\` VARCHAR(100),
+          \`tallyVoucherNo\` VARCHAR(100),
+          \`oldDate\` VARCHAR(50),
+          \`newDate\` VARCHAR(10),
+          \`updatedBy\` VARCHAR(255),
+          \`updateTimestamp\` VARCHAR(40),
+          INDEX \`idx_sales_audit_date_invoice\` (\`invoiceId\`)
+        )
+      `);
+            await db.query(`
         CREATE TABLE IF NOT EXISTS \`tally_sales_audit_sync\` (
           \`firmId\` VARCHAR(64) PRIMARY KEY,
           \`fromDate\` VARCHAR(10),
@@ -198,6 +211,75 @@ export function registerSalesAudit(app, deps) {
                     await conn.query("UPDATE `invoices` SET roundOff = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newRoundOff, `${userName} (Tally round off)`, now, invoice.id]);
                     await conn.query("INSERT INTO `sales_audit_round_off_log` (id, invoiceId, invoiceNo, tallyVoucherNo, oldRoundOff, newRoundOff, oldTotal, tallyTotal, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?, ?, ?)", [invoice.id, s(invoice.invoiceNo), s(voucher.voucherNo), oldRoundOff, newRoundOff, oldTotal, tallyTotal, userName, now]);
                     updated.push({ invoiceId: invoice.id, invoiceNo: s(invoice.invoiceNo), oldRoundOff, newRoundOff, oldTotal, tallyTotal });
+                }
+                await conn.commit();
+            }
+            catch (error) {
+                await conn.rollback().catch(() => undefined);
+                throw error;
+            }
+            finally {
+                conn.release();
+            }
+            if (updated.length)
+                deps.publishRealtimeDataChange(["invoices"]);
+            return res.json({ ok: true, updated, skipped });
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
+    // Page (Admin): set the app invoice date to its Tally voucher's date (same
+    // financial year only). Logged in sales_audit_date_log.
+    app.post("/api/sales-audit/apply-tally-date", deps.requireAuth, async (req, res) => {
+        const user = await deps.getRequestUser(req).catch(() => null);
+        if (!user || !deps.canApplyRoundOff(user))
+            return res.status(403).json({ error: "Only Admin can change invoice dates." });
+        const pairs = (Array.isArray(req.body?.pairs) ? req.body.pairs : [])
+            .map((pair) => ({ invoiceId: s(pair?.invoiceId), voucherId: s(pair?.voucherId) }))
+            .filter((pair) => pair.invoiceId && pair.voucherId)
+            .slice(0, 500);
+        if (!pairs.length)
+            return res.status(400).json({ error: "No invoices given." });
+        const db = await deps.getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const userName = s(user.name || user.userId || "User");
+        const now = new Date().toISOString();
+        const fy = (d) => { const y = Number(d.slice(0, 4)); return Number(d.slice(5, 7)) >= 4 ? y : y - 1; };
+        const updated = [];
+        const skipped = [];
+        try {
+            await ensureTables(db);
+            const conn = await db.getConnection();
+            try {
+                await conn.beginTransaction();
+                for (const pair of pairs) {
+                    const [invoiceRows] = await conn.query("SELECT id, invoiceNo, firmId, `date` FROM `invoices` WHERE id = ? FOR UPDATE", [pair.invoiceId]);
+                    const [voucherRows] = await conn.query("SELECT id, firmId, voucherNo, voucherDate FROM `tally_sales_audit` WHERE id = ?", [pair.voucherId]);
+                    const invoice = invoiceRows[0];
+                    const voucher = voucherRows[0];
+                    if (!invoice || !voucher) {
+                        skipped.push({ ...pair, reason: "Invoice or Tally voucher not found" });
+                        continue;
+                    }
+                    if (s(invoice.firmId) !== s(voucher.firmId)) {
+                        skipped.push({ ...pair, invoiceNo: invoice.invoiceNo, reason: "Different firm" });
+                        continue;
+                    }
+                    const oldDate = s(invoice.date);
+                    const newDate = s(voucher.voucherDate);
+                    if (!DATE_RE.test(newDate) || oldDate.slice(0, 10) === newDate) {
+                        skipped.push({ ...pair, invoiceNo: invoice.invoiceNo, reason: "Same date" });
+                        continue;
+                    }
+                    if (!DATE_RE.test(oldDate.slice(0, 10)) || fy(oldDate) !== fy(newDate)) {
+                        skipped.push({ ...pair, invoiceNo: invoice.invoiceNo, reason: "Different financial year" });
+                        continue;
+                    }
+                    await conn.query("UPDATE `invoices` SET `date` = ?, tallyInvDate = COALESCE(NULLIF(tallyInvDate, ''), ?), updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newDate, newDate, `${userName} (Tally date)`, now, invoice.id]);
+                    await conn.query("INSERT INTO `sales_audit_date_log` (id, invoiceId, invoiceNo, tallyVoucherNo, oldDate, newDate, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?)", [invoice.id, s(invoice.invoiceNo), s(voucher.voucherNo), oldDate, newDate, userName, now]);
+                    updated.push({ invoiceId: invoice.id, invoiceNo: s(invoice.invoiceNo), oldDate, newDate });
                 }
                 await conn.commit();
             }
