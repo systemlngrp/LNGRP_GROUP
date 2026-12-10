@@ -1,335 +1,323 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { useData } from "../hooks/useData";
-import { useNpdItems } from "../hooks/useNpdItems";
-import { getInvoiceGrandTotal } from "../lib/gatePasses";
-import { computeAuditDashboard, roundMoney } from "../lib/reports/auditDashboard";
-import type { AuditDashboardResult } from "../lib/reports/auditDashboard";
-import { useServerReport } from "../hooks/useServerReport";
-import type {
-  AuditDashboardSnapshot,
-  Invoice,
-  Item,
-  Material,
-  MaterialIn,
-  MaterialInPackingSlip,
-  MaterialIssue,
-  MaterialIssueLine,
-  MaterialIssueReelLine,
-  MaterialReturn,
-  MaterialReturnLine,
-  MaterialReturnReelLine,
-  Production,
-  Supplier,
-} from "../types";
-import { cn } from "../lib/utils";
-import { formatDate } from "../lib/serial";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { getDataAuthHeaders } from "../hooks/useData";
+import { orderedFirmTabs } from "../components/FirmTabs";
 import { ExcelExport } from "../components/ExcelExport";
-import { ClientPagination } from "../components/ClientPagination";
-import { useClientPagination } from "../hooks/useClientPagination";
+import { formatDate } from "../lib/serial";
+import { cn } from "../lib/utils";
+import {
+  computeSalesAudit,
+  salesAuditDateRange,
+  type SalesAuditAppInvoice,
+  type SalesAuditStatus,
+  type SalesAuditTallyVoucher,
+} from "../lib/reports/salesAudit";
 
-const ALL_DATA_DATE_RANGE = { from: "", to: "" };
-const ALL_DATA_RANGE_LABEL = "All Dates";
+/**
+ * Audit Dashboard — Sales only (for now): app sale invoices vs the Sales
+ * vouchers in each firm's Tally company, day-wise and invoice-wise.
+ * The Tally side is uploaded by TallyCodes/salesaudit/sales_audit_sync.py on
+ * the Tally PC (last 10 days, every 15 minutes). The earlier all-time audit
+ * (Invoice / Consumption / Manufacturing / Debit Note) is kept in
+ * AuditDashboardLegacy.tsx to bring back one at a time.
+ */
 
-type AuditMetricKey =
-  | "invoiceValue"
-  | "consumptionValue"
-  | "manufacturingValue"
-  | "saleValue"
-  | "debitNote"
-  | "npdStockValue"
-  | "npdStockQty"
-  | "reelStockQty"
-  | "reelStockValue";
+type SyncInfo = { firmId: string; fromDate: string; toDate: string; voucherCount: number; syncedAt: string; lastError: string; lastErrorAt: string; computer: string };
+type FirmInfo = { id: string; firmName: string; shortName: string; tallyPortNo: string };
+type ApiResult = { firms: FirmInfo[]; invoices: SalesAuditAppInvoice[]; vouchers: SalesAuditTallyVoucher[]; sync: SyncInfo[] };
 
-type AuditMetric = {
-  key: AuditMetricKey;
-  label: string;
-  appValue: number;
-  tallyValue: number;
-  appCount: number;
-  tallyCount: number;
-  difference: number;
+const STATUSES: SalesAuditStatus[] = ["Value differs", "Missing in Tally", "Missing in App", "Not posted to Tally", "Date differs", "Matched"];
+const STATUS_STYLE: Record<SalesAuditStatus, string> = {
+  Matched: "border-emerald-800 bg-emerald-50 text-emerald-700",
+  "Value differs": "border-red-800 bg-red-50 text-red-700",
+  "Missing in Tally": "border-red-800 bg-red-50 text-red-700",
+  "Missing in App": "border-red-800 bg-red-50 text-red-700",
+  "Not posted to Tally": "border-amber-700 bg-amber-50 text-amber-800",
+  "Date differs": "border-amber-700 bg-amber-50 text-amber-800",
 };
 
-type TallyValues = {
-  invoiceValueTally: number;
-  consumptionValueTally: number;
-  manufacturingValueTally: number;
-  saleValueTally: number;
-  debitNoteTally: number;
-  npdStockValueTally: number;
-  npdStockQtyTally: number;
-  reelStockQtyTally: number;
-  reelStockValueTally: number;
-  invoiceCountTally: number;
-  consumptionCountTally: number;
-  manufacturingCountTally: number;
-  saleCountTally: number;
-  debitNoteCountTally: number;
-  npdStockCountTally: number;
-  npdStockQtyCountTally: number;
-  reelStockQtyCountTally: number;
-  reelStockCountTally: number;
-};
-
-function formatMoney(value: number) {
-  return roundMoney(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function formatCount(value: number) {
-  return Number(value || 0).toLocaleString("en-IN");
-}
-
-function formatLastSync(value: string) {
+const money = (value: number | null) => (value == null ? "-" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+const count = (value: number) => Number(value || 0).toLocaleString("en-IN");
+function syncTime(value: string) {
   const parsed = new Date(value);
-  if (!value || Number.isNaN(parsed.getTime())) return "Last Sync : -";
-
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Asia/Kolkata",
-    day: "2-digit",
-    month: "2-digit",
-    year: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: true,
-  }).formatToParts(parsed);
-  const getPart = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value || "";
-  const time = `${getPart("hour")}:${getPart("minute")} ${getPart("dayPeriod").toUpperCase()}`;
-  const date = `${getPart("day")}-${getPart("month")}-${getPart("year")}`;
-
-  return `Last Sync : ${time} | ${date}`;
+  if (!value || Number.isNaN(parsed.getTime())) return "-";
+  return parsed.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true });
 }
 
-function getSnapshotId() {
-  return `audit-${ALL_DATA_DATE_RANGE.from || "all"}-${ALL_DATA_DATE_RANGE.to || "all"}`;
-}
-
-function getSnapshotValues(snapshot?: AuditDashboardSnapshot): TallyValues {
-  return {
-    invoiceValueTally: roundMoney(Number(snapshot?.invoiceValueTally || 0)),
-    consumptionValueTally: roundMoney(Number(snapshot?.consumptionValueTally || 0)),
-    manufacturingValueTally: roundMoney(Number(snapshot?.manufacturingValueTally || 0)),
-    saleValueTally: roundMoney(Number(snapshot?.saleValueTally || 0)),
-    debitNoteTally: roundMoney(Number(snapshot?.debitNoteTally || 0)),
-    npdStockValueTally: roundMoney(Number(snapshot?.npdStockValueTally || 0)),
-    // npdStockQty is computed live from npdItems, not from snapshot
-    npdStockQtyTally: 0,
-    reelStockQtyTally: roundMoney(Number(snapshot?.reelStockQtyTally || 0)),
-    reelStockValueTally: roundMoney(Number(snapshot?.reelStockValueTally || 0)),
-    invoiceCountTally: Number(snapshot?.invoiceCountTally || 0),
-    consumptionCountTally: Number(snapshot?.consumptionCountTally || 0),
-    manufacturingCountTally: Number(snapshot?.manufacturingCountTally || 0),
-    saleCountTally: Number(snapshot?.saleCountTally || 0),
-    debitNoteCountTally: Number(snapshot?.debitNoteCountTally || 0),
-    npdStockCountTally: Number(snapshot?.npdStockCountTally || 0),
-    npdStockQtyCountTally: 0,
-    reelStockQtyCountTally: Number(snapshot?.reelStockQtyCountTally || 0),
-    reelStockCountTally: Number(snapshot?.reelStockCountTally || 0),
-  };
-}
-
-function getSnapshotSortTime(snapshot: AuditDashboardSnapshot) {
-  const parsed = new Date(snapshot.updateTimestamp || "").getTime();
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-const AUDIT_DASHBOARD_TABLES = ["material_in", "material_issues", "material_issue_lines", "material_returns", "material_return_lines", "invoices", "productions", "npd"];
-const EMPTY_AUDIT_RESULT: AuditDashboardResult = {
-  appValues: {
-    invoiceValue: 0, invoiceCount: 0, consumptionValue: 0, consumptionCount: 0, manufacturingValue: 0, manufacturingCount: 0,
-    saleValue: 0, saleCount: 0, debitNote: 0, debitNoteCount: 0, npdStockValue: 0, npdStockCount: 0, npdStockQtyTally: 0,
-    npdStockQtyCountTally: 0, npdStockQtyApp: 0, npdStockQtyCountApp: 0,
-
-  },
-  negativeOpeningNpdRows: [],
-};
+const TH = "px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-slate-700";
+const TD = "px-3 py-2 text-xs font-bold text-slate-900";
 
 export function AuditDashboard() {
-  // App figures are calculated on the server; if it cannot, the lists are
-  // loaded and calculated here as before.
-  const serverReport = useServerReport<AuditDashboardResult>("audit-dashboard", {}, AUDIT_DASHBOARD_TABLES);
-  const browserFallback = serverReport.failed;
-  const listOptions = { enabled: browserFallback };
-  const [materialIn] = useData<MaterialIn>("material-in", [], listOptions);
-  const [materialIssues] = useData<MaterialIssue>("material-issues", [], listOptions);
-  const [materialIssueLines] = useData<MaterialIssueLine>("material-issue-lines", [], listOptions);
-  const [materialReturns] = useData<MaterialReturn>("material-returns", [], listOptions);
-  const [materialReturnLines] = useData<MaterialReturnLine>("material-return-lines", [], listOptions);
-  const [invoices] = useData<Invoice>("invoices", [], listOptions);
-  const [productions] = useData<Production>("productions", [], listOptions);
-  const npdItems = useNpdItems({ enabled: browserFallback });
-  const [snapshots] = useData<AuditDashboardSnapshot>("audit_dashboard_snapshots", []);
-  const [tallyValues, setTallyValues] = useState<TallyValues>(getSnapshotValues());
-  const [fetchedAt, setFetchedAt] = useState("");
+  const initial = useMemo(() => salesAuditDateRange(), []);
+  const [from, setFrom] = useState(initial.from);
+  const [to, setTo] = useState(initial.to);
+  const [data, setData] = useState<ApiResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [firmTab, setFirmTab] = useState("");
+  const [selectedDay, setSelectedDay] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"" | "issues" | SalesAuditStatus>("issues");
 
-  const snapshotId = getSnapshotId();
-  const currentSnapshot = useMemo(() => {
-    const exactSnapshot = snapshots.find(
-      (entry) => entry.id === snapshotId || (entry.dateFrom === ALL_DATA_DATE_RANGE.from && entry.dateTo === ALL_DATA_DATE_RANGE.to)
-    );
-    if (exactSnapshot) return exactSnapshot;
-
-    return [...snapshots].sort((a, b) => getSnapshotSortTime(b) - getSnapshotSortTime(a))[0];
-  }, [snapshotId, snapshots]);
+  const load = useCallback(async () => {
+    if (!from || !to || from > to) return;
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/sales-audit?from=${from}&to=${to}`, { headers: getDataAuthHeaders(false) });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
+      setData(body as ApiResult);
+    } catch (loadError) {
+      setError((loadError as Error).message || "Could not load the sales audit.");
+    } finally {
+      setLoading(false);
+    }
+  }, [from, to]);
 
   useEffect(() => {
-    setTallyValues(getSnapshotValues(currentSnapshot));
-    setFetchedAt(currentSnapshot?.updateTimestamp || "");
-  }, [currentSnapshot]);
+    void load();
+    const timer = window.setInterval(() => void load(), 120000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
-  const clientResult = useMemo<AuditDashboardResult | null>(
-    () => (browserFallback
-      ? computeAuditDashboard({ materialIn, materialIssues, materialIssueLines, materialReturns, materialReturnLines, invoices, productions }, npdItems)
-      : null),
-    [browserFallback, invoices, materialIn, materialIssueLines, materialIssues, materialReturnLines, materialReturns, npdItems, productions]
-  );
-  const auditResult = (browserFallback ? clientResult : serverReport.result) || EMPTY_AUDIT_RESULT;
-  const appValues = auditResult.appValues;
+  // One result per firm: each firm's invoices go to its own Tally company.
+  const perFirm = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeSalesAudit>>();
+    if (!data) return map;
+    const firmIds = new Set<string>([...data.firms.filter((firm) => firm.tallyPortNo).map((firm) => firm.id), ...data.invoices.map((row) => row.firmId), ...data.vouchers.map((row) => row.firmId)]);
+    firmIds.forEach((firmId) => {
+      if (!firmId) return;
+      map.set(firmId, computeSalesAudit(data.invoices.filter((row) => row.firmId === firmId), data.vouchers.filter((row) => row.firmId === firmId), from, to));
+    });
+    return map;
+  }, [data, from, to]);
 
-  const metrics = useMemo<AuditMetric[]>(() => {
-    const baseMetrics: Array<Omit<AuditMetric, "difference">> = [
-      { key: "invoiceValue", label: "Invoice Value", appValue: appValues.invoiceValue, tallyValue: tallyValues.invoiceValueTally, appCount: appValues.invoiceCount, tallyCount: tallyValues.invoiceCountTally },
-      { key: "consumptionValue", label: "Consumption Value", appValue: appValues.consumptionValue, tallyValue: tallyValues.consumptionValueTally, appCount: appValues.consumptionCount, tallyCount: tallyValues.consumptionCountTally },
-      { key: "manufacturingValue", label: "Manufacturing Journal Audit", appValue: appValues.manufacturingValue, tallyValue: tallyValues.manufacturingValueTally, appCount: appValues.manufacturingCount, tallyCount: tallyValues.manufacturingCountTally },
-      { key: "saleValue", label: "Sale Value", appValue: appValues.saleValue, tallyValue: tallyValues.saleValueTally, appCount: appValues.saleCount, tallyCount: tallyValues.saleCountTally },
-      { key: "debitNote", label: "Debit Note", appValue: appValues.debitNote, tallyValue: tallyValues.debitNoteTally, appCount: appValues.debitNoteCount, tallyCount: tallyValues.debitNoteCountTally },
-    ];
+  const tabs = useMemo(() => orderedFirmTabs((data?.firms || []).filter((firm) => perFirm.has(firm.id))), [data, perFirm]);
+  const activeFirmId = tabs.some((tab) => tab.id === firmTab) ? firmTab : tabs[0]?.id || "";
+  const result = perFirm.get(activeFirmId);
+  const sync = data?.sync.find((row) => row.firmId === activeFirmId);
+  const activeFirmName = tabs.find((tab) => tab.id === activeFirmId)?.label || "";
 
-    return baseMetrics.map((metric) => ({ ...metric, difference: roundMoney(metric.tallyValue - metric.appValue) }));
-  }, [appValues, tallyValues]);
+  useEffect(() => setSelectedDay(""), [activeFirmId, from, to]);
 
-  const differenceMetrics = metrics.filter((metric) => roundMoney(metric.difference) !== 0);
-  const hasDifference = differenceMetrics.length > 0;
-
-  const negativeOpeningNpdRows = auditResult.negativeOpeningNpdRows;
-  const negativeOpeningExcelRows = useMemo(
+  const outsideSync = sync?.fromDate && (from < sync.fromDate || to > sync.toDate);
+  const rows = useMemo(
     () =>
-      negativeOpeningNpdRows.map((row) => ({
-        "Item Name": row.itemName,
-        ERP: row.erp,
-        Opening: row.opening,
-        Balance: row.balance,
-        "Tally Stock": row.tallyStock == null ? "" : row.tallyStock,
-        Status: "NEGATIVE OPENING",
+      (result?.rows || []).filter((row) => {
+        if (selectedDay && row.date !== selectedDay) return false;
+        if (statusFilter === "issues") return row.status !== "Matched";
+        return !statusFilter || row.status === statusFilter;
+      }),
+    [result, selectedDay, statusFilter]
+  );
+  const statusCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    (result?.rows || []).filter((row) => !selectedDay || row.date === selectedDay).forEach((row) => counts.set(row.status, (counts.get(row.status) || 0) + 1));
+    return counts;
+  }, [result, selectedDay]);
+  const issueCount = Array.from(statusCounts.entries()).reduce((sum, [status, value]) => sum + (status === "Matched" ? 0 : value), 0);
+
+  const exportRows = useMemo(
+    () =>
+      (result?.rows || []).map((row) => ({
+        Firm: activeFirmName,
+        Date: row.date,
+        "App Invoice No": row.appInvoiceNo,
+        "Tally Voucher No": row.tallyVoucherNo,
+        Party: row.party,
+        "App Date": row.appDate,
+        "Tally Date": row.tallyDate,
+        "App Value": row.appValue ?? "",
+        "Tally Value": row.tallyValue ?? "",
+        Difference: row.difference,
+        Status: row.status,
       })),
-    [negativeOpeningNpdRows]
+    [activeFirmName, result]
   );
 
-  const negativeOpeningPagination = useClientPagination(negativeOpeningNpdRows, 25);
-
-  useEffect(() => { negativeOpeningPagination.setPage(1); }, [negativeOpeningNpdRows]);
+  const totals = result?.totals;
 
   return (
     <div className="space-y-4">
-      <section className="overflow-hidden rounded-xl border-2 border-slate-900 bg-white shadow-[4px_4px_0px_0px_rgba(15,23,42,1)]">
-        <div className="flex flex-col gap-3 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+      <section className="rounded-xl border-2 border-slate-900 bg-white p-4 shadow-[4px_4px_0px_0px_rgba(15,23,42,1)]">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div>
-            <h2 className="text-xl font-black uppercase tracking-tight text-slate-950 md:text-2xl">Audit Dashboard</h2>
+            <h2 className="text-xl font-black uppercase tracking-tight text-slate-950 md:text-2xl">Audit Dashboard — Sales</h2>
+            <p className="mt-1 text-xs font-semibold text-slate-600">App sale invoices (grand total) compared with the Sales vouchers in each firm's Tally company.</p>
           </div>
-        </div>
-        <div className="border-t border-slate-200 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-600">
-          {formatLastSync(fetchedAt)}
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-[10px] font-black uppercase text-slate-600">
+              From
+              <input type="date" value={from} max={to} onChange={(event) => setFrom(event.target.value)} className="mt-1 block rounded border-2 border-black px-2 py-1.5 text-sm" />
+            </label>
+            <label className="text-[10px] font-black uppercase text-slate-600">
+              To
+              <input type="date" value={to} min={from} onChange={(event) => setTo(event.target.value)} className="mt-1 block rounded border-2 border-black px-2 py-1.5 text-sm" />
+            </label>
+            <button type="button" onClick={() => { const range = salesAuditDateRange(); setFrom(range.from); setTo(range.to); }} className="rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase hover:bg-slate-100">
+              Last 10 days
+            </button>
+            <button type="button" onClick={() => void load()} disabled={loading} className="rounded border-2 border-black bg-indigo-700 px-3 py-2 text-xs font-black uppercase text-white disabled:opacity-60">
+              {loading ? "Loading…" : "Refresh"}
+            </button>
+            <ExcelExport data={exportRows} fileName={`Sales_Audit_${activeFirmName}_${from}_${to}`} sheetName="Sales Audit" className="h-9 px-3 text-xs" />
+          </div>
         </div>
       </section>
 
-      {hasDifference ? (
-        <section className="overflow-hidden rounded-xl border-2 border-red-900 bg-red-50 shadow-[4px_4px_0px_0px_rgba(127,29,29,1)]">
-          <div className="border-b-2 border-red-900 bg-red-700 px-4 py-2 text-xs font-black uppercase tracking-[0.16em] text-white">
-            Difference Found
-          </div>
-          <div className="p-4">
-            <div className="space-y-1 text-sm font-bold text-red-950">
-              {differenceMetrics.map((metric) => (
-                <div key={metric.key}>
-                  {metric.label}: {formatMoney(metric.difference)}
-                </div>
-              ))}
+      {error ? <div className="rounded border-2 border-red-900 bg-red-50 px-3 py-2 text-sm font-bold text-red-800">{error}</div> : null}
+
+      <div className="flex flex-wrap gap-1 border-b-2 border-black" role="tablist">
+        {tabs.map((tab) => {
+          const active = tab.id === activeFirmId;
+          const issues = perFirm.get(tab.id)?.totals.issues || 0;
+          return (
+            <button key={tab.id} type="button" title={tab.name} onClick={() => setFirmTab(tab.id)} className={`rounded-t border-2 border-b-0 border-black px-4 py-2 text-sm font-black uppercase tracking-wide ${active ? "bg-indigo-700 text-white" : "bg-white text-black hover:bg-indigo-50"}`}>
+              {tab.label}
+              <span className={`ml-1 rounded px-1.5 py-0.5 text-xs ${issues ? "bg-red-600 text-white" : active ? "bg-white text-indigo-700" : "bg-slate-200 text-black"}`}>{issues ? `${count(issues)} issues` : "OK"}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {data ? (
+        <div className={cn("rounded border-2 px-3 py-2 text-xs font-bold", sync?.syncedAt && !sync.lastError ? "border-slate-900 bg-slate-50 text-slate-700" : "border-red-900 bg-red-50 text-red-800")}>
+          {sync?.syncedAt ? (
+            <>Tally last read: {syncTime(sync.syncedAt)} — {formatDate(sync.fromDate)} to {formatDate(sync.toDate)}, {count(sync.voucherCount)} Sales vouchers{sync.computer ? ` (${sync.computer})` : ""}.</>
+          ) : (
+            <>Tally has not been read for this firm yet. Run sales_audit_sync on the Tally PC.</>
+          )}
+          {sync?.lastError ? <div className="mt-1 text-red-700">Last attempt {syncTime(sync.lastErrorAt)} failed: {sync.lastError}</div> : null}
+          {outsideSync ? <div className="mt-1 text-amber-800">The selected dates go beyond what was read from Tally ({formatDate(sync!.fromDate)} to {formatDate(sync!.toDate)}); Tally figures outside it show as 0.</div> : null}
+        </div>
+      ) : null}
+
+      {totals ? (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+          {[
+            { label: "App invoices", value: `${count(totals.appCount)} | ${money(totals.appValue)}` },
+            { label: "Tally vouchers", value: `${count(totals.tallyCount)} | ${money(totals.tallyValue)}` },
+            { label: "Difference (Tally − App)", value: money(totals.difference), bad: Math.abs(totals.difference) >= 0.01 },
+            { label: "Not posted to Tally", value: count(totals.notPosted), warn: totals.notPosted > 0 },
+            { label: "Issues", value: count(totals.issues), bad: totals.issues > 0 },
+          ].map((tile) => (
+            <div key={tile.label} className={cn("rounded-lg border-2 border-slate-900 bg-white px-3 py-2", tile.bad && "border-red-800 bg-red-50", tile.warn && "border-amber-700 bg-amber-50")}>
+              <div className="text-[10px] font-black uppercase tracking-wide text-slate-600">{tile.label}</div>
+              <div className={cn("mt-1 text-base font-black text-slate-950", tile.bad && "text-red-700")}>{tile.value}</div>
             </div>
-          </div>
-        </section>
+          ))}
+        </div>
       ) : null}
 
       <section className="overflow-hidden rounded-xl border-2 border-slate-900 bg-white shadow-[4px_4px_0px_0px_rgba(15,23,42,1)]">
-        <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-3 py-2 text-[11px] font-black uppercase tracking-[0.16em] text-white border-b-2 border-slate-900">
-          Value Match
-        </div>
+        <div className="border-b-2 border-slate-900 bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-3 py-2 text-[11px] font-black uppercase tracking-[0.16em] text-white">Day-wise (click a day to see its invoices)</div>
         <div className="overflow-x-auto">
           <table className="min-w-full border-collapse text-xs">
             <thead className="bg-slate-100">
               <tr className="divide-x divide-slate-900 border-b-2 border-slate-900">
-                <th className="px-3 py-2 text-left text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Particular</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Tally Count</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">App Count</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Tally Value</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">App Value</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Difference</th>
-                <th className="px-3 py-2 text-left text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Status</th>
+                <th className={`${TH} text-left`}>Date</th>
+                <th className={`${TH} text-right`}>App Count</th>
+                <th className={`${TH} text-right`}>Tally Count</th>
+                <th className={`${TH} text-right`}>App Value</th>
+                <th className={`${TH} text-right`}>Tally Value</th>
+                <th className={`${TH} text-right`}>Difference</th>
+                <th className={`${TH} text-left`}>Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-900 bg-white">
-              {metrics.map((metric, index) => {
-                const mismatched = roundMoney(metric.difference) !== 0; return (
-                  <tr key={metric.key} className={cn("divide-x divide-slate-900", index % 2 === 0 ? "bg-white" : "bg-slate-50")}>
-                    <td className="px-3 py-3 text-sm font-black uppercase tracking-wide text-slate-900">{metric.label}</td>
-                    <td className="px-3 py-3 text-right text-sm font-black text-slate-900">{formatCount(metric.tallyCount)}</td>
-                    <td className="px-3 py-3 text-right text-sm font-black text-indigo-800">{formatCount(metric.appCount)}</td>
-                    <td className="px-3 py-3 text-right text-sm font-black text-slate-900">{formatMoney(metric.tallyValue)}</td>
-                    <td className="px-3 py-3 text-right text-sm font-black text-indigo-800">{formatMoney(metric.appValue)}</td>
-                    <td className={cn("px-3 py-3 text-right text-sm font-black", mismatched ? "text-red-700" : "text-emerald-700")}>{formatMoney(metric.difference)}</td>
-                    <td className="px-3 py-3">
-                      <span className={cn("inline-flex rounded-full border px-2 py-1 text-[10px] font-black uppercase", mismatched ? "border-red-800 bg-red-50 text-red-700" : "border-emerald-800 bg-emerald-50 text-emerald-700")}>
-                        {mismatched ? "Difference" : "Matched"}
-                      </span>
+            <tbody className="divide-y divide-slate-300">
+              {(result?.days || []).map((day) => {
+                const bad = day.issues > 0 || Math.abs(day.difference) >= 0.01;
+                const active = selectedDay === day.date;
+                return (
+                  <tr key={day.date} onClick={() => setSelectedDay(active ? "" : day.date)} className={cn("cursor-pointer divide-x divide-slate-300 hover:bg-indigo-50", active && "bg-indigo-100")}>
+                    <td className={TD}>{formatDate(day.date)}</td>
+                    <td className={`${TD} text-right`}>{count(day.appCount)}</td>
+                    <td className={`${TD} text-right`}>{count(day.tallyCount)}</td>
+                    <td className={`${TD} text-right`}>{money(day.appValue)}</td>
+                    <td className={`${TD} text-right`}>{money(day.tallyValue)}</td>
+                    <td className={cn(`${TD} text-right`, Math.abs(day.difference) >= 0.01 ? "text-red-700" : "text-emerald-700")}>{money(day.difference)}</td>
+                    <td className={TD}>
+                      <span className={cn("inline-flex rounded-full border px-2 py-0.5 text-[10px] font-black uppercase", bad ? STATUS_STYLE["Value differs"] : STATUS_STYLE.Matched)}>{bad ? `${day.issues || ""} Difference`.trim() : "Matched"}</span>
                     </td>
                   </tr>
                 );
               })}
+              {totals ? (
+                <tr className="divide-x divide-slate-300 border-t-2 border-slate-900 bg-slate-100">
+                  <td className={`${TD} font-black uppercase`}>Total</td>
+                  <td className={`${TD} text-right font-black`}>{count(totals.appCount)}</td>
+                  <td className={`${TD} text-right font-black`}>{count(totals.tallyCount)}</td>
+                  <td className={`${TD} text-right font-black`}>{money(totals.appValue)}</td>
+                  <td className={`${TD} text-right font-black`}>{money(totals.tallyValue)}</td>
+                  <td className={cn(`${TD} text-right font-black`, Math.abs(totals.difference) >= 0.01 ? "text-red-700" : "text-emerald-700")}>{money(totals.difference)}</td>
+                  <td className={TD} />
+                </tr>
+              ) : null}
+              {!result && !loading ? (
+                <tr>
+                  <td colSpan={7} className="px-6 py-8 text-center text-xs font-black uppercase text-slate-500">No data</td>
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
       </section>
 
       <section className="overflow-hidden rounded-xl border-2 border-slate-900 bg-white shadow-[4px_4px_0px_0px_rgba(15,23,42,1)]">
-        <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-3 py-2 text-[11px] font-black uppercase tracking-[0.16em] text-white border-b-2 border-slate-900 flex flex-wrap justify-between items-center gap-3">
-          <span>NPD Items With Negative Opening</span>
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="text-[10px] text-slate-300 font-normal">
-              Showing Negative Opening Items ({negativeOpeningNpdRows.length})
-            </span>
-            <ExcelExport data={negativeOpeningExcelRows} fileName="NPD_Negative_Opening" sheetName="Negative Opening" className="h-7 border-white/40 bg-white px-2 py-0 text-[10px] text-slate-950 hover:bg-slate-100" />
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-900 bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 px-3 py-2 text-[11px] font-black uppercase tracking-[0.16em] text-white">
+          <span>
+            Invoice-wise {selectedDay ? `— ${formatDate(selectedDay)}` : `— ${formatDate(from)} to ${formatDate(to)}`}
+            {selectedDay ? (
+              <button type="button" onClick={() => setSelectedDay("")} className="ml-2 rounded bg-white px-2 py-0.5 text-[10px] text-slate-900">
+                All days
+              </button>
+            ) : null}
+          </span>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as any)} className="rounded border border-white/40 bg-white px-2 py-1 text-[11px] font-bold normal-case tracking-normal text-slate-900">
+            <option value="issues">Only issues ({count(issueCount)})</option>
+            <option value="">All ({count(Array.from(statusCounts.values()).reduce((a, b) => a + b, 0))})</option>
+            {STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {status} ({count(statusCounts.get(status) || 0)})
+              </option>
+            ))}
+          </select>
         </div>
-        <div className="max-h-[500px] overflow-y-auto overflow-x-auto">
+        <div className="max-h-[560px] overflow-auto">
           <table className="min-w-full border-collapse text-xs">
-            <thead className="bg-slate-100 sticky top-0 z-10">
+            <thead className="sticky top-0 z-10 bg-slate-100">
               <tr className="divide-x divide-slate-900 border-b-2 border-slate-900">
-                <th className="px-3 py-2 text-left text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Item Name</th>
-                <th className="px-3 py-2 text-left text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">ERP</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Opening</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Balance</th>
-                <th className="px-3 py-2 text-right text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Tally Stock</th>
-                <th className="px-3 py-2 text-left text-[10px] font-black uppercase tracking-[0.14em] text-slate-700">Status</th>
+                <th className={`${TH} text-left`}>Date</th>
+                <th className={`${TH} text-left`}>App Invoice No</th>
+                <th className={`${TH} text-left`}>Tally Voucher No</th>
+                <th className={`${TH} text-left`}>Party</th>
+                <th className={`${TH} text-right`}>App Value</th>
+                <th className={`${TH} text-right`}>Tally Value</th>
+                <th className={`${TH} text-right`}>Difference</th>
+                <th className={`${TH} text-left`}>Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-900 bg-white">
-              {negativeOpeningNpdRows.length === 0 ? (
+            <tbody className="divide-y divide-slate-300">
+              {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-6 py-8 text-center text-xs font-black uppercase tracking-wide text-emerald-700">
-                    No negative opening items found.
+                  <td colSpan={8} className="px-6 py-8 text-center text-xs font-black uppercase text-emerald-700">
+                    {statusFilter === "issues" ? "No issues — everything matches." : "No invoices."}
                   </td>
                 </tr>
               ) : (
-                negativeOpeningPagination.paginatedItems.map((row) => (
-                  <tr key={row.id} className="divide-x divide-slate-900 bg-red-50/50">
-                    <td className="px-3 py-2 text-xs font-bold text-slate-900">{row.itemName || "-"}</td>
-                    <td className="px-3 py-2 text-xs font-bold text-slate-900">{row.erp || "-"}</td>
-                    <td className="px-3 py-2 text-right text-xs font-black text-red-700">{formatMoney(row.opening)}</td>
-                    <td className="px-3 py-2 text-right text-xs font-black text-indigo-800">{formatMoney(row.balance)}</td>
-                    <td className="px-3 py-2 text-right text-xs font-black text-slate-900">{row.tallyStock == null ? "-" : formatMoney(row.tallyStock)}</td>
-                    <td className="px-3 py-2">
-                      <span className="inline-flex rounded-full border border-red-800 bg-red-50 px-2 py-0.5 text-[9px] font-black uppercase text-red-700">
-                        NEGATIVE OPENING
-                      </span>
+                rows.map((row) => (
+                  <tr key={row.key} className="divide-x divide-slate-300">
+                    <td className={TD}>
+                      {formatDate(row.date)}
+                      {row.status === "Date differs" ? <div className="text-[10px] text-amber-800">Tally: {formatDate(row.tallyDate)}</div> : null}
+                    </td>
+                    <td className={TD}>{row.appInvoiceNo || "-"}</td>
+                    <td className={TD}>{row.tallyVoucherNo || "-"}</td>
+                    <td className={TD}>{row.party || "-"}</td>
+                    <td className={`${TD} text-right`}>{money(row.appValue)}</td>
+                    <td className={`${TD} text-right`}>{money(row.tallyValue)}</td>
+                    <td className={cn(`${TD} text-right`, Math.abs(row.difference) >= 0.01 ? "text-red-700" : "text-emerald-700")}>{money(row.difference)}</td>
+                    <td className={TD}>
+                      <span className={cn("inline-flex whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-black uppercase", STATUS_STYLE[row.status])}>{row.status}</span>
                     </td>
                   </tr>
                 ))
@@ -337,23 +325,7 @@ export function AuditDashboard() {
             </tbody>
           </table>
         </div>
-        <ClientPagination
-          page={negativeOpeningPagination.page}
-          pageSize={negativeOpeningPagination.pageSize}
-          totalItems={negativeOpeningPagination.totalItems}
-          onPageChange={negativeOpeningPagination.setPage}
-          onPageSizeChange={negativeOpeningPagination.setPageSize}
-        />
       </section>
     </div>
   );
 }
-
-
-
-
-
-
-
-
-

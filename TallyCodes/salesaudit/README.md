@@ -1,0 +1,24 @@
+# Sales Audit sync (Audit Dashboard → Sales)
+
+Reads the **Sales vouchers** of the last 10 days from each firm's Tally company
+(Unit-1, Unit-2, LNKI — port from `firms.tallyPortNo`) and sends them to the app.
+The Audit Dashboard compares them with the app's sale invoices, day-wise and invoice-wise.
+
+Run it on the Tally PC (Tally open with all three companies loaded):
+
+```
+run_sales_audit_sync.bat                # keeps running, every 15 minutes
+python sales_audit_sync.py              # once
+python sales_audit_sync.py --dry-run    # read Tally and print, upload nothing
+python sales_audit_sync.py --days 30    # longer window
+python sales_audit_sync.py --firm LNKI  # one firm
+```
+
+- Every Sales-type voucher (not cancelled, not optional) is read; value = the party ledger amount (grand total).
+- Each run replaces that firm's vouchers for those dates, so edits/deletions in Tally show up on the next run.
+- If Tally can't be read, the error shows on the Audit Dashboard and the last figures stay.
+- Uses the same `.env` settings as the invoice sync (`TALLY_SYNC_API_URL`, `TALLY_SYNC_SECRET`); needs `requests`
+  (`python-dotenv` optional). `TALLY_HOST` if Tally runs on another computer.
+
+Matching in the app: hidden REMOTEID `LNGRP-INV-<invoice id>` → Tally GUID (`invoices.tallyInvId`) →
+Tally number (`invoices.tallyInvNo`).
