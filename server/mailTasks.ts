@@ -296,6 +296,36 @@ async function taskOfForwardedMail(db: Db, mail: any): Promise<string> {
   return matches.size === 1 ? [...matches][0] : "";
 }
 
+// ---------- The same mail sent separately to two of our addresses (owner, 10-Dec-2026) ----------
+// Some senders (ITC's portal) send one copy to each address, each with its own message id, so
+// each made a task. A copy joins the open task that already has a mail with the same sender,
+// subject and text. Links and mail addresses are left out of the comparison, since each copy
+// can carry its own; alerts that differ only in amounts or dates stay separate.
+const SAME_MAIL_DAYS = 30;
+export function mailFingerprint(mail: { sender?: unknown; subject?: unknown; bodyText?: unknown }): string {
+  const sender = extractEmails(mail.sender)[0] || "";
+  const body = String(mail.bodyText || "")
+    .replace(/https?:\/\/\S+/gi, " ")
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, " ")
+    .replace(/\s+/g, " ").trim().toLowerCase().slice(0, 4000);
+  if (!sender || body.length < 20) return "";
+  return `${sender}|${plainSubject(mail.subject)}|${body}`;
+}
+
+async function taskOfSameMail(db: Db, mail: any): Promise<string> {
+  const print = mailFingerprint(mail);
+  if (!print) return "";
+  const sender = print.split("|")[0];
+  const since = new Date(Date.parse(String(mail.receivedAt || nowIso())) - SAME_MAIL_DAYS * 86_400_000).toISOString();
+  const [rows] = await db.query(
+    "SELECT t.`id` AS taskId, m.`sender`, m.`subject`, m.`bodyText` FROM `tasks` t JOIN `task_mails` tm ON tm.`taskId` = t.`id` JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE t.`status` <> 'Done' AND t.`lastMailAt` >= ? AND m.`id` <> ? AND LOWER(m.`sender`) LIKE ?",
+    [since, String(mail.id), `%${sender}%`],
+  );
+  const matches = new Set<string>();
+  for (const row of rows as any[]) if (mailFingerprint(row) === print) matches.add(String(row.taskId));
+  return matches.size === 1 ? [...matches][0] : "";
+}
+
 /** Turns one stored mail into a task, or adds it to the task of its conversation. */
 export async function processMailIntoTask(db: Db, mail: any, users: TaskUser[]): Promise<string> {
   const userIdByEmail = new Map(users.map((user) => [user.email, user.id]));
@@ -330,15 +360,19 @@ export async function processMailIntoTask(db: Db, mail: any, users: TaskUser[]):
       );
       child = (children as any[])[0] || null;
     }
-    // A forward of a mail that already has an open task joins that task.
-    const forwardTask = !parent && !child && !decided.sentOnly ? await taskOfForwardedMail(db, mail) : "";
+    // A forward of a mail that already has an open task, or another copy of the same mail sent
+    // to a second address, joins that task.
+    const sameTask = !parent && !child && !decided.sentOnly ? await taskOfSameMail(db, mail) : "";
+    const forwardTask = sameTask || (!parent && !child && !decided.sentOnly ? await taskOfForwardedMail(db, mail) : "");
     if (forwardTask) {
       taskId = forwardTask;
       const [taskRows] = await db.query("SELECT `reassigned` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
       await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [mailId, taskId]);
       await addPeople(db, taskId, decided, users, Number((taskRows as any[])[0]?.reassigned || 0) === 1);
       await db.query("UPDATE `tasks` SET `lastMailAt` = ?, `lastUpdateAt` = ?, `lastUpdateBy` = 'System' WHERE `id` = ?", [mail.receivedAt || now, now, taskId]);
-      await addSystemRemark(db, taskId, `Forward of the same mail added to this task (from ${String(mail.sender || "unknown sender")}), instead of a new task.`);
+      await addSystemRemark(db, taskId, sameTask
+        ? `The same mail, sent separately to another of our addresses, added to this task instead of a new task.`
+        : `Forward of the same mail added to this task (from ${String(mail.sender || "unknown sender")}), instead of a new task.`);
       await markAiStale(db, taskId);
     } else if (!parent && child) {
       taskId = String(child.id);

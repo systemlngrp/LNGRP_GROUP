@@ -376,11 +376,22 @@ describe("automatic notices", () => {
     await intake.saveMail(db, mail({ uniqueKey: "f3", messageId: "f3", internetMessageId: "<f3@lngrp>", sender: "Atwar Rehman <operations@lngrp.in>", subject: "Fwd: Artwork query", body: "---------- Forwarded message ---------\nFrom: Dipankar Kalita <Dipankar.Kalita@nenpl.in>\nSubject: Artwork query\n", receivedAt: now }));
     await tasks.processPendingMails(db);
     assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 3);
+    // The same mail sent separately to a second address (its own message id and link): one task.
+    const before = count("SELECT COUNT(*) AS n FROM tasks");
+    await intake.saveMail(db, mail({ uniqueKey: "i1", messageId: "i1", internetMessageId: "<i1@itc>", sender: "ITC Sourcing <noreply@itcportal.com>", to: "npd@lngrp.in", subject: "228542 - RFQ/40502 accepted", body: "Dear vendor, your bid for 9,000 EA is accepted. Confirm at https://itc.example/x?u=npd or write to npd@lngrp.in", receivedAt: now }));
+    await intake.saveMail(db, mail({ uniqueKey: "i2", messageId: "i2", internetMessageId: "<i2@itc>", sender: "ITC Sourcing <noreply@itcportal.com>", to: "operations@lngrp.in", subject: "228542 - RFQ/40502 accepted", body: "Dear vendor, your bid for 9,000 EA is accepted. Confirm at https://itc.example/x?u=ops or write to operations@lngrp.in", receivedAt: now }));
+    // An alert with the same subject but another amount stays its own task.
+    await intake.saveMail(db, mail({ uniqueKey: "i3", messageId: "i3", internetMessageId: "<i3@itc>", sender: "ITC Sourcing <noreply@itcportal.com>", to: "npd@lngrp.in", subject: "228542 - RFQ/40502 accepted", body: "Dear vendor, your bid for 8,000 EA is accepted. Confirm at https://itc.example/x?u=npd", receivedAt: now }));
+    await tasks.processPendingMails(db);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks") - before, 2);
+    assert.equal(count("SELECT COUNT(*) AS n FROM task_remarks WHERE remark LIKE 'The same mail, sent separately%'"), 1);
+
     // A finished task does not take forwards.
     sqlite.exec("UPDATE tasks SET status = 'Done'");
+    const doneCount = count("SELECT COUNT(*) AS n FROM tasks");
     await intake.saveMail(db, mail({ uniqueKey: "f4", messageId: "f4", internetMessageId: "<f4@lngrp>", sender: "Atwar Rehman <operations@lngrp.in>", subject: "FW: Purchase order 4500018348", body: "---------- Forwarded message ---------\nFrom: Dipankar Kalita <Dipankar.Kalita@nenpl.in>\nSubject: Purchase order 4500018348\n", receivedAt: now }));
     await tasks.processPendingMails(db);
-    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), 4);
+    assert.equal(count("SELECT COUNT(*) AS n FROM tasks"), doneCount + 1);
   });
 
   it("never become tasks, and the ones already made are removed once", async () => {
