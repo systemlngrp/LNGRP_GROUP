@@ -217,7 +217,6 @@ export function AuditDashboard() {
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h2 className="text-xl font-black uppercase tracking-tight text-slate-950 md:text-2xl">Audit Dashboard — Sales</h2>
-            <p className="mt-1 text-xs font-semibold text-slate-600">App sale invoices (grand total) compared with the Sales vouchers in each firm's Tally company.</p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-[10px] font-black uppercase text-slate-600">
