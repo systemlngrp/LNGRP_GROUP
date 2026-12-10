@@ -51,6 +51,19 @@ function ensureTables(db) {
         )
       `);
             await db.query(`
+        CREATE TABLE IF NOT EXISTS \`sales_audit_rate_log\` (
+          \`id\` VARCHAR(36) PRIMARY KEY,
+          \`invoiceId\` VARCHAR(64) NOT NULL,
+          \`invoiceNo\` VARCHAR(100),
+          \`tallyVoucherNo\` VARCHAR(100),
+          \`before\` JSON,
+          \`after\` JSON,
+          \`updatedBy\` VARCHAR(255),
+          \`updateTimestamp\` VARCHAR(40),
+          INDEX \`idx_sales_audit_rate_invoice\` (\`invoiceId\`)
+        )
+      `);
+            await db.query(`
         CREATE TABLE IF NOT EXISTS \`sales_audit_date_log\` (
           \`id\` VARCHAR(36) PRIMARY KEY,
           \`invoiceId\` VARCHAR(64) NOT NULL,
@@ -304,6 +317,122 @@ export function registerSalesAudit(app, deps) {
             return res.status(500).json({ error: error.message });
         }
     });
+    // Page (Admin): set the app invoice's line rates and GST % to Tally's. Body:
+    // { preview, plans: [{ invoiceId, voucherId, interState, lines: [{ lineId, rate, gstRate }] }] }.
+    // Lines, taxes and totals are recalculated like the invoice form; the round off
+    // makes the total equal the Tally voucher. An invoice whose new total would not
+    // come within Rs 1 of Tally is skipped. preview = true changes nothing.
+    // A full copy before/after is kept in sales_audit_rate_log.
+    app.post("/api/sales-audit/apply-tally-rate", deps.requireAuth, async (req, res) => {
+        const user = await deps.getRequestUser(req).catch(() => null);
+        if (!user || !deps.canApplyRoundOff(user))
+            return res.status(403).json({ error: "Only Admin can change invoice rates." });
+        const preview = req.body?.preview === true;
+        const plans = (Array.isArray(req.body?.plans) ? req.body.plans : []).slice(0, 300);
+        if (!plans.length)
+            return res.status(400).json({ error: "No invoices given." });
+        const db = await deps.getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const userName = s(user.name || user.userId || "User");
+        const now = new Date().toISOString();
+        const halfUp = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+        const results = [];
+        const skipped = [];
+        try {
+            await ensureTables(db);
+            const conn = await db.getConnection();
+            try {
+                await conn.beginTransaction();
+                for (const plan of plans) {
+                    const invoiceId = s(plan?.invoiceId);
+                    const voucherId = s(plan?.voucherId);
+                    const [invoiceRows] = await conn.query("SELECT * FROM `invoices` WHERE id = ? FOR UPDATE", [invoiceId]);
+                    const [voucherRows] = await conn.query("SELECT id, firmId, voucherNo, amount FROM `tally_sales_audit` WHERE id = ?", [voucherId]);
+                    const invoice = invoiceRows[0];
+                    const voucher = voucherRows[0];
+                    if (!invoice || !voucher) {
+                        skipped.push({ invoiceId, reason: "Invoice or Tally voucher not found" });
+                        continue;
+                    }
+                    const [lineRows] = await conn.query("SELECT * FROM `invoice_line_items` WHERE invoiceId = ?", [invoiceId]);
+                    const lines = lineRows;
+                    const proposed = new Map();
+                    (Array.isArray(plan?.lines) ? plan.lines : []).forEach((line) => proposed.set(s(line?.lineId), { rate: n(line?.rate), gstRate: n(line?.gstRate) }));
+                    if (!proposed.size || [...proposed.keys()].some((lineId) => !lines.some((line) => s(line.id) === lineId))) {
+                        skipped.push({ invoiceId, invoiceNo: s(invoice.invoiceNo), reason: "Lines do not belong to the invoice" });
+                        continue;
+                    }
+                    if ([...proposed.values()].some((line) => !(line.rate > 0) || ![0, 5, 12, 18, 28].includes(line.gstRate))) {
+                        skipped.push({ invoiceId, invoiceNo: s(invoice.invoiceNo), reason: "Invalid rate or GST %" });
+                        continue;
+                    }
+                    const interState = plan?.interState === true;
+                    const newLines = lines.map((line) => {
+                        const change = proposed.get(s(line.id));
+                        const rate = change ? change.rate : n(line.rate);
+                        const gstRate = change ? change.gstRate : n(line.gstRate);
+                        const amount = halfUp(n(line.qty) * rate);
+                        const tax = interState ? { cgst: 0, sgst: 0, igst: halfUp((amount * gstRate) / 100) } : (() => { const half = halfUp((amount * gstRate) / 100 / 2); return { cgst: half, sgst: half, igst: 0 }; })();
+                        return { id: s(line.id), qty: n(line.qty), oldRate: n(line.rate), rate, oldGstRate: n(line.gstRate), gstRate, amount, ...tax };
+                    });
+                    const otherCharges = n(invoice.otherCharges);
+                    const taxableOther = otherCharges !== 0 && n(invoice.otherChargesGstRate) > 0;
+                    const totalBeforeGst = halfUp(newLines.reduce((sum, line) => sum + line.amount, 0) + (taxableOther ? otherCharges : 0));
+                    const cgst = halfUp(newLines.reduce((sum, line) => sum + line.cgst, 0) + n(invoice.otherChargesCgst));
+                    const sgst = halfUp(newLines.reduce((sum, line) => sum + line.sgst, 0) + n(invoice.otherChargesSgst));
+                    const igst = halfUp(newLines.reduce((sum, line) => sum + line.igst, 0) + n(invoice.otherChargesIgst));
+                    const totalAfterGst = halfUp(totalBeforeGst + cgst + sgst + igst);
+                    const tcsRate = n(invoice.tcsRate);
+                    const tcsAmount = tcsRate > 0 ? halfUp((totalBeforeGst * tcsRate) / 100) : n(invoice.tcsAmount);
+                    const baseTotal = halfUp(totalAfterGst + (taxableOther ? 0 : otherCharges) + tcsAmount);
+                    const tallyTotal = round2(n(voucher.amount));
+                    const roundOff = halfUp(tallyTotal - baseTotal);
+                    const oldTotal = invoiceGrandTotal(invoice);
+                    const summary = {
+                        invoiceId,
+                        invoiceNo: s(invoice.invoiceNo),
+                        tallyVoucherNo: s(voucher.voucherNo),
+                        oldTotal,
+                        newTotal: halfUp(baseTotal + roundOff),
+                        tallyTotal,
+                        roundOff,
+                        lines: newLines.filter((line) => proposed.has(line.id)).map((line) => ({ id: line.id, qty: line.qty, oldRate: line.oldRate, rate: line.rate, oldGstRate: line.oldGstRate, gstRate: line.gstRate })),
+                    };
+                    if (Math.abs(roundOff) >= 1) {
+                        skipped.push({ ...summary, reason: `New total ${baseTotal.toFixed(2)} would still differ from Tally ${tallyTotal.toFixed(2)}` });
+                        continue;
+                    }
+                    results.push(summary);
+                    if (preview)
+                        continue;
+                    for (const line of newLines) {
+                        await conn.query("UPDATE `invoice_line_items` SET rate = ?, gstRate = ?, amount = ?, cgst = ?, sgst = ?, igst = ?, updateTimestamp = ? WHERE id = ?", [line.rate, line.gstRate, line.amount, line.cgst, line.sgst, line.igst, now, line.id]);
+                    }
+                    const gstRates = Array.from(new Set(newLines.map((line) => line.gstRate)));
+                    await conn.query("UPDATE `invoices` SET gstRate = ?, totalBeforeGst = ?, cgst = ?, sgst = ?, igst = ?, totalAfterGst = ?, tcsAmount = ?, roundOff = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [gstRates.length === 1 ? gstRates[0] : n(invoice.gstRate), totalBeforeGst, cgst, sgst, igst, totalAfterGst, tcsAmount, roundOff, `${userName} (Tally rate/GST)`, now, invoiceId]);
+                    await conn.query("INSERT INTO `sales_audit_rate_log` (id, invoiceId, invoiceNo, tallyVoucherNo, `before`, `after`, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?)", [invoiceId, s(invoice.invoiceNo), s(voucher.voucherNo), JSON.stringify({ invoice, lines }), JSON.stringify({ totalBeforeGst, cgst, sgst, igst, totalAfterGst, tcsAmount, roundOff, lines: newLines }), userName, now]);
+                }
+                if (preview)
+                    await conn.rollback();
+                else
+                    await conn.commit();
+            }
+            catch (error) {
+                await conn.rollback().catch(() => undefined);
+                throw error;
+            }
+            finally {
+                conn.release();
+            }
+            if (!preview && results.length)
+                deps.publishRealtimeDataChange(["invoices", "invoice_line_items"]);
+            return res.json({ ok: true, preview, updated: results, skipped });
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
     // Page: app sale invoices + Tally vouchers of all firms for from..to.
     app.get("/api/sales-audit", deps.requireAuth, async (req, res) => {
         const user = await deps.getRequestUser(req).catch(() => null);
@@ -323,7 +452,7 @@ export function registerSalesAudit(app, deps) {
            FROM \`invoices\` inv
            LEFT JOIN \`companies\` c ON c.id = inv.companyId
           WHERE LEFT(inv.\`date\`, 10) BETWEEN ? AND ?`, [from, to]);
-            const [lineRows] = await db.query(`SELECT ili.invoiceId, ili.itemSource, ili.qty, ili.rate, ili.amount, ili.gstRate,
+            const [lineRows] = await db.query(`SELECT ili.id, ili.invoiceId, ili.itemSource, ili.qty, ili.rate, ili.amount, ili.gstRate,
                 n.itemName AS npdItemName, pm.itemName AS phpItemName, plm.itemName AS plateItemName, m.name AS materialName
            FROM \`invoice_line_items\` ili
            JOIN \`invoices\` inv ON inv.id = ili.invoiceId
@@ -338,7 +467,7 @@ export function registerSalesAudit(app, deps) {
                 const name = (source === "PHP" ? s(row.phpItemName) : source === "PLATE" ? s(row.plateItemName) : source === "MATERIAL" ? s(row.materialName) : s(row.npdItemName)) ||
                     s(row.npdItemName) || s(row.phpItemName) || s(row.plateItemName) || s(row.materialName) || "Unknown Item";
                 const list = linesByInvoice.get(s(row.invoiceId)) || [];
-                list.push({ name, qty: n(row.qty), rate: n(row.rate), amount: round2(n(row.amount)), gstRate: n(row.gstRate) });
+                list.push({ id: s(row.id), name, qty: n(row.qty), rate: n(row.rate), amount: round2(n(row.amount)), gstRate: n(row.gstRate) });
                 linesByInvoice.set(s(row.invoiceId), list);
             });
             const [voucherRows] = await db.query("SELECT * FROM `tally_sales_audit` WHERE voucherDate BETWEEN ? AND ?", [from, to]);
