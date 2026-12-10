@@ -37,8 +37,12 @@ function makeDb() {
     CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT, userId TEXT, role TEXT, status TEXT);
     CREATE TABLE task_alerts (alertKey TEXT PRIMARY KEY, sentAt TEXT);
     CREATE TABLE task_remarks (id TEXT PRIMARY KEY, taskId TEXT, userId TEXT, userName TEXT, kind TEXT, remark TEXT, createdAt TEXT);
-    CREATE TABLE mail_messages (id TEXT PRIMARY KEY, sender TEXT, subject TEXT, bodyText TEXT, receivedAt TEXT);
-    CREATE TABLE mail_attachments (id TEXT PRIMARY KEY, mailId TEXT, filename TEXT, mimeType TEXT, localPath TEXT);
+    CREATE TABLE mail_messages (id TEXT PRIMARY KEY, sender TEXT, subject TEXT, bodyText TEXT, receivedAt TEXT, uniqueKey TEXT UNIQUE, internetMessageId TEXT, inReplyTo TEXT, referencesIds TEXT, primaryMailbox TEXT, processStatus TEXT, attachmentCount INTEGER DEFAULT 0);
+    CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT, status TEXT, statusByName TEXT, reassigned INTEGER, firstMailId TEXT, sender TEXT, lastMailAt TEXT, createdAt TEXT, lastUpdateAt TEXT, lastUpdateBy TEXT);
+    CREATE TABLE task_people (id TEXT PRIMARY KEY, taskId TEXT, userId TEXT, userName TEXT, role TEXT, addedAt TEXT);
+    CREATE TABLE task_tag_links (taskId TEXT, tagId TEXT);
+    CREATE TABLE task_routing (taskId TEXT PRIMARY KEY, state TEXT, updatedAt TEXT);
+    CREATE TABLE mail_attachments (id TEXT PRIMARY KEY, mailId TEXT, filename TEXT, mimeType TEXT, localPath TEXT, sizeBytes INTEGER DEFAULT 0);
     CREATE TABLE task_mails (taskId TEXT, mailId TEXT);
     CREATE TABLE invoices (id TEXT PRIMARY KEY, invoiceNo TEXT, date TEXT, companyId TEXT);
     CREATE TABLE invoice_line_items (id TEXT PRIMARY KEY, invoiceId TEXT, itemId TEXT, npdId TEXT, rate REAL);
@@ -143,8 +147,8 @@ describe("AI orders", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 5));
     const now = new Date().toISOString();
-    sqlite.prepare("INSERT INTO mail_messages VALUES (?, ?, ?, ?, ?)").run("m1", "purchase@emami.com", "New Order DEC 26", "Please supply as per PO 6500674704", now);
-    sqlite.prepare("INSERT INTO mail_messages VALUES (?, ?, ?, ?, ?)").run("m2", "purchase@emami.com", "FW: New Order DEC 26", "Forwarding the same PO again", now);
+    sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt) VALUES (?, ?, ?, ?, ?)").run("m1", "purchase@emami.com", "New Order DEC 26", "Please supply as per PO 6500674704", now);
+    sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt) VALUES (?, ?, ?, ?, ?)").run("m2", "purchase@emami.com", "FW: New Order DEC 26", "Forwarding the same PO again", now);
     assert.equal(await orders.queueOrderMail(db, "t1", { id: "m1", receivedAt: now }, "new_order"), true);
     // The same mail is queued once.
     await orders.queueOrderMail(db, "t1", { id: "m1", receivedAt: now }, "new_order");
@@ -212,6 +216,84 @@ describe("AI orders", () => {
     assert.ok(again.some((text) => /already on Order ORD\/2/.test(text)));
   });
 
+  it("reads each party's order separately and gives each party of a WhatsApp message its own task", async () => {
+    orders.resetAiOrderSchemaForTests();
+    const { db, sqlite } = makeDb();
+    let counter = 0;
+    orders.setAiOrderDeps({
+      saveRecord: async (table, data) => {
+        if (table === "orders") {
+          counter += 1;
+          sqlite.prepare("INSERT INTO orders (id, orderNo, orderDate, firmId, companyId, itemId, itemDescription, qty, rate, poNumber, poDate, status, aiApproval, aiTaskId, orderBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .run(data.id, `ORD/${counter}`, data.orderDate, data.firmId, data.companyId, data.itemId, data.itemDescription || null, data.qty, data.rate, data.poNumber, data.poDate || null, data.status, data.aiApproval, data.aiTaskId, data.orderBy);
+        }
+        return { status: 200, body: { success: true } };
+      },
+      addSchedule: async () => ({ error: "not used" }),
+      addUnlinkedSchedule: async () => ({ error: "not used" }),
+      requestQtyChange: async () => ({ error: "not used" }),
+      newOrderNo: async () => "ORD/X",
+    });
+    await orders.aiOrdersStartedAt(db);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const now = new Date().toISOString();
+    sqlite.exec(`INSERT INTO companies VALUES ('c9', 'Clenovate Technology', '', '', 'Yes');
+      INSERT INTO npd VALUES ('i9', '77001', 'Centrol 500 ml Box', '9', 'c9', 'Clenovate Technology');`);
+    sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt, uniqueKey, primaryMailbox, processStatus) VALUES (?, ?, ?, ?, ?, ?, 'whatsapp', 'Tasked')")
+      .run("w1", "Abhijit <919800000000@whatsapp>", "Clenovate technology:", "Clenovate technology: Centrol 500 ml 500 pcs, delivery tomorrow", now, "wa:1");
+    sqlite.prepare("INSERT INTO mail_attachments (id, mailId, filename, mimeType, localPath) VALUES ('a1', 'w1', 'PO-212.pdf', 'application/pdf', 'wa/x.pdf')").run();
+    sqlite.prepare("INSERT INTO tasks VALUES ('tw', 'Clenovate technology:', 'Assigned', 'System', 0, 'w1', 'Abhijit', ?, ?, ?, 'System')").run(now, now, now);
+    sqlite.exec(`INSERT INTO task_mails (mailId, taskId) VALUES ('w1', 'tw'); INSERT INTO task_people VALUES ('p1', 'tw', 'u1', 'Abhijit', 'assignee', '${now}');
+      INSERT INTO task_tag_links VALUES ('tw', 'tag-order'); INSERT INTO task_routing VALUES ('tw', 'Routed', '${now}');`);
+    await orders.queueOrderMail(db, "tw", { id: "w1", receivedAt: now }, "new_order");
+    const extraction = JSON.stringify({ orders: [
+      { kind: "new_order", partyName: "Clenovate Technology", files: [], pos: [{ poNumber: "", poDate: "", lines: [{ description: "Centrol 500 ml", qty: 500, rate: 0, deliveries: [] }] }] },
+      { kind: "new_order", partyName: "Emami Ltd", files: ["PO-212.pdf"], pos: [{ poNumber: "PO/2026-27/212", poDate: today, lines: [{ description: "3 Ply Shipper 300x200x150", qty: 300, rate: 8, deliveries: [] }] }] },
+    ] });
+    const generate = async (parts: any[]) => {
+      const text = String(parts[0].text);
+      if (!text.startsWith("Match")) return extraction;
+      return text.includes("Centrol") ? JSON.stringify({ matches: [{ line: 0, itemId: "i9", sure: true }] }) : JSON.stringify({ matches: [{ line: 0, itemId: "i2", sure: true }] });
+    };
+    const readFiles = async () => [{ text: 'ATTACHED FILE "PO-212.pdf" follows; contents as text' }];
+    assert.equal(await orders.processOrderQueue(db, generate, readFiles, () => false), "ok");
+    const made = sqlite.prepare("SELECT companyId, itemId, qty, poNumber, aiTaskId FROM orders ORDER BY orderNo").all() as any[];
+    assert.equal(made.length, 2);
+    // The text order of the first party stays on the task, as a Verbal PO.
+    assert.deepEqual([made[0].companyId, made[0].itemId, made[0].aiTaskId], ["c9", "i9", "tw"]);
+    assert.match(made[0].poNumber, /^VERBAL-\d\d\/\d\d\/\d\d-77001$/);
+    // The other party's PO file gets its own task, with the same people, tags and routing.
+    const split = sqlite.prepare("SELECT * FROM tasks WHERE id <> 'tw'").get() as any;
+    assert.equal(split.title, "Order from Emami Ltd");
+    assert.deepEqual([made[1].companyId, made[1].poNumber, made[1].aiTaskId], ["c1", "PO/2026-27/212", split.id]);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM task_people WHERE taskId = ?").get(split.id) as any).n, 1);
+    assert.equal((sqlite.prepare("SELECT state FROM task_routing WHERE taskId = ?").get(split.id) as any).state, "Routed");
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM task_tag_links WHERE taskId = ?").get(split.id) as any).n, 1);
+    const splitMail = sqlite.prepare("SELECT m.* FROM mail_messages m JOIN task_mails tm ON tm.mailId = m.id WHERE tm.taskId = ?").get(split.id) as any;
+    assert.deepEqual((sqlite.prepare("SELECT filename FROM mail_attachments WHERE mailId = ?").all(splitMail.id) as any[]).map((row) => row.filename), ["PO-212.pdf"]);
+    assert.equal((sqlite.prepare("SELECT status FROM ai_order_jobs WHERE mailId = ?").get(splitMail.id) as any).status, "Done");
+    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 'tw'").all() as any[]).some((row) => /Emami Ltd.*moved to its own task/.test(row.remark)));
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM task_alerts WHERE alertKey = ?").get(`nojoin:${split.id}`) as any).n, 1);
+    // Reading the message again makes no second task and no second order.
+    sqlite.exec("UPDATE ai_order_jobs SET status = 'Waiting' WHERE mailId = 'w1'");
+    await orders.processOrderQueue(db, generate, readFiles, () => false);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n, 2);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n, 2);
+    // The split task, punched again by hand, reads only its own party.
+    sqlite.prepare("UPDATE ai_order_jobs SET status = 'Waiting' WHERE mailId = ?").run(splitMail.id);
+    await orders.processOrderQueue(db, generate, readFiles, () => false);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM tasks").get() as any).n, 2);
+    assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM orders").get() as any).n, 2);
+  });
+
+  it("understands both the several-party and the older one-party reply", () => {
+    const list = orders.parseExtractions('{"orders":[{"kind":"new_order","partyName":"A","files":["x.pdf"],"pos":[{"poNumber":"1","lines":[{"description":"Box","qty":5}]}]},{"kind":"none","pos":[]}]}');
+    assert.deepEqual(list.map((entry) => [entry.partyName, entry.files]), [["A", ["x.pdf"]]]);
+    assert.equal(orders.parseExtractions('{"kind":"schedule","partyName":"B","pos":[{"lines":[{"description":"Box","qty":5}]}]}')[0].partyName, "B");
+    assert.equal(orders.parseExtraction('{"orders":[{"kind":"new_order","partyName":"C","pos":[]}]}').partyName, "C");
+    assert.equal(orders.verbalPoNumber("2026-12-10", "77001"), "VERBAL-10/12/26-77001");
+  });
+
   it("adds a schedule to its one pending order, and raises a qty change for a revised PO", async () => {
     orders.resetAiOrderSchemaForTests();
     const { db, sqlite } = makeDb();
@@ -230,8 +312,8 @@ describe("AI orders", () => {
     await orders.aiOrdersStartedAt(db);
     await new Promise((resolve) => setTimeout(resolve, 5));
     const now = new Date().toISOString();
-    sqlite.prepare("INSERT INTO mail_messages VALUES (?, ?, ?, ?, ?)").run("s1", "a@emami.com", "Schedule", "Dispatch schedule", now);
-    sqlite.prepare("INSERT INTO mail_messages VALUES (?, ?, ?, ?, ?)").run("r1", "a@emami.com", "Revised PO PO-78", "Revised qty", now);
+    sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt) VALUES (?, ?, ?, ?, ?)").run("s1", "a@emami.com", "Schedule", "Dispatch schedule", now);
+    sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt) VALUES (?, ?, ?, ?, ?)").run("r1", "a@emami.com", "Revised PO PO-78", "Revised qty", now);
     await orders.queueOrderMail(db, "ts", { id: "s1", receivedAt: now }, "schedule");
     await orders.queueOrderMail(db, "tr", { id: "r1", receivedAt: now }, "revised_po");
     const generate = async (parts: any[]) => {
@@ -284,7 +366,7 @@ describe("AI orders", () => {
     await orders.aiOrdersStartedAt(db);
     await new Promise((resolve) => setTimeout(resolve, 5));
     const now = new Date().toISOString();
-    sqlite.prepare("INSERT INTO mail_messages VALUES (?, ?, ?, ?, ?)").run("x1", "a@b.com", "PO", "PO", now);
+    sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt) VALUES (?, ?, ?, ?, ?)").run("x1", "a@b.com", "PO", "PO", now);
     await orders.queueOrderMail(db, "tx", { id: "x1", receivedAt: now }, "new_order");
     assert.equal(await orders.processOrderQueue(db, async () => { throw new Error("402 credits depleted"); }, async () => [], (message) => /402/.test(message)), "service-down");
     assert.equal((sqlite.prepare("SELECT status, attempts FROM ai_order_jobs").get() as any).attempts, 0);
