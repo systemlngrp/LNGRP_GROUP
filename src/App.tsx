@@ -108,6 +108,7 @@ const NpdAppPlateItems = lazy(() => import("./pages/NpdApp").then((module) => ({
 const NpdAppPendingApproval = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPendingApproval })));
 const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((module) => ({ default: module.ScheduleLinking })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
+const OrdersDashboard = lazy(() => import("./pages/OrdersDashboard").then((module) => ({ default: module.OrdersDashboard })));
 const OrdersPendingAiApproval = lazy(() => import("./pages/OrdersPendingAiApproval").then((module) => ({ default: module.OrdersPendingAiApproval })));
 const BoardlineQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.BoardlineQcSettings })));
 const PrintingQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.PrintingQcSettings })));
@@ -406,6 +407,7 @@ export default function App() {
           <Route path="orders/pending-ph" element={<OrdersPendingPH />} />
           <Route path="orders/pending-qty-approval" element={<PendingQtyApproval />} />
           <Route path="orders/pending-ai-approval" element={<OrdersPendingAiApproval />} />
+          <Route path="orders/dashboard" element={<OrdersDashboard />} />
           <Route path="orders/new-entry" element={<NewEntry />} />
           <Route path="orders/new-schedule" element={<NewSchedule />} />
           <Route path="orders/schedule-linking" element={<ScheduleLinking />} />

@@ -243,7 +243,8 @@ function getScheduledQty(schedule: OrderSchedule) {
 }
 
 
-function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[]) {
+/** Schedules counted in Pending Production Plan, with their pending production qty. */
+export function getPendingProductionPlanSchedules(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[]) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const cutoffDate = new Date(today);
@@ -257,12 +258,16 @@ function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: 
       0
     );
 
-  return schedules.filter((schedule) => {
-    if (getPendingProductionQty(schedule) <= 0) return false;
+  return schedules.map((schedule) => ({ schedule, pendingQty: getPendingProductionQty(schedule) })).filter(({ schedule, pendingQty }) => {
+    if (pendingQty <= 0) return false;
     const scheduledDate = parseLocalYmd(schedule.scheduledDate);
     if (!scheduledDate) return false;
     return scheduledDate.getTime() <= cutoffDate.getTime();
-  }).length;
+  });
+}
+
+function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[]) {
+  return getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders).length;
 }
 
 function getPendingLinkedPlanningCount(

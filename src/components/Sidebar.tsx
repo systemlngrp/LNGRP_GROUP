@@ -116,6 +116,7 @@ const materialReturnItems: NavItem[] = [
 ];
 
 const orderItems: NavItem[] = [
+  { name: "Orders Dashboard", href: "/orders/dashboard", icon: BarChart3 },
   { name: "New Entry", href: "/orders/new-entry", icon: ClipboardList },
   { name: "Order Form", href: "/orders/form", icon: ClipboardList },
   { name: "New Schedule", href: "/orders/new-schedule", icon: CalendarPlus },
