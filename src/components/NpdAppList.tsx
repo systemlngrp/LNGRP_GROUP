@@ -147,7 +147,6 @@ export function NpdAppList<T extends { id?: string }>({
           <Filter className="h-4 w-4" /> {filtersShown ? "Hide Filters" : "Filters"}{activeColumnFilters.length ? ` (${activeColumnFilters.length})` : ""}
         </button>
         {activeColumnFilters.length > 0 && <button type="button" onClick={() => { setColumnFilters({}); pagination.setPage(1); }} className="h-10 rounded-lg border border-red-300 bg-red-50 px-3 text-sm font-semibold text-red-700">Clear filters ({activeColumnFilters.length})</button>}
-        <div className="md:ml-auto">{pager(true)}</div>
         <span className="text-xs font-semibold text-slate-600">{loading ? "Loading…" : `${visible.length} of ${rows.length}`}</span>
       </div>
 
