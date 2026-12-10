@@ -23,6 +23,7 @@ const MAIL_TEXT_CHARS = 6000;
 // A task that got a new mail is read again only after this pause, so a run of replies costs one read.
 export const STALE_WAIT_MS = 20 * 60_000;
 const READABLE_FILE = /^(application\/pdf|image\/(png|jpe?g|webp|heic|heif))$/i;
+export const REQUEST_KINDS = ["artwork", "sample", "quotation", "complaint", "payment"];
 /** What is kept beside the summary. Older rows hold just the references. */
 export function parseAiMeta(value) {
     let data = {};
@@ -167,6 +168,13 @@ export function parseAiReply(textValue) {
         references,
         needFiles: (Array.isArray(data.needFiles) ? data.needFiles : []).map((name) => String(name || "").trim()).filter(Boolean).slice(0, MAX_FILES),
         orderMail: ["new_order", "schedule", "revised_po"].includes(data.orderMail) ? data.orderMail : "none",
+        otherRequests: (Array.isArray(data.otherRequests) ? data.otherRequests : []).slice(0, 4).map((entry) => ({
+            kind: String(entry?.kind || "").trim().toLowerCase(),
+            title: String(entry?.title || "").replace(/\s+/g, " ").trim().slice(0, 150),
+            detail: String(entry?.detail || "").replace(/\s+/g, " ").trim().slice(0, 300),
+            tag: String(entry?.tag || "").trim().slice(0, 80),
+        })).filter((entry) => REQUEST_KINDS.includes(entry.kind) && entry.title)
+            .filter((entry, index, list) => list.findIndex((other) => other.kind === entry.kind) === index),
     };
 }
 export function buildPrompt(mail, fileNames, master, filesAttached, thread) {
@@ -198,10 +206,11 @@ Also return:
 - "suggestDone": true only when the conversation clearly shows that nothing more is needed from Laxmi Narayan Group (for example the customer confirms receipt, or our own reply completed what was asked). Otherwise false.
 - "references": what you can find of customer, poNumber, poDate, invoiceNumber, item, quantity, dueDate. Leave out what is not stated.
 ${AI_ORDERS_ENABLED ? `- "orderMail": about this conversation (the newest mail and the earlier ones, including a customer's mail forwarded by our staff), where WE (Laxmi Narayan Group) are the seller: "new_order" when a customer places a new purchase order with us (in the text or an attached PO); "schedule" when a customer only gives delivery dates/quantities for orders already placed; "revised_po" when a customer amends a PO already sent (changed quantity); otherwise "none". Purchase orders that WE send to OUR suppliers, quotations, enquiries and reminders are "none".
+- "otherRequests": only when "orderMail" is not "none". The NEWEST mail may also ask for separate work beside the order; each such request gets its own task. List only these kinds: "artwork" (artwork / design / printing approval or changes), "sample" (a sample asked or sent), "quotation" (a price or quotation for something else), "complaint" (a quality complaint or rejection), "payment" (payment, ledger, invoice dispute or accounts). For each give "kind", "title" (a short task title with the customer, for example "Artwork approval – Emami"), "detail" (one sentence of what is asked) and "tag" (one tag for that work, chosen by the same rules as the tags above). A brief side remark that belongs to the order itself (confirm dispatch date, send the invoice with the goods, urgent delivery) is NOT a separate request. When there is none, return []. When you list requests, the "tags" above are for the order only.
 ` : ""}- "needFiles": ${filesAttached ? "[] (the files are attached below; read them)." : "[] in almost every case. Reading a file costs money, so ask for one ONLY when the subject, the mail text and the file names together do not tell you what the mail is about (for example a forwarded file with no text). Then name at most 2 files. Never ask for a file just to fill in references, and never for terms and conditions, artwork, photos or logos."}
 
 Reply with JSON only, in this shape:
-{"tags":[{"name":"","isNew":false,"description":"","reason":""${byTags ? ',"sameTeamAs":""' : ""}}],"summary":"","noAction":false,"suggestDone":false,"references":{},${AI_ORDERS_ENABLED ? '"orderMail":"none",' : ""}"needFiles":[]}
+{"tags":[{"name":"","isNew":false,"description":"","reason":""${byTags ? ',"sameTeamAs":""' : ""}}],"summary":"","noAction":false,"suggestDone":false,"references":{},${AI_ORDERS_ENABLED ? '"orderMail":"none","otherRequests":[],' : ""}"needFiles":[]}
 ${tagsNow}${earlierBlock}
 MAIL START
 From: ${mail.sender}
@@ -482,6 +491,11 @@ export async function tagOneTask(db, task, master, model) {
             await queueTaskOrderMails(db, task.id, result.orderMail)
                 .catch((error) => console.warn(`${LOG} Order mails of task ${task.id} could not be queued:`, error.message));
         }
+        // Other work asked in the same order mail gets its own task (owner, 10-Dec-2026).
+        if (AI_ORDERS_ENABLED && result.orderMail !== "none" && result.otherRequests.length) {
+            await splitOtherRequests(db, task.id, mail, result.otherRequests, master, model)
+                .catch((error) => console.warn(`${LOG} Other requests of task ${task.id} could not be split:`, error.message));
+        }
     }
     catch (error) {
         const message = String(error.message || "AI error");
@@ -503,6 +517,76 @@ export async function tagOneTask(db, task, master, model) {
             await noteFailure(db, task.id, Number(task.attempts || 0) + 1, error.message || "AI error");
         }
     }
+}
+/** Copies every column of the rows found, with some values changed. */
+async function copyRows(db, table, where, params, change) {
+    const [rows] = await db.query(`SELECT * FROM \`${table}\` WHERE ${where}`, params);
+    for (const row of rows) {
+        const copy = { ...row, ...change(row) };
+        const columns = Object.keys(copy);
+        await db.query(`INSERT IGNORE INTO \`${table}\` (${columns.map((column) => `\`${column}\``).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, columns.map((column) => copy[column]));
+    }
+}
+export const REQUEST_SPLIT_PREFIX = "req:";
+const REQUEST_TAG_TEXT = {
+    artwork: "Artwork, design or printing approval and changes asked by a customer.",
+    sample: "Samples asked for or sent.",
+    quotation: "Price or quotation asked for.",
+    complaint: "Quality complaints and rejections.",
+    payment: "Payments, ledgers, invoice disputes and accounts.",
+};
+/**
+ * An order mail that also asks for other work (artwork, sample, quotation, complaint, payment):
+ * the order stays on its task and each other request gets a task of its own, made from a copy
+ * of the mail, tagged for that work and routed by that tag. Both tasks name each other. Made
+ * once per mail and kind. Later mails of the conversation stay with the order task; the other
+ * task is told of them.
+ */
+export async function splitOtherRequests(db, taskId, mail, requests, master, model) {
+    const mailId = String(mail.id || "");
+    if (!mailId)
+        return [];
+    const [mailRows] = await db.query("SELECT `uniqueKey` FROM `mail_messages` WHERE `id` = ? LIMIT 1", [mailId]);
+    // A copy made by a split is never split again.
+    if (/^(req|split):/.test(String(mailRows[0]?.uniqueKey || "")))
+        return [];
+    const [taskRows] = await db.query("SELECT `title` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
+    const orderTitle = String(taskRows[0]?.title || mail.subject || "");
+    const made = [];
+    for (const request of requests) {
+        const uniqueKey = `${REQUEST_SPLIT_PREFIX}${mailId}:${request.kind}`;
+        const [existing] = await db.query("SELECT `id` FROM `mail_messages` WHERE `uniqueKey` = ? LIMIT 1", [uniqueKey]);
+        if (existing.length)
+            continue;
+        const now = new Date().toISOString();
+        const copyId = crypto.randomUUID();
+        const newTaskId = crypto.randomUUID();
+        const header = `[Split by AI from an order mail: this task is for "${request.title}" only. ${request.detail}]`;
+        await copyRows(db, "mail_messages", "`id` = ?", [mailId], (row) => ({
+            id: copyId, uniqueKey, internetMessageId: `<req-${copyId}@lngrp>`, inReplyTo: "", referencesIds: "",
+            subject: request.title.slice(0, 250), bodyText: `${header}\n${String(row.bodyText || "")}`.slice(0, 60000), processStatus: "Tasked",
+        }));
+        const [copied] = await db.query("SELECT `id` FROM `mail_messages` WHERE `id` = ? LIMIT 1", [copyId]);
+        if (!copied.length)
+            continue;
+        await copyRows(db, "mail_attachments", "`mailId` = ?", [mailId], () => ({ id: crypto.randomUUID(), mailId: copyId }));
+        await copyRows(db, "tasks", "`id` = ?", [taskId], () => ({ id: newTaskId, title: request.title, status: "Assigned", statusByName: "System", reassigned: 0, firstMailId: copyId, createdAt: now, lastUpdateAt: now, lastUpdateBy: "AI" }));
+        await db.query("INSERT IGNORE INTO `task_mails` (`mailId`, `taskId`) VALUES (?, ?)", [copyId, newTaskId]);
+        // Never joined back with the order task; the link lets later mails be pointed out.
+        await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [`nojoin:${newTaskId}`, now]);
+        await db.query("INSERT IGNORE INTO `task_alerts` (`alertKey`, `sentAt`) VALUES (?, ?)", [`split-of:${taskId}:${newTaskId}`, now]);
+        if (MAIL_TAG_ROUTING)
+            await db.query("INSERT IGNORE INTO `task_routing` (`taskId`, `state`, `updatedAt`) VALUES (?, 'Held', ?)", [newTaskId, now]);
+        else
+            await copyRows(db, "task_people", "`taskId` = ?", [taskId], () => ({ id: crypto.randomUUID(), taskId: newTaskId, addedAt: now }));
+        // Tagged for its own work and routed by that tag, as if the AI had read it.
+        const tag = { name: request.tag || request.kind, isNew: !findMasterTag(master, request.tag || request.kind), description: REQUEST_TAG_TEXT[request.kind], reason: "Separate request in an order mail" };
+        await applyAiResult(db, newTaskId, { tags: [tag], summary: request.detail || request.title, noAction: false, suggestDone: false, references: {}, needFiles: [], orderMail: "none", otherRequests: [] }, master, model);
+        await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'AI', 'system', ?, ?)", [crypto.randomUUID(), newTaskId, `Made by AI from an order mail (task "${orderTitle.slice(0, 150)}"). The order is handled there; this task is for: ${request.detail || request.title}`.slice(0, 2000), now]);
+        await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'AI', 'system', ?, ?)", [crypto.randomUUID(), taskId, `This mail also asked for other work; moved to its own task by AI: "${request.title}".`.slice(0, 2000), now]);
+        made.push(newTaskId);
+    }
+    return made;
 }
 let running = false;
 /** Tags a few waiting tasks. One run at a time; no database connection is held while the AI answers. */

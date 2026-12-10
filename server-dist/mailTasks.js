@@ -317,6 +317,22 @@ async function taskOfSameMail(db, mail) {
             matches.add(String(row.taskId));
     return matches.size === 1 ? [...matches][0] : "";
 }
+/**
+ * Tasks the AI split off an order mail (artwork, sample, ...) are told when a later mail of the
+ * conversation arrives; the mail itself stays with the order task.
+ */
+async function tellSplitTasks(db, taskId, mail) {
+    const [rows] = await db.query("SELECT `alertKey` FROM `task_alerts` WHERE `alertKey` LIKE ?", [`split-of:${taskId}:%`]);
+    const ids = rows.map((row) => String(row.alertKey).split(":")[2]).filter(Boolean);
+    if (!ids.length)
+        return;
+    const [titleRows] = await db.query("SELECT `title` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
+    const title = String(titleRows[0]?.title || "");
+    const [open] = await db.query("SELECT `id` FROM `tasks` WHERE `id` IN (?)", [ids]);
+    for (const row of open) {
+        await addSystemRemark(db, String(row.id), `New mail in the conversation from ${String(mail.sender || "unknown sender")} (subject "${String(mail.subject || "").slice(0, 150)}"); it is on the order task "${title.slice(0, 150)}".`);
+    }
+}
 /** Turns one stored mail into a task, or adds it to the task of its conversation. */
 export async function processMailIntoTask(db, mail, users) {
     const userIdByEmail = new Map(users.map((user) => [user.email, user.id]));
@@ -396,6 +412,7 @@ export async function processMailIntoTask(db, mail, users) {
             await addSystemRemark(db, taskId, takenUpBy
                 ? `Moved to In Progress: reply sent by ${takenUpBy}.`
                 : `New mail in this conversation from ${String(mail.sender || "unknown sender")}${reopened ? ". Task reopened." : "."}`);
+            await tellSplitTasks(db, taskId, mail);
         }
         else {
             taskId = crypto.randomUUID();
