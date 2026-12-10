@@ -7,6 +7,8 @@ import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import {
   computeSalesAuditByFirm,
+  planTallyRateFix,
+  type TallyRateFixPlan,
   salesAuditDateRange,
   type SalesAuditAppInvoice,
   type SalesAuditDetail,
@@ -156,6 +158,57 @@ export function AuditDashboard() {
       await load();
     } catch (applyError) {
       setNotice(`Could not update dates: ${(applyError as Error).message}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const ratePlans = useMemo(() => (result?.rows || []).map(planTallyRateFix).filter(Boolean) as TallyRateFixPlan[], [result]);
+  const [rateDialog, setRateDialog] = useState<null | { updated: any[]; skipped: any[]; plans: TallyRateFixPlan[] }>(null);
+
+  const callRateFix = async (plans: TallyRateFixPlan[], preview: boolean) => {
+    const response = await fetch("/api/sales-audit/apply-tally-rate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+      body: JSON.stringify({
+        preview,
+        plans: plans.map((plan) => ({ invoiceId: plan.invoiceId, voucherId: plan.voucherId, interState: plan.interState, lines: plan.lines.map((line) => ({ lineId: line.lineId, rate: line.newRate, gstRate: line.newGstRate })) })),
+      }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
+    return body as { updated: any[]; skipped: any[] };
+  };
+
+  const previewRateFix = async () => {
+    if (!ratePlans.length || applying) return;
+    setApplying(true);
+    setNotice("");
+    try {
+      const ready = ratePlans.filter((plan) => !plan.problem);
+      const body = ready.length ? await callRateFix(ready, true) : { updated: [], skipped: [] };
+      const clientSkipped = ratePlans.filter((plan) => plan.problem).map((plan) => ({ invoiceNo: plan.invoiceNo, reason: plan.problem }));
+      setRateDialog({ updated: body.updated || [], skipped: [...clientSkipped, ...(body.skipped || [])], plans: ready });
+    } catch (previewError) {
+      setNotice(`Could not prepare the rate/GST update: ${(previewError as Error).message}`);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const confirmRateFix = async () => {
+    if (!rateDialog) return;
+    const ids = new Set(rateDialog.updated.map((item) => item.invoiceId));
+    const plans = rateDialog.plans.filter((plan) => ids.has(plan.invoiceId));
+    if (!plans.length) return setRateDialog(null);
+    setApplying(true);
+    try {
+      const body = await callRateFix(plans, false);
+      setNotice(`Rate / GST % updated from Tally on ${(body.updated || []).length} invoice(s).${body.skipped?.length ? ` Skipped ${body.skipped.length}.` : ""}`);
+      setRateDialog(null);
+      await load();
+    } catch (applyError) {
+      setNotice(`Could not update rate / GST: ${(applyError as Error).message}`);
     } finally {
       setApplying(false);
     }
@@ -352,6 +405,11 @@ export function AuditDashboard() {
               {applying ? "Updating…" : `Apply Tally round off in App (${count(roundOffRows.length)})`}
             </button>
           ) : null}
+          {isAdmin && ratePlans.length ? (
+            <button type="button" onClick={() => void previewRateFix()} disabled={applying} className="rounded border border-white bg-rose-600 px-2 py-1 text-[11px] font-black normal-case tracking-normal text-white hover:bg-rose-700 disabled:opacity-60">
+              {applying ? "Working…" : `Apply Tally rate/GST in App (${count(ratePlans.length)})`}
+            </button>
+          ) : null}
           {isAdmin && dateRows.length ? (
             <button type="button" onClick={() => void applyTallyDate()} disabled={applying} className="rounded border border-white bg-amber-600 px-2 py-1 text-[11px] font-black normal-case tracking-normal text-white hover:bg-amber-700 disabled:opacity-60">
               {applying ? "Updating…" : `Apply Tally date in App (${count(dateRows.length)})`}
@@ -449,6 +507,53 @@ export function AuditDashboard() {
           </table>
         </div>
       </section>
+
+      {rateDialog ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => !applying && setRateDialog(null)}>
+          <div className="max-h-[85vh] w-full max-w-4xl overflow-auto rounded-lg border-2 border-black bg-white p-4" onClick={(event) => event.stopPropagation()}>
+            <h3 className="text-lg font-black uppercase">Apply Tally rate / GST % in App — {activeFirmName}</h3>
+            <p className="mt-1 text-xs font-semibold text-slate-600">Line rate and GST % become Tally's; amounts, taxes and totals are recalculated and the round off makes the total equal Tally. Qty is not changed. Nothing is saved until you click Apply.</p>
+            <table className="mt-3 min-w-full text-xs">
+              <thead className="bg-slate-100 text-[10px] uppercase">
+                <tr>
+                  <th className="px-2 py-1 text-left">Invoice</th>
+                  <th className="px-2 py-1 text-left">Rate (old → new)</th>
+                  <th className="px-2 py-1 text-left">GST % (old → new)</th>
+                  <th className="px-2 py-1 text-right">Old total</th>
+                  <th className="px-2 py-1 text-right">New total</th>
+                  <th className="px-2 py-1 text-right">Tally</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {rateDialog.updated.length === 0 ? (
+                  <tr><td colSpan={6} className="px-2 py-3 text-center font-bold text-slate-500">No invoice can be updated automatically.</td></tr>
+                ) : rateDialog.updated.map((item) => (
+                  <tr key={item.invoiceId}>
+                    <td className="px-2 py-1 font-bold">{item.invoiceNo}<div className="text-[10px] text-slate-500">{item.tallyVoucherNo}</div></td>
+                    <td className="px-2 py-1">{item.lines.map((line: any) => <div key={line.id}>{line.oldRate} → <b>{line.rate}</b> <span className="text-slate-500">(qty {line.qty})</span></div>)}</td>
+                    <td className="px-2 py-1">{item.lines.map((line: any) => <div key={line.id}>{line.oldGstRate}% → <b>{line.gstRate}%</b></div>)}</td>
+                    <td className="px-2 py-1 text-right">{money(item.oldTotal)}</td>
+                    <td className="px-2 py-1 text-right font-black">{money(item.newTotal)}</td>
+                    <td className="px-2 py-1 text-right">{money(item.tallyTotal)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {rateDialog.skipped.length ? (
+              <div className="mt-3 rounded border border-amber-700 bg-amber-50 p-2 text-xs">
+                <div className="font-black uppercase text-amber-800">Not changed ({rateDialog.skipped.length}) — check these by hand</div>
+                {rateDialog.skipped.map((item, index) => <div key={index}>{item.invoiceNo || item.invoiceId}: {item.reason}</div>)}
+              </div>
+            ) : null}
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setRateDialog(null)} disabled={applying} className="rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase">Cancel</button>
+              <button type="button" onClick={() => void confirmRateFix()} disabled={applying || !rateDialog.updated.length} className="rounded border-2 border-black bg-rose-600 px-3 py-2 text-xs font-black uppercase text-white disabled:opacity-50">
+                {applying ? "Saving…" : `Apply to ${rateDialog.updated.length} invoice(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
