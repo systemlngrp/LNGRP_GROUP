@@ -1136,6 +1136,15 @@ function positionFloatingHeader(state: FloatingHeader, viewTop: number) {
     cell.style.transform = "";
     cell.style.zIndex = "41";
   });
+  // Pinned-right header cells (e.g. the NPD APP Edit column): keep them at the right edge of the view.
+  clone.querySelectorAll<HTMLElement>("[data-frozen-right]").forEach((cell) => {
+    const natural = tableRect.left + cell.offsetLeft + cell.offsetWidth;
+    cell.style.position = "relative";
+    cell.style.left = `${Math.min(0, Math.round(Math.min(frame.right, tableRect.right) - natural))}px`;
+    cell.style.right = "";
+    cell.style.transform = "";
+    cell.style.zIndex = "41";
+  });
   if (box.hidden) box.hidden = false;
 }
 

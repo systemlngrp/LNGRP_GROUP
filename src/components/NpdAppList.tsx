@@ -164,7 +164,7 @@ export function NpdAppList<T extends { id?: string }>({
       <div className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
-            <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}{onEdit && <th rowSpan={filtersShown ? 2 : 1} style={{ position: "sticky", right: 0, zIndex: 32 }} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
+            <tr>{shownColumns.map((column) => <th key={column.key} className="border border-slate-600 px-2 py-2 text-left whitespace-nowrap">{column.label}</th>)}{onEdit && <th data-frozen-right="" rowSpan={filtersShown ? 2 : 1} style={{ position: "sticky", right: 0, zIndex: 32 }} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
             {filtersShown && <tr>{shownColumns.map((column) => (
               <th key={column.key} className="border border-slate-600 bg-slate-700 p-1">
                 <input value={columnFilters[column.key] || ""} onChange={(event) => { setColumnFilters((prev) => ({ ...prev, [column.key]: event.target.value })); pagination.setPage(1); }} placeholder="Filter…" className="h-7 w-full min-w-[70px] rounded border border-slate-400 bg-white px-1.5 text-xs font-normal normal-case text-slate-900" />
