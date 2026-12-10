@@ -55,6 +55,9 @@ const isWithinDateRange = (value: string, fromDate: string, toDate: string) => {
   return true;
 };
 
+// How the order reached us (owner, 10-Dec-2026): Email or WhatsApp for AI orders, Manual otherwise.
+const orderModeLabel = (order: { orderBy?: string; orderMode?: string }) => String(order.orderMode || "").trim() || (order.orderBy === "AI" ? "" : "Manual");
+
 export function OrdersMaster() {
   const navigate = useNavigate();
   const [orders] = useData<Order>("orders", [], { firmScope: "all" });
@@ -618,7 +621,7 @@ export function OrdersMaster() {
                   </td>
                   <td className="min-w-[200px] max-w-[320px] border border-black px-3 py-2 text-xs whitespace-normal break-words">{(cancelRemarksByOrderId.get(row.order.id) || []).map((line, index) => <div key={index}>{line}</div>)}</td>
                   <td className="border border-black px-3 py-2 text-right">{formatAmount(row.pendingQty)}</td>
-                  <td className="border border-black px-3 py-2">{row.orderByName}</td>
+                  <td className="border border-black px-3 py-2">{row.orderByName || (row.order.orderBy === "AI" ? "AI" : "")}{orderModeLabel(row.order) ? <div className="text-[11px] font-semibold text-slate-600">Mode: {orderModeLabel(row.order)}</div> : null}</td>
                   <OrderApprovalCells order={row.order} tdClassName="border border-black px-3 py-2" />
                 </tr>
               ))

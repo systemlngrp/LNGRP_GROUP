@@ -787,6 +787,7 @@ export interface Order {
   rate?: number;
   orderAmount?: number;
   orderBy?: string;
+  orderMode?: string;
   poType?: POType;
   remarks?: string;
   status?: "Pending PH" | "Approved" | "Pending Scheduling" | "Scheduled" | "Cancelled";

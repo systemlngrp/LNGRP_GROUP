@@ -30,6 +30,7 @@ type AiOrder = {
   poDate?: string;
   status?: string;
   aiTaskId?: string;
+  orderMode?: string;
   aiNote?: string;
   remarks?: string;
   taskTitle?: string;
@@ -135,6 +136,7 @@ export function OrdersPendingAiApproval() {
               <th className={th}>Qty</th>
               <th className={th}>Rate</th>
               <th className={th}>Schedule</th>
+              <th className={th}>Mode</th>
               <th className={th}>From mail</th>
               <th className={th}>Remark</th>
               <th className={th}>Action</th>
@@ -181,6 +183,7 @@ export function OrdersPendingAiApproval() {
                     />
                   </td>
                   <td className={`${td} whitespace-nowrap text-xs`}>{row.schedules.length ? row.schedules.map((entry) => <div key={`${entry.date}-${entry.qty}`}>{formatDate(entry.date)} · {fmt(entry.qty)}</div>) : "-"}</td>
+                  <td className={`${td} whitespace-nowrap text-xs font-bold`}>{row.orderMode || "-"}</td>
                   <td className={`${td} min-w-[180px] text-xs`}>{row.aiTaskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.aiTaskId)}`} className="font-semibold text-indigo-700 underline">{row.taskTitle || "Open task"}</a> : "-"}</td>
                   <td className={td}><input type="text" value={edit.remark || ""} onChange={(event) => setEdit(row.id, { remark: event.target.value })} maxLength={500} placeholder="Needed to reject" className="h-9 w-44 rounded border-2 border-black bg-yellow-50 px-2 text-xs" /></td>
                   <td className={`${td} whitespace-nowrap`}>
