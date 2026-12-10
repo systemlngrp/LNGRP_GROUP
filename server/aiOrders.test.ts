@@ -49,7 +49,7 @@ function makeDb() {
     CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT, gstNo TEXT, orderFirmId TEXT, active TEXT);
     CREATE TABLE firms (id TEXT PRIMARY KEY, firmName TEXT, shortName TEXT);
     CREATE TABLE npd (id TEXT PRIMARY KEY, erp TEXT, itemName TEXT, rate TEXT, companyId TEXT, customerName TEXT);
-    CREATE TABLE orders (id TEXT PRIMARY KEY, orderNo TEXT, orderDate TEXT, firmId TEXT, companyId TEXT, itemId TEXT, itemDescription TEXT, qty REAL, rate REAL, poNumber TEXT, poDate TEXT, status TEXT, aiApproval TEXT, aiTaskId TEXT, orderBy TEXT);
+    CREATE TABLE orders (id TEXT PRIMARY KEY, orderNo TEXT, orderDate TEXT, firmId TEXT, companyId TEXT, itemId TEXT, itemDescription TEXT, qty REAL, rate REAL, poNumber TEXT, poDate TEXT, status TEXT, aiApproval TEXT, aiTaskId TEXT, orderBy TEXT, aiApprovedBy TEXT);
     CREATE TABLE orders_schedule (id TEXT PRIMARY KEY, orderId TEXT, scheduledDate TEXT, qty REAL);
     CREATE TABLE order_qty_requests (id TEXT PRIMARY KEY, orderId TEXT, status TEXT);
     CREATE TABLE unlinked_schedules (id TEXT PRIMARY KEY, uschNo TEXT, companyId TEXT, itemId TEXT, itemName TEXT, scheduledDate TEXT, qty REAL, status TEXT);
@@ -292,6 +292,33 @@ describe("AI orders", () => {
     assert.equal(orders.parseExtractions('{"kind":"schedule","partyName":"B","pos":[{"lines":[{"description":"Box","qty":5}]}]}')[0].partyName, "B");
     assert.equal(orders.parseExtraction('{"orders":[{"kind":"new_order","partyName":"C","pos":[]}]}').partyName, "C");
     assert.equal(orders.verbalPoNumber("2026-12-10", "77001"), "VERBAL-10/12/26-77001");
+  });
+
+  it("marks an order task Done by AI only when all its AI work is complete", async () => {
+    orders.resetAiOrderSchemaForTests();
+    const { db, sqlite } = makeDb();
+    await orders.ensureAiOrderSchema(db);
+    const now = new Date().toISOString();
+    const task = (id: string) => sqlite.prepare("INSERT INTO tasks VALUES (?, 'x', 'Assigned', 'System', 0, '', '', ?, ?, ?, 'System')").run(id, now, now, now);
+    const line = (taskId: string, outcome: string, orderId: string | null) => sqlite.prepare("INSERT INTO ai_order_lines (id, taskId, mailId, kind, outcome, orderId, note, createdAt) VALUES (?, ?, 'm', 'new_order', ?, ?, ?, ?)").run(`${taskId}-${outcome}-${orderId}`, taskId, outcome, orderId, outcome, now);
+    sqlite.exec(`INSERT INTO orders (id, orderNo, status, aiApproval, aiApprovedBy) VALUES ('o1', 'ORD/11350', 'Pending PH', 'Pending', NULL), ('o2', 'ORD/11351', 'Pending Scheduling', NULL, NULL), ('o3', 'ORD/11352', 'Cancelled', 'Rejected', 'Vivek')`);
+    task("a"); line("a", "Punched", "o1");
+    // Not yet approved: stays open.
+    assert.equal(await orders.markTaskDoneIfComplete(db, "a"), false);
+    sqlite.exec("UPDATE orders SET aiApproval = 'Approved', aiApprovedBy = 'Vivek Agarwal' WHERE id = 'o1'");
+    assert.equal(await orders.markTaskDoneIfComplete(db, "a"), true);
+    assert.deepEqual(Object.values(sqlite.prepare("SELECT status, statusByName FROM tasks WHERE id = 'a'").get() as any), ["Done", "AI"]);
+    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 'a'").all() as any[]).some((row) => row.remark === "Marked Done by AI: order ORD/11350 approved by Vivek Agarwal."));
+    // A schedule added to its order completes the task.
+    task("b"); line("b", "Scheduled", "o2");
+    assert.equal(await orders.markTaskDoneIfComplete(db, "b"), true);
+    // A skipped line, a rejected order, an unlinked schedule or a mail still to read: open.
+    task("c"); line("c", "Punched", "o1"); line("c", "Skipped", null);
+    task("d"); line("d", "Punched", "o3");
+    task("e"); line("e", "Unlinked", null);
+    task("f"); line("f", "Punched", "o1");
+    sqlite.exec(`INSERT INTO ai_order_jobs (id, mailId, taskId, kind, status, attempts, createdAt, updatedAt) VALUES ('j', 'mf', 'f', 'new_order', 'Waiting', 0, '${now}', '${now}')`);
+    for (const id of ["c", "d", "e", "f"]) assert.equal(await orders.markTaskDoneIfComplete(db, id), false, id);
   });
 
   it("adds a schedule to its one pending order, and raises a qty change for a revised PO", async () => {
