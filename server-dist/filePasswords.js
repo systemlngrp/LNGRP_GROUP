@@ -15,15 +15,19 @@ const OLD_TYPES = new Set(["All files", "PDF", "Zip"]); // file types saved by t
 const cleanType = (value) => { const text = String(value ?? "").replace(/\s+/g, " ").trim().slice(0, 40); return !text || OLD_TYPES.has(text) ? "Purchase Order" : text; };
 const UNLOCKED_SUFFIX = " (unlocked)";
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
+/**
+ * Password Master (owner, 10-Dec-2026): not for every Admin. Only the Super Admin (System Admin
+ * login) and users who have the Password Master tick in Users, Admins included.
+ */
 export function canUsePasswordMaster(user) {
     if (!user)
         return false;
-    if (user.role === "Admin")
+    const login = [user.userId, user.email].map((value) => String(value || "").trim().toLowerCase());
+    if (user.role === "Admin" && login.includes("system.lngrp.in"))
         return true;
     if (String(user.status || "Active") !== "Active")
         return false;
-    const list = user.menuAccess || [];
-    return list.includes("*") || list.includes(PASSWORD_MASTER_MENU);
+    return (user.menuAccess || []).includes(PASSWORD_MASTER_MENU);
 }
 // ---- Encryption of stored passwords ----
 const key = () => crypto.createHash("sha256").update(`file-passwords:${String(process.env.FILE_PASSWORDS_KEY || AUTH_SECRET)}`).digest();
