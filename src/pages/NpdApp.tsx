@@ -105,7 +105,6 @@ export function NpdAppCompanies() {
       onAdd={() => setForm({ record: null })}
       onEdit={(row) => setForm({ record: row })}
       title="NPD APP – Companies"
-      subtitle="Customers with their contact, GST and follow-up details. Add / Edit work in trial mode until switch-over from AppSheet."
       rows={sorted}
       loading={Boolean(loading)}
       columns={columns}
@@ -367,7 +366,7 @@ export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } 
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}
       title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
-      subtitle={incomplete ? "NPD items with no Box Type and no RAPC (AppSheet: Incomplete Item). Use Edit to complete them." : undefined}
+      subtitle={undefined}
       rows={sorted}
       loading={loading}
       columns={tableColumns}
@@ -602,7 +601,6 @@ export function NpdAppPendingApproval() {
       </div>
       <NpdAppList
         title="NPD APP – Item Pending Approval"
-        subtitle="Every PHP and Plate item not yet approved (no Approval Timestamp)."
         rows={rows}
         loading={loading}
         columns={columns}
