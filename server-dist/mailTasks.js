@@ -1110,6 +1110,31 @@ export function registerMailTasks(app, deps) {
         }
     });
     // System Admin: rename a tag, edit its description and other names, or mark it as reviewed.
+    // System Admin: add a tag to the Task Tags Master by hand (owner, 11-Dec-2026).
+    app.post("/api/task-tags", async (req, res) => {
+        try {
+            const ctx = await guard(req, res);
+            if (!ctx)
+                return;
+            const { db, user } = ctx;
+            if (!isSuper(user))
+                return res.status(403).json({ error: "Only the System Admin can change the Task Tags Master." });
+            const name = cleanTagName(req.body?.name);
+            if (!name)
+                return res.status(400).json({ error: "A tag name is 1 to 4 words, without numbers." });
+            const master = await loadMasterTags(db);
+            const clash = master.find((entry) => findMasterTag([entry], name));
+            if (clash)
+                return res.status(400).json({ error: `"${clash.name}" already means this.` });
+            const description = String(req.body?.description || "").trim().slice(0, 500);
+            const id = crypto.randomUUID();
+            await db.query("INSERT INTO `task_tags` (`id`, `name`, `description`, `otherNames`, `createdBy`, `createdReason`, `isNew`, `status`, `createdAt`) VALUES (?, ?, ?, '[]', ?, 'Added by hand', 0, 'Active', ?)", [id, name, description, String(user.name || "System Admin").slice(0, 100), new Date().toISOString()]);
+            return res.json({ ok: true, id, name });
+        }
+        catch (error) {
+            return fail(res, "Adding the tag", error);
+        }
+    });
     app.post("/api/task-tags/:id", async (req, res) => {
         try {
             const ctx = await guard(req, res);
