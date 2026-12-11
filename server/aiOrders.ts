@@ -370,7 +370,7 @@ export function matchCompany(companies: CompanyRow[], partyName: string, gstin: 
   return { reason: `Party "${partyName}" was not found in Companies Master.` };
 }
 
-async function loadCompanies(db: Db): Promise<CompanyRow[]> {
+export async function loadCompanies(db: Db): Promise<CompanyRow[]> {
   const [rows] = await db.query("SELECT * FROM `companies`");
   return (rows as any[]).filter((row) => String(row.active || "") !== "No").map((row) => ({ id: String(row.id), name: String(row.name || ""), gstNo: String(row.gstNo || ""), orderFirmId: String(row.orderFirmId || ""), address: String(row.address || "") }));
 }

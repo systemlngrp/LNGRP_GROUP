@@ -460,6 +460,16 @@ export const NAVIGATION: NavGroup[] = [
     ],
   },
   {
+    // Receipts (owner, 11-Dec-2026): money received from customers, read by AI from payment advices.
+    section: "Receipts",
+    color: "bg-emerald-700",
+    items: [
+      { name: "Pending Receipt Approval", href: "/receipts/pending-approval", icon: UserCheck },
+      { name: "AI Receipts Register", href: "/receipts/register", icon: Database },
+      { name: "Pending Tally Posting", href: "/receipts/pending-tally", icon: FileText },
+    ],
+  },
+  {
     section: "Production",
     color: "bg-emerald-700",
     items: [

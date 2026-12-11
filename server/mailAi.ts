@@ -10,6 +10,7 @@ import type mysql from "mysql2/promise";
 import { GoogleGenAI } from "@google/genai";
 import { AI_ORDERS_ENABLED, GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_THINKING, MAIL_TAG_ROUTING } from "./config.js";
 import { processOrderQueue, queueTaskOrderMails, rereadOrderTasksOnce, type OrderKind } from "./aiOrders.js";
+import { processReceiptQueue } from "./aiReceipts.js";
 import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
 import { storedFilePath } from "./mailIntake.js";
 import { joinSameMatter } from "./taskMerge.js";
@@ -674,7 +675,9 @@ export async function runAiOrders(db: Db, model: string): Promise<void> {
       return parts;
     };
     const outcome = await processOrderQueue(db, makeGenerate(model), readOrderFiles, isAiServiceError);
-    if (outcome === "service-down") {
+    // Customer payment advices are read into the AI Receipts Register the same way (owner, 11-Dec-2026).
+    const receiptOutcome = outcome === "service-down" ? outcome : await processReceiptQueue(db, makeGenerate(model), readOrderFiles, isAiServiceError).catch((error) => { console.warn(`${LOG} AI receipts failed:`, (error as Error).message); return "ok" as const; });
+    if (outcome === "service-down" || receiptOutcome === "service-down") {
       pausedUntil = Date.now() + SERVICE_PAUSE_MS;
       pauseReason = pauseReason || "The AI service is not answering.";
       console.warn(`${LOG} AI service is not answering; AI orders paused for 10 minutes.`);

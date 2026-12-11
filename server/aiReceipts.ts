@@ -1,0 +1,617 @@
+/**
+ * AI Receipts Register (owner, 11-Dec-2026).
+ *
+ * Money we RECEIVE from customers. A mail or WhatsApp tagged "Customer Payment Received" is read
+ * by the AI (mail text and its PDF / Excel files): payer, date, mode, UTR / cheque no., gross,
+ * TDS, other deductions, net and the invoices it settles. The receipt waits in Pending Receipt
+ * Approval; the accountant corrects it (a remark for every correction) and approves it (it gets
+ * the firm's Receipt No.) or rejects it. Approved receipts wait in Pending Tally Posting until
+ * the Tally script on the office PC posts them and reports back (voucher no. / ID, or the error).
+ *
+ * Invoices are matched ONLY by the Tally Invoice No. of the customer's invoices (owner): spaces,
+ * dashes, slashes and the year part do not matter; a line that fits no invoice, or more than one,
+ * is marked for the accountant. A receipt with the same customer and UTR, or the same customer,
+ * net amount and date, is not added twice.
+ */
+import crypto from "node:crypto";
+import type express from "express";
+import { AI_RECEIPTS_ENABLED, AI_RECEIPTS_FROM } from "./config.js";
+import { gstSiblings, loadCompanies, matchCompany, normalizeParty, type CompanyRow } from "./aiOrders.js";
+
+type Db = { query: (sql: string, params?: any[]) => Promise<any> };
+type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
+type Generate = (parts: Part[]) => Promise<string>;
+type FileReader = (files: any[]) => Promise<Part[]>;
+type User = { id: string; name?: string; email?: string | null; role?: string; status?: string; menuAccess?: string[] };
+
+const LOG = "[AI_RECEIPTS]";
+const MAX_ATTEMPTS = 3;
+const BODY_CHARS = 12_000;
+export const RECEIPT_TAG = "customer payment received";
+export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/register", "/receipts/pending-tally"];
+export const MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Other"];
+
+const nowIso = () => new Date().toISOString();
+const num = (value: unknown) => { const n = Number(String(value ?? "").replace(/[,₹\s]/g, "")); return Number.isFinite(n) ? n : 0; };
+const money = (value: number) => Math.round(value * 100) / 100;
+const clean = (value: unknown, max = 200) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const toDate = (value: unknown) => { const text = clean(value, 20); return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : ""; };
+const rupees = (value: number) => `₹${money(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const looseRef = (value: unknown) => String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+export type Deps = {
+  /** Next document number in a firm's series (e.g. LNCB2/RCPT/26-27/00001). */
+  newReceiptNo: (firmId: string, date: string) => Promise<string>;
+};
+let deps: Deps | null = null;
+export function setAiReceiptDeps(value: Deps | null) { deps = value; }
+
+// ---------- schema ----------
+
+let schemaReady = false;
+export function resetAiReceiptSchemaForTests() { schemaReady = false; }
+export async function ensureReceiptSchema(db: Db) {
+  if (schemaReady) return;
+  await db.query(`CREATE TABLE IF NOT EXISTS \`receipts\` (
+    \`id\` VARCHAR(36) NOT NULL PRIMARY KEY,
+    \`receiptNo\` VARCHAR(60) NULL,
+    \`firmId\` VARCHAR(64) NULL, \`firmName\` VARCHAR(255) NULL,
+    \`companyId\` VARCHAR(64) NULL, \`companyName\` VARCHAR(255) NULL, \`payerText\` VARCHAR(255) NULL,
+    \`receiptDate\` VARCHAR(10) NULL, \`mode\` VARCHAR(20) NULL, \`reference\` VARCHAR(100) NULL, \`documentNo\` VARCHAR(100) NULL,
+    \`grossAmount\` DECIMAL(15,2) NOT NULL DEFAULT 0, \`tdsAmount\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+    \`otherDeductions\` DECIMAL(15,2) NOT NULL DEFAULT 0, \`netAmount\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+    \`source\` VARCHAR(20) NULL, \`taskId\` VARCHAR(36) NULL, \`mailId\` VARCHAR(36) NULL, \`aiNote\` TEXT NULL,
+    \`status\` VARCHAR(20) NOT NULL DEFAULT 'Pending',
+    \`createdBy\` VARCHAR(120) NULL, \`createdAt\` VARCHAR(40) NULL, \`updatedAt\` VARCHAR(40) NULL,
+    \`approvedBy\` VARCHAR(120) NULL, \`approvedAt\` VARCHAR(40) NULL, \`remark\` TEXT NULL, \`corrections\` TEXT NULL,
+    \`tallyStatus\` VARCHAR(20) NULL, \`tallyVoucherNo\` VARCHAR(100) NULL, \`tallyVoucherId\` VARCHAR(100) NULL,
+    \`tallyVoucherDate\` VARCHAR(20) NULL, \`tallyPostedAt\` VARCHAR(40) NULL, \`tallyError\` TEXT NULL, \`tallyAttempts\` INT NOT NULL DEFAULT 0,
+    KEY \`idx_receipts_status\` (\`status\`), KEY \`idx_receipts_company\` (\`companyId\`), KEY \`idx_receipts_tally\` (\`tallyStatus\`)
+  )`);
+  await db.query(`CREATE TABLE IF NOT EXISTS \`receipt_lines\` (
+    \`id\` VARCHAR(36) NOT NULL PRIMARY KEY,
+    \`receiptId\` VARCHAR(36) NOT NULL, \`lineNo\` INT NOT NULL DEFAULT 0,
+    \`invoiceText\` VARCHAR(120) NULL, \`tallyInvNo\` VARCHAR(120) NULL, \`invoiceId\` VARCHAR(64) NULL, \`invoiceDate\` VARCHAR(20) NULL,
+    \`amount\` DECIMAL(15,2) NOT NULL DEFAULT 0, \`tds\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+    \`deductions\` DECIMAL(15,2) NOT NULL DEFAULT 0, \`net\` DECIMAL(15,2) NOT NULL DEFAULT 0,
+    \`matchStatus\` VARCHAR(20) NULL, \`note\` VARCHAR(500) NULL,
+    KEY \`idx_receipt_lines_receipt\` (\`receiptId\`)
+  )`);
+  await db.query(`CREATE TABLE IF NOT EXISTS \`ai_receipt_jobs\` (
+    \`id\` VARCHAR(36) NOT NULL PRIMARY KEY,
+    \`mailId\` VARCHAR(36) NOT NULL, \`taskId\` VARCHAR(36) NOT NULL,
+    \`status\` VARCHAR(20) NOT NULL DEFAULT 'Waiting', \`attempts\` INT NOT NULL DEFAULT 0, \`note\` TEXT NULL,
+    \`createdAt\` VARCHAR(40) NULL, \`updatedAt\` VARCHAR(40) NULL,
+    UNIQUE KEY \`uq_ai_receipt_jobs_mail\` (\`mailId\`)
+  )`);
+  schemaReady = true;
+}
+
+// ---------- invoice matching (Tally Invoice No. only) ----------
+
+export type InvoiceRow = { id: string; companyId: string; firmId: string; tallyInvNo: string; tallyInvDate: string; date: string; total: number };
+
+/** A Tally invoice number compared loosely: letters and digits only, and the same without the year part. */
+export function invoiceKeys(value: unknown) {
+  const text = String(value ?? "").toUpperCase();
+  const full = text.replace(/[^A-Z0-9]/g, "");
+  // Year parts like 26-27, 2026-27, 2026-2027, 26/27.
+  const noYear = text.replace(/\b(20)?\d{2}\s*[-/]\s*(20)?\d{2}\b/g, " ").replace(/[^A-Z0-9]/g, "");
+  const tail = (text.match(/(\d+)\D*$/)?.[1] || "").replace(/^0+/, "");
+  return { full, noYear, tail };
+}
+
+/**
+ * The customer's invoice (by Tally Invoice No.) a payment line names: exact first, then without
+ * the year part, then by its number alone. More than one candidate is never guessed: the latest
+ * invoice dated on or before the payment wins only when the others are older than a year.
+ */
+export function matchInvoice(text: string, invoices: InvoiceRow[], receiptDate: string): { invoice?: InvoiceRow; status: "Matched" | "Check invoice" | "Not found"; note?: string } {
+  const want = invoiceKeys(text);
+  if (!want.full) return { status: "Not found", note: "No invoice number" };
+  const withNo = invoices.filter((row) => row.tallyInvNo);
+  const pick = (list: InvoiceRow[]) => {
+    if (list.length === 1) return { invoice: list[0], status: "Matched" as const };
+    if (list.length > 1) {
+      // Same number in different years: the one within a year before the payment, if only one is.
+      const day = receiptDate || nowIso().slice(0, 10);
+      const yearAgo = new Date(new Date(`${day}T00:00:00Z`).getTime() - 370 * 86400000).toISOString().slice(0, 10);
+      const recent = list.filter((row) => { const d = (row.tallyInvDate || row.date || "").slice(0, 10); return d && d <= day && d >= yearAgo; });
+      if (recent.length === 1) return { invoice: recent[0], status: "Matched" as const };
+      return { status: "Check invoice" as const, note: `Fits ${list.length} invoices: ${list.slice(0, 4).map((row) => row.tallyInvNo).join(", ")}` };
+    }
+    return null;
+  };
+  return pick(withNo.filter((row) => invoiceKeys(row.tallyInvNo).full === want.full))
+    || pick(withNo.filter((row) => want.noYear && invoiceKeys(row.tallyInvNo).noYear === want.noYear))
+    || pick(withNo.filter((row) => want.tail && invoiceKeys(row.tallyInvNo).tail === want.tail))
+    || { status: "Not found", note: "No invoice of this customer has this Tally Invoice No." };
+}
+
+async function loadInvoices(db: Db, companyIds: string[]): Promise<InvoiceRow[]> {
+  if (!companyIds.length) return [];
+  const [rows] = await db.query("SELECT `id`, `companyId`, `firmId`, `tallyInvNo`, `tallyInvDate`, `date`, `totalAfterGst` FROM `invoices` WHERE `companyId` IN (?) AND COALESCE(`tallyInvNo`, '') <> ''", [companyIds]);
+  return (rows as any[]).map((row) => ({ id: String(row.id), companyId: String(row.companyId || ""), firmId: String(row.firmId || ""), tallyInvNo: String(row.tallyInvNo || ""), tallyInvDate: String(row.tallyInvDate || "").slice(0, 10), date: String(row.date || "").slice(0, 10), total: num(row.totalAfterGst) }));
+}
+
+// ---------- AI: reading the payment advice ----------
+
+export type ExtractedLine = { invoiceNo: string; invoiceDate: string; amount: number; tds: number; deductions: number; net: number; note: string };
+export type ExtractedPayment = { payerName: string; payerGstin: string; payeeName: string; paymentDate: string; mode: string; reference: string; documentNo: string; gross: number; tds: number; otherDeductions: number; net: number; lines: ExtractedLine[] };
+
+export function buildReceiptPrompt(mail: { sender: string; subject: string; bodyText: string; receivedAt: string }, fileNames: string[]) {
+  return `You read payment advices for Laxmi Narayan Group (Laxmi Narayan Corrugated Boards LLP Unit-I and Unit-II, Laxmi Narayan Kraft Industries "LNKI", Laxmi Narayan Packaging Industries), manufacturers of corrugated boxes in Assam, India.
+Find every payment that a CUSTOMER has made TO Laxmi Narayan Group in this message (payment advice, remittance advice, "payment released", UTR details). Read the attached files carefully (PDF, Excel, images): the details are often only there.
+A payment made BY Laxmi Narayan Group to a supplier, a demand to pay, an invoice, a ledger statement or a reminder is NOT a payment received: leave it out.
+
+For each payment received give:
+- "payerName": the customer who paid, as written; "payerGstin": their GSTIN if shown, else "".
+- "payeeName": our company / unit it was paid to, as written ("" if not shown).
+- "paymentDate": YYYY-MM-DD (value date or payment date).
+- "mode": one of NEFT, RTGS, IMPS, UPI, Cheque, Cash, Other.
+- "reference": the UTR / bank reference / cheque number exactly as written ("" if none).
+- "documentNo": the customer's own payment or clearing document number ("" if none).
+- "gross": total of the invoices settled before deductions; "tds": TDS deducted; "otherDeductions": all other deductions (debit notes, rejection, shortage, penalty, discount, advance adjusted); "net": the amount actually paid. Numbers only; 0 when not shown.
+- "lines": one per invoice (or debit note) in the advice: "invoiceNo" exactly as written, "invoiceDate" YYYY-MM-DD or "", "amount" (invoice amount), "tds", "deductions", "net" (paid against it; a debit note is negative), "note" (e.g. "debit note", "rejection") or "".
+Never guess a number that is not written.
+When there is no payment received, return "payments": [].
+
+Reply with JSON only:
+{"payments":[{"payerName":"","payerGstin":"","payeeName":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"note":""}]}]}
+
+Attached files: ${fileNames.length ? fileNames.join(", ") : "none"}
+
+MESSAGE START
+From: ${mail.sender}
+Subject: ${mail.subject}
+Received: ${mail.receivedAt}
+
+${String(mail.bodyText || "").slice(0, BODY_CHARS)}
+MESSAGE END`;
+}
+
+function extractJson(textValue: string) {
+  const trimmed = String(textValue || "").trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced?.[1]?.trim() || trimmed;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  return start === -1 || end <= start ? candidate : candidate.slice(start, end + 1);
+}
+
+const modeOf = (value: unknown) => {
+  const text = String(value || "").toUpperCase();
+  return MODES.find((mode) => text.includes(mode.toUpperCase())) || (/CHQ|CHEQUE|CHECK/.test(text) ? "Cheque" : text ? "Other" : "");
+};
+
+/** The AI's reading is untrusted text: keep only the expected fields. */
+export function parsePayments(textValue: string): ExtractedPayment[] {
+  const data = JSON.parse(extractJson(textValue));
+  const list = Array.isArray(data?.payments) ? data.payments : [];
+  return list.slice(0, 10).map((entry: any) => ({
+    payerName: clean(entry?.payerName, 200), payerGstin: clean(entry?.payerGstin, 20).toUpperCase(), payeeName: clean(entry?.payeeName, 200),
+    paymentDate: toDate(entry?.paymentDate), mode: modeOf(entry?.mode), reference: clean(entry?.reference, 100), documentNo: clean(entry?.documentNo, 100),
+    gross: money(num(entry?.gross)), tds: money(num(entry?.tds)), otherDeductions: money(num(entry?.otherDeductions)), net: money(num(entry?.net)),
+    lines: (Array.isArray(entry?.lines) ? entry.lines : []).slice(0, 200).map((line: any) => ({
+      invoiceNo: clean(line?.invoiceNo, 100), invoiceDate: toDate(line?.invoiceDate), amount: money(num(line?.amount)), tds: money(num(line?.tds)),
+      deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 200),
+    })).filter((line: ExtractedLine) => line.invoiceNo || line.net || line.amount),
+  })).filter((entry: ExtractedPayment) => entry.net > 0 || entry.lines.length);
+}
+
+// ---------- receipts ----------
+
+async function taskRemark(db: Db, taskId: string, remark: string) {
+  if (!taskId) return;
+  await db.query(
+    "INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'AI', 'system', ?, ?)",
+    [crypto.randomUUID(), taskId, remark.slice(0, 2000), nowIso()],
+  ).catch(() => undefined);
+}
+
+/** A receipt already in the register (not rejected) for the same payment, or null. */
+export async function duplicateReceipt(db: Db, input: { companyId: string; reference: string; net: number; date: string; excludeId?: string }): Promise<any | null> {
+  if (!input.companyId) return null;
+  const [rows] = await db.query("SELECT `id`, `receiptNo`, `reference`, `netAmount`, `receiptDate`, `status` FROM `receipts` WHERE `companyId` = ? AND `status` <> 'Rejected' AND `id` <> ?", [input.companyId, input.excludeId || ""]);
+  const ref = looseRef(input.reference);
+  return (rows as any[]).find((row) => (ref.length >= 6 && looseRef(row.reference) === ref)
+    || (Math.abs(num(row.netAmount) - input.net) < 0.01 && input.net > 0 && String(row.receiptDate || "") === input.date && Boolean(input.date))) || null;
+}
+
+/** The firm a payment went to: the firm of its matched invoices, else the payee name. */
+function pickFirm(firms: { id: string; name: string }[], invoiceFirms: string[], payeeName: string) {
+  const counts = new Map<string, number>();
+  for (const id of invoiceFirms.filter(Boolean)) counts.set(id, (counts.get(id) || 0) + 1);
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  if (top.length && (top.length === 1 || top[0][1] > top[1][1])) return firms.find((firm) => firm.id === top[0][0]) || null;
+  const want = normalizeParty(payeeName);
+  if (!want) return null;
+  const score = (name: string) => {
+    const a = new Set(want.split(" ")); const b = new Set(normalizeParty(name).split(" "));
+    let common = 0; for (const word of a) if (word.length > 1 && b.has(word)) common += 1;
+    // "Unit-II" and "Unit II" and "Kraft" decide between the firms.
+    const unit = (text: string) => (/\bii\b|unit 2|\b2\b/.test(text) ? "2" : /\bi\b|unit 1|\b1\b/.test(text) ? "1" : "");
+    return common + (unit(want) && unit(want) === unit(normalizeParty(name)) ? 2 : 0);
+  };
+  const ranked = firms.map((firm) => ({ firm, value: score(firm.name) })).sort((a, b) => b.value - a.value);
+  return ranked[0] && ranked[0].value >= 2 && (!ranked[1] || ranked[1].value < ranked[0].value) ? ranked[0].firm : null;
+}
+
+async function loadFirms(db: Db) {
+  const [rows] = await db.query("SELECT `id`, `firmName` FROM `firms`");
+  return (rows as any[]).map((row) => ({ id: String(row.id), name: String(row.firmName || "") }));
+}
+
+/** Matches the lines of a receipt to the customer's invoices (by Tally Invoice No.). */
+export function matchLines(lines: { invoiceText: string }[], invoices: InvoiceRow[], receiptDate: string) {
+  return lines.map((line) => {
+    const found = matchInvoice(line.invoiceText, invoices, receiptDate);
+    return { invoiceId: found.invoice?.id || "", tallyInvNo: found.invoice?.tallyInvNo || "", invoiceDate: found.invoice ? (found.invoice.tallyInvDate || found.invoice.date) : "", firmId: found.invoice?.firmId || "", matchStatus: found.status, note: found.note || "" };
+  });
+}
+
+async function saveLines(db: Db, receiptId: string, lines: any[]) {
+  await db.query("DELETE FROM `receipt_lines` WHERE `receiptId` = ?", [receiptId]);
+  for (const [index, line] of lines.entries()) {
+    await db.query(
+      "INSERT INTO `receipt_lines` (`id`, `receiptId`, `lineNo`, `invoiceText`, `tallyInvNo`, `invoiceId`, `invoiceDate`, `amount`, `tds`, `deductions`, `net`, `matchStatus`, `note`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [crypto.randomUUID(), receiptId, index + 1, clean(line.invoiceText, 120) || null, clean(line.tallyInvNo, 120) || null, clean(line.invoiceId, 64) || null, clean(line.invoiceDate, 20) || null,
+        money(num(line.amount)), money(num(line.tds)), money(num(line.deductions)), money(num(line.net)), clean(line.matchStatus, 20) || null, clean(line.note, 500) || null],
+    );
+  }
+}
+
+/** Saves one payment read by the AI as a receipt waiting for approval (or notes the duplicate). */
+async function savePayment(db: Db, job: { mailId: string; taskId: string }, payment: ExtractedPayment, companies: CompanyRow[], firms: { id: string; name: string }[], source: string) {
+  const { company, reason } = matchCompany(companies, payment.payerName, payment.payerGstin);
+  const date = payment.paymentDate;
+  if (company) {
+    const dup = await duplicateReceipt(db, { companyId: company.id, reference: payment.reference, net: payment.net, date });
+    if (dup) {
+      await taskRemark(db, job.taskId, `AI: payment of ${rupees(payment.net)} from ${company.name}${payment.reference ? ` (ref ${payment.reference})` : ""} is already in the receipts (${dup.receiptNo || "pending approval"}); not added again.`);
+      return "duplicate";
+    }
+  }
+  const invoices = company ? await loadInvoices(db, gstSiblings(companies, company).map((row) => row.id)) : [];
+  const matched = matchLines(payment.lines.map((line) => ({ invoiceText: line.invoiceNo })), invoices, date);
+  const firm = pickFirm(firms, matched.map((line) => line.firmId), payment.payeeName);
+  const gross = payment.gross || money(payment.lines.reduce((sum, line) => sum + line.amount, 0));
+  const notes = [
+    company ? "" : `Customer not decided: ${reason}`,
+    firm ? "" : "Firm not decided from the invoices or the payee; pick it.",
+    matched.some((line) => line.matchStatus !== "Matched") ? `${matched.filter((line) => line.matchStatus !== "Matched").length} invoice line(s) to check.` : "",
+    Math.abs(gross - payment.tds - payment.otherDeductions - payment.net) > 1 && gross ? `Gross ${rupees(gross)} − TDS ${rupees(payment.tds)} − deductions ${rupees(payment.otherDeductions)} ≠ net ${rupees(payment.net)}; check the amounts.` : "",
+  ].filter(Boolean).join(" ");
+  const id = crypto.randomUUID();
+  await db.query(
+    "INSERT INTO `receipts` (`id`, `firmId`, `firmName`, `companyId`, `companyName`, `payerText`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `taskId`, `mailId`, `aiNote`, `status`, `createdBy`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'AI', ?, ?)",
+    [id, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
+      gross, payment.tds, payment.otherDeductions, payment.net, source, job.taskId, job.mailId, notes || null, nowIso(), nowIso()],
+  );
+  await saveLines(db, id, payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, note: [line.note, matched[index].note].filter(Boolean).join("; ") })));
+  await taskRemark(db, job.taskId, `AI read a payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the customer"}${payment.reference ? ` (${payment.mode || "ref"} ${payment.reference})` : ""}${date ? ` on ${date}` : ""}; it waits in Pending Receipt Approval.${notes ? ` ${notes}` : ""}`);
+  return "saved";
+}
+
+// ---------- queue ----------
+
+/** Mails of tasks tagged Customer Payment Received (from AI_RECEIPTS_FROM) not yet read for receipts. */
+export async function queueReceiptMails(db: Db): Promise<number> {
+  const [tagRows] = await db.query("SELECT `id`, `name`, `otherNames` FROM `task_tags`");
+  const tagIds = (tagRows as any[]).filter((row) => String(row.name || "").trim().toLowerCase() === RECEIPT_TAG).map((row) => String(row.id));
+  if (!tagIds.length) return 0;
+  const [rows] = await db.query(
+    "SELECT tm.`mailId`, tm.`taskId` FROM `task_tag_links` l JOIN `task_mails` tm ON tm.`taskId` = l.`taskId` JOIN `mail_messages` m ON m.`id` = tm.`mailId` LEFT JOIN `ai_receipt_jobs` j ON j.`mailId` = tm.`mailId` WHERE l.`tagId` IN (?) AND j.`id` IS NULL AND LEFT(COALESCE(m.`receivedAt`, ''), 10) >= ? AND COALESCE(m.`uniqueKey`, '') NOT LIKE 'req:%' LIMIT 20",
+    [tagIds, AI_RECEIPTS_FROM],
+  );
+  let queued = 0;
+  for (const row of rows as any[]) {
+    const [result] = await db.query("INSERT IGNORE INTO `ai_receipt_jobs` (`id`, `mailId`, `taskId`, `status`, `attempts`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, 'Waiting', 0, ?, ?)", [crypto.randomUUID(), String(row.mailId), String(row.taskId), nowIso(), nowIso()]);
+    queued += Number((result as any)?.affectedRows || 0);
+  }
+  return queued;
+}
+
+let running = false;
+/** Reads a few waiting payment mails. "service-down" when the AI service does not answer. */
+export async function processReceiptQueue(db: Db, generate: Generate, readFiles: FileReader, isServiceError: (message: string) => boolean, limit = 5): Promise<"ok" | "service-down"> {
+  if (!AI_RECEIPTS_ENABLED || running) return "ok";
+  running = true;
+  try {
+    await ensureReceiptSchema(db);
+    await queueReceiptMails(db);
+    const [jobs] = await db.query("SELECT `id`, `mailId`, `taskId`, `attempts` FROM `ai_receipt_jobs` WHERE `status` = 'Waiting' ORDER BY `createdAt` LIMIT ?", [limit]);
+    if (!(jobs as any[]).length) return "ok";
+    const companies = await loadCompanies(db);
+    const firms = await loadFirms(db);
+    for (const job of jobs as any[]) {
+      try {
+        const [mailRows] = await db.query("SELECT `id`, `primaryMailbox`, `sender`, `subject`, `bodyText`, `receivedAt` FROM `mail_messages` WHERE `id` = ? LIMIT 1", [job.mailId]);
+        const mail = (mailRows as any[])[0];
+        let note = "Mail not found";
+        if (mail) {
+          const [fileRows] = await db.query("SELECT `filename`, `mimeType`, `localPath` FROM `mail_attachments` WHERE `mailId` = ?", [job.mailId]);
+          const files = (fileRows as any[]).filter((file) => String(file.localPath || ""));
+          const parts = await readFiles(files);
+          const payments = parsePayments(await generate([{ text: buildReceiptPrompt({ sender: String(mail.sender || ""), subject: String(mail.subject || ""), bodyText: String(mail.bodyText || ""), receivedAt: String(mail.receivedAt || "") }, files.map((file) => String(file.filename))) }, ...parts]));
+          const source = String(mail.primaryMailbox || "") === "whatsapp" || /@whatsapp>?\s*$/i.test(String(mail.sender || "")) ? "WhatsApp" : "Email";
+          const outcomes: string[] = [];
+          for (const payment of payments) outcomes.push(await savePayment(db, { mailId: String(job.mailId), taskId: String(job.taskId) }, payment, companies, firms, source));
+          note = payments.length ? outcomes.join(", ") : "No payment received in this mail";
+        }
+        await db.query("UPDATE `ai_receipt_jobs` SET `status` = 'Done', `note` = ?, `updatedAt` = ? WHERE `id` = ?", [note.slice(0, 1000), nowIso(), job.id]);
+      } catch (error) {
+        const message = String((error as Error).message || "AI error");
+        if (isServiceError(message)) return "service-down";
+        const attempts = Number(job.attempts || 0) + 1;
+        const failed = attempts >= MAX_ATTEMPTS;
+        await db.query("UPDATE `ai_receipt_jobs` SET `status` = ?, `attempts` = ?, `note` = ?, `updatedAt` = ? WHERE `id` = ?", [failed ? "Failed" : "Waiting", attempts, message.slice(0, 1000), nowIso(), job.id]);
+        if (failed) await taskRemark(db, String(job.taskId), "AI could not read the payment in this mail; enter the receipt by hand (Receipts → AI Receipts Register → New Receipt).");
+        console.warn(`${LOG} Mail ${job.mailId} could not be read:`, message);
+      }
+    }
+    return "ok";
+  } finally {
+    running = false;
+  }
+}
+
+// ---------- routes ----------
+
+export function canUseReceipts(user: User | null | undefined) {
+  if (!user) return false;
+  if (user.role === "Admin") return true;
+  if (String(user.status || "Active") !== "Active") return false;
+  const list = user.menuAccess || [];
+  return list.includes("*") || RECEIPT_MENUS.some((menu) => list.includes(menu));
+}
+
+type RouteDeps = {
+  getPool: () => Promise<any>;
+  getRequestUser: (req: express.Request) => Promise<User | null>;
+  tallyGuard: express.RequestHandler;
+};
+
+const fieldsOf = (row: any) => ({
+  ...row,
+  grossAmount: num(row.grossAmount), tdsAmount: num(row.tdsAmount), otherDeductions: num(row.otherDeductions), netAmount: num(row.netAmount), tallyAttempts: Number(row.tallyAttempts || 0),
+});
+
+async function receiptsWithLines(db: Db, where: string, params: any[]) {
+  const [rows] = await db.query(`SELECT * FROM \`receipts\` WHERE ${where} ORDER BY COALESCE(\`receiptDate\`, '') DESC, \`createdAt\` DESC LIMIT 1000`, params);
+  const list = (rows as any[]).map(fieldsOf);
+  const ids = list.map((row) => row.id);
+  const lines = new Map<string, any[]>();
+  if (ids.length) {
+    const [lineRows] = await db.query("SELECT * FROM `receipt_lines` WHERE `receiptId` IN (?) ORDER BY `lineNo`", [ids]);
+    for (const line of lineRows as any[]) {
+      const entry = { ...line, amount: num(line.amount), tds: num(line.tds), deductions: num(line.deductions), net: num(line.net) };
+      lines.set(String(line.receiptId), [...(lines.get(String(line.receiptId)) || []), entry]);
+    }
+  }
+  return list.map((row) => ({ ...row, lines: lines.get(row.id) || [] }));
+}
+
+type Input = {
+  firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
+  grossAmount: number; tdsAmount: number; otherDeductions: number; netAmount: number;
+  lines: { invoiceText: string; invoiceId: string; amount: number; tds: number; deductions: number; net: number; note: string }[];
+};
+
+function readInput(body: any): Input {
+  return {
+    firmId: clean(body?.firmId, 64), companyId: clean(body?.companyId, 64), receiptDate: toDate(body?.receiptDate), mode: MODES.includes(String(body?.mode)) ? String(body.mode) : "",
+    reference: clean(body?.reference, 100), documentNo: clean(body?.documentNo, 100),
+    grossAmount: money(num(body?.grossAmount)), tdsAmount: money(num(body?.tdsAmount)), otherDeductions: money(num(body?.otherDeductions)), netAmount: money(num(body?.netAmount)),
+    lines: (Array.isArray(body?.lines) ? body.lines : []).slice(0, 200).map((line: any) => ({
+      invoiceText: clean(line?.invoiceText, 120), invoiceId: clean(line?.invoiceId, 64), amount: money(num(line?.amount)), tds: money(num(line?.tds)),
+      deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 500),
+    })).filter((line: any) => line.invoiceText || line.invoiceId || line.net || line.amount),
+  };
+}
+
+/** Checks a receipt before it is approved or entered; resolves its lines' invoices. */
+async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ error: string } | { firmName: string; companyName: string; lines: any[] }> {
+  if (!input.firmId) return { error: "Pick the firm." };
+  if (!input.companyId) return { error: "Pick the customer." };
+  if (!input.receiptDate) return { error: "Enter the receipt date." };
+  if (input.receiptDate > nowIso().slice(0, 10)) return { error: "The receipt date cannot be in the future." };
+  if (!input.mode) return { error: "Pick the mode." };
+  if (!(input.netAmount > 0)) return { error: "Enter the net amount received." };
+  const gross = input.grossAmount || input.netAmount + input.tdsAmount + input.otherDeductions;
+  if (Math.abs(gross - input.tdsAmount - input.otherDeductions - input.netAmount) > 1) return { error: `Gross ${rupees(gross)} − TDS − other deductions must equal the net ${rupees(input.netAmount)}.` };
+  input.grossAmount = money(gross);
+  const [firmRows] = await db.query("SELECT `firmName` FROM `firms` WHERE `id` = ? LIMIT 1", [input.firmId]);
+  if (!(firmRows as any[])[0]) return { error: "Firm not found." };
+  const companies = await loadCompanies(db);
+  const company = companies.find((row) => row.id === input.companyId);
+  if (!company) return { error: "Customer not found." };
+  const dup = await duplicateReceipt(db, { companyId: input.companyId, reference: input.reference, net: input.netAmount, date: input.receiptDate, excludeId });
+  if (dup) return { error: `This payment is already in the receipts (${dup.receiptNo || "pending approval"}, ${rupees(num(dup.netAmount))}${dup.reference ? `, ref ${dup.reference}` : ""}).` };
+  const invoices = await loadInvoices(db, gstSiblings(companies, company).map((row) => row.id));
+  const lines = input.lines.map((line) => {
+    const picked = line.invoiceId ? invoices.find((row) => row.id === line.invoiceId) : undefined;
+    const found = picked ? { invoice: picked, status: "Matched" as const, note: "" } : line.invoiceText ? matchInvoice(line.invoiceText, invoices, input.receiptDate) : { status: "Not found" as const, note: "" };
+    return { ...line, invoiceText: line.invoiceText || found.invoice?.tallyInvNo || "", invoiceId: found.invoice?.id || "", tallyInvNo: found.invoice?.tallyInvNo || "", invoiceDate: found.invoice ? (found.invoice.tallyInvDate || found.invoice.date) : "", matchStatus: found.status, note: [line.note, found.invoice ? "" : found.note].filter(Boolean).join("; ") };
+  });
+  if (needsPick(lines)) return { error: `Invoice line "${needsPick(lines)}" fits more than one invoice; pick the invoice.` };
+  return { firmName: String((firmRows as any[])[0].firmName || ""), companyName: company.name, lines };
+}
+const needsPick = (lines: any[]) => lines.find((line) => line.matchStatus === "Check invoice")?.invoiceText || "";
+
+export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
+  const guard = async (req: express.Request, res: express.Response) => {
+    const user = await routeDeps.getRequestUser(req).catch(() => null);
+    if (!user) { res.status(401).json({ error: "Unauthorized" }); return null; }
+    if (!canUseReceipts(user)) { res.status(403).json({ error: "You do not have access to Receipts." }); return null; }
+    const db = await routeDeps.getPool().catch(() => null);
+    if (!db) { res.status(503).json({ error: "DB connection not available" }); return null; }
+    await ensureReceiptSchema(db);
+    return { db: db as Db, user };
+  };
+  const who = (user: User) => String(user.name || user.email || "User");
+
+  app.get("/api/receipts", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    try {
+      const status = String(req.query.status || "Pending");
+      const tally = String(req.query.tally || "");
+      if (tally) return res.json(await receiptsWithLines(ctx.db, "`status` = 'Approved' AND COALESCE(`tallyStatus`, 'Pending') IN (?)", [tally === "Open" ? ["Pending", "Failed"] : [tally]]));
+      if (status === "All") return res.json(await receiptsWithLines(ctx.db, "1 = 1", []));
+      return res.json(await receiptsWithLines(ctx.db, "`status` = ?", [status]));
+    } catch (error) {
+      return res.status(500).json({ error: `Unable to load the receipts: ${String((error as Error).message || "").slice(0, 200)}` });
+    }
+  });
+
+  // The customer's invoices that carry a Tally Invoice No., for picking a line's invoice.
+  app.get("/api/receipts/invoices", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    try {
+      const companies = await loadCompanies(ctx.db);
+      const company = companies.find((row) => row.id === String(req.query.companyId || ""));
+      if (!company) return res.json([]);
+      const invoices = await loadInvoices(ctx.db, gstSiblings(companies, company).map((row) => row.id));
+      return res.json(invoices.sort((a, b) => (b.tallyInvDate || b.date).localeCompare(a.tallyInvDate || a.date)).slice(0, 500));
+    } catch (error) {
+      return res.status(500).json({ error: `Unable to load the invoices: ${String((error as Error).message || "").slice(0, 200)}` });
+    }
+  });
+
+  // A receipt entered by hand: approved at once by the person entering it.
+  app.post("/api/receipts", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    try {
+      if (!deps) return res.status(503).json({ error: "Receipts are not available." });
+      const input = readInput(req.body);
+      const checked = await checkInput(ctx.db, input, "");
+      if ("error" in checked) return res.status(400).json({ error: checked.error });
+      const id = crypto.randomUUID();
+      const receiptNo = await deps.newReceiptNo(input.firmId, input.receiptDate);
+      const now = nowIso();
+      await ctx.db.query(
+        "INSERT INTO `receipts` (`id`, `receiptNo`, `firmId`, `firmName`, `companyId`, `companyName`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `status`, `createdBy`, `createdAt`, `updatedAt`, `approvedBy`, `approvedAt`, `remark`, `tallyStatus`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', 'Approved', ?, ?, ?, ?, ?, ?, 'Pending')",
+        [id, receiptNo, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
+          input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, now, who(ctx.user), now, clean(req.body?.remark, 500) || null],
+      );
+      await saveLines(ctx.db, id, checked.lines);
+      return res.json({ ok: true, id, receiptNo });
+    } catch (error) {
+      return res.status(500).json({ error: `Unable to save the receipt: ${String((error as Error).message || "").slice(0, 200)}` });
+    }
+  });
+
+  // Approve (with corrections and a remark for them) or reject a receipt read by the AI.
+  app.post("/api/receipts/:id/decision", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    try {
+      if (!deps) return res.status(503).json({ error: "Receipts are not available." });
+      const [rows] = await ctx.db.query("SELECT * FROM `receipts` WHERE `id` = ? LIMIT 1", [String(req.params.id || "")]);
+      const receipt = (rows as any[])[0];
+      if (!receipt) return res.status(404).json({ error: "Receipt not found." });
+      if (String(receipt.status) !== "Pending") return res.status(400).json({ error: `This receipt is already ${receipt.status}.` });
+      const decision = String(req.body?.decision || "");
+      const remark = clean(req.body?.remark, 500);
+      const now = nowIso();
+      if (decision === "Reject") {
+        if (!remark) return res.status(400).json({ error: "Enter the reject remark." });
+        await ctx.db.query("UPDATE `receipts` SET `status` = 'Rejected', `approvedBy` = ?, `approvedAt` = ?, `remark` = ?, `updatedAt` = ? WHERE `id` = ?", [who(ctx.user), now, remark, now, receipt.id]);
+        await taskRemark(ctx.db, String(receipt.taskId || ""), `Receipt of ${rupees(num(receipt.netAmount))} from ${receipt.companyName || receipt.payerText || "the customer"} rejected by ${who(ctx.user)}: ${remark}`);
+        return res.json({ ok: true, status: "Rejected" });
+      }
+      if (decision !== "Approve") return res.status(400).json({ error: "Decision must be Approve or Reject." });
+      const input = readInput(req.body);
+      const checked = await checkInput(ctx.db, input, String(receipt.id));
+      if ("error" in checked) return res.status(400).json({ error: checked.error });
+      // Every correction of what the AI read needs a remark (owner, 11-Dec-2026).
+      const changes: string[] = [];
+      const was = (label: string, before: unknown, after: unknown, show = (v: unknown) => String(v ?? "") || "-") => { if (String(before ?? "") !== String(after ?? "")) changes.push(`${label} ${show(after)} (was ${show(before)})`); };
+      was("Firm", receipt.firmName, checked.firmName);
+      was("Customer", receipt.companyName, checked.companyName);
+      was("Date", receipt.receiptDate, input.receiptDate);
+      was("Mode", receipt.mode, input.mode);
+      was("Ref", receipt.reference || "", input.reference);
+      const moneyWas = (label: string, before: unknown, after: number) => { if (Math.abs(num(before) - after) > 0.004) changes.push(`${label} ${rupees(after)} (was ${rupees(num(before))})`); };
+      moneyWas("Gross", receipt.grossAmount, input.grossAmount);
+      moneyWas("TDS", receipt.tdsAmount, input.tdsAmount);
+      moneyWas("Deductions", receipt.otherDeductions, input.otherDeductions);
+      moneyWas("Net", receipt.netAmount, input.netAmount);
+      const [oldLines] = await ctx.db.query("SELECT `invoiceText`, `invoiceId`, `net` FROM `receipt_lines` WHERE `receiptId` = ? ORDER BY `lineNo`", [receipt.id]);
+      const sig = (list: any[]) => list.map((line) => `${line.invoiceId || line.invoiceText}|${money(num(line.net))}`).join(";");
+      if (sig(oldLines as any[]) !== sig(checked.lines)) changes.push("Invoice lines changed");
+      if (changes.length && !remark) return res.status(400).json({ error: "Enter a remark for the corrections before approving." });
+      const receiptNo = String(receipt.receiptNo || "") || await deps.newReceiptNo(input.firmId, input.receiptDate);
+      await ctx.db.query(
+        "UPDATE `receipts` SET `receiptNo` = ?, `firmId` = ?, `firmName` = ?, `companyId` = ?, `companyName` = ?, `receiptDate` = ?, `mode` = ?, `reference` = ?, `documentNo` = ?, `grossAmount` = ?, `tdsAmount` = ?, `otherDeductions` = ?, `netAmount` = ?, `status` = 'Approved', `approvedBy` = ?, `approvedAt` = ?, `remark` = ?, `corrections` = ?, `tallyStatus` = 'Pending', `updatedAt` = ? WHERE `id` = ? AND `status` = 'Pending'",
+        [receiptNo, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
+          input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, remark || null, changes.join("; ") || null, now, receipt.id],
+      );
+      await saveLines(ctx.db, String(receipt.id), checked.lines);
+      await taskRemark(ctx.db, String(receipt.taskId || ""), `Receipt ${receiptNo} (${rupees(input.netAmount)} from ${checked.companyName}) approved by ${who(ctx.user)}.${changes.length ? ` Corrected: ${changes.join("; ")}. Remark: ${remark}.` : ""} Now in Pending Tally Posting.`);
+      return res.json({ ok: true, receiptNo });
+    } catch (error) {
+      return res.status(500).json({ error: `Unable to save the decision: ${String((error as Error).message || "").slice(0, 200)}` });
+    }
+  });
+
+  // A receipt that failed in Tally is sent again.
+  app.post("/api/receipts/:id/tally-retry", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    await ctx.db.query("UPDATE `receipts` SET `tallyStatus` = 'Pending', `tallyError` = NULL, `updatedAt` = ? WHERE `id` = ? AND `status` = 'Approved' AND `tallyStatus` = 'Failed'", [nowIso(), String(req.params.id || "")]);
+    return res.json({ ok: true });
+  });
+
+  // ---- link for the Tally script on the office PC (same secret as the invoice sync) ----
+  app.get("/api/tally-sync/pending-receipts", routeDeps.tallyGuard, async (_req, res) => {
+    try {
+      const db = await routeDeps.getPool();
+      if (!db) return res.status(500).json({ error: "DB connection not available" });
+      await ensureReceiptSchema(db);
+      const list = await receiptsWithLines(db, "`status` = 'Approved' AND COALESCE(`tallyStatus`, 'Pending') = 'Pending'", []);
+      const companyIds = [...new Set(list.map((row) => String(row.companyId || "")).filter(Boolean))];
+      const ledgers = new Map<string, any>();
+      if (companyIds.length) {
+        const [rows] = await db.query("SELECT * FROM `companies` WHERE `id` IN (?)", [companyIds]);
+        for (const row of rows as any[]) ledgers.set(String(row.id), { name: row.name, tallyLedgerName: row.tallyLedgerName || row.tallyName || row.name, gstNo: row.gstNo || "" });
+      }
+      return res.json(list.map((row) => ({
+        id: row.id, receiptNo: row.receiptNo, firmId: row.firmId, firmName: row.firmName, receiptDate: row.receiptDate, mode: row.mode, reference: row.reference, documentNo: row.documentNo,
+        customer: { id: row.companyId, ...(ledgers.get(String(row.companyId)) || { name: row.companyName }) },
+        grossAmount: row.grossAmount, tdsAmount: row.tdsAmount, otherDeductions: row.otherDeductions, netAmount: row.netAmount, narration: [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
+        bills: row.lines.filter((line: any) => line.tallyInvNo).map((line: any) => ({ tallyInvNo: line.tallyInvNo, invoiceDate: line.invoiceDate, amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net })),
+        unmatchedLines: row.lines.filter((line: any) => !line.tallyInvNo).map((line: any) => ({ invoiceText: line.invoiceText, net: line.net, note: line.note })),
+      })));
+    } catch (error) {
+      return res.status(500).json({ error: (error as Error).message });
+    }
+  });
+
+  app.post("/api/tally-sync/receipts/:id/status", routeDeps.tallyGuard, async (req, res) => {
+    try {
+      const db = await routeDeps.getPool();
+      if (!db) return res.status(500).json({ error: "DB connection not available" });
+      await ensureReceiptSchema(db);
+      const status = String(req.body?.status || "");
+      if (status !== "Posted" && status !== "Failed") return res.status(400).json({ error: "status must be Posted or Failed." });
+      const id = String(req.params.id || "");
+      const [rows] = await db.query("SELECT `id`, `taskId`, `receiptNo` FROM `receipts` WHERE `id` = ? AND `status` = 'Approved' LIMIT 1", [id]);
+      const receipt = (rows as any[])[0];
+      if (!receipt) return res.status(404).json({ error: "Approved receipt not found." });
+      const now = nowIso();
+      if (status === "Posted") {
+        await db.query("UPDATE `receipts` SET `tallyStatus` = 'Posted', `tallyVoucherNo` = ?, `tallyVoucherId` = ?, `tallyVoucherDate` = ?, `tallyPostedAt` = ?, `tallyError` = NULL, `tallyAttempts` = `tallyAttempts` + 1, `updatedAt` = ? WHERE `id` = ?",
+          [clean(req.body?.voucherNo, 100) || null, clean(req.body?.voucherId, 100) || null, clean(req.body?.voucherDate, 20) || null, now, now, id]);
+      } else {
+        await db.query("UPDATE `receipts` SET `tallyStatus` = 'Failed', `tallyError` = ?, `tallyAttempts` = `tallyAttempts` + 1, `updatedAt` = ? WHERE `id` = ?", [clean(req.body?.error, 2000) || "Tally refused the voucher.", now, id]);
+      }
+      return res.json({ ok: true });
+    } catch (error) {
+      return res.status(500).json({ error: (error as Error).message });
+    }
+  });
+}

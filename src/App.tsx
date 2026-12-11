@@ -109,6 +109,9 @@ const NpdAppPendingApproval = lazy(() => import("./pages/NpdApp").then((module) 
 const NpdAppParameters = lazy(() => import("./pages/NpdAppParameters"));
 const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((module) => ({ default: module.ScheduleLinking })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
+const ReceiptsPendingApproval = lazy(() => import("./pages/ReceiptsPendingApproval").then((module) => ({ default: module.ReceiptsPendingApproval })));
+const ReceiptsRegister = lazy(() => import("./pages/ReceiptsRegister").then((module) => ({ default: module.ReceiptsRegister })));
+const ReceiptsPendingTally = lazy(() => import("./pages/ReceiptsPendingTally").then((module) => ({ default: module.ReceiptsPendingTally })));
 const OrdersDashboard = lazy(() => import("./pages/OrdersDashboard").then((module) => ({ default: module.OrdersDashboard })));
 const OrdersPendingAiApproval = lazy(() => import("./pages/OrdersPendingAiApproval").then((module) => ({ default: module.OrdersPendingAiApproval })));
 const BoardlineQcSettings = lazy(() => import("./pages/QcToleranceSettings").then((module) => ({ default: module.BoardlineQcSettings })));
@@ -409,6 +412,9 @@ export default function App() {
           <Route path="orders/pending-qty-approval" element={<PendingQtyApproval />} />
           <Route path="orders/pending-ai-approval" element={<OrdersPendingAiApproval />} />
           <Route path="orders/dashboard" element={<OrdersDashboard />} />
+          <Route path="receipts/pending-approval" element={<ReceiptsPendingApproval />} />
+          <Route path="receipts/register" element={<ReceiptsRegister />} />
+          <Route path="receipts/pending-tally" element={<ReceiptsPendingTally />} />
           <Route path="orders/new-entry" element={<NewEntry />} />
           <Route path="orders/new-schedule" element={<NewSchedule />} />
           <Route path="orders/schedule-linking" element={<ScheduleLinking />} />
