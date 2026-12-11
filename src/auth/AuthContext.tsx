@@ -177,6 +177,10 @@ function isDirectlyAllowed(user: AuthUser | null, href: string) {
 // Key = target page (also covers its sub-paths like /indent/view/:id).
 const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   // Buttons -> forms / detail pages
+  // Pending QC pages (owner, 11-Dec-2026): open to whoever has that QC form / master.
+  "/quality/boardline-qc/pending": ["/quality/boardline-qc/form", "/quality/boardline-qc/master"],
+  "/quality/printing-qc/pending": ["/quality/printing-qc/form", "/quality/printing-qc/master"],
+  "/quality/pre-dispatch-inspection/pending": ["/quality/pre-dispatch-inspection/form", "/quality/pre-dispatch-inspection", "/quality/pdi-report"],
   "/production/form": ["/production/pending", "/production/upcoming"],
   "/production-processing/form": ["/production/pending-machine-processing", "/production/pending-printing", "/production-processing/master", "/production/pending-job-closure"],
   "/material-movement/issue": ["/production/pending-consumption"],

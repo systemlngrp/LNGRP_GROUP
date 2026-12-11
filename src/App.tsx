@@ -107,6 +107,7 @@ const NpdAppPhpItems = lazy(() => import("./pages/NpdApp").then((module) => ({ d
 const NpdAppPlateItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPlateItems })));
 const NpdAppPendingApproval = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPendingApproval })));
 const NpdAppParameters = lazy(() => import("./pages/NpdAppParameters"));
+const QcPendingJobs = lazy(() => import("./pages/QcPendingJobs"));
 const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((module) => ({ default: module.ScheduleLinking })));
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
 const ReceiptsPendingApproval = lazy(() => import("./pages/ReceiptsPendingApproval").then((module) => ({ default: module.ReceiptsPendingApproval })));
@@ -427,6 +428,9 @@ export default function App() {
           <Route path="npd-app/incomplete-items" element={<NpdAppNpdItems incomplete />} />
           <Route path="npd-app/pending-approval" element={<NpdAppPendingApproval />} />
           <Route path="npd-app/parameters" element={<NpdAppParameters />} />
+          <Route path="quality/boardline-qc/pending" element={<QcPendingJobs stage="boardline" />} />
+          <Route path="quality/printing-qc/pending" element={<QcPendingJobs stage="printing" />} />
+          <Route path="quality/pre-dispatch-inspection/pending" element={<QcPendingJobs stage="pdi" />} />
           <Route path="npd-app/printing-colours" element={<ColorMasters entity="printing_color_masters" title="Printing Colour Master" />} />
           <Route path="orders/pending-scheduling" element={<OrdersPendingScheduling />} />
           <Route path="orders/master" element={<OrdersMaster />} />

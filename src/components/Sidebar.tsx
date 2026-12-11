@@ -188,6 +188,7 @@ const qualityItems: NavEntry[] = [
   {
     section: "BoardLine QC Check",
     items: [
+      { name: "Pending Boardline QC", href: "/quality/boardline-qc/pending", icon: Activity },
       { name: "Board Line QC Form", href: "/quality/boardline-qc/form", icon: ClipboardList },
       { name: "Board Line QC Master", href: "/quality/boardline-qc/master", icon: Database },
       { name: "CS Based Company", href: "/quality/boardline-qc/cs-companies", icon: Database },
@@ -197,6 +198,7 @@ const qualityItems: NavEntry[] = [
   {
     section: "Printing QC Check",
     items: [
+      { name: "Pending Printing QC", href: "/quality/printing-qc/pending", icon: Activity },
       { name: "Printing QC Form", href: "/quality/printing-qc/form", icon: ClipboardList },
       { name: "Printing QC Master", href: "/quality/printing-qc/master", icon: Database },
       { name: "Printing QC Settings", href: "/quality/printing-qc/settings", icon: Database },
@@ -205,6 +207,7 @@ const qualityItems: NavEntry[] = [
   {
     section: "PDI",
     items: [
+      { name: "Pending PDI", href: "/quality/pre-dispatch-inspection/pending", icon: Activity },
       { name: "PDI Report", href: "/quality/pdi-report", icon: ClipboardList },
       { name: "PDI Form", href: "/quality/pre-dispatch-inspection/form", icon: ClipboardList },
       { name: "PDI Master", href: "/quality/pre-dispatch-inspection", icon: Database },
