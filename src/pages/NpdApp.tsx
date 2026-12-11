@@ -276,7 +276,9 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       ] : []),
     ]),
     ...sec("Production", [
-      { key: "dieCutUps", label: "No Of Die Cut Ups (Boxes in One Die Sheet)", type: "number", showIf: (row) => boxType(row) === "DIE CUT" },
+      // Owner 11-Dec-2026: as AppSheet, Die Cut Ups always shown; Boxes per Sheet shown only for DIE CUT.
+      { key: "dieCutUps", label: "No Of Die Cut Ups (No Of Boxes In One Die Sheet)", type: "number" },
+      { key: "boxesPerSheetDieCut", label: "No. of Boxes per Sheet in case of Die Cut Box", type: "number", showIf: (row) => boxType(row) === "DIE CUT" },
       { key: "manualRapc", label: "Manual RAPC", type: "number", showIf: (row) => boxType(row) === "2 PLY ROLL", required: (row) => boxType(row) === "2 PLY ROLL" },
       {
         key: "rapcForSingleBox", label: "RAPC for single box",
@@ -419,7 +421,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
         key: "erpItemCode", label: kind === "PLATE" ? "ERP Code" : "ERP Item Code",
         formula: (row) => (has(row.id) || has(row.draftKey) ? s(row.erpItemCode) : String(Math.max(firstErp - 1, ...rows.map((part) => s(part.erpItemCode)).filter((code) => code.startsWith(series) && code.length === 8).map(Number)) + 1)),
       },
-      { key: "masterItemNameErpCode", label: "NPD Item (Master ERP)", formula: (row) => s(row.masterItemNameErpCode) },
+      { key: "masterItemNameErpCode", label: "Master Item Name ERP Code", formula: (row) => s(row.masterItemNameErpCode) },
       { key: "npdItemName", label: "NPD Item Name", formula: (row) => s(npdOf(row)?.itemName || npdOf(row)?.name) || s(row.npdItemName) },
       { key: "company", label: "Company", formula: (row) => s(npdOf(row)?.customerName) || s(row.company) },
       { key: "boxType", label: "Box Type", formula: (row) => s(npdOf(row)?.boxType) || s(row.boxType) },
@@ -480,9 +482,9 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       { key: "noOfUpsForRapc", label: "No. of Ups for RAPC", formula: (row) => upsFor(row, 2100, 0) },
       { key: "rapc", label: "RAPC", formula: (row) => (has(row.noOfUpsForRapc) ? n(row.noOfUpsForRapc) * side(row) + 16 : "") },
       ...(kind === "PHP" ? [
-        { key: "noOfUpsForCuttingLengthPiece", label: "No. of Ups for Cutting (Length Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
+        { key: "noOfUpsForCuttingLengthPiece", label: "No. of Ups for Cutting Length (Length Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
         { key: "cuttingSizeLengthPiece", label: "Cutting Size (Length Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingLengthPiece) ? n(row.noOfUpsForCuttingLengthPiece) * n(row.length) + 10 : "") },
-        { key: "noOfUpsForCuttingWidthPiece", label: "No. of Ups for Cutting (Width Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
+        { key: "noOfUpsForCuttingWidthPiece", label: "No. of Ups for Cutting Length (Width Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
         { key: "cuttingSizeWidthPiece", label: "Cutting Size (Width Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingWidthPiece) ? n(row.noOfUpsForCuttingWidthPiece) * n(row.height) : "") },
       ] as NpdField[] : [
         { key: "noOfUpsForCutting", label: "No. of Ups for Cutting", formula: (row: any) => upsFor(row, 2100, 0) },
