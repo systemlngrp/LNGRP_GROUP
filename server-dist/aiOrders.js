@@ -511,7 +511,7 @@ export async function unlinkedSchedulesNote(db, companyId, itemId, itemName) {
         if (!list.length)
             return "";
         const shown = list.slice(0, 5).map((row) => `${row.uschNo} (${dmy(String(row.scheduledDate))}, ${showQty(num(row.qty))})`).join(", ");
-        return `Reminder: ${list.length} Unlinked Schedule${list.length === 1 ? "" : "s"} waiting for this party and item: ${shown}${list.length > 5 ? ", …" : ""}. Link in Pending Schedule Linking if they belong to this order (avoid adding the same dates twice).`;
+        return `Reminder: ${list.length} Unlinked Schedule${list.length === 1 ? "" : "s"} waiting for this party and item: ${shown}${list.length > 5 ? ", …" : ""}. Those naming this order's PO are linked by themselves once the order is approved and the qty fits; link any others in Pending Schedule Linking if they belong to this order (avoid adding the same dates twice).`;
     }
     catch {
         return "";

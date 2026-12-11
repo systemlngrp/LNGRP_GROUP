@@ -13171,6 +13171,18 @@ async function sendGateEntryWhatsapp(db, config, gateEntryId) {
 }
 const NO_RATE_MARK = "__NO_RATE__";
 const PO_REQUIRED_FROM = "2026-12-08";
+/** A PO number compared loosely (owner, 11-Dec-2026): case, spaces, dashes, slashes and a "PO" prefix do not matter. */
+function loosePoKey(value) {
+    return String(value ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(PO|PONO|PONUMBER)(?=\d)/, "");
+}
+/** Other active orders of the same company and item carrying the same PO number (loosely). */
+async function findDuplicatePoOrders(db, input) {
+    const key = loosePoKey(input.poNumber);
+    if (!key)
+        return [];
+    const [rows] = await db.query("SELECT id, orderNo, poNumber FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND companyId = ? AND itemId = ? AND COALESCE(poNumber, '') <> ''", [input.excludeId, input.companyId, input.itemId]);
+    return rows.filter((row) => loosePoKey(row.poNumber) === key).map((row) => ({ id: String(row.id), orderNo: String(row.orderNo || "") }));
+}
 /**
  * One time (owner, 10-Dec-2026): open orders dated before 8-Dec-2026 with no PO Number are marked
  * Verbal, with the Verbal PO Number VERBAL-DD/MM/YY-ERP (as Update PO gives it). An order without
@@ -15362,7 +15374,7 @@ const createHandlers = (tableName) => {
                     const changed = !stored || String(stored.poNumber || "").replace(/\s+/g, "").toUpperCase() !== poKey || String(stored.companyId || "") !== String(data.companyId || "") || String(stored.itemId || "") !== String(data.itemId || "");
                     if (changed && String(data.companyId || "").trim() && String(data.itemId || "").trim()) {
                         // Duplicate = same PO + same company + same item on another active order.
-                        const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [recordId, poKey, String(data.companyId), String(data.itemId)]);
+                        const dupRows = await findDuplicatePoOrders(db, { excludeId: String(recordId || ""), poNumber: poKey, companyId: String(data.companyId), itemId: String(data.itemId) });
                         const dup = dupRows[0];
                         if (dup)
                             return res.status(400).json({ error: `PO Number ${String(data.poNumber).trim()} with this item is already on ${dup.orderNo || "another order"} for this company.` });
@@ -19360,7 +19372,7 @@ async function applyOrderQtyRequest(db, request, who, remark) {
     const poNumber = String(request.poNumber || "").trim();
     if (poNumber) {
         const poKey = poNumber.replace(/\s+/g, "").toUpperCase();
-        const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [order.id, poKey, String(order.companyId || ""), String(order.itemId || "")]);
+        const dupRows = await findDuplicatePoOrders(db, { excludeId: String(order.id || ""), poNumber: poKey, companyId: String(order.companyId || ""), itemId: String(order.itemId || "") });
         if (dupRows[0] && String(order.itemId || "").trim())
             return `PO Number ${poNumber} with this item is already on ${dupRows[0].orderNo || "another order"} for this company.`;
     }
@@ -19984,42 +19996,35 @@ app.post("/api/unlinked-schedules/:id/qty-request", async (req, res) => {
         return res.status(500).json({ error: "Unable to raise the qty request." });
     }
 });
-app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
-    const user = await getRequestUser(req).catch(() => null);
-    if (!user)
-        return res.status(401).json({ error: "Unauthorized" });
-    if (!hasExactPage(user, SCHEDULE_LINKING_PAGE))
-        return res.status(403).json({ error: "You do not have access to link schedules." });
-    const db = await getPool().catch(() => null);
-    if (!db)
-        return res.status(503).json({ error: "DB connection not available" });
-    await ensureUnlinkedScheduleTable(db);
-    const parts = (Array.isArray(req.body?.parts) ? req.body.parts : []).map((part) => ({ orderId: String(part?.orderId || "").trim(), qty: Number(part?.qty) })).filter((part) => part.orderId);
-    const scheduledDateInput = String(req.body?.scheduledDate || "").trim();
+/**
+ * Links one pending Unlinked Schedule to one or more orders (the real SCH schedules are made),
+ * in one transaction. Used by the Link button and by the automatic link on a clear PO match.
+ */
+async function linkUnlinkedSchedule(db, input) {
+    const parts = input.parts;
     if (!parts.length)
-        return res.status(400).json({ error: "Pick at least one order." });
+        return { error: "Pick at least one order.", status: 400 };
     if (new Set(parts.map((part) => part.orderId)).size !== parts.length)
-        return res.status(400).json({ error: "The same order is picked twice." });
+        return { error: "The same order is picked twice.", status: 400 };
     const conn = await db.getConnection();
     try {
         await conn.beginTransaction();
-        const [rows] = await conn.query("SELECT * FROM `unlinked_schedules` WHERE id = ? LIMIT 1 FOR UPDATE", [String(req.params.id || "")]);
+        const [rows] = await conn.query("SELECT * FROM `unlinked_schedules` WHERE id = ? LIMIT 1 FOR UPDATE", [input.id]);
         const usch = rows[0];
         if (!usch) {
             await conn.rollback();
-            return res.status(404).json({ error: "Unlinked schedule not found." });
+            return { error: "Unlinked schedule not found.", status: 404 };
         }
         if (String(usch.status) !== "Pending") {
             await conn.rollback();
-            return res.status(400).json({ error: `${usch.uschNo} is already ${usch.status}.` });
+            return { error: `${usch.uschNo} is already ${usch.status}.`, status: 400 };
         }
         const total = parts.reduce((sum, part) => sum + (Number.isFinite(part.qty) ? part.qty : 0), 0);
         if (Math.abs(total - Number(usch.qty || 0)) > 1e-9) {
             await conn.rollback();
-            return res.status(400).json({ error: `The linked qty (${total}) must equal the unlinked schedule qty (${Number(usch.qty || 0)}).` });
+            return { error: `The linked qty (${total}) must equal the unlinked schedule qty (${Number(usch.qty || 0)}).`, status: 400 };
         }
-        const scheduledDate = scheduledDateInput || String(usch.scheduledDate || "");
-        const who = String(user.name || user.email || "User");
+        const scheduledDate = input.scheduledDate || String(usch.scheduledDate || "");
         const links = [];
         for (const part of parts) {
             const [orderRows] = await conn.query("SELECT companyId FROM `orders` WHERE id = ? LIMIT 1", [part.orderId]);
@@ -20031,20 +20036,20 @@ app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
                 const sameGst = gsts.length === 2 && gsts[0].length === 15 && gsts[0] === gsts[1];
                 if (!sameGst) {
                     await conn.rollback();
-                    return res.status(400).json({ error: "An order of another company cannot be linked." });
+                    return { error: "An order of another company cannot be linked.", status: 400 };
                 }
             }
-            const result = await addScheduleToOrder(conn, { orderId: part.orderId, scheduledDate, qty: part.qty, who });
+            const result = await addScheduleToOrder(conn, { orderId: part.orderId, scheduledDate, qty: part.qty, who: input.who });
             if ("error" in result) {
                 await conn.rollback();
-                return res.status(400).json({ error: result.error });
+                return { error: String(result.error), status: 400 };
             }
             links.push({ orderId: part.orderId, orderNo: result.orderNo, scheduleId: result.id, scheduleNo: result.scheduleNo, qty: part.qty, scheduledDate });
         }
-        await conn.query("UPDATE `unlinked_schedules` SET status = 'Linked', linkedBy = ?, linkedAt = ?, links = ? WHERE id = ?", [who, new Date().toISOString(), JSON.stringify(links), usch.id]);
+        await conn.query("UPDATE `unlinked_schedules` SET status = 'Linked', linkedBy = ?, linkedAt = ?, links = ? WHERE id = ?", [input.linkedBy || input.who, new Date().toISOString(), JSON.stringify(links), usch.id]);
         await conn.commit();
         publishRealtimeDataChange(["orders", "orders_schedule"]);
-        return res.json({ ok: true, links });
+        return { links, usch };
     }
     catch (error) {
         try {
@@ -20052,11 +20057,86 @@ app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
         }
         catch { }
         console.error("[unlinked-schedules] link failed", error.message);
-        return res.status(500).json({ error: "Unable to link the schedule." });
+        return { error: "Unable to link the schedule.", status: 500 };
     }
     finally {
         conn.release();
     }
+}
+/**
+ * Automatic link on a clear PO match (owner, 11-Dec-2026). A pending Unlinked Schedule naming
+ * one PO is linked by itself when exactly one active, approved order of the same party and item
+ * carries that PO (compared loosely) and is in Pending Scheduling, the date is not past, and the
+ * order's qty left to schedule covers every pending Unlinked Schedule of that PO and item. All of
+ * them are linked together or none. Everything else stays for a person in Pending Schedule Linking.
+ */
+async function autoLinkUnlinkedSchedules(db) {
+    await ensureUnlinkedScheduleTable(db);
+    const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const [rows] = await db.query("SELECT id, uschNo, companyId, itemId, poNumber, scheduledDate, qty, qtyRequestId FROM `unlinked_schedules` WHERE status = 'Pending' AND COALESCE(poNumber, '') <> '' AND COALESCE(itemId, '') <> ''");
+    const groups = new Map();
+    for (const row of rows) {
+        if (row.qtyRequestId)
+            continue;
+        // One PO only: "PO1, PO2" or "PO1/PO2" is left for a person.
+        if (/[,;&]|\band\b/i.test(String(row.poNumber)) || (String(row.poNumber).split("/").length > 1 && String(row.poNumber).split("/").every((part) => /^\s*\d{6,}\s*$/.test(part))))
+            continue;
+        const key = `${row.companyId}|${row.itemId}|${loosePoKey(row.poNumber)}`;
+        groups.set(key, [...(groups.get(key) || []), row]);
+    }
+    let linked = 0;
+    for (const [key, list] of groups) {
+        if (list.some((row) => String(row.scheduledDate || "").slice(0, 10) < today))
+            continue;
+        const [companyId, itemId, po] = key.split("|");
+        if (!po)
+            continue;
+        const [orderRows] = await db.query("SELECT o.id, o.orderNo, o.orderDate, o.qty, o.poNumber, o.status, o.aiApproval, o.aiTaskId, COALESCE(o.cancelledQty, 0) AS cancelledQty, (SELECT COALESCE(SUM(COALESCE(s.qty, 0)), 0) FROM `orders_schedule` s WHERE s.orderId = o.id) AS gross, (SELECT COALESCE(SUM(COALESCE(s.qty, 0) - COALESCE(s.canceledQty, 0)), 0) FROM `orders_schedule` s WHERE s.orderId = o.id) AS net FROM `orders` o WHERE o.companyId = ? AND o.itemId = ? AND COALESCE(o.status, '') <> 'Cancelled' AND COALESCE(o.poNumber, '') <> ''", [companyId, itemId]);
+        const samePo = orderRows.filter((order) => loosePoKey(order.poNumber) === po);
+        // Exactly one order with that PO, approved and waiting for its schedules.
+        if (samePo.length !== 1)
+            continue;
+        const order = samePo[0];
+        if (String(order.status || "") !== "Pending Scheduling" || String(order.aiApproval || "") === "Pending")
+            continue;
+        const taken = (usesOrderLevelCancel(order.orderDate) ? Number(order.net || 0) : Number(order.gross || 0)) + Number(order.cancelledQty || 0);
+        const left = Number(order.qty || 0) - taken;
+        const need = list.reduce((sum, row) => sum + Number(row.qty || 0), 0);
+        if (need <= 0 || need > left + 1e-9)
+            continue;
+        const done = [];
+        for (const row of list.sort((a, b) => String(a.scheduledDate).localeCompare(String(b.scheduledDate)))) {
+            const result = await linkUnlinkedSchedule(db, { id: String(row.id), parts: [{ orderId: String(order.id), qty: Number(row.qty || 0) }], who: "AI", linkedBy: "AI (PO matched)" });
+            if ("error" in result) {
+                console.warn(`[unlinked-schedules] auto link of ${row.uschNo} skipped: ${result.error}`);
+                break;
+            }
+            done.push(`${row.uschNo} (${Number(row.qty || 0).toLocaleString("en-IN")} on ${String(row.scheduledDate).slice(0, 10)}${result.links[0]?.scheduleNo ? `, ${result.links[0].scheduleNo}` : ""})`);
+            linked += 1;
+        }
+        if (done.length && order.aiTaskId) {
+            await db.query("INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, NULL, 'AI', 'system', ?, ?)", [crypto.randomUUID(), String(order.aiTaskId), `Linked by AI to order ${order.orderNo} (PO ${order.poNumber} matched): ${done.join("; ")}.`.slice(0, 2000), new Date().toISOString()]).catch(() => undefined);
+        }
+        if (done.length)
+            console.log(`[unlinked-schedules] Linked by AI to ${order.orderNo}: ${done.join("; ")}`);
+    }
+    return linked;
+}
+app.post("/api/unlinked-schedules/:id/link", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!hasExactPage(user, SCHEDULE_LINKING_PAGE))
+        return res.status(403).json({ error: "You do not have access to link schedules." });
+    const db = await getPool().catch(() => null);
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureUnlinkedScheduleTable(db);
+    const parts = (Array.isArray(req.body?.parts) ? req.body.parts : []).map((part) => ({ orderId: String(part?.orderId || "").trim(), qty: Number(part?.qty) })).filter((part) => part.orderId);
+    const result = await linkUnlinkedSchedule(db, { id: String(req.params.id || ""), parts, scheduledDate: String(req.body?.scheduledDate || "").trim(), who: String(user.name || user.email || "User") });
+    if ("error" in result)
+        return res.status(result.status).json({ error: result.error });
+    return res.json({ ok: true, links: result.links });
 });
 app.post("/api/unlinked-schedules/:id/reject", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
@@ -20148,7 +20228,7 @@ app.post("/api/orders/:id/po", async (req, res) => {
         }
         // Same PO + same company + same item on another active order is not allowed.
         const poKey = poNumber.replace(/\s+/g, "").toUpperCase();
-        const [dupRows] = await db.query("SELECT orderNo FROM `orders` WHERE id <> ? AND COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [orderId, poKey, String(order.companyId || ""), String(order.itemId || "")]);
+        const dupRows = await findDuplicatePoOrders(db, { excludeId: String(orderId || ""), poNumber: poKey, companyId: String(order.companyId || ""), itemId: String(order.itemId || "") });
         if (dupRows[0])
             return res.status(400).json({ error: `PO Number ${poNumber} with this item is already on ${dupRows[0].orderNo || "another order"} for this company.` });
         const who = String(user.name || user.email || "User");
@@ -23167,13 +23247,13 @@ app.post("/api/orders/bulk-upload", requireAuth, async (req, res) => {
             if (!String(row.poNumber || "").trim())
                 continue;
             const poKey = String(row.poNumber).replace(/\s+/g, "").toUpperCase();
-            const fileKey = `${poKey}|${String(row.companyId).trim()}|${String(row.itemId).trim()}`;
+            const fileKey = `${loosePoKey(poKey)}|${String(row.companyId).trim()}|${String(row.itemId).trim()}`;
             if (filePo.has(fileKey)) {
                 await conn.rollback();
                 return res.status(400).json({ error: `Upload blocked: Row ${row.rowNo}: same PO Number, company and item as row ${filePo.get(fileKey)}.` });
             }
             filePo.set(fileKey, row.rowNo);
-            const [dupRows] = await conn.query("SELECT orderNo FROM `orders` WHERE COALESCE(status, '') <> 'Cancelled' AND UPPER(REPLACE(COALESCE(poNumber, ''), ' ', '')) = ? AND companyId = ? AND itemId = ? LIMIT 1", [poKey, String(row.companyId).trim(), String(row.itemId).trim()]);
+            const dupRows = await findDuplicatePoOrders(conn, { excludeId: "", poNumber: poKey, companyId: String(row.companyId).trim(), itemId: String(row.itemId).trim() });
             const dup = dupRows[0];
             if (dup) {
                 await conn.rollback();
@@ -24865,6 +24945,10 @@ async function startServer() {
         }, 60_000);
         void retryPrintingShiftReports();
         void getPool().then((db) => (db ? markOldOrdersVerbalOnce(db) : undefined)).catch((error) => console.warn("[ORDERS] Marking old orders Verbal failed:", error.message));
+        // Unlinked Schedules whose PO now has its one order are linked by themselves (owner, 11-Dec-2026).
+        const runAutoLink = () => void getPool().then((db) => (db ? autoLinkUnlinkedSchedules(db) : 0)).catch((error) => console.warn("[unlinked-schedules] auto link failed:", error.message));
+        setTimeout(runAutoLink, 60 * 1000);
+        setInterval(runAutoLink, 5 * 60 * 1000);
         // Add missing filter/join indexes only at night (1-5 AM India time) so the
         // index build never competes with users. Set PERF_INDEXES=off to disable,
         // or PERF_INDEXES=now to run it a few minutes after startup.
