@@ -17661,6 +17661,12 @@ const createHandlers = (tableName: string) => {
 
             await conn.commit();
             if (slipRatesChanged) publishRealtimeDataChange(["loading_slips"]);
+            // An order reaching Pending Scheduling (on approval) takes its waiting schedules with a
+            // clear PO match at once, not at the next 5-minute check (owner, 11-Dec-2026).
+            if (String(data.status || "") === "Pending Scheduling" && String(data.companyId || "").trim() && itemId) {
+              const only = { companyId: String(data.companyId).trim(), itemId };
+              setTimeout(() => void autoLinkUnlinkedSchedules(db, only).catch((error) => console.warn("[unlinked-schedules] link on approval failed:", (error as Error).message)), 300);
+            }
             return res.json({ success: true });
           } catch (err) {
             try {
@@ -20399,10 +20405,12 @@ async function linkUnlinkedSchedule(db: mysql.Pool, input: { id: string; parts: 
  * order's qty left to schedule covers every pending Unlinked Schedule of that PO and item. All of
  * them are linked together or none. Everything else stays for a person in Pending Schedule Linking.
  */
-async function autoLinkUnlinkedSchedules(db: mysql.Pool): Promise<number> {
+async function autoLinkUnlinkedSchedules(db: mysql.Pool, only?: { companyId: string; itemId: string }): Promise<number> {
   await ensureUnlinkedScheduleTable(db);
   const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
-  const [rows] = await db.query("SELECT id, uschNo, companyId, itemId, poNumber, scheduledDate, qty, qtyRequestId FROM `unlinked_schedules` WHERE status = 'Pending' AND COALESCE(poNumber, '') <> '' AND COALESCE(itemId, '') <> ''");
+  const [rows] = only
+    ? await db.query("SELECT id, uschNo, companyId, itemId, poNumber, scheduledDate, qty, qtyRequestId FROM `unlinked_schedules` WHERE status = 'Pending' AND COALESCE(poNumber, '') <> '' AND companyId = ? AND itemId = ?", [only.companyId, only.itemId])
+    : await db.query("SELECT id, uschNo, companyId, itemId, poNumber, scheduledDate, qty, qtyRequestId FROM `unlinked_schedules` WHERE status = 'Pending' AND COALESCE(poNumber, '') <> '' AND COALESCE(itemId, '') <> ''");
   const groups = new Map<string, any[]>();
   for (const row of rows as any[]) {
     if (row.qtyRequestId) continue;
