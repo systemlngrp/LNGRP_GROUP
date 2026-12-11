@@ -14039,6 +14039,55 @@ async function logQcScoreWhatsappSend(db, entry) {
         console.error("[qc-score whatsapp log]", error);
     }
 }
+// Pending Boardline QC / Printing QC / PDI pages (owner, 11-Dec-2026): minimal rows from 16-Nov-2026;
+// the page works out which jobs are pending (src/lib/qcPendingJobs.ts).
+const QC_PENDING_MENUS = ["/quality/boardline-qc/pending", "/quality/printing-qc/pending", "/quality/pre-dispatch-inspection/pending", "/quality/boardline-qc/form", "/quality/boardline-qc/master", "/quality/printing-qc/form", "/quality/printing-qc/master", "/quality/pre-dispatch-inspection/form", "/quality/pre-dispatch-inspection", "/quality/pdi-report"];
+app.get("/api/qc-pending/source", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || !QC_PENDING_MENUS.some((menu) => hasPermission(user, menu)))
+        return res.status(403).json({ error: "Forbidden" });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "Database unavailable." });
+        const from = "2026-11-16";
+        const firmId = getRequestFirmId(req);
+        if (firmId)
+            await assertRequestFirm(db, firmId);
+        const processingWhere = firmId ? `AND ${buildFirmScopeCondition("pp", firmId)}` : "";
+        const [processing] = await db.query(`SELECT pp.productionId, pp.jobNo, pp.machineName, pp.qty, pp.date FROM \`production_processing\` pp WHERE LEFT(pp.date, 10) >= ? ${processingWhere}`, firmId ? [from, firmId] : [from]);
+        const ids = [...new Set(processing.map((row) => String(row.productionId || "")).filter(Boolean))];
+        const jobNos = [...new Set(processing.map((row) => String(row.jobNo || "")).filter(Boolean))];
+        const pick = async (table, cols, where, params) => {
+            try {
+                const [rows] = await db.query(`SELECT ${cols} FROM \`${table}\` ${where}`, params);
+                return rows;
+            }
+            catch {
+                const [rows] = await db.query(`SELECT * FROM \`${table}\` ${where}`, params);
+                return rows;
+            }
+        };
+        const none = { rows: [] };
+        const checkCols = "jobNo, timestamp, qcPerson, partyName, itemName, erp";
+        const boardlineChecks = jobNos.length ? await pick("boardline_qc_checks", checkCols, "WHERE jobNo IN (?)", [jobNos]) : none.rows;
+        const printingChecks = jobNos.length ? await pick("printing_qc_checks", checkCols, "WHERE jobNo IN (?)", [jobNos]) : none.rows;
+        const pdis = ids.length || jobNos.length ? await pick("pre_dispatch_inspections", "productionId, jobNo", "WHERE productionId IN (?) OR jobNo IN (?)", [ids.length ? ids : [""], jobNos.length ? jobNos : [""]]) : none.rows;
+        const jobs = ids.length ? await pick("productions", "id, transactionNo, jobCardNo, status, color1, color2, printingColor, companyName, erpCode, masterErp", "WHERE id IN (?)", [ids]) : none.rows;
+        const slim = (rows, keys) => rows.map((row) => Object.fromEntries(keys.map((k) => [k, row[k] ?? null])));
+        res.json({
+            processing,
+            boardlineChecks: slim(boardlineChecks, checkCols.split(", ")),
+            printingChecks: slim(printingChecks, checkCols.split(", ")),
+            pdis: slim(pdis, ["productionId", "jobNo"]),
+            jobs: slim(jobs, ["id", "transactionNo", "jobCardNo", "status", "color1", "color2", "printingColor", "companyName", "erpCode", "masterErp"]),
+        });
+    }
+    catch (error) {
+        console.error("QC pending source failed", error);
+        res.status(500).json({ error: "Could not load pending QC jobs." });
+    }
+});
 app.get("/api/reports/qc-score/whatsapp-log", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
     if (!user || !hasPermission(user, QC_SCORE_MENU))
