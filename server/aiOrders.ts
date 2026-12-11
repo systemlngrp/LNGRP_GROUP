@@ -1031,6 +1031,7 @@ type User = { id: string; name?: string; email?: string | null; role?: string; s
 type RouteDeps = { getPool: () => Promise<any>; getRequestUser: (req: express.Request) => Promise<User | null> };
 
 export const ORDERS_DASHBOARD_MENU = "/orders/dashboard";
+const AI_ORDERS_FROM_ISO = "2026-12-07T18:30:00.000Z";
 /** Orders Dashboard: Admins, and users ticked for it in their menu access. */
 export function canSeeOrdersDashboard(user: User | null | undefined) {
   if (!user) return false;
@@ -1115,7 +1116,23 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
         mode: isWhatsappMail(mailById.get(String(task.firstMailId || "")) || {}) ? "WhatsApp" : "Email",
         reason: reasonOf(String(task.id)).slice(0, 400),
       })).sort((a, b) => b.lastMailAt.localeCompare(a.lastMailAt));
+      // Order tasks the AI never read for an order (owner, 11-Dec-2026): open tasks with an exact
+      // customer-order tag and no AI order reading at all, mostly mails from before 8-Dec-2026.
+      const orderTags = ["purchase order", "delivery schedule", "revised po", "po amendment", "schedule"];
+      const tagged = await safe("SELECT DISTINCT l.`taskId` FROM `task_tag_links` l JOIN `task_tags` g ON g.`id` = l.`tagId` WHERE LOWER(TRIM(g.`name`)) IN (?)", [orderTags]);
+      const withJobs = new Set(jobs.map((job) => String(job.taskId)));
+      const unreadIds = [...new Set(tagged.map((row) => String(row.taskId)))].filter((id) => !withJobs.has(id) && !staged.has(id));
+      const unreadTasks = unreadIds.length ? await safe("SELECT `id`, `title`, `status`, `lastMailAt`, `createdAt`, `firstMailId` FROM `tasks` WHERE `id` IN (?) AND `status` <> 'Done'", [unreadIds]) : [];
+      const unreadMailIds = [...new Set(unreadTasks.map((task) => String(task.firstMailId || "")).filter((id) => id && !mailById.has(id)))];
+      if (unreadMailIds.length) for (const mail of await safe("SELECT `id`, `primaryMailbox`, `sender` FROM `mail_messages` WHERE `id` IN (?)", [unreadMailIds])) mailById.set(String(mail.id), mail);
+      const unreadOrderTasks = unreadTasks.map((task) => ({
+        id: String(task.id), title: String(task.title || ""), status: String(task.status || ""), lastMailAt: String(task.lastMailAt || ""),
+        mode: isWhatsappMail(mailById.get(String(task.firstMailId || "")) || {}) ? "WhatsApp" : "Email",
+        reason: String(task.createdAt || "") < AI_ORDERS_FROM_ISO ? "Order mail from before 8-Dec-2026, when AI punching started; punch by hand if still pending." : "Tagged as an order, but the AI did not read it as a customer's order; check and punch by hand if needed.",
+      })).sort((a, b) => b.lastMailAt.localeCompare(a.lastMailAt));
+
       return res.json({
+        unreadOrderTasks,
         qtyRequests: qtyRequests.map((row) => ({ orderId: String(row.orderId), orderNo: String(row.orderNo || ""), qty: num(row.additionalQty) })),
         unlinked: unlinked.map((row) => ({ id: String(row.id), companyId: String(row.companyId || ""), qty: num(row.qty), mode: String(row.orderMode || "").trim() || (/^Saved by AI/i.test(String(row.remarks || "")) ? "" : "Manual") })),
         orderTasks,

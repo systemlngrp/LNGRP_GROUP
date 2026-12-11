@@ -17,8 +17,10 @@ import type { Company, Firm, Order, OrderSchedule } from "../types";
 type Extra = {
   qtyRequests: { orderId: string; orderNo: string; qty: number }[];
   unlinked: { id: string; companyId: string; qty: number; mode: string; aiReason?: string | null; qtyRequestId?: string | null; poNumber?: string | null }[];
-  orderTasks: { id: string; title: string; status: string; lastMailAt: string; mode: string; reason?: string }[];
+  orderTasks: TaskRow[];
+  unreadOrderTasks: TaskRow[];
 };
+type TaskRow = { id: string; title: string; status: string; lastMailAt: string; mode: string; reason?: string };
 
 const fmt = (value: unknown) => Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 const modeOf = (order: Order) => String((order as any).orderMode || "").trim() || (order.orderBy === "AI" ? "" : "Manual");
@@ -31,12 +33,12 @@ export function OrdersDashboard() {
   const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", [], scope);
   const [companies] = useData<Company>("companies", [], scope);
   const [firms] = useData<Firm>("firms", [], scope);
-  const [extra, setExtra] = useState<Extra>({ qtyRequests: [], unlinked: [], orderTasks: [] });
+  const [extra, setExtra] = useState<Extra>({ qtyRequests: [], unlinked: [], orderTasks: [], unreadOrderTasks: [] });
   const [extraError, setExtraError] = useState("");
   const [firmId, setFirmId] = useState("");
   const [companyId, setCompanyId] = useState("");
   const [mode, setMode] = useState("");
-  const [showTasks, setShowTasks] = useState(false);
+  const [showTasks, setShowTasks] = useState<"" | "ai" | "unread">("");
 
   const loadExtra = useCallback(async () => {
     setExtraError("");
@@ -50,7 +52,7 @@ export function OrdersDashboard() {
       const unlinked = Array.isArray(linkRows)
         ? linkRows.map((row: any) => ({ id: String(row.id), companyId: String(row.companyId || ""), qty: Number(row.qty || 0), mode: String(row.orderMode || "").trim() || (/^Saved by AI/i.test(String(row.remarks || "")) ? "" : "Manual"), aiReason: row.aiReason, qtyRequestId: row.qtyRequestId, poNumber: row.poNumber }))
         : body.unlinked || [];
-      setExtra({ qtyRequests: body.qtyRequests || [], unlinked, orderTasks: body.orderTasks || [] });
+      setExtra({ qtyRequests: body.qtyRequests || [], unlinked, orderTasks: body.orderTasks || [], unreadOrderTasks: body.unreadOrderTasks || [] });
     } catch (error) {
       setExtraError((error as Error).message);
     }
@@ -107,6 +109,9 @@ export function OrdersDashboard() {
 
   // Open order tasks in no stage: only the Mode filter applies (a task has no party yet).
   const orderTasks = useMemo(() => extra.orderTasks.filter((task) => !mode || task.mode === mode), [extra.orderTasks, mode]);
+  const unreadOrderTasks = useMemo(() => extra.unreadOrderTasks.filter((task) => !mode || task.mode === mode), [extra.unreadOrderTasks, mode]);
+  const shownTasks = showTasks === "ai" ? orderTasks : showTasks === "unread" ? unreadOrderTasks : [];
+  const shownTitle = showTasks === "ai" ? "Orders AI could not punch" : "Order tasks not read by AI";
   const loading = ordersLoading || schedulesLoading;
   const select = "h-9 rounded border-2 border-black bg-yellow-50 px-2 text-xs font-semibold";
 
@@ -145,12 +150,21 @@ export function OrdersDashboard() {
         ))}
         <button
           type="button"
-          onClick={() => setShowTasks((value) => !value)}
+          onClick={() => setShowTasks((value) => (value === "ai" ? "" : "ai"))}
           className={`rounded border-2 p-3 text-left transition hover:shadow ${orderTasks.length ? "border-red-600 bg-red-50" : "border-slate-300 bg-slate-50"}`}
         >
           <div className="text-xs font-black uppercase tracking-wide text-slate-700">Orders AI could not punch</div>
           <div className={`mt-1 text-3xl font-black ${orderTasks.length ? "text-red-700" : "text-slate-400"}`}>{orderTasks.length}</div>
           <div className="text-xs font-semibold text-slate-700">Open tasks to punch by hand; tap for the reasons{firmId || companyId ? <span className="ml-1 text-amber-700">(not by firm or party)</span> : null}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowTasks((value) => (value === "unread" ? "" : "unread"))}
+          className={`rounded border-2 p-3 text-left transition hover:shadow ${unreadOrderTasks.length ? "border-amber-600 bg-amber-50" : "border-slate-300 bg-slate-50"}`}
+        >
+          <div className="text-xs font-black uppercase tracking-wide text-slate-700">Order tasks not read by AI</div>
+          <div className={`mt-1 text-3xl font-black ${unreadOrderTasks.length ? "text-amber-700" : "text-slate-400"}`}>{unreadOrderTasks.length}</div>
+          <div className="text-xs font-semibold text-slate-700">Open Purchase Order / Schedule tasks, mostly from before 8 Dec; tap for the list</div>
         </button>
       </div>
       <div className="space-y-2">
@@ -172,10 +186,10 @@ export function OrdersDashboard() {
       </div>
       {showTasks ? (
         <div className="rounded border-2 border-black bg-white">
-          <div className="border-b-2 border-black bg-slate-100 px-3 py-2 text-xs font-black uppercase">Orders AI could not punch ({orderTasks.length})</div>
-          {orderTasks.length ? (
+          <div className="border-b-2 border-black bg-slate-100 px-3 py-2 text-xs font-black uppercase">{shownTitle} ({shownTasks.length})</div>
+          {shownTasks.length ? (
             <ul className="divide-y divide-slate-200">
-              {orderTasks.map((task) => (
+              {shownTasks.map((task) => (
                 <li key={task.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
                   <a href={`#/tasks/all?task=${encodeURIComponent(task.id)}`} className="font-semibold text-indigo-700 underline">{task.title || "(no subject)"}</a>
                   <span className="text-xs text-slate-600">{task.mode} · {task.status} · {task.lastMailAt ? formatDate(task.lastMailAt.slice(0, 10)) : ""}</span>
