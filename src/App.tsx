@@ -111,6 +111,7 @@ const ScheduleLinking = lazy(() => import("./pages/ScheduleLinking").then((modul
 const PendingQtyApproval = lazy(() => import("./pages/PendingQtyApproval").then((module) => ({ default: module.PendingQtyApproval })));
 const ReceiptsPendingApproval = lazy(() => import("./pages/ReceiptsPendingApproval").then((module) => ({ default: module.ReceiptsPendingApproval })));
 const ReceiptsRegister = lazy(() => import("./pages/ReceiptsRegister").then((module) => ({ default: module.ReceiptsRegister })));
+const BankMaster = lazy(() => import("./pages/BankMaster").then((module) => ({ default: module.BankMaster })));
 const ReceiptsPendingTally = lazy(() => import("./pages/ReceiptsPendingTally").then((module) => ({ default: module.ReceiptsPendingTally })));
 const OrdersDashboard = lazy(() => import("./pages/OrdersDashboard").then((module) => ({ default: module.OrdersDashboard })));
 const OrdersPendingAiApproval = lazy(() => import("./pages/OrdersPendingAiApproval").then((module) => ({ default: module.OrdersPendingAiApproval })));
@@ -415,6 +416,7 @@ export default function App() {
           <Route path="receipts/pending-approval" element={<ReceiptsPendingApproval />} />
           <Route path="receipts/register" element={<ReceiptsRegister />} />
           <Route path="receipts/pending-tally" element={<ReceiptsPendingTally />} />
+          <Route path="receipts/bank-master" element={<BankMaster />} />
           <Route path="orders/new-entry" element={<NewEntry />} />
           <Route path="orders/new-schedule" element={<NewSchedule />} />
           <Route path="orders/schedule-linking" element={<ScheduleLinking />} />

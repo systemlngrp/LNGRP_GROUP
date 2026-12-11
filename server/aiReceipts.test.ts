@@ -80,7 +80,11 @@ describe("AI receipts", () => {
     const reply = JSON.stringify({ payments: [{ payerName: "Joyshree Assam Industries", payeeName: "Laxmi Narayan Corrugated Boards LLP Unit II", paymentDate: "2026-12-03", mode: "neft", reference: "UTIBR52026120300123", documentNo: "1500012345", gross: 100300, tds: 100.3, otherDeductions: 0, net: 100199.7,
       lines: [{ invoiceNo: "2113", invoiceDate: "", amount: 59000, tds: 59, deductions: 0, net: 58941 }, { invoiceNo: "LNCB2/26-27/2114", amount: 41300, tds: 41.3, deductions: 0, net: 41258.7 }, { invoiceNo: "2115", amount: 1, net: 1 }] }] });
     const generate = async () => reply;
+    const bank = await import("./bankMaster.js");
+    await bank.ensureBankSchema(db);
+    sqlite.exec("INSERT INTO bank_accounts (id, firmId, firmName, bankName, accountNo, tallyLedger, isDefault, active) VALUES ('b1', 'f2', 'Unit-II', 'SBI', '38881234567', 'SBI CA 4567', 1, 'Yes'), ('b2', 'f2', 'Unit-II', 'HDFC', '50200012345', 'HDFC CA', 0, 'Yes')");
     assert.equal(await receipts.processReceiptQueue(db, generate, async () => [], () => false), "ok");
+    assert.equal((sqlite.prepare("SELECT bankAccountId FROM receipts").get() as any).bankAccountId, "b1");
     const rows = sqlite.prepare("SELECT * FROM receipts").all() as any[];
     assert.equal(rows.length, 1);
     assert.deepEqual([rows[0].status, rows[0].companyId, rows[0].firmId, rows[0].mode, rows[0].netAmount, rows[0].source, rows[0].taskId], ["Pending", "c1", "f2", "NEFT", 100199.7, "Email", "t1"]);
@@ -93,6 +97,20 @@ describe("AI receipts", () => {
     await receipts.processReceiptQueue(db, generate, async () => [], () => false);
     assert.equal((sqlite.prepare("SELECT COUNT(*) AS n FROM receipts").get() as any).n, 1);
     assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't1'").all() as any[]).some((row) => /already in the receipts/.test(row.remark)));
+  });
+
+  it("checks a bank account and masks its number", async () => {
+    const bank = await import("./bankMaster.js");
+    assert.equal(bank.maskAccountNo("38881234567"), "XXXX4567");
+    const others: any[] = [{ id: "b1", accountNo: "38881234567", ifsc: "SBIN0001234", statementFolder: "SBI-LNCB2" }];
+    assert.match(bank.checkAccount({ firmId: "f", bankName: "SBI", accountNo: "38881234567", ifsc: "SBIN0001234" }, others) || "", /already/);
+    assert.match(bank.checkAccount({ firmId: "f", bankName: "SBI", accountNo: "123", ifsc: "" }, others) || "", /6 to 20 digits/);
+    assert.match(bank.checkAccount({ firmId: "f", bankName: "SBI", accountNo: "1234567", ifsc: "SBI1234" }, others) || "", /IFSC/);
+    assert.match(bank.checkAccount({ firmId: "f", bankName: "Axis", accountNo: "1234567", statementFolder: "sbi-lncb2" }, others) || "", /statement folder/);
+    assert.equal(bank.checkAccount({ firmId: "f", bankName: "Axis", accountNo: "1234567", ifsc: "UTIB0000123" }, others), null);
+    const accounts: any[] = [{ id: "x", firmId: "f", active: "Yes", isDefault: false }, { id: "y", firmId: "f", active: "Yes", isDefault: true }, { id: "z", firmId: "g", active: "Yes", isDefault: false }];
+    assert.equal(bank.defaultAccountOf(accounts, "f")?.id, "y");
+    assert.equal(bank.defaultAccountOf(accounts, "g")?.id, "z");
   });
 
   it("keeps only payments received, as numbers", () => {

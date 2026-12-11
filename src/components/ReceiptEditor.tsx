@@ -8,11 +8,11 @@ export const RECEIPT_MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "
 
 export type ReceiptLine = { invoiceText: string; invoiceId: string; tallyInvNo?: string; invoiceDate?: string; amount: string; tds: string; deductions: string; net: string; matchStatus?: string; note?: string };
 export type ReceiptDraft = {
-  firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
+  bankAccountId: string; firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
   grossAmount: string; tdsAmount: string; otherDeductions: string; netAmount: string; lines: ReceiptLine[];
 };
 export type ReceiptRow = {
-  id: string; receiptNo?: string; firmId?: string; firmName?: string; companyId?: string; companyName?: string; payerText?: string;
+  id: string; receiptNo?: string; bankAccountId?: string; firmId?: string; firmName?: string; companyId?: string; companyName?: string; payerText?: string;
   receiptDate?: string; mode?: string; reference?: string; documentNo?: string; grossAmount: number; tdsAmount: number; otherDeductions: number; netAmount: number;
   source?: string; taskId?: string; aiNote?: string; status: string; createdBy?: string; approvedBy?: string; approvedAt?: string; remark?: string; corrections?: string;
   tallyStatus?: string; tallyVoucherNo?: string; tallyVoucherId?: string; tallyPostedAt?: string; tallyError?: string;
@@ -28,7 +28,7 @@ export const emptyLine = (): ReceiptLine => ({ invoiceText: "", invoiceId: "", a
 
 export function draftOf(row?: ReceiptRow): ReceiptDraft {
   return {
-    firmId: str(row?.firmId), companyId: str(row?.companyId), receiptDate: str(row?.receiptDate), mode: str(row?.mode), reference: str(row?.reference), documentNo: str(row?.documentNo),
+    bankAccountId: str(row?.bankAccountId), firmId: str(row?.firmId), companyId: str(row?.companyId), receiptDate: str(row?.receiptDate), mode: str(row?.mode), reference: str(row?.reference), documentNo: str(row?.documentNo),
     grossAmount: amt(row?.grossAmount), tdsAmount: amt(row?.tdsAmount), otherDeductions: amt(row?.otherDeductions), netAmount: amt(row?.netAmount),
     lines: (row?.lines || []).map((line) => ({ invoiceText: str(line.invoiceText), invoiceId: str(line.invoiceId), tallyInvNo: str(line.tallyInvNo), invoiceDate: str(line.invoiceDate), amount: amt(line.amount), tds: amt(line.tds), deductions: amt(line.deductions), net: amt(line.net), matchStatus: str(line.matchStatus), note: str(line.note) })),
   };
@@ -43,10 +43,16 @@ export function payloadOf(draft: ReceiptDraft) {
 }
 
 const input = "h-9 rounded border-2 border-black bg-yellow-50 px-2 text-xs font-semibold";
+type BankOption = { id: string; firmId: string; bankName: string; masked: string; isDefault: boolean; active: string };
+let bankCache: Promise<BankOption[]> | null = null;
+const loadBanks = () => (bankCache ||= fetch("/api/bank-accounts", { headers: authHeaders() }).then((response) => response.json()).then((body) => (Array.isArray(body?.accounts) ? body.accounts : [])).catch(() => { bankCache = null; return []; }));
 const numeric = (value: string) => value.replace(/[^0-9.-]/g, "");
 
 export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
   const [invoices, setInvoices] = useState<InvoiceOption[]>([]);
+  const [banks, setBanks] = useState<BankOption[]>([]);
+  useEffect(() => { let live = true; void loadBanks().then((list) => { if (live) setBanks(list); }); return () => { live = false; }; }, []);
+  const firmBanks = banks.filter((bank) => bank.firmId === draft.firmId && bank.active === "Yes");
   useEffect(() => {
     if (!draft.companyId) { setInvoices([]); return; }
     let live = true;
@@ -64,7 +70,8 @@ export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: Re
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
-        {label("Firm", <select value={draft.firmId} onChange={(event) => set({ firmId: event.target.value })} className={input}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>)}
+        {label("Firm", <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; const own = banks.filter((bank) => bank.firmId === firmId && bank.active === "Yes"); set({ firmId, bankAccountId: (own.find((bank) => bank.isDefault) || (own.length === 1 ? own[0] : undefined))?.id || "" }); }} className={input}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>)}
+        {label("Bank account", <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={input}><option value="">{firmBanks.length ? "Pick bank" : "No bank in Bank Master"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}{bank.isDefault ? " (default)" : ""}</option>)}</select>)}
         {label("Customer", <select value={draft.companyId} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={input}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>)}
         {label("Receipt date", <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={input} />)}
         {label("Mode", <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={input}><option value="">Pick mode</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>)}

@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import type express from "express";
 import { AI_RECEIPTS_ENABLED, AI_RECEIPTS_FROM } from "./config.js";
 import { gstSiblings, loadCompanies, matchCompany, normalizeParty, type CompanyRow } from "./aiOrders.js";
+import { defaultAccountOf, loadBankAccounts, loadTdsLedgers, maskAccountNo } from "./bankMaster.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
 type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -28,7 +29,7 @@ const LOG = "[AI_RECEIPTS]";
 const MAX_ATTEMPTS = 3;
 const BODY_CHARS = 12_000;
 export const RECEIPT_TAG = "customer payment received";
-export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/register", "/receipts/pending-tally"];
+export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/register", "/receipts/pending-tally", "/receipts/bank-master"];
 export const MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Other"];
 
 const nowIso = () => new Date().toISOString();
@@ -84,6 +85,8 @@ export async function ensureReceiptSchema(db: Db) {
     \`createdAt\` VARCHAR(40) NULL, \`updatedAt\` VARCHAR(40) NULL,
     UNIQUE KEY \`uq_ai_receipt_jobs_mail\` (\`mailId\`)
   )`);
+  // The bank account a payment went to (Bank Master, owner 11-Dec-2026).
+  await db.query("ALTER TABLE `receipts` ADD COLUMN `bankAccountId` VARCHAR(36) NULL").catch((error: any) => { if (error?.code !== "ER_DUP_FIELDNAME" && !/duplicate column/i.test(String(error?.message || ""))) throw error; });
   schemaReady = true;
 }
 
@@ -283,9 +286,10 @@ async function savePayment(db: Db, job: { mailId: string; taskId: string }, paym
     Math.abs(gross - payment.tds - payment.otherDeductions - payment.net) > 1 && gross ? `Gross ${rupees(gross)} − TDS ${rupees(payment.tds)} − deductions ${rupees(payment.otherDeductions)} ≠ net ${rupees(payment.net)}; check the amounts.` : "",
   ].filter(Boolean).join(" ");
   const id = crypto.randomUUID();
+  const bank = firm ? defaultAccountOf(await loadBankAccounts(db), firm.id) : null;
   await db.query(
-    "INSERT INTO `receipts` (`id`, `firmId`, `firmName`, `companyId`, `companyName`, `payerText`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `taskId`, `mailId`, `aiNote`, `status`, `createdBy`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'AI', ?, ?)",
-    [id, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
+    "INSERT INTO `receipts` (`id`, `bankAccountId`, `firmId`, `firmName`, `companyId`, `companyName`, `payerText`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `taskId`, `mailId`, `aiNote`, `status`, `createdBy`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'AI', ?, ?)",
+    [id, bank?.id || null, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
       gross, payment.tds, payment.otherDeductions, payment.net, source, job.taskId, job.mailId, notes || null, nowIso(), nowIso()],
   );
   await saveLines(db, id, payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, note: [line.note, matched[index].note].filter(Boolean).join("; ") })));
@@ -393,14 +397,14 @@ async function receiptsWithLines(db: Db, where: string, params: any[]) {
 }
 
 type Input = {
-  firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
+  bankAccountId: string; firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
   grossAmount: number; tdsAmount: number; otherDeductions: number; netAmount: number;
   lines: { invoiceText: string; invoiceId: string; amount: number; tds: number; deductions: number; net: number; note: string }[];
 };
 
 function readInput(body: any): Input {
   return {
-    firmId: clean(body?.firmId, 64), companyId: clean(body?.companyId, 64), receiptDate: toDate(body?.receiptDate), mode: MODES.includes(String(body?.mode)) ? String(body.mode) : "",
+    bankAccountId: clean(body?.bankAccountId, 36), firmId: clean(body?.firmId, 64), companyId: clean(body?.companyId, 64), receiptDate: toDate(body?.receiptDate), mode: MODES.includes(String(body?.mode)) ? String(body.mode) : "",
     reference: clean(body?.reference, 100), documentNo: clean(body?.documentNo, 100),
     grossAmount: money(num(body?.grossAmount)), tdsAmount: money(num(body?.tdsAmount)), otherDeductions: money(num(body?.otherDeductions)), netAmount: money(num(body?.netAmount)),
     lines: (Array.isArray(body?.lines) ? body.lines : []).slice(0, 200).map((line: any) => ({
@@ -411,7 +415,7 @@ function readInput(body: any): Input {
 }
 
 /** Checks a receipt before it is approved or entered; resolves its lines' invoices. */
-async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ error: string } | { firmName: string; companyName: string; lines: any[] }> {
+async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ error: string } | { firmName: string; companyName: string; bankName: string; lines: any[] }> {
   if (!input.firmId) return { error: "Pick the firm." };
   if (!input.companyId) return { error: "Pick the customer." };
   if (!input.receiptDate) return { error: "Enter the receipt date." };
@@ -423,6 +427,12 @@ async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ er
   input.grossAmount = money(gross);
   const [firmRows] = await db.query("SELECT `firmName` FROM `firms` WHERE `id` = ? LIMIT 1", [input.firmId]);
   if (!(firmRows as any[])[0]) return { error: "Firm not found." };
+  // The bank account it was received in: one of the firm's active accounts in the Bank Master.
+  const accounts = (await loadBankAccounts(db)).filter((account) => account.firmId === input.firmId && account.active === "Yes");
+  if (!input.bankAccountId) input.bankAccountId = defaultAccountOf(accounts, input.firmId)?.id || "";
+  const bank = accounts.find((account) => account.id === input.bankAccountId);
+  if (input.bankAccountId && !bank) return { error: "That bank account is not an active account of this firm in the Bank Master." };
+  if (!bank && accounts.length) return { error: "Pick the bank account it was received in." };
   const companies = await loadCompanies(db);
   const company = companies.find((row) => row.id === input.companyId);
   if (!company) return { error: "Customer not found." };
@@ -435,7 +445,7 @@ async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ er
     return { ...line, invoiceText: line.invoiceText || found.invoice?.tallyInvNo || "", invoiceId: found.invoice?.id || "", tallyInvNo: found.invoice?.tallyInvNo || "", invoiceDate: found.invoice ? (found.invoice.tallyInvDate || found.invoice.date) : "", matchStatus: found.status, note: [line.note, found.invoice ? "" : found.note].filter(Boolean).join("; ") };
   });
   if (needsPick(lines)) return { error: `Invoice line "${needsPick(lines)}" fits more than one invoice; pick the invoice.` };
-  return { firmName: String((firmRows as any[])[0].firmName || ""), companyName: company.name, lines };
+  return { firmName: String((firmRows as any[])[0].firmName || ""), companyName: company.name, bankName: bank ? `${bank.bankName} ${maskAccountNo(bank.accountNo)}` : "", lines };
 }
 const needsPick = (lines: any[]) => lines.find((line) => line.matchStatus === "Check invoice")?.invoiceText || "";
 
@@ -493,8 +503,8 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       const receiptNo = await deps.newReceiptNo(input.firmId, input.receiptDate);
       const now = nowIso();
       await ctx.db.query(
-        "INSERT INTO `receipts` (`id`, `receiptNo`, `firmId`, `firmName`, `companyId`, `companyName`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `status`, `createdBy`, `createdAt`, `updatedAt`, `approvedBy`, `approvedAt`, `remark`, `tallyStatus`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', 'Approved', ?, ?, ?, ?, ?, ?, 'Pending')",
-        [id, receiptNo, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
+        "INSERT INTO `receipts` (`id`, `bankAccountId`, `receiptNo`, `firmId`, `firmName`, `companyId`, `companyName`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `status`, `createdBy`, `createdAt`, `updatedAt`, `approvedBy`, `approvedAt`, `remark`, `tallyStatus`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', 'Approved', ?, ?, ?, ?, ?, ?, 'Pending')",
+        [id, input.bankAccountId || null, receiptNo, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
           input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, now, who(ctx.user), now, clean(req.body?.remark, 500) || null],
       );
       await saveLines(ctx.db, id, checked.lines);
@@ -531,6 +541,7 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       const changes: string[] = [];
       const was = (label: string, before: unknown, after: unknown, show = (v: unknown) => String(v ?? "") || "-") => { if (String(before ?? "") !== String(after ?? "")) changes.push(`${label} ${show(after)} (was ${show(before)})`); };
       was("Firm", receipt.firmName, checked.firmName);
+      if (String(receipt.bankAccountId || "") !== input.bankAccountId && receipt.bankAccountId) changes.push(`Bank ${checked.bankName || "-"}`);
       was("Customer", receipt.companyName, checked.companyName);
       was("Date", receipt.receiptDate, input.receiptDate);
       was("Mode", receipt.mode, input.mode);
@@ -546,8 +557,8 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       if (changes.length && !remark) return res.status(400).json({ error: "Enter a remark for the corrections before approving." });
       const receiptNo = String(receipt.receiptNo || "") || await deps.newReceiptNo(input.firmId, input.receiptDate);
       await ctx.db.query(
-        "UPDATE `receipts` SET `receiptNo` = ?, `firmId` = ?, `firmName` = ?, `companyId` = ?, `companyName` = ?, `receiptDate` = ?, `mode` = ?, `reference` = ?, `documentNo` = ?, `grossAmount` = ?, `tdsAmount` = ?, `otherDeductions` = ?, `netAmount` = ?, `status` = 'Approved', `approvedBy` = ?, `approvedAt` = ?, `remark` = ?, `corrections` = ?, `tallyStatus` = 'Pending', `updatedAt` = ? WHERE `id` = ? AND `status` = 'Pending'",
-        [receiptNo, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
+        "UPDATE `receipts` SET `receiptNo` = ?, `bankAccountId` = ?, `firmId` = ?, `firmName` = ?, `companyId` = ?, `companyName` = ?, `receiptDate` = ?, `mode` = ?, `reference` = ?, `documentNo` = ?, `grossAmount` = ?, `tdsAmount` = ?, `otherDeductions` = ?, `netAmount` = ?, `status` = 'Approved', `approvedBy` = ?, `approvedAt` = ?, `remark` = ?, `corrections` = ?, `tallyStatus` = 'Pending', `updatedAt` = ? WHERE `id` = ? AND `status` = 'Pending'",
+        [receiptNo, input.bankAccountId || null, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
           input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, remark || null, changes.join("; ") || null, now, receipt.id],
       );
       await saveLines(ctx.db, String(receipt.id), checked.lines);
@@ -579,7 +590,11 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
         const [rows] = await db.query("SELECT * FROM `companies` WHERE `id` IN (?)", [companyIds]);
         for (const row of rows as any[]) ledgers.set(String(row.id), { name: row.name, tallyLedgerName: row.tallyLedgerName || row.tallyName || row.name, gstNo: row.gstNo || "" });
       }
+      const accounts = new Map((await loadBankAccounts(db)).map((account) => [account.id, account]));
+      const tdsLedgers = await loadTdsLedgers(db);
       return res.json(list.map((row) => ({
+        bank: accounts.get(String(row.bankAccountId || "")) ? { id: row.bankAccountId, tallyLedger: accounts.get(String(row.bankAccountId))!.tallyLedger, bankName: accounts.get(String(row.bankAccountId))!.bankName, accountNo: maskAccountNo(accounts.get(String(row.bankAccountId))!.accountNo) } : null,
+        tdsLedger: tdsLedgers.get(String(row.firmId || "")) || "",
         id: row.id, receiptNo: row.receiptNo, firmId: row.firmId, firmName: row.firmName, receiptDate: row.receiptDate, mode: row.mode, reference: row.reference, documentNo: row.documentNo,
         customer: { id: row.companyId, ...(ledgers.get(String(row.companyId)) || { name: row.companyName }) },
         grossAmount: row.grossAmount, tdsAmount: row.tdsAmount, otherDeductions: row.otherDeductions, netAmount: row.netAmount, narration: [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
