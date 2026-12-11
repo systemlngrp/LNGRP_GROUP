@@ -624,6 +624,7 @@ export function PrintingQcForm() {
     setIsSubmitting(true);
     try {
       const updatedBy = qcPersonName;
+      if (qcPersonName) form.qcPerson = qcPersonName; // Owner 11-Dec-2026: always the logged-in user
       const normalizedJobNo = normalizeProductionJobNumber(form.jobNo);
       const normalizedCheckNo = String(form.checkNo || "").trim();
       const groupKey = createQcGroupKey("printing", normalizedJobNo, normalizedCheckNo);
@@ -731,7 +732,13 @@ export function PrintingQcForm() {
                       wrapLabels
                     />
                   </div>
-                ) : field.key === "checkNo" || field.key === "qcPerson" ? (
+                ) : field.key === "qcPerson" ? (
+                  // Owner 11-Dec-2026: QC Person is the logged-in user, no dropdown.
+                  <div key={String(field.key)} className={`flex flex-col space-y-1 ${field.wide ? "md:col-span-2 xl:col-span-3" : ""}`}>
+                    <label className="font-bold text-black text-sm">{field.label}</label>
+                    <input readOnly value={qcPersonName} className="w-full rounded border-2 border-slate-300 bg-slate-100 px-3 py-2 text-sm font-semibold text-black" title="QC Person is the logged-in user" />
+                  </div>
+                ) : field.key === "checkNo" ? (
                   <div key={String(field.key)} className={`flex flex-col space-y-1 ${field.wide ? "md:col-span-2 xl:col-span-3" : ""}`}>
                     <label className="font-bold text-black text-sm">
                       {field.label} {field.required ? <span className="text-red-600">*</span> : null}
@@ -1177,7 +1184,8 @@ export function PrintingQcMaster() {
                   {section.fields.map((field) => {
                     const label = <label className="font-bold text-black text-sm">{field.label} {field.required ? <span className="text-red-600">*</span> : null}</label>;
                     if (field.key === "jobNo") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<Select options={[...editJobOptions, ...(editForm.jobNo && (!editSelectedProductionId || !editJobOptions.some((option) => option.value === editSelectedProductionId)) ? [{ value: editSelectedProductionId || "__legacy__", label: String(editForm.jobNo) }] : [])]} value={editSelectedProductionId || (editForm.jobNo ? "__legacy__" : "")} onChange={handleEditJobSelect} required placeholder="Search and select job no..." wrapLabels /></div>;
-                    if (field.key === "checkNo" || field.key === "qcPerson" || field.key === "colour1Actual" || field.key === "colour2Actual" || field.key === "operatorName") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<Select options={field.key === "checkNo" ? [...CHECK_NO_OPTIONS, ...(editForm.checkNo && !CHECK_NO_OPTIONS.some((option) => option.value === String(editForm.checkNo)) ? [{ value: String(editForm.checkNo), label: `${editForm.checkNo} (Legacy)` }] : [])] : field.key === "qcPerson" ? editQcPersonOptions : field.key === "operatorName" ? operatorOptions : colorOptions} value={String(editForm[field.key] || "")} onChange={(value) => updateEditField(field.key, value)} required={field.required} placeholder="Choose" wrapLabels /></div>;
+                    if (field.key === "qcPerson") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<input readOnly value={String(editForm.qcPerson || "")} className="w-full rounded border-2 border-slate-300 bg-slate-100 px-3 py-2 text-sm font-semibold text-black" title="QC Person is the logged-in user" /></div>;
+                    if (field.key === "checkNo" || field.key === "colour1Actual" || field.key === "colour2Actual" || field.key === "operatorName") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<Select options={field.key === "checkNo" ? [...CHECK_NO_OPTIONS, ...(editForm.checkNo && !CHECK_NO_OPTIONS.some((option) => option.value === String(editForm.checkNo)) ? [{ value: String(editForm.checkNo), label: `${editForm.checkNo} (Legacy)` }] : [])] : field.key === "operatorName" ? operatorOptions : colorOptions} value={String(editForm[field.key] || "")} onChange={(value) => updateEditField(field.key, value)} required={field.required} placeholder="Choose" wrapLabels /></div>;
                     return <FieldInput key={String(field.key)} field={field} value={editForm[field.key]} onChange={updateEditField} />;
                   })}
                 </div>
