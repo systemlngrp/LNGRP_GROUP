@@ -213,7 +213,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "breadthOd", label: "Breadth (OD)", formula: (row) => odOf(row, row.breadthId) },
       { key: "heightOd", label: "Height (OD)", formula: (row) => odOf(row, row.heightId) },
       // Owner, 10-Dec-2026: Flap Size is a whole number, rounded down (130.5 -> 130).
-      { key: "flapSize", label: "Flap Size", formula: (row) => (boxType(row) === "DIE CUT" ? 0 : Number(row.ply) === 5 ? Math.floor(n(row.breadthOd) / 2 + 1) : Number(row.ply) === 3 ? Math.floor(n(row.breadthOd) / 2) : "") },
+      { key: "flapSize", label: "Flap Size", formula: (row) => (boxType(row) === "DIE CUT" ? 0 : Number(row.ply) === 5 ? n(row.breadthOd) / 2 + 1 : Number(row.ply) === 3 ? n(row.breadthOd) / 2 : "") }, // Owner 11-Dec-2026: exact (.5 allowed) — matches the sheet most (686/869)
     ]),
     ...sec("Paper Spec", [
       { key: "psL1", label: "PS-L1", type: "number", required: req }, { key: "psL1Bf", label: "PS L1-BF", type: "number", required: req },

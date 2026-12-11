@@ -8,7 +8,7 @@ test("NPD APP formulas follow AppSheet (with the owner's fixes)", () => {
   const row = computeNpdRow(fields, { erp: "1", boxType: "RSC", fluteType: "B+C", lengthId: 400, breadthId: 300, heightId: 200, noOfParts: 1, psL1: 150, psL1Bf: 20, psF1: 120, psF1Bf: 16, psL2: 120, psL2Bf: 16, psF2: 120, psF2Bf: 16, psL3: 150, psL3Bf: 20 });
   assert.equal(row.ply, 5);
   assert.equal(row.lengthOd, 405);
-  assert.equal(row.flapSize, Math.floor(305 / 2 + 1)); // 153.5 -> 153 (owner, 10-Dec-2026)
+  assert.equal(row.flapSize, 305 / 2 + 1); // 153.5 kept (owner, 11-Dec-2026)
   assert.equal(row.takeUpFactor, 1.33);
   assert.equal(row.cuttingSize, (405 + 305) * 2 + 40);
   assert.equal(row.calculatedBGsm, Math.round(150 + 120 * 1.33 + 120 + 120 * 1.33 + 150));

@@ -48,7 +48,7 @@ const NPD_RULES: Record<string, Rule> = {
   lengthOd: { rule: "Length (ID) + 3 for 3 ply, + 5 for 5 ply" },
   breadthOd: { rule: "Breadth (ID) + 3 for 3 ply, + 5 for 5 ply" },
   heightOd: { rule: "Height (ID) + 3 for 3 ply, + 5 for 5 ply" },
-  flapSize: { rule: "3 ply: Breadth OD ÷ 2; 5 ply: Breadth OD ÷ 2 + 1; DIE CUT: 0. Rounded down", change: "Owner 10-Dec: rounded down to a whole number" },
+  flapSize: { rule: "3 ply: Breadth OD ÷ 2; 5 ply: Breadth OD ÷ 2 + 1; DIE CUT: 0. Exact (can end in .5); RAPC single box, Reel stay whole numbers; Weight rounded to nearest", change: "Owner 11-Dec: exact flap, as the sheet (686 of 869 rows match)" },
   takeUpFactor: { rule: "From the Take Up table by Flute Type" },
   calculatedBGsm: { rule: "PS-L1 + PS F1 × Take Up + PS L2 + PS F2 × Take Up + PS L3. Whole number" },
   bsKgCm2Calculated: { rule: "Starts at L1×BF/1000 + F1×BF/2000 + L2×BF/1000 + F2×BF/2000 + L3×BF/1000 (PS papers); can be typed over" },
