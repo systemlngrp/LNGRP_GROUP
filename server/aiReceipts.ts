@@ -17,7 +17,7 @@ import crypto from "node:crypto";
 import type express from "express";
 import { AI_RECEIPTS_ENABLED, AI_RECEIPTS_FROM } from "./config.js";
 import { gstSiblings, loadCompanies, matchCompany, normalizeParty, type CompanyRow } from "./aiOrders.js";
-import { defaultAccountOf, loadBankAccounts, loadTdsLedgers, maskAccountNo } from "./bankMaster.js";
+import { accountFromAdvice, loadBankAccounts, loadTdsLedgers, maskAccountNo } from "./bankMaster.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
 type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -140,7 +140,7 @@ async function loadInvoices(db: Db, companyIds: string[]): Promise<InvoiceRow[]>
 // ---------- AI: reading the payment advice ----------
 
 export type ExtractedLine = { invoiceNo: string; invoiceDate: string; amount: number; tds: number; deductions: number; net: number; note: string };
-export type ExtractedPayment = { payerName: string; payerGstin: string; payeeName: string; paymentDate: string; mode: string; reference: string; documentNo: string; gross: number; tds: number; otherDeductions: number; net: number; lines: ExtractedLine[] };
+export type ExtractedPayment = { payerName: string; payerGstin: string; payeeName: string; payeeAccountNo: string; payeeIfsc: string; payeeBank: string; paymentDate: string; mode: string; reference: string; documentNo: string; gross: number; tds: number; otherDeductions: number; net: number; lines: ExtractedLine[] };
 
 export function buildReceiptPrompt(mail: { sender: string; subject: string; bodyText: string; receivedAt: string }, fileNames: string[]) {
   return `You read payment advices for Laxmi Narayan Group (Laxmi Narayan Corrugated Boards LLP Unit-I and Unit-II, Laxmi Narayan Kraft Industries "LNKI", Laxmi Narayan Packaging Industries), manufacturers of corrugated boxes in Assam, India.
@@ -150,6 +150,8 @@ A payment made BY Laxmi Narayan Group to a supplier, a demand to pay, an invoice
 For each payment received give:
 - "payerName": the customer who paid, as written; "payerGstin": their GSTIN if shown, else "".
 - "payeeName": our company / unit it was paid to, as written ("" if not shown).
+- "payeeAccountNo": OUR bank account number the money was credited to, exactly as written, including any masking like XXXX1234 ("" if not shown). Never the customer's own account.
+- "payeeIfsc": the IFSC of that account of ours ("" if not shown); "payeeBank": the name of our bank as written ("" if not shown).
 - "paymentDate": YYYY-MM-DD (value date or payment date).
 - "mode": one of NEFT, RTGS, IMPS, UPI, Cheque, Cash, Other.
 - "reference": the UTR / bank reference / cheque number exactly as written ("" if none).
@@ -160,7 +162,7 @@ Never guess a number that is not written.
 When there is no payment received, return "payments": [].
 
 Reply with JSON only:
-{"payments":[{"payerName":"","payerGstin":"","payeeName":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"note":""}]}]}
+{"payments":[{"payerName":"","payerGstin":"","payeeName":"","payeeAccountNo":"","payeeIfsc":"","payeeBank":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"note":""}]}]}
 
 Attached files: ${fileNames.length ? fileNames.join(", ") : "none"}
 
@@ -193,6 +195,7 @@ export function parsePayments(textValue: string): ExtractedPayment[] {
   const list = Array.isArray(data?.payments) ? data.payments : [];
   return list.slice(0, 10).map((entry: any) => ({
     payerName: clean(entry?.payerName, 200), payerGstin: clean(entry?.payerGstin, 20).toUpperCase(), payeeName: clean(entry?.payeeName, 200),
+    payeeAccountNo: clean(entry?.payeeAccountNo, 40), payeeIfsc: clean(entry?.payeeIfsc, 20).toUpperCase(), payeeBank: clean(entry?.payeeBank, 120),
     paymentDate: toDate(entry?.paymentDate), mode: modeOf(entry?.mode), reference: clean(entry?.reference, 100), documentNo: clean(entry?.documentNo, 100),
     gross: money(num(entry?.gross)), tds: money(num(entry?.tds)), otherDeductions: money(num(entry?.otherDeductions)), net: money(num(entry?.net)),
     lines: (Array.isArray(entry?.lines) ? entry.lines : []).slice(0, 200).map((line: any) => ({
@@ -277,19 +280,24 @@ async function savePayment(db: Db, job: { mailId: string; taskId: string }, paym
   }
   const invoices = company ? await loadInvoices(db, gstSiblings(companies, company).map((row) => row.id)) : [];
   const matched = matchLines(payment.lines.map((line) => ({ invoiceText: line.invoiceNo })), invoices, date);
-  const firm = pickFirm(firms, matched.map((line) => line.firmId), payment.payeeName);
+  // Our bank account only as the advice shows it (owner, 11-Dec-2026: never a default, never a guess).
+  const bank = accountFromAdvice(await loadBankAccounts(db), { accountNo: payment.payeeAccountNo, ifsc: payment.payeeIfsc, bankName: payment.payeeBank });
+  const byInvoices = pickFirm(firms, matched.map((line) => line.firmId), payment.payeeName);
+  const firm = bank.account ? (firms.find((row) => row.id === bank.account!.firmId) || byInvoices) : byInvoices;
+  const firmClash = bank.account && byInvoices && byInvoices.id !== bank.account.firmId ? `The advice's bank account is ${bank.account.firmName}'s, but the invoices are ${byInvoices.name}'s; check the firm.` : "";
   const gross = payment.gross || money(payment.lines.reduce((sum, line) => sum + line.amount, 0));
   const notes = [
     company ? "" : `Customer not decided: ${reason}`,
-    firm ? "" : "Firm not decided from the invoices or the payee; pick it.",
+    firm ? "" : "Firm not decided from the bank account, the invoices or the payee; pick it.",
+    bank.account ? "" : `Bank account: ${bank.note} Pick it from the Bank Master.`,
+    firmClash,
     matched.some((line) => line.matchStatus !== "Matched") ? `${matched.filter((line) => line.matchStatus !== "Matched").length} invoice line(s) to check.` : "",
     Math.abs(gross - payment.tds - payment.otherDeductions - payment.net) > 1 && gross ? `Gross ${rupees(gross)} − TDS ${rupees(payment.tds)} − deductions ${rupees(payment.otherDeductions)} ≠ net ${rupees(payment.net)}; check the amounts.` : "",
   ].filter(Boolean).join(" ");
   const id = crypto.randomUUID();
-  const bank = firm ? defaultAccountOf(await loadBankAccounts(db), firm.id) : null;
   await db.query(
     "INSERT INTO `receipts` (`id`, `bankAccountId`, `firmId`, `firmName`, `companyId`, `companyName`, `payerText`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `taskId`, `mailId`, `aiNote`, `status`, `createdBy`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'AI', ?, ?)",
-    [id, bank?.id || null, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
+    [id, bank.account?.id || null, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
       gross, payment.tds, payment.otherDeductions, payment.net, source, job.taskId, job.mailId, notes || null, nowIso(), nowIso()],
   );
   await saveLines(db, id, payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, note: [line.note, matched[index].note].filter(Boolean).join("; ") })));
@@ -427,9 +435,9 @@ async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ er
   input.grossAmount = money(gross);
   const [firmRows] = await db.query("SELECT `firmName` FROM `firms` WHERE `id` = ? LIMIT 1", [input.firmId]);
   if (!(firmRows as any[])[0]) return { error: "Firm not found." };
-  // The bank account it was received in: one of the firm's active accounts in the Bank Master.
+  // The bank account it was received in: one of the firm's active accounts in the Bank Master, picked
+  // by the accountant from what the advice shows (never filled by default).
   const accounts = (await loadBankAccounts(db)).filter((account) => account.firmId === input.firmId && account.active === "Yes");
-  if (!input.bankAccountId) input.bankAccountId = defaultAccountOf(accounts, input.firmId)?.id || "";
   const bank = accounts.find((account) => account.id === input.bankAccountId);
   if (input.bankAccountId && !bank) return { error: "That bank account is not an active account of this firm in the Bank Master." };
   if (!bank && accounts.length) return { error: "Pick the bank account it was received in." };

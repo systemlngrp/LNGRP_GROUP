@@ -77,12 +77,12 @@ describe("AI receipts", () => {
   it("reads a payment advice into Pending Receipt Approval, once", async () => {
     receipts.resetAiReceiptSchemaForTests();
     const { db, sqlite } = makeDb();
-    const reply = JSON.stringify({ payments: [{ payerName: "Joyshree Assam Industries", payeeName: "Laxmi Narayan Corrugated Boards LLP Unit II", paymentDate: "2026-12-03", mode: "neft", reference: "UTIBR52026120300123", documentNo: "1500012345", gross: 100300, tds: 100.3, otherDeductions: 0, net: 100199.7,
+    const reply = JSON.stringify({ payments: [{ payerName: "Joyshree Assam Industries", payeeName: "Laxmi Narayan Corrugated Boards LLP Unit II", payeeAccountNo: "XXXXXXX4567", payeeBank: "SBI", paymentDate: "2026-12-03", mode: "neft", reference: "UTIBR52026120300123", documentNo: "1500012345", gross: 100300, tds: 100.3, otherDeductions: 0, net: 100199.7,
       lines: [{ invoiceNo: "2113", invoiceDate: "", amount: 59000, tds: 59, deductions: 0, net: 58941 }, { invoiceNo: "LNCB2/26-27/2114", amount: 41300, tds: 41.3, deductions: 0, net: 41258.7 }, { invoiceNo: "2115", amount: 1, net: 1 }] }] });
     const generate = async () => reply;
     const bank = await import("./bankMaster.js");
     await bank.ensureBankSchema(db);
-    sqlite.exec("INSERT INTO bank_accounts (id, firmId, firmName, bankName, accountNo, tallyLedger, isDefault, active) VALUES ('b1', 'f2', 'Unit-II', 'SBI', '38881234567', 'SBI CA 4567', 1, 'Yes'), ('b2', 'f2', 'Unit-II', 'HDFC', '50200012345', 'HDFC CA', 0, 'Yes')");
+    sqlite.exec("INSERT INTO bank_accounts (id, firmId, firmName, bankName, ifsc, accountNo, tallyLedger, active) VALUES ('b1', 'f2', 'Unit-II', 'State Bank of India', 'SBIN0001234', '38881234567', 'SBI CA 4567', 'Yes'), ('b2', 'f2', 'Unit-II', 'HDFC Bank', 'HDFC0000123', '50200012345', 'HDFC CA', 'Yes')");
     assert.equal(await receipts.processReceiptQueue(db, generate, async () => [], () => false), "ok");
     assert.equal((sqlite.prepare("SELECT bankAccountId FROM receipts").get() as any).bankAccountId, "b1");
     const rows = sqlite.prepare("SELECT * FROM receipts").all() as any[];
@@ -108,9 +108,18 @@ describe("AI receipts", () => {
     assert.match(bank.checkAccount({ firmId: "f", bankName: "SBI", accountNo: "1234567", ifsc: "SBI1234" }, others) || "", /IFSC/);
     assert.match(bank.checkAccount({ firmId: "f", bankName: "Axis", accountNo: "1234567", statementFolder: "sbi-lncb2" }, others) || "", /statement folder/);
     assert.equal(bank.checkAccount({ firmId: "f", bankName: "Axis", accountNo: "1234567", ifsc: "UTIB0000123" }, others), null);
-    const accounts: any[] = [{ id: "x", firmId: "f", active: "Yes", isDefault: false }, { id: "y", firmId: "f", active: "Yes", isDefault: true }, { id: "z", firmId: "g", active: "Yes", isDefault: false }];
-    assert.equal(bank.defaultAccountOf(accounts, "f")?.id, "y");
-    assert.equal(bank.defaultAccountOf(accounts, "g")?.id, "z");
+    const list: any[] = [
+      { id: "s", firmId: "f", firmName: "U2", bankName: "State Bank of India", ifsc: "SBIN0001234", accountNo: "38881234567", active: "Yes" },
+      { id: "h", firmId: "f", firmName: "U2", bankName: "HDFC Bank", ifsc: "HDFC0000123", accountNo: "50200014567", active: "Yes" },
+      { id: "k", firmId: "g", firmName: "KI", bankName: "Axis Bank", ifsc: "UTIB0000123", accountNo: "91702000999", active: "Yes" },
+    ];
+    // Full number, masked with the bank name, masked and fitting two, not shown at all.
+    assert.equal(bank.accountFromAdvice(list, { accountNo: "91702000999" }).account?.id, "k");
+    assert.equal(bank.accountFromAdvice(list, { accountNo: "XXXX4567", bankName: "HDFC" }).account?.id, "h");
+    assert.equal(bank.accountFromAdvice(list, { accountNo: "XXXX4567" }).account, null);
+    assert.match(bank.accountFromAdvice(list, { accountNo: "XXXX4567" }).note, /fits 2/);
+    assert.equal(bank.accountFromAdvice(list, {}).account, null);
+    assert.match(bank.accountFromAdvice(list, { accountNo: "38881234567", ifsc: "SBIN0009999" }).note, /IFSC/);
   });
 
   it("keeps only payments received, as numbers", () => {
