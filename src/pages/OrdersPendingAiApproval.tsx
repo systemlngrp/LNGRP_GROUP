@@ -35,8 +35,11 @@ type AiOrder = {
   remarks?: string;
   taskTitle?: string;
   whatsappSendStatus?: string;
-  schedules: { date: string; qty: number }[];
+  schedules: { id?: string; date: string; qty: number }[];
 };
+type ScheduleEdit = { id?: string; date: string; qty: string };
+type RowEdit = { firmId?: string; companyId?: string; remark?: string; rate?: string; itemId?: string; qty?: string; schedules?: ScheduleEdit[] };
+type PartyItem = { id: string; erp: string; name: string; source: string };
 
 const fmt = (value: unknown) => Number(value || 0).toLocaleString("en-IN");
 const authHeaders = (json = false) => {
@@ -52,7 +55,19 @@ export function OrdersPendingAiApproval() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
-  const [edits, setEdits] = useState<Record<string, { firmId?: string; companyId?: string; remark?: string; rate?: string }>>({});
+  const [edits, setEdits] = useState<Record<string, RowEdit>>({});
+  // The items of each party, for correcting the item (loaded when a row is opened for editing).
+  const [partyItems, setPartyItems] = useState<Record<string, PartyItem[]>>({});
+  const loadItems = useCallback(async (companyId: string) => {
+    if (!companyId || partyItems[companyId]) return;
+    try {
+      const response = await fetch(`/api/ai-orders/items?companyId=${encodeURIComponent(companyId)}`, { headers: authHeaders() });
+      const body = await response.json().catch(() => []);
+      setPartyItems((current) => ({ ...current, [companyId]: Array.isArray(body) ? body : [] }));
+    } catch {
+      setPartyItems((current) => ({ ...current, [companyId]: [] }));
+    }
+  }, [partyItems]);
   const [savingId, setSavingId] = useState("");
 
   const load = useCallback(async () => {
@@ -74,7 +89,16 @@ export function OrdersPendingAiApproval() {
   const activeCompanies = useMemo(() => [...companies].filter((company: any) => company.active !== "No").sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))), [companies]);
   const words = searchWords(searchTerm);
   const shown = useMemo(() => rows.filter((row) => matchesTableSearch([row.orderNo, row.companyName, row.itemName, row.itemDescription, row.erpCode, row.poNumber, row.firmName, row.taskTitle], words)), [rows, words]);
-  const setEdit = (id: string, patch: { firmId?: string; companyId?: string; remark?: string; rate?: string }) => setEdits((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+  const setEdit = (id: string, patch: RowEdit) => setEdits((current) => ({ ...current, [id]: { ...current[id], ...patch } }));
+  const schedulesOf = (row: AiOrder): ScheduleEdit[] => edits[row.id]?.schedules ?? row.schedules.map((entry) => ({ id: entry.id, date: entry.date, qty: String(entry.qty) }));
+  const setSchedule = (row: AiOrder, index: number, patch: Partial<ScheduleEdit>) => setEdit(row.id, { schedules: schedulesOf(row).map((entry, at) => (at === index ? { ...entry, ...patch } : entry)) });
+  // Any correction (firm, party, item, qty, schedule) needs a remark; filling a missing rate does not.
+  const corrected = (row: AiOrder) => {
+    const edit = edits[row.id] || {};
+    const sameSchedules = !edit.schedules || (edit.schedules.length === row.schedules.length && edit.schedules.every((entry, at) => entry.id === row.schedules[at]?.id && entry.date === row.schedules[at]?.date && Number(entry.qty) === row.schedules[at]?.qty));
+    return Boolean((edit.firmId && edit.firmId !== row.firmId) || (edit.companyId && edit.companyId !== row.companyId) || (edit.itemId && edit.itemId !== row.itemId)
+      || (edit.qty !== undefined && Number(edit.qty) !== row.qty) || (row.rate > 0 && edit.rate !== undefined && Number(edit.rate) !== row.rate) || !sameSchedules);
+  };
 
   const decide = async (row: AiOrder, decision: "Approve" | "Reject") => {
     const edit = edits[row.id] || {};
@@ -82,6 +106,7 @@ export function OrdersPendingAiApproval() {
     if (decision === "Reject" && !remark) { setError("Enter the remark to reject."); return; }
     const rate = Number(edit.rate ?? row.rate);
     if (decision === "Approve" && !(rate > 0)) { setError(`${row.orderNo}: enter the rate before approving.`); return; }
+    if (decision === "Approve" && corrected(row) && !remark) { setError(`${row.orderNo}: enter a remark for the corrections before approving.`); return; }
     setSavingId(row.id);
     setError("");
     setMessage("");
@@ -89,7 +114,12 @@ export function OrdersPendingAiApproval() {
       const response = await fetch(`/api/ai-orders/${encodeURIComponent(row.id)}/decision`, {
         method: "POST",
         headers: authHeaders(true),
-        body: JSON.stringify({ decision, remark, rate: decision === "Approve" ? rate : undefined, firmId: edit.firmId || row.firmId, companyId: edit.companyId || row.companyId }),
+        body: JSON.stringify({
+          decision, remark, rate: decision === "Approve" ? rate : undefined, firmId: edit.firmId || row.firmId, companyId: edit.companyId || row.companyId,
+          ...(decision === "Approve" && edit.itemId ? { itemId: edit.itemId } : {}),
+          ...(decision === "Approve" && edit.qty !== undefined ? { qty: Number(edit.qty) } : {}),
+          ...(decision === "Approve" && edit.schedules ? { schedules: edit.schedules.map((entry) => ({ id: entry.id || "", date: entry.date, qty: Number(entry.qty) })) } : {}),
+        }),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || "Unable to save the decision.");
@@ -113,7 +143,7 @@ export function OrdersPendingAiApproval() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
         <div>
           <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending AI Approval</h2>
-          <p className="mt-1 text-xs font-semibold text-slate-700">Orders punched by AI from customers' mails. Check the firm and party, then approve or reject.</p>
+          <p className="mt-1 text-xs font-semibold text-slate-700">Orders punched by AI from customers' mails. Check and correct the firm, party, item, qty, rate and schedule (a correction needs a remark), then approve; or reject with a remark.</p>
         </div>
         <div className="relative w-72 max-w-full">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
@@ -166,12 +196,22 @@ export function OrdersPendingAiApproval() {
                       {activeCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
                     </select>
                   </td>
-                  <td className={`${td} min-w-[200px]`}>
+                  <td className={`${td} min-w-[220px]`}>
                     {row.itemId ? <>{row.itemName || "-"}{row.erpCode ? <div className="text-[11px] text-slate-600">ERP {row.erpCode}</div> : null}</> : <span className="font-semibold">{row.itemDescription || "-"}</span>}
+                    {edit.itemId === undefined ? (
+                      <button type="button" onClick={() => { setEdit(row.id, { itemId: row.itemId || "" }); void loadItems(companyId); }} className="mt-1 block text-[11px] font-bold text-indigo-700 underline">Change item</button>
+                    ) : (
+                      <select value={edit.itemId} onFocus={() => void loadItems(companyId)} onChange={(event) => setEdit(row.id, { itemId: event.target.value })} className="mt-1 h-9 w-full max-w-[280px] rounded border-2 border-black bg-yellow-50 px-1 text-xs font-semibold">
+                        <option value="">{partyItems[companyId] ? "Pick the item" : "Loading items…"}</option>
+                        {(partyItems[companyId] || []).map((item) => <option key={item.id} value={item.id}>{item.name} (ERP {item.erp})</option>)}
+                      </select>
+                    )}
                     {row.aiNote ? <div className={`mt-1 text-[11px] ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-600"}`}>{row.aiNote}</div> : null}
                   </td>
                   <td className={`${td} whitespace-nowrap`}>{row.poNumber || "-"}{row.poDate ? <div className="text-[11px] text-slate-600">{formatDate(row.poDate)}</div> : null}</td>
-                  <td className={`${td} text-right font-bold`}>{fmt(row.qty)}</td>
+                  <td className={td}>
+                    <input type="text" inputMode="decimal" value={edit.qty ?? String(row.qty)} onChange={(event) => setEdit(row.id, { qty: event.target.value.replace(/[^0-9.]/g, "") })} className="h-9 w-24 rounded border-2 border-black bg-yellow-50 px-2 text-right text-xs font-bold" />
+                  </td>
                   <td className={td}>
                     <input
                       type="text"
@@ -182,10 +222,19 @@ export function OrdersPendingAiApproval() {
                       className={`h-9 w-24 rounded border-2 px-2 text-right text-xs font-bold ${Number(edit.rate ?? row.rate) > 0 ? "border-black bg-yellow-50" : "border-red-600 bg-red-50"}`}
                     />
                   </td>
-                  <td className={`${td} whitespace-nowrap text-xs`}>{row.schedules.length ? row.schedules.map((entry) => <div key={`${entry.date}-${entry.qty}`}>{formatDate(entry.date)} · {fmt(entry.qty)}</div>) : "-"}</td>
+                  <td className={`${td} whitespace-nowrap text-xs`}>
+                    {schedulesOf(row).map((entry, index) => (
+                      <div key={`${entry.id || "new"}-${index}`} className="mb-1 flex items-center gap-1">
+                        <input type="date" value={entry.date} onChange={(event) => setSchedule(row, index, { date: event.target.value })} className="h-8 rounded border border-black bg-yellow-50 px-1 text-[11px]" />
+                        <input type="text" inputMode="decimal" value={entry.qty} onChange={(event) => setSchedule(row, index, { qty: event.target.value.replace(/[^0-9.]/g, "") })} className="h-8 w-20 rounded border border-black bg-yellow-50 px-1 text-right text-[11px] font-bold" />
+                        <button type="button" title="Remove this schedule row" onClick={() => setEdit(row.id, { schedules: schedulesOf(row).filter((_, at) => at !== index) })} className="h-8 rounded border border-black px-1.5 text-[11px] font-bold text-red-700">✕</button>
+                      </div>
+                    ))}
+                    <button type="button" onClick={() => setEdit(row.id, { schedules: [...schedulesOf(row), { date: "", qty: "" }] })} className="text-[11px] font-bold text-indigo-700 underline">+ Add date</button>
+                  </td>
                   <td className={`${td} whitespace-nowrap text-xs font-bold`}>{row.orderMode || "-"}</td>
                   <td className={`${td} min-w-[180px] text-xs`}>{row.aiTaskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.aiTaskId)}`} className="font-semibold text-indigo-700 underline">{row.taskTitle || "Open task"}</a> : "-"}</td>
-                  <td className={td}><input type="text" value={edit.remark || ""} onChange={(event) => setEdit(row.id, { remark: event.target.value })} maxLength={500} placeholder="Needed to reject" className="h-9 w-44 rounded border-2 border-black bg-yellow-50 px-2 text-xs" /></td>
+                  <td className={td}><input type="text" value={edit.remark || ""} onChange={(event) => setEdit(row.id, { remark: event.target.value })} maxLength={500} placeholder={corrected(row) ? "Needed: why corrected" : "Needed to reject"} className={`h-9 w-44 rounded border-2 px-2 text-xs ${corrected(row) && !String(edit.remark || "").trim() ? "border-red-600 bg-red-50" : "border-black bg-yellow-50"}`} /></td>
                   <td className={`${td} whitespace-nowrap`}>
                     <div className="flex gap-1">
                       <button type="button" disabled={busy} onClick={() => void decide(row, "Approve")} className="h-9 rounded border-2 border-black bg-emerald-600 px-3 text-xs font-black uppercase text-white disabled:opacity-50">Approve</button>

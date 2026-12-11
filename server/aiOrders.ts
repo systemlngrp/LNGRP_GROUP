@@ -1175,12 +1175,12 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
         const [taskRows] = await ctx.db.query("SELECT `id`, `title` FROM `tasks` WHERE `id` IN (?)", [taskIds]);
         for (const row of taskRows as any[]) titles.set(String(row.id), String(row.title || ""));
       }
-      const schedules = new Map<string, { date: string; qty: number }[]>();
+      const schedules = new Map<string, { id: string; date: string; qty: number }[]>();
       if (ids.length) {
-        const [schRows] = await ctx.db.query("SELECT `orderId`, `scheduledDate`, `qty` FROM `orders_schedule` WHERE `orderId` IN (?) ORDER BY `scheduledDate`", [ids]);
+        const [schRows] = await ctx.db.query("SELECT `id`, `orderId`, `scheduledDate`, `qty` FROM `orders_schedule` WHERE `orderId` IN (?) ORDER BY `scheduledDate`", [ids]);
         for (const row of schRows as any[]) {
           const list = schedules.get(String(row.orderId)) || [];
-          list.push({ date: String(row.scheduledDate || "").slice(0, 10), qty: num(row.qty) });
+          list.push({ id: String(row.id), date: String(row.scheduledDate || "").slice(0, 10), qty: num(row.qty) });
           schedules.set(String(row.orderId), list);
         }
       }
@@ -1188,6 +1188,21 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
     } catch (error) {
       console.error(`${LOG} list failed`, (error as Error).message);
       return res.status(500).json({ error: `Unable to load the AI orders: ${String((error as Error).message || "").slice(0, 200)}` });
+    }
+  });
+
+  // Items the approver may pick for an AI order: those of the party (and parties sharing its GSTIN).
+  app.get("/api/ai-orders/items", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    try {
+      const companies = await loadCompanies(ctx.db);
+      const company = companies.find((row) => row.id === String(req.query.companyId || ""));
+      if (!company) return res.json([]);
+      const items = await loadCompanyItems(ctx.db, gstSiblings(companies, company));
+      return res.json(items.map((item) => ({ id: item.id, erp: item.erp, name: item.name, source: item.source || "FG" })).sort((a, b) => a.name.localeCompare(b.name)));
+    } catch (error) {
+      return res.status(500).json({ error: `Unable to load the items: ${String((error as Error).message || "").slice(0, 200)}` });
     }
   });
 
@@ -1208,6 +1223,8 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
       const who = String(user.name || user.email || "User");
       const now = nowIso();
       let firmNote = "";
+      const corrections: string[] = [];
+      let scheduleChange: { wanted: { id: string; date: string; qty: number }[]; current: { id: string; date: string; qty: number }[] } | null = null;
       const payload: Record<string, any> = { ...order, aiApprovedBy: who, aiApprovedAt: now, updatedBy: who, updateTimestamp: now };
       if (decision === "Reject") {
         Object.assign(payload, { status: "Cancelled", aiApproval: "Rejected", remarks: [String(order.remarks || "").trim(), `Cancel Remarks: AI order rejected: ${remark}`, `Rejected by ${who}`].filter(Boolean).join(" | ") });
@@ -1238,6 +1255,54 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
           payload.rate = rate;
           payload.orderAmount = Math.round(num(order.qty) * rate * 100) / 100;
         }
+        // Corrections by the approver (owner, 11-Dec-2026): item, qty and the schedule rows, with a remark.
+        const companies = await loadCompanies(db);
+        const party = companies.find((row) => row.id === String(payload.companyId || order.companyId || ""));
+        const itemId = String(req.body?.itemId || "").trim();
+        if (itemId && itemId !== String(order.itemId || "")) {
+          const items = party ? await loadCompanyItems(db, gstSiblings(companies, party)) : [];
+          const item = items.find((entry) => entry.id === itemId);
+          if (!item) return res.status(400).json({ error: "That item is not an item of this party." });
+          Object.assign(payload, { itemSource: item.source || "FG", itemId: item.id, npdId: (item.source || "FG") === "FG" ? item.id : undefined, erpCode: item.erp, itemDescription: null });
+          corrections.push(`Item changed to ${item.name} (ERP ${item.erp})${order.erpCode ? `, was ERP ${order.erpCode}` : order.itemDescription ? `, was "${clean(order.itemDescription, 80)}"` : ""}`);
+        }
+        const qty = req.body?.qty === undefined || req.body?.qty === "" ? num(order.qty) : num(req.body.qty);
+        if (!(qty > 0)) return res.status(400).json({ error: "Enter the qty above 0." });
+        if (Math.abs(qty - num(order.qty)) > 1e-9) {
+          payload.qty = qty;
+          payload.orderAmount = Math.round(qty * num(payload.rate ?? order.rate) * 100) / 100;
+          corrections.push(`Qty changed to ${showQty(qty)} (was ${showQty(num(order.qty))})`);
+        }
+        if (Array.isArray(req.body?.schedules)) {
+          const orderDate = String(order.orderDate || "").slice(0, 10);
+          const wanted = (req.body.schedules as any[]).slice(0, 60).map((row) => ({ id: String(row?.id || "").trim(), date: toDate(row?.date), qty: num(row?.qty) }));
+          for (const row of wanted) {
+            if (!row.date) return res.status(400).json({ error: "Every schedule row needs a valid date." });
+            if (row.date < orderDate) return res.status(400).json({ error: `Schedule date ${row.date} is before the order date.` });
+            if (!(row.qty > 0)) return res.status(400).json({ error: "Every schedule row needs a qty above 0." });
+          }
+          const total = wanted.reduce((sum, row) => sum + row.qty, 0);
+          if (total > qty + 1e-9) return res.status(400).json({ error: `The schedule rows (${showQty(total)}) are more than the order qty (${showQty(qty)}).` });
+          const [currentRows] = await db.query("SELECT `id`, `scheduledDate`, `qty`, `producedQty`, `canceledQty` FROM `orders_schedule` WHERE `orderId` = ?", [order.id]);
+          const current = currentRows as any[];
+          const show = (rows: { date: string; qty: number }[]) => rows.map((row) => `${showQty(row.qty)} on ${row.date}`).join(", ") || "none";
+          const before = current.map((row) => ({ id: String(row.id), date: String(row.scheduledDate || "").slice(0, 10), qty: num(row.qty) })).sort((a, b) => a.date.localeCompare(b.date));
+          const sameRows = before.length === wanted.length && before.every((row) => wanted.some((want) => want.id === row.id && want.date === row.date && Math.abs(want.qty - row.qty) < 1e-9));
+          if (!sameRows) {
+            if (current.some((row) => num(row.producedQty) > 0 || num(row.canceledQty) > 0)) return res.status(400).json({ error: "A schedule row of this order already has production or a cancel; change the schedules in Scheduled Orders." });
+            scheduleChange = { wanted, current: before };
+            corrections.push(`Schedule changed to ${show([...wanted].sort((a, b) => a.date.localeCompare(b.date)))} (was ${show(before)})`);
+          }
+        }
+        else {
+          // Qty lowered without new schedule rows: the rows already there must still fit.
+          const [sumRows] = await db.query("SELECT COALESCE(SUM(`qty`), 0) AS total FROM `orders_schedule` WHERE `orderId` = ?", [order.id]);
+          if (num((sumRows as any[])[0]?.total) > qty + 1e-9) return res.status(400).json({ error: `The schedule rows (${showQty(num((sumRows as any[])[0]?.total))}) are more than the qty (${showQty(qty)}); correct the schedule too.` });
+        }
+        // Every correction (party, firm, item, qty, schedule) needs the approver's remark.
+        for (const note of firmNote.split(/(?<=\.)\s+/).map((part) => part.trim()).filter(Boolean).reverse()) corrections.unshift(note.replace(/\.$/, ""));
+        if (corrections.length && !remark) return res.status(400).json({ error: "Enter a remark for the corrections before approving." });
+        if (corrections.length) payload.remarks = [String(order.remarks || "").trim(), `Corrected at AI approval by ${who}: ${corrections.join("; ")}. Remark: ${remark}`].filter(Boolean).join(" | ");
         // Approved here: the order now goes through the normal approval (rate rule or Pending Salesman Approval).
         Object.assign(payload, { aiApproval: "Approved", status: "Pending PH", approvedTimestamp: null, approvedEmail: null });
       }
@@ -1245,12 +1310,25 @@ export function registerAiOrders(app: express.Express, routeDeps: RouteDeps) {
       const saved = await deps.saveRecord("orders", payload, user.id, { aiOrderInternal: true });
       if (saved.status >= 400) return res.status(saved.status).json({ error: String(saved.body?.error || "The order could not be saved.") });
       if (payload.firmId !== order.firmId) await db.query("UPDATE `orders_schedule` SET `firmId` = ?, `firmName` = ? WHERE `orderId` = ?", [payload.firmId, payload.firmName, order.id]);
+      if (scheduleChange) {
+        const keep = new Set(scheduleChange.wanted.map((row) => row.id).filter(Boolean));
+        for (const row of scheduleChange.current) if (!keep.has(row.id)) await db.query("DELETE FROM `orders_schedule` WHERE `id` = ? AND `orderId` = ? AND COALESCE(`producedQty`, 0) = 0", [row.id, order.id]);
+        for (const row of scheduleChange.wanted) {
+          if (row.id && scheduleChange.current.some((entry) => entry.id === row.id)) {
+            await db.query("UPDATE `orders_schedule` SET `scheduledDate` = ?, `qty` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE `id` = ? AND `orderId` = ?", [row.date, row.qty, who, nowIso(), row.id, order.id]);
+          } else {
+            const firmId = String(payload.firmId || order.firmId || "");
+            const result = await deps.saveRecord("orders_schedule", { id: crypto.randomUUID(), orderId: order.id, firmId, firmName: String(payload.firmName || order.firmName || ""), scheduledDate: row.date, qty: row.qty, producedQty: 0, canceledQty: 0, updatedBy: who, updateTimestamp: nowIso() }, user.id);
+            if (result.status >= 400) console.warn(`${LOG} schedule row ${row.date} not added: ${String(result.body?.error || result.status)}`);
+          }
+        }
+      }
       const [afterRows] = await db.query("SELECT `orderNo`, `status` FROM `orders` WHERE `id` = ? LIMIT 1", [order.id]);
       const after = (afterRows as any[])[0] || {};
       if (order.aiTaskId) {
         const text = decision === "Reject"
           ? `AI order ${order.orderNo} rejected by ${who}: ${remark}`
-          : `AI order ${after.orderNo || order.orderNo} approved by ${who}.${firmNote}${String(after.status) === "Pending PH" ? " Now in Pending Salesman Approval." : ` Status: ${after.status}.`}`;
+          : `AI order ${after.orderNo || order.orderNo} approved by ${who}.${corrections.length ? ` Corrected: ${corrections.join("; ")}. Remark: ${remark}.` : ""}${String(after.status) === "Pending PH" ? " Now in Pending Salesman Approval." : ` Status: ${after.status}.`}`;
         await db.query(
           "INSERT INTO `task_remarks` (`id`, `taskId`, `userId`, `userName`, `kind`, `remark`, `createdAt`) VALUES (?, ?, ?, ?, 'system', ?, ?)",
           [crypto.randomUUID(), String(order.aiTaskId), user.id, who, text.slice(0, 2000), nowIso()],
