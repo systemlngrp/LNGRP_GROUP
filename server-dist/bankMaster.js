@@ -2,15 +2,14 @@
  * Bank Master (owner, 11-Dec-2026), in the Receipts section.
  *
  * One row per bank account of a firm: bank, branch, IFSC, account no. (masked on screen except
- * for Admins), type, the exact Tally bank ledger, the statement folder on the Tally PC and its
- * format, and which account is the firm's default for customer receipts. With it, the TDS
+ * for Admins), the exact Tally bank ledger, and the statement folder on the Tally PC and its
+ * format. No default account: a receipt's bank is read from the payment advice (owner). With it, the TDS
  * ledger of each firm in Tally. Used by receipts (the account a payment went to), the Tally
  * script (ledgers) and later the bank statement matching. Statement passwords stay in the
  * Password Master. Admins add and edit; Receipts users can see it.
  */
 import crypto from "node:crypto";
 export const BANK_MASTER_MENU = "/receipts/bank-master";
-export const ACCOUNT_TYPES = ["Current", "CC/OD", "Savings", "Other"];
 export const STATEMENT_FORMATS = ["Excel", "CSV", "PDF"];
 const nowIso = () => new Date().toISOString();
 const clean = (value, max = 200) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -27,9 +26,9 @@ export async function ensureBankSchema(db) {
     \`id\` VARCHAR(36) NOT NULL PRIMARY KEY,
     \`firmId\` VARCHAR(64) NOT NULL, \`firmName\` VARCHAR(255) NULL,
     \`bankName\` VARCHAR(120) NOT NULL, \`branch\` VARCHAR(120) NULL, \`ifsc\` VARCHAR(20) NULL,
-    \`accountNo\` VARCHAR(40) NOT NULL, \`accountType\` VARCHAR(20) NULL,
+    \`accountNo\` VARCHAR(40) NOT NULL,
     \`tallyLedger\` VARCHAR(255) NULL, \`statementFolder\` VARCHAR(120) NULL, \`statementFormat\` VARCHAR(10) NULL,
-    \`isDefault\` TINYINT(1) NOT NULL DEFAULT 0, \`active\` VARCHAR(3) NOT NULL DEFAULT 'Yes',
+    \`active\` VARCHAR(3) NOT NULL DEFAULT 'Yes',
     \`createdBy\` VARCHAR(120) NULL, \`createdAt\` VARCHAR(40) NULL, \`updatedBy\` VARCHAR(120) NULL, \`updatedAt\` VARCHAR(40) NULL,
     KEY \`idx_bank_accounts_firm\` (\`firmId\`)
   )`);
@@ -45,8 +44,8 @@ export async function loadBankAccounts(db) {
     const [rows] = await db.query("SELECT * FROM `bank_accounts` ORDER BY `firmName`, `bankName`");
     return rows.map((row) => ({
         id: String(row.id), firmId: String(row.firmId || ""), firmName: String(row.firmName || ""), bankName: String(row.bankName || ""), branch: String(row.branch || ""), ifsc: String(row.ifsc || ""),
-        accountNo: String(row.accountNo || ""), accountType: String(row.accountType || ""), tallyLedger: String(row.tallyLedger || ""), statementFolder: String(row.statementFolder || ""),
-        statementFormat: String(row.statementFormat || ""), isDefault: Number(row.isDefault || 0) === 1, active: String(row.active || "Yes"),
+        accountNo: String(row.accountNo || ""), tallyLedger: String(row.tallyLedger || ""), statementFolder: String(row.statementFolder || ""),
+        statementFormat: String(row.statementFormat || ""), active: String(row.active || "Yes"),
     }));
 }
 export async function loadTdsLedgers(db) {
@@ -54,10 +53,32 @@ export async function loadTdsLedgers(db) {
     const [rows] = await db.query("SELECT `firmId`, `tdsLedger` FROM `firm_tally_settings`");
     return new Map(rows.map((row) => [String(row.firmId), String(row.tdsLedger || "")]));
 }
-/** The firm's default active account for customer receipts (or its only active one). */
-export function defaultAccountOf(accounts, firmId) {
-    const own = accounts.filter((account) => account.firmId === firmId && account.active === "Yes");
-    return own.find((account) => account.isDefault) || (own.length === 1 ? own[0] : null);
+/**
+ * The account a payment advice names (owner, 11-Dec-2026: read it, never guess): by the account
+ * number written in the advice (in full, or its last 4+ digits when masked), checked against the
+ * IFSC or bank name when those are written too. Only one active account may fit.
+ */
+export function accountFromAdvice(accounts, advice) {
+    const written = String(advice.accountNo || "").toUpperCase();
+    const digits = written.replace(/\D/g, "");
+    const ifsc = String(advice.ifsc || "").toUpperCase().replace(/\s+/g, "");
+    const bankWords = String(advice.bankName || "").toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter((word) => word.length > 2 && !["bank", "ltd", "limited", "the", "india", "of"].includes(word));
+    const active = accounts.filter((account) => account.active === "Yes");
+    if (digits.length < 4)
+        return { account: null, note: written || ifsc || bankWords.length ? "The advice does not show enough of our account number to tell the bank account." : "The advice does not show which of our bank accounts was paid." };
+    // Masked like XXXX1234 or ****1234: match the visible end; otherwise the full number.
+    const masked = /[X*]/.test(written) || digits.length < 9;
+    let found = active.filter((account) => (masked ? account.accountNo.endsWith(digits) : account.accountNo === digits));
+    if (found.length > 1 && ifsc)
+        found = found.filter((account) => account.ifsc === ifsc);
+    if (found.length > 1 && bankWords.length)
+        found = found.filter((account) => bankWords.some((word) => account.bankName.toLowerCase().includes(word)));
+    if (found.length === 1) {
+        if (ifsc && found[0].ifsc && found[0].ifsc !== ifsc)
+            return { account: null, note: `Account ending ${digits.slice(-4)} is in the Bank Master with IFSC ${found[0].ifsc}, but the advice says ${ifsc}.` };
+        return { account: found[0], note: "" };
+    }
+    return { account: null, note: found.length ? `Account ending ${digits.slice(-4)} fits ${found.length} accounts in the Bank Master.` : `Account ending ${digits.slice(-4)} is not in the Bank Master.` };
 }
 /** Checks one account before it is saved: the error, or null. */
 export function checkAccount(input, others) {
@@ -69,8 +90,6 @@ export function checkAccount(input, others) {
         return "Enter the account number (6 to 20 digits).";
     if (input.ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(input.ifsc))
         return "The IFSC must look like SBIN0001234.";
-    if (input.accountType && !ACCOUNT_TYPES.includes(input.accountType))
-        return "Pick the account type.";
     if (input.statementFormat && !STATEMENT_FORMATS.includes(input.statementFormat))
         return "Pick the statement format.";
     if (others.some((row) => row.id !== input.id && row.accountNo === input.accountNo && row.ifsc === (input.ifsc || row.ifsc)))
@@ -126,8 +145,8 @@ export function registerBankMaster(app, routeDeps) {
             const input = {
                 id: clean(body.id, 36), firmId: clean(body.firmId, 64), bankName: clean(body.bankName, 120), branch: clean(body.branch, 120),
                 ifsc: clean(body.ifsc, 20).toUpperCase().replace(/\s+/g, ""), accountNo: String(body.accountNo ?? "").replace(/\s+/g, "").slice(0, 40),
-                accountType: clean(body.accountType, 20), tallyLedger: clean(body.tallyLedger, 255), statementFolder: clean(body.statementFolder, 120),
-                statementFormat: clean(body.statementFormat, 10), isDefault: Boolean(body.isDefault), active: body.active === "No" ? "No" : "Yes",
+                tallyLedger: clean(body.tallyLedger, 255), statementFolder: clean(body.statementFolder, 120),
+                statementFormat: clean(body.statementFormat, 10), active: body.active === "No" ? "No" : "Yes",
             };
             const accounts = await loadBankAccounts(ctx.db);
             const error = checkAccount(input, accounts);
@@ -142,15 +161,12 @@ export function registerBankMaster(app, routeDeps) {
             const existing = input.id ? accounts.find((row) => row.id === input.id) : undefined;
             if (input.id && !existing)
                 return res.status(404).json({ error: "Bank account not found." });
-            // One default account per firm.
-            if (input.isDefault && input.active === "Yes")
-                await ctx.db.query("UPDATE `bank_accounts` SET `isDefault` = 0 WHERE `firmId` = ? AND `id` <> ?", [input.firmId, input.id || ""]);
             if (existing) {
-                await ctx.db.query("UPDATE `bank_accounts` SET `firmId` = ?, `firmName` = ?, `bankName` = ?, `branch` = ?, `ifsc` = ?, `accountNo` = ?, `accountType` = ?, `tallyLedger` = ?, `statementFolder` = ?, `statementFormat` = ?, `isDefault` = ?, `active` = ?, `updatedBy` = ?, `updatedAt` = ? WHERE `id` = ?", [input.firmId, firmName, input.bankName, input.branch || null, input.ifsc || null, input.accountNo, input.accountType || null, input.tallyLedger || null, input.statementFolder || null, input.statementFormat || null, input.isDefault && input.active === "Yes" ? 1 : 0, input.active, who, now, input.id]);
+                await ctx.db.query("UPDATE `bank_accounts` SET `firmId` = ?, `firmName` = ?, `bankName` = ?, `branch` = ?, `ifsc` = ?, `accountNo` = ?, `tallyLedger` = ?, `statementFolder` = ?, `statementFormat` = ?, `active` = ?, `updatedBy` = ?, `updatedAt` = ? WHERE `id` = ?", [input.firmId, firmName, input.bankName, input.branch || null, input.ifsc || null, input.accountNo, input.tallyLedger || null, input.statementFolder || null, input.statementFormat || null, input.active, who, now, input.id]);
                 return res.json({ ok: true, id: input.id });
             }
             const id = crypto.randomUUID();
-            await ctx.db.query("INSERT INTO `bank_accounts` (`id`, `firmId`, `firmName`, `bankName`, `branch`, `ifsc`, `accountNo`, `accountType`, `tallyLedger`, `statementFolder`, `statementFormat`, `isDefault`, `active`, `createdBy`, `createdAt`, `updatedBy`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [id, input.firmId, firmName, input.bankName, input.branch || null, input.ifsc || null, input.accountNo, input.accountType || null, input.tallyLedger || null, input.statementFolder || null, input.statementFormat || null, input.isDefault && input.active === "Yes" ? 1 : 0, input.active, who, now, who, now]);
+            await ctx.db.query("INSERT INTO `bank_accounts` (`id`, `firmId`, `firmName`, `bankName`, `branch`, `ifsc`, `accountNo`, `tallyLedger`, `statementFolder`, `statementFormat`, `active`, `createdBy`, `createdAt`, `updatedBy`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [id, input.firmId, firmName, input.bankName, input.branch || null, input.ifsc || null, input.accountNo, input.tallyLedger || null, input.statementFolder || null, input.statementFormat || null, input.active, who, now, who, now]);
             return res.json({ ok: true, id });
         }
         catch (error) {
