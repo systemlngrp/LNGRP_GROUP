@@ -68,7 +68,14 @@ export function buildQcScoreForDate(date: string, processing: readonly Processin
   };
 }
 
-export function renderQcScoreWhatsappTemplate(template: string, row: QcScoreWhatsAppRow) {
+// Owner, 11-Dec-2026: the message says when it was made ("As on"), so a score sent before the
+// day's checks were done (e.g. 10-Dec sent early showed Boardline Performed 0) is obvious.
+export function qcScoreAsOn(now = new Date()) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true }).formatToParts(now).map((part) => [part.type, part.value]));
+  return `${parts.day}/${parts.month}/${parts.year} ${parts.hour}:${parts.minute} ${String(parts.dayPeriod || "").toUpperCase()}`;
+}
+
+export function renderQcScoreWhatsappTemplate(template: string, row: QcScoreWhatsAppRow, asOn = qcScoreAsOn()) {
   const [year, month, day] = row.date.split("-");
   const percent = (value: number | null) => value == null ? "N/A" : `${value.toFixed(2)}%`;
   const values: Record<string, string> = {
@@ -82,6 +89,8 @@ export function renderQcScoreWhatsappTemplate(template: string, row: QcScoreWhat
     totalChecksRequired: String(row.totalChecksRequired),
     totalChecksPerformed: String(row.totalChecksPerformed),
     totalScore: percent(row.totalScore),
+    asOn,
   };
-  return template.replace(/\{\{\s*(date|boardlineChecksRequired|boardlineChecksPerformed|boardlineScore|printingChecksRequired|printingChecksPerformed|printingScore|totalChecksRequired|totalChecksPerformed|totalScore)\s*\}\}/g, (_, key: string) => values[key]);
+  const text = template.replace(/\{\{\s*(asOn|date|boardlineChecksRequired|boardlineChecksPerformed|boardlineScore|printingChecksRequired|printingChecksPerformed|printingScore|totalChecksRequired|totalChecksPerformed|totalScore)\s*\}\}/g, (_, key: string) => values[key]);
+  return /\{\{\s*asOn\s*\}\}/.test(template) ? text : `${text.trimEnd()}\n\n*As on* - ${asOn}`;
 }

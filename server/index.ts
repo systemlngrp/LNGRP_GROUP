@@ -14518,6 +14518,37 @@ app.get("/api/reports/qc-score/whatsapp-config", requireAuth, async (req, res) =
   }
 });
 
+// Owner, 11-Dec-2026: every QC Score WhatsApp send is logged (who, when, which date, result).
+async function logQcScoreWhatsappSend(db: any, entry: { reportDate: string; source: string; sentBy: string; status: string; error?: string; boardlinePerformed?: number; printingPerformed?: number }) {
+  try {
+    await db.query(`CREATE TABLE IF NOT EXISTS \`qc_score_whatsapp_sends\` (
+      \`id\` VARCHAR(36) PRIMARY KEY, \`reportDate\` VARCHAR(10), \`source\` VARCHAR(50), \`sentBy\` VARCHAR(255),
+      \`status\` VARCHAR(30), \`error\` TEXT, \`boardlinePerformed\` INT, \`printingPerformed\` INT, \`createdAt\` VARCHAR(40),
+      KEY \`idx_qc_score_sends_created\` (\`createdAt\`))`);
+    await db.query(
+      "INSERT INTO `qc_score_whatsapp_sends` (`id`, `reportDate`, `source`, `sentBy`, `status`, `error`, `boardlinePerformed`, `printingPerformed`, `createdAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [crypto.randomUUID(), entry.reportDate, entry.source, entry.sentBy, entry.status, entry.error || null, entry.boardlinePerformed ?? null, entry.printingPerformed ?? null, new Date().toISOString()]
+    );
+  } catch (error) {
+    console.error("[qc-score whatsapp log]", error);
+  }
+}
+
+app.get("/api/reports/qc-score/whatsapp-log", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user || !hasPermission(user, QC_SCORE_MENU)) return res.status(403).json({ error: "Forbidden" });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "Database unavailable." });
+    const [tables] = await db.query("SHOW TABLES LIKE 'qc_score_whatsapp_sends'");
+    if (!(tables as any[]).length) return res.json({ rows: [] });
+    const [rows] = await db.query("SELECT reportDate, source, sentBy, status, error, boardlinePerformed, printingPerformed, createdAt FROM `qc_score_whatsapp_sends` ORDER BY createdAt DESC LIMIT 50");
+    return res.json({ rows });
+  } catch {
+    return res.status(500).json({ error: "Could not read the QC Score send log." });
+  }
+});
+
 app.post("/api/reports/qc-score/whatsapp", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (!user || !hasPermission(user, QC_SCORE_MENU)) return res.status(403).json({ error: "Forbidden" });
@@ -14541,6 +14572,7 @@ app.post("/api/reports/qc-score/whatsapp", requireAuth, async (req, res) => {
     const score = buildQcScoreForDate(date, processingRows as any[], boardlineRows as any[], printingRows as any[]);
     const message = renderQcScoreWhatsappTemplate(config.message, score);
     const result = await sendWhatsappTextMessage(config, message);
+    await logQcScoreWhatsappSend(db, { reportDate: date, source: "QC Score page", sentBy: String(user.name || user.email || ""), status: result.status, error: result.error, boardlinePerformed: score.boardlineChecksPerformed, printingPerformed: score.printingChecksPerformed });
     return res.json(result.status === "Sent" ? { status: "Sent" } : { status: "Failed", error: result.error || "QC Score WhatsApp message could not be sent." });
   } catch {
     return res.status(500).json({ status: "Failed", error: "QC Score WhatsApp message could not be sent." });
@@ -14637,6 +14669,7 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
     let currentAttachmentUrls: string[] = [];
     let currentComplaint: any = null;
     const currentDate = indiaNowParts(new Date()).date;
+    let qcScoreLog: { reportDate: string; boardlinePerformed: number; printingPerformed: number } | null = null;
 
     if (menu === WHATSAPP_COMPLAINT_MENU) {
       const [rows] = await db.query("SELECT * FROM `quality_complaints` ORDER BY COALESCE(updateTimestamp, timestamp) DESC, timestamp DESC LIMIT 1");
@@ -14715,12 +14748,19 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
       const output = await getPrintingShiftOutput(db, shiftDate, shift);
       message = renderPrintingShiftMessage(messageTemplate, shiftDate, shift, output);
     } else if (menu === QC_SCORE_MENU) {
-      const previousDate = new Date(Date.parse(`${currentDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-      const [processingRows] = await db.query("SELECT productionId, jobNo, machineName, qty, date FROM `production_processing` WHERE LEFT(date, 10) IN (?, ?)", [previousDate, currentDate]);
-      const [boardlineRows] = await db.query("SELECT timestamp FROM `boardline_qc_checks` WHERE LEFT(timestamp, 10) IN (?, ?)", [previousDate, currentDate]);
-      const [printingRows] = await db.query("SELECT timestamp FROM `printing_qc_checks` WHERE LEFT(timestamp, 10) IN (?, ?)", [previousDate, currentDate]);
+      // Owner, 11-Dec-2026: "Send" here sends YESTERDAY's full-day score (sending today's half-finished
+      // day showed e.g. Boardline Performed 0 when sent before the first check).
+      const scoreDate = new Date(Date.parse(`${currentDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+      const previousDate = new Date(Date.parse(`${scoreDate}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+      const [processingRows] = await db.query("SELECT productionId, jobNo, machineName, qty, date FROM `production_processing` WHERE LEFT(date, 10) IN (?, ?)", [previousDate, scoreDate]);
+      const [boardlineRows] = await db.query("SELECT timestamp FROM `boardline_qc_checks` WHERE LEFT(timestamp, 10) IN (?, ?, ?)", [previousDate, scoreDate, currentDate]);
+      const [printingRows] = await db.query("SELECT timestamp FROM `printing_qc_checks` WHERE LEFT(timestamp, 10) IN (?, ?, ?)", [previousDate, scoreDate, currentDate]);
       hasCurrentData = (processingRows as any[]).length > 0 || (boardlineRows as any[]).length > 0 || (printingRows as any[]).length > 0;
-      if (hasCurrentData) message = renderQcScoreWhatsappTemplate(messageTemplate, buildQcScoreForDate(currentDate, processingRows as any[], boardlineRows as any[], printingRows as any[]));
+      if (hasCurrentData) {
+        const qcScore = buildQcScoreForDate(scoreDate, processingRows as any[], boardlineRows as any[], printingRows as any[]);
+        message = renderQcScoreWhatsappTemplate(messageTemplate, qcScore);
+        qcScoreLog = { reportDate: scoreDate, boardlinePerformed: qcScore.boardlineChecksPerformed, printingPerformed: qcScore.printingChecksPerformed };
+      }
     } else {
       hasCurrentData = false;
     }
@@ -14764,6 +14804,7 @@ app.post("/api/whatsapp-configs/:id/send-current", requireAuth, async (req, res)
         result = textOnlyResult;
       }
     }
+    if (qcScoreLog) await logQcScoreWhatsappSend(db, { ...qcScoreLog, source: "WhatsApp Config", sentBy: String(user.name || user.email || ""), status: result.status, error: result.error });
     const attachmentsExpected = Boolean(currentAttachmentUrls.length || (currentComplaint && (String(currentComplaint.photo1 || "").trim() || String(currentComplaint.photo2 || "").trim())));
     return res.json(result.status === "Sent" ? { status: "Sent", templateFallback: sentTemplateFallback, attachmentsSent: attachmentsExpected && !warning, ...(warning ? { warning } : {}) } : { status: "Failed", error: result.error || "WhatsApp message could not be sent." });
   } catch (error) {

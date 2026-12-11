@@ -192,6 +192,44 @@ export function QcScore() {
             </tbody>
           </table>
       </div>
+      <QcScoreSendLog refreshKey={shareNotice} />
+    </div>
+  );
+}
+
+// Owner, 11-Dec-2026: who sent the QC Score on WhatsApp, when, for which date, and with what counts.
+function QcScoreSendLog({ refreshKey }: { refreshKey: string }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<any[] | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    fetch("/api/reports/qc-score/whatsapp-log", { headers: getDataAuthHeaders(false) })
+      .then((response) => response.json())
+      .then((data) => { if (!cancelled) setRows(Array.isArray(data?.rows) ? data.rows : []); })
+      .catch(() => { if (!cancelled) setRows([]); });
+    return () => { cancelled = true; };
+  }, [open, refreshKey]);
+  const when = (value: string) => { const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleString("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true }); };
+  return (
+    <div className="rounded border border-black bg-white p-3">
+      <button type="button" onClick={() => setOpen(!open)} className="text-sm font-black text-black">{open ? "▾" : "▸"} WhatsApp send log</button>
+      {open ? (rows === null ? <p className="mt-2 text-sm">Loading…</p> : rows.length ? (
+        <table className="mt-2 w-full text-sm">
+          <thead><tr className="bg-slate-100 text-left">{["Sent at", "Score date", "From", "Sent by", "Boardline performed", "Printing performed", "Result"].map((head) => <th key={head} className="border border-slate-300 px-2 py-1">{head}</th>)}</tr></thead>
+          <tbody>{rows.map((row, index) => (
+            <tr key={index}>
+              <td className="border border-slate-300 px-2 py-1">{when(row.createdAt)}</td>
+              <td className="border border-slate-300 px-2 py-1">{String(row.reportDate || "").split("-").reverse().join("-")}</td>
+              <td className="border border-slate-300 px-2 py-1">{row.source}</td>
+              <td className="border border-slate-300 px-2 py-1">{row.sentBy}</td>
+              <td className="border border-slate-300 px-2 py-1">{row.boardlinePerformed ?? ""}</td>
+              <td className="border border-slate-300 px-2 py-1">{row.printingPerformed ?? ""}</td>
+              <td className="border border-slate-300 px-2 py-1">{row.status}{row.error ? ` – ${row.error}` : ""}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      ) : <p className="mt-2 text-sm">No sends logged yet (logging started 11-Dec-2026).</p>) : null}
     </div>
   );
 }
