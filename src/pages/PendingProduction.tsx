@@ -17,14 +17,7 @@ import { buildOrderSourceByScheduleId, buildScheduleConsumptionByScheduleId } fr
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { cancelScheduleQty } from "../lib/scheduleCancel";
-
-function getPendingProductionQty(schedule: OrderSchedule, consumedQty: number) {
-  return Math.max(
-    Number(schedule.qty || 0) - Number(consumedQty || 0) - Number(schedule.canceledQty || 0),
-    0
-  );
-}
-
+import { getPendingProductionQty, isPendingProductionPlanSchedule, parseLocalYmd, pendingProductionCutoff } from "../lib/pendingProductionPlan";
 
 function getPendingProductionErp(item: unknown, order?: Order) {
   const itemErp = String((item as { erp?: string | number } | null | undefined)?.erp || "").trim();
@@ -32,19 +25,6 @@ function getPendingProductionErp(item: unknown, order?: Order) {
   const orderErp = String((order as Order & { erpCode?: string | number })?.erpCode || "").trim();
   return orderErp || "-";
 }
-function parseLocalYmd(dateStr?: string) {
-  if (!dateStr) return null;
-  const match = String(dateStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const monthIndex = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const date = new Date(year, monthIndex, day);
-  if (Number.isNaN(date.getTime())) return null;
-  date.setHours(0, 0, 0, 0);
-  return date;
-}
-
 export function PendingProduction() {
   const location = useLocation();
   const [searchTerm, setSearchTerm] = useState('');
@@ -85,14 +65,7 @@ export function PendingProduction() {
     return () => window.clearTimeout(timer);
   }, [location.pathname, location.state, navigate]);
 
-  const cutoffDate = useMemo(() => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const cutoff = new Date(today);
-    cutoff.setDate(cutoff.getDate() + 2);
-    cutoff.setHours(23, 59, 59, 999);
-    return cutoff;
-  }, []);
+  const cutoffDate = useMemo(() => pendingProductionCutoff(), []);
 
   const consumptionByScheduleId = useMemo(
     () => buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips }, buildOrderSourceByScheduleId(schedules, orders)),
@@ -112,15 +85,14 @@ export function PendingProduction() {
 
   const baseRows = useMemo(() => {
     return schedules
-      .filter((schedule) => {
-        const consumedQty = Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0);
-        if (getPendingProductionQty(schedule, consumedQty) <= 0) return false;
-        const order = orders.find((row) => row.id === schedule.orderId);
-        if (!isPlannableProductionOrder(order, poApplicable, resolveOrderItem)) return false;
-        const scheduledDate = parseLocalYmd(schedule.scheduledDate);
-        if (!scheduledDate) return false;
-        return scheduledDate.getTime() <= cutoffDate.getTime();
-      })
+      .filter((schedule) => isPendingProductionPlanSchedule({
+        schedule,
+        order: orders.find((row) => row.id === schedule.orderId),
+        consumedQty: Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0),
+        poApplicable,
+        resolveOrderItem,
+        cutoff: cutoffDate,
+      }))
       .map((schedule) => {
         const order = orders.find((row) => row.id === schedule.orderId);
         const item = resolveOrderItem(order);
