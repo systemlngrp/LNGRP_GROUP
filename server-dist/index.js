@@ -21,7 +21,8 @@ import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
 import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkReason.js";
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
-import { registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
+import { canUseReceipts, registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
+import { registerBankMaster } from "./bankMaster.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
 import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
@@ -24919,6 +24920,8 @@ setAiReceiptDeps({
     },
 });
 registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard });
+// Bank Master (owner, 11-Dec-2026), in the Receipts section.
+registerBankMaster(app, { getPool, getRequestUser, canSee: canUseReceipts });
 registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
