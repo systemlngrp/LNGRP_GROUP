@@ -840,6 +840,56 @@ function buildOperationDashboardSummary(args) {
   };
 }
 
+// src/lib/orderItems.ts
+function normalizeOrderItemSource(value) {
+  const normalized2 = String(value || "").trim().toUpperCase();
+  if (normalized2 === "PHP") return "PHP";
+  if (normalized2 === "PLATE") return "PLATE";
+  if (normalized2 === "MATERIAL") return "MATERIAL";
+  return "FG";
+}
+function getOrderItemCompositeKey(source, itemId) {
+  return `${normalizeOrderItemSource(source)}::${String(itemId || "").trim()}`;
+}
+var toFiniteNumber = (value) => {
+  const numberValue2 = Number(value);
+  return Number.isFinite(numberValue2) ? numberValue2 : void 0;
+};
+function normalizeOrderCatalogItem(row, source) {
+  const normalizedSource = normalizeOrderItemSource(source);
+  const id = String(
+    row?.id || row?.npdId || row?.itemId || row?.materialId || row?.erpItemCode || row?.masterItemNameErpCode || ""
+  ).trim();
+  if (!id) return null;
+  const name = String(
+    row?.name || row?.itemName || row?.masterItemNameErpCode || row?.erpItemCode || row?.erp || row?.erpCode || ""
+  ).trim();
+  const erp = String(
+    row?.erp ?? row?.erpCode ?? row?.erpItemCode ?? row?.masterItemNameErpCode ?? ""
+  ).trim();
+  const companyName = String(
+    row?.customerName || row?.customer || row?.companyName || row?.company || ""
+  ).trim();
+  return {
+    id,
+    source: normalizedSource,
+    name: name || erp || id,
+    erp,
+    companyName,
+    rate: toFiniteNumber(row?.rate),
+    gstRate: toFiniteNumber(row?.gstRate),
+    uom: String(row?.uom || "").trim() || void 0,
+    boxType: String(row?.boxType || "").trim() || void 0,
+    raw: row
+  };
+}
+function normalizeOrderRecord(order) {
+  return {
+    ...order,
+    itemSource: normalizeOrderItemSource(order?.itemSource)
+  };
+}
+
 // src/lib/pendingPo.ts
 var isClosedOrder = (order) => /cancel|reject|close/i.test(String(order.status || ""));
 function isErpPending(order) {
@@ -856,6 +906,13 @@ function pendingPoReason(order, poApplicableCompanyIds2) {
 }
 function poApplicableCompanyIds(companies) {
   return new Set(companies.filter((company) => company.poApplicable === "Yes").map((company) => String(company.id)));
+}
+function orderPlanningBlocks(order, poApplicable) {
+  if (!order || isClosedOrder(order)) return [];
+  const blocks = [];
+  if (pendingPoReason(order, poApplicable)) blocks.push("PO");
+  if (isErpPending(order)) blocks.push("ERP");
+  return blocks;
 }
 function computePendingPoRows(args) {
   const companyById = new Map(args.companies.map((company) => [String(company.id), company]));
@@ -884,6 +941,16 @@ function computePendingPoRows(args) {
     schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason, erpPending, pendingFor }));
   });
   return rows;
+}
+function isPlannableProductionOrder(order, poApplicable, resolveOrderItem) {
+  if (!order) return false;
+  if (normalizeOrderItemSource(order.itemSource) !== "FG") return false;
+  if (orderPlanningBlocks(order, poApplicable).length) return false;
+  if (resolveOrderItem) {
+    const item = resolveOrderItem(order);
+    if (!String(item?.boxType || item?.raw?.boxType || "").trim()) return false;
+  }
+  return true;
 }
 
 // src/lib/materialIssueClassification.ts
@@ -1419,56 +1486,6 @@ function buildReelTransferContext(production, processing, issueReels, returnReel
   };
 }
 
-// src/lib/orderItems.ts
-function normalizeOrderItemSource(value) {
-  const normalized2 = String(value || "").trim().toUpperCase();
-  if (normalized2 === "PHP") return "PHP";
-  if (normalized2 === "PLATE") return "PLATE";
-  if (normalized2 === "MATERIAL") return "MATERIAL";
-  return "FG";
-}
-function getOrderItemCompositeKey(source, itemId) {
-  return `${normalizeOrderItemSource(source)}::${String(itemId || "").trim()}`;
-}
-var toFiniteNumber = (value) => {
-  const numberValue2 = Number(value);
-  return Number.isFinite(numberValue2) ? numberValue2 : void 0;
-};
-function normalizeOrderCatalogItem(row, source) {
-  const normalizedSource = normalizeOrderItemSource(source);
-  const id = String(
-    row?.id || row?.npdId || row?.itemId || row?.materialId || row?.erpItemCode || row?.masterItemNameErpCode || ""
-  ).trim();
-  if (!id) return null;
-  const name = String(
-    row?.name || row?.itemName || row?.masterItemNameErpCode || row?.erpItemCode || row?.erp || row?.erpCode || ""
-  ).trim();
-  const erp = String(
-    row?.erp ?? row?.erpCode ?? row?.erpItemCode ?? row?.masterItemNameErpCode ?? ""
-  ).trim();
-  const companyName = String(
-    row?.customerName || row?.customer || row?.companyName || row?.company || ""
-  ).trim();
-  return {
-    id,
-    source: normalizedSource,
-    name: name || erp || id,
-    erp,
-    companyName,
-    rate: toFiniteNumber(row?.rate),
-    gstRate: toFiniteNumber(row?.gstRate),
-    uom: String(row?.uom || "").trim() || void 0,
-    boxType: String(row?.boxType || "").trim() || void 0,
-    raw: row
-  };
-}
-function normalizeOrderRecord(order) {
-  return {
-    ...order,
-    itemSource: normalizeOrderItemSource(order?.itemSource)
-  };
-}
-
 // src/lib/pendingLoadingEligibility.ts
 var normalizeKey = (value) => String(value ?? "").trim().toLowerCase();
 var normalizeText = (value) => String(value ?? "").trim();
@@ -1887,7 +1904,9 @@ function firstBy(rows, getKey) {
   });
   return index;
 }
-function getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders) {
+function getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders, companies = [], resolveOrderItem) {
+  const orderById = new Map(orders.map((order) => [String(order.id), order]));
+  const poApplicable = poApplicableCompanyIds(companies);
   const today = /* @__PURE__ */ new Date();
   today.setHours(0, 0, 0, 0);
   const cutoffDate = new Date(today);
@@ -1902,11 +1921,12 @@ function getPendingProductionPlanSchedules(schedules, productions, phpJobs, plat
     if (pendingQty <= 0) return false;
     const scheduledDate = parseLocalYmd(schedule.scheduledDate);
     if (!scheduledDate) return false;
-    return scheduledDate.getTime() <= cutoffDate.getTime();
+    if (scheduledDate.getTime() > cutoffDate.getTime()) return false;
+    return isPlannableProductionOrder(orderById.get(String(schedule.orderId)), poApplicable, resolveOrderItem);
   });
 }
-function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders) {
-  return getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders).length;
+function getPendingProductionPlanCount(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders, companies = [], resolveOrderItem) {
+  return getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders, companies, resolveOrderItem).length;
 }
 function getPendingLinkedPlanningCount(source, schedules, orders, _fgProductions, phpJobs, plateJobs, resolveOrderItem, itemsBySource = {}) {
   return computePendingLinkedPlanningRows({
@@ -2034,7 +2054,7 @@ function buildPendingTaskCounts(args) {
     "/material-receipt/pending-md-approval": args.materialIn.filter((m) => m.status === "Pending MD").length,
     "/material-receipt/pending-tally": args.materialIn.filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in").length,
     "/production/pending-po": computePendingPoRows({ orders: args.orders, schedules: args.schedules, companies: args.companies || [] }).length,
-    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips, args.orders),
+    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips, args.orders, args.companies || [], args.resolveOrderItem),
     // Same rows as the Pending NPD page: FG orders whose item is missing box
     // type or RAPC.
     "/production/pending-npd": (() => {
