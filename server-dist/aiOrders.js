@@ -511,7 +511,7 @@ export async function unlinkedSchedulesNote(db, companyId, itemId, itemName) {
         if (!list.length)
             return "";
         const shown = list.slice(0, 5).map((row) => `${row.uschNo} (${dmy(String(row.scheduledDate))}, ${showQty(num(row.qty))})`).join(", ");
-        return `Reminder: ${list.length} Unlinked Schedule${list.length === 1 ? "" : "s"} waiting for this party and item: ${shown}${list.length > 5 ? ", …" : ""}. Those naming this order's PO are linked by themselves once the order is approved and the qty fits; link any others in Pending Schedule Linking if they belong to this order (avoid adding the same dates twice).`;
+        return `Reminder: ${list.length} Unlinked Schedule${list.length === 1 ? "" : "s"} waiting for this party and item: ${shown}${list.length > 5 ? ", …" : ""}. Those naming this order's PO are linked by themselves when the order is approved and the qty fits; link any others in Pending Schedule Linking if they belong to this order (avoid adding the same dates twice).`;
     }
     catch {
         return "";
@@ -585,7 +585,7 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 }
             }
             // Reminder (owner, 10-Dec-2026): a schedule that came before this order waits as an
-            // Unlinked Schedule; it is never linked automatically, only pointed out.
+            // Unlinked Schedule; it is pointed out here and linked on approval when its PO clearly matches (11-Dec-2026).
             const waitingNote = await unlinkedSchedulesNote(db, company.id, item?.id || "", item?.name || line.description || line.customerCode);
             const id = crypto.randomUUID();
             const payload = {
