@@ -21,6 +21,7 @@ import { registerWhatsappIntake } from "./whatsappIntake.js";
 import { registerMailTasks } from "./mailTasks.js";
 import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkReason.js";
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
+import { registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
 import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
@@ -24908,6 +24909,16 @@ setAiOrderDeps({
     },
 });
 registerAiOrders(app, { getPool, getRequestUser });
+// AI Receipts Register (owner, 11-Dec-2026): customer payments read by AI, approved, then posted to Tally by the office script.
+setAiReceiptDeps({
+    newReceiptNo: async (firmId, date) => {
+        const db = await getPool();
+        if (!db)
+            throw new Error("DB connection not available");
+        return generateFirmDocumentNo(db, firmId, "RCPT", date);
+    },
+});
+registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard });
 registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));

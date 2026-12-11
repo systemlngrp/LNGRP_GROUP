@@ -64,3 +64,6 @@ export const AI_ORDERS_ENABLED = MAIL_AI_ENABLED && String(process.env.AI_ORDERS
 // Order mails received from this day (India) are punched automatically; older ones only by the
 // task's "Punch order by AI" button.
 export const AI_ORDERS_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.AI_ORDERS_FROM || "").trim()) ? String(process.env.AI_ORDERS_FROM).trim() : "2026-12-08";
+// AI receipts (owner, 11-Dec-2026): customer payment advices read into the AI Receipts Register. AI_RECEIPTS=off stops it.
+export const AI_RECEIPTS_ENABLED = MAIL_AI_ENABLED && String(process.env.AI_RECEIPTS || "on").trim().toLowerCase() !== "off";
+export const AI_RECEIPTS_FROM = /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.AI_RECEIPTS_FROM || "").trim()) ? String(process.env.AI_RECEIPTS_FROM).trim() : "2026-12-01";

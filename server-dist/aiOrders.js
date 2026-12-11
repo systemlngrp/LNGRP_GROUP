@@ -325,7 +325,7 @@ export function matchCompany(companies, partyName, gstin) {
         return { company: best.company };
     return { reason: `Party "${partyName}" was not found in Companies Master.` };
 }
-async function loadCompanies(db) {
+export async function loadCompanies(db) {
     const [rows] = await db.query("SELECT * FROM `companies`");
     return rows.filter((row) => String(row.active || "") !== "No").map((row) => ({ id: String(row.id), name: String(row.name || ""), gstNo: String(row.gstNo || ""), orderFirmId: String(row.orderFirmId || ""), address: String(row.address || "") }));
 }
