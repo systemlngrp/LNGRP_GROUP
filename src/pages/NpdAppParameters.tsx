@@ -2,6 +2,25 @@ import React, { useMemo, useState } from "react";
 import { NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import type { NpdField } from "../components/NpdAppForm";
 import { BOX_TYPES, TAKE_UP, npdFields, partFields } from "./NpdApp";
+import { APPSHEET_COLUMNS, APPSHEET_READ_DATE, type AppSheetColumn } from "./npdAppSheetColumns";
+
+// AppSheet column matched to each app field (owner, 11-Dec-2026: show AppSheet formula / show / editable /
+// required / initial value / display name beside each field). Match is by name; ALIAS covers renamed ones.
+const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+const ALIAS: Record<string, string> = {
+  boxType: "BOX TYPE", customerName: "Company Id", erp: "ERP", lengthId: "Length (ID)", breadthId: "Breadth (ID)",
+  calculatedWeightPerBox: "Calculated Weight per Box", printingColour1: "Color Id 1", printingColour2: "Color Id 2", plainBox: "PLAIN BOX",
+  relatedPlateItems: "Related PLATE ITEM MASTERs", relatedPhpItems: "Related PHP ITEM MASTERs", bsKgCm2Calculated: "BS (kg/cm2) Calculated",
+  dieCutUps: "No Of Die Cut Ups(No Of Boxes In One Die Sheet)", manualRapc: "MANUAL RAPC", erpItemCode: "ERP Item Code",
+  masterItemNameErpCode: "Master Item Name ERP Code", npdItemName: "NPD_ID", numberOfSetsPerBox: "Number of Sets/ Pcs per Box",
+  brustingStrengthReq: "Brusting Strength (Req) KG/cm2", weightPerPcReq: "Weight Per Pc/ Set (req)", calculatedWeightPerPcReq: "Calculated Weight Per PC/Set(req)",
+  holesOrientationL: "Holes Oreintation (L )", holesOrientationW: "Holes Oreintation (W)", noOfUpsForCuttingLengthPiece: "No. of Ups for Cutting Length (Length piece)",
+  noOfUpsForCuttingWidthPiece: "No. of Ups for Cutting Length (Width Piece)", focOrNonFoc: "FOC or non FOC", nonFocRate: "If Non FOC then Rate", category: "CATEGORY",
+};
+const yn = (value: string, fallback: string) => (value === "Y" ? "Yes" : value === "n" ? "No" : value || fallback);
+const appSheetCells = (col?: AppSheetColumn) => col ? {
+  asName: col[0], asType: col[1], asFormula: col[2], asShow: yn(col[3], "Yes"), asEdit: col[2] ? "No (formula)" : yn(col[4], "Yes"), asRequired: yn(col[5], "No"), asInitial: col[6], asDisplay: col[7],
+} : { asName: "", asType: "", asFormula: "", asShow: "", asEdit: "", asRequired: "", asInitial: "", asDisplay: "" };
 
 // NPD APP Parameters (owner, 10-Dec-2026): view only. One tab each for NPD, PHP and PLATE listing every
 // form field and its rule in plain words, with the fixed numbers on top. The field list, sections, types,
@@ -79,7 +98,7 @@ const PART_RULES = (kind: "PHP" | "PLATE"): Record<string, Rule> => ({
   cuttingSizeWidthPiece: { rule: "Ups (Width piece) × Height" },
   noOfUpsForCutting: { rule: "Same as Ups for RAPC (H PLATE uses Breadth)" },
   cutterLocation: { rule: "(RAPC − 16) ÷ 2", change: kind === "PHP" ? "Owner 9-Dec: AppSheet used the FOC text (always −8)" : "AppSheet: typed by hand" },
-  nonFocRate: { required: "Yes when NON FOC", shown: "Only when NON FOC" },
+  nonFocRate: kind === "PHP" ? { required: "Yes when NON FOC", shown: "Only when NON FOC" } : { required: "No", shown: "Always (as AppSheet)" },
 });
 
 const FIXED: Record<Kind, Array<[string, string]>> = {
@@ -114,9 +133,17 @@ export function NpdAppParameters() {
   const rows = useMemo(() => {
     const fields = tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] });
     const rules = tab === "NPD" ? NPD_RULES : PART_RULES(tab);
-    return fields.map((field, index) => {
+    const sheetCols = APPSHEET_COLUMNS[tab];
+    const used = new Set<string>();
+    const findCol = (key: string, label: string) => {
+      const wanted = [ALIAS[key], label, key].filter(Boolean).map((v) => norm(v as string));
+      return sheetCols.find((col) => !used.has(col[0]) && wanted.includes(norm(col[0])));
+    };
+    const appRows = fields.map((field, index) => {
       const r = rules[field.key] || {};
       const required = r.required || (typeof field.required === "function" ? "Sometimes" : field.required ? "Yes" : "");
+      const col = findCol(field.key, field.label);
+      if (col) used.add(col[0]);
       return {
         id: `${tab}-${field.key}`,
         no: index + 1,
@@ -127,8 +154,15 @@ export function NpdAppParameters() {
         required,
         shown: r.shown || (field.showIf ? "Sometimes" : "Always"),
         change: r.change || "",
+        match: !col ? "Only in NPD APP" : r.change ? "Changed by owner" : "Same",
+        ...appSheetCells(col),
       };
     });
+    const sheetOnly = sheetCols.filter((col) => !used.has(col[0])).map((col, index) => ({
+      id: `${tab}-as-${col[0]}`, no: appRows.length + index + 1, section: "AppSheet only", field: "", type: "", rule: "", required: "", shown: "", change: "",
+      match: "Not in NPD APP form", ...appSheetCells(col),
+    }));
+    return [...appRows, ...sheetOnly];
   }, [tab]);
   const columns: NpdAppColumn<any>[] = [
     { key: "no", label: "#" },
@@ -139,6 +173,15 @@ export function NpdAppParameters() {
     { key: "required", label: "Required" },
     { key: "shown", label: "Shown when" },
     { key: "change", label: "Change from AppSheet" },
+    { key: "match", label: "Match?" },
+    { key: "asName", label: "AppSheet column" },
+    { key: "asDisplay", label: "AppSheet Display Name" },
+    { key: "asType", label: "AppSheet Type" },
+    { key: "asFormula", label: "AppSheet App Formula" },
+    { key: "asInitial", label: "AppSheet Initial Value" },
+    { key: "asShow", label: "AppSheet Show If" },
+    { key: "asEdit", label: "AppSheet Editable If" },
+    { key: "asRequired", label: "AppSheet Required If" },
   ];
   return (
     <div className="space-y-3">
@@ -161,7 +204,7 @@ export function NpdAppParameters() {
         rows={rows}
         columns={columns}
         detailColumns={columns}
-        searchPlaceholder="Search field or rule…"
+        searchPlaceholder={`Search field, rule or AppSheet column (AppSheet read ${APPSHEET_READ_DATE})…`}
         titleOf={(row) => `${row.field}`}
       />
     </div>

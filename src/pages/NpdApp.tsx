@@ -177,7 +177,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
   return [
     ...sec("Item", [
       { key: "boxType", label: "Box Type", type: "enum", options: BOX_TYPES, required: req },
-      { key: "customerName", label: "Customer (Company)", type: "enum", options: companyOptions, required: req },
+      { key: "customerName", label: "Company Name", type: "enum", options: companyOptions, required: req },
       { key: "contactPerson", label: "Contact Person", formula: (row) => s(company(row)?.contactPerson) },
       { key: "contactNumber", label: "Contact Number", formula: (row) => s(company(row)?.contactNumber) },
       { key: "email", label: "Email", formula: (row) => s(company(row)?.email) },
@@ -206,8 +206,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "ply", label: "Ply", formula: plyOf },
       { key: "noOfParts", label: "No Of Parts", type: "number", required: req },
       { key: "idToOd2", label: "Id to Od 2", formula: (row) => (Number(row.ply) === 3 ? 40 : Number(row.ply) === 5 ? 50 : "") },
-      { key: "lengthId", label: "Length (ID)", type: "number", required: notRoll },
-      { key: "breadthId", label: "Breadth (ID)", type: "number", required: notRoll },
+      { key: "lengthId", label: "Length (ID)", labelFor: (row) => (["DIE CUT", "NON - CONVENTIONAL"].includes(boxType(row)) ? "Open Length" : "Length (ID)"), type: "number", required: notRoll },
+      { key: "breadthId", label: "Breadth (ID)", labelFor: (row) => (["DIE CUT", "NON - CONVENTIONAL"].includes(boxType(row)) ? "Open Breadth" : "Breadth (ID)"), type: "number", required: notRoll },
       { key: "heightId", label: "Height (ID)", type: "number", required: notRoll, showIf: (row) => boxType(row) !== "DIE CUT" },
       { key: "lengthOd", label: "Length (OD)", formula: (row) => odOf(row, row.lengthId) },
       { key: "breadthOd", label: "Breadth (OD)", formula: (row) => odOf(row, row.breadthId) },
@@ -242,7 +242,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
     ...sec("Weight", [
       { key: "standardWeightGms", label: "Standard Weight (gms)", type: "number", required: req },
       {
-        key: "calculatedWeightPerBox", label: "Calculated Weight per Box",
+        key: "calculatedWeightPerBox", label: "Calculated Sheet Weight For One Box",
         formula: (row) => (boxType(row) === "RSC"
           ? Math.round((2 * (n(row.lengthOd) + n(row.breadthOd) + 40)) * (2 * n(row.flapSize) + n(row.heightOd) + 16) * n(row.calculatedBGsm) / 1000000)
           : boxType(row) === "DIE CUT" && n(row.dieCutUps) > 0 ? Math.round(n(row.lengthOd) * n(row.breadthOd) * n(row.calculatedBGsm) / (1000000 * n(row.dieCutUps))) : 0),
@@ -258,19 +258,19 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "rsl5", label: "RSL5", type: "number", required: req }, { key: "rsf5Bf", label: "RSF5-BF", type: "number", required: req },
     ]),
     ...sec("Printing", [
-      { key: "printingColour1", label: "Printing Colour 1", type: "enum", options: colours },
-      { key: "printingColour2", label: "Printing Colour 2", type: "enum", options: colours },
-      { key: "plainBox", label: "Plain Box", type: "enum", options: ["Non Printed"], showIf: (row) => !has(row.printingColour1) && !has(row.printingColour2) },
+      { key: "printingColour1", label: "Printing Color 1", type: "enum", options: colours },
+      { key: "printingColour2", label: "Printing Color 2", type: "enum", options: colours },
+      { key: "plainBox", label: "Non Printed Box", type: "enum", options: ["Non Printed"], showIf: (row) => !has(row.printingColour1) && !has(row.printingColour2) },
       { key: "printingBlockItemName", label: "Printing Block Item Name", formula: (row) => (has(row.itemName) ? `${s(row.itemName)} Printing Block` : "") },
     ]),
     ...sec("Plate / PHP", [
       { key: "whetherPlateApplicable", label: "Whether Plate Applicable", type: "enum", options: YES_NO, required: req },
       { key: "whetherPhpApplicable", label: "Whether PHP Applicable", type: "enum", options: YES_NO, required: req },
       ...(args.links ? [
-        { key: "relatedPlateItems", label: "Related Plate Items", type: "custom", showIf: (row) => s(row.whetherPlateApplicable) === "Yes",
+        { key: "relatedPlateItems", label: "Add Plate Items", type: "custom", showIf: (row) => s(row.whetherPlateApplicable) === "Yes",
           validIf: (row) => (s(row.whetherPlateApplicable) === "Yes" && !childrenOf(row, args.links!.plateItems).length ? "Whether Plate Applicable is Yes: add at least one Plate item." : ""),
           render: (row) => <RelatedParts kind="PLATE" npd={row} links={args.links!} /> } as NpdField,
-        { key: "relatedPhpItems", label: "Related PHP Items", type: "custom", showIf: (row) => s(row.whetherPhpApplicable) === "Yes",
+        { key: "relatedPhpItems", label: "Add PHP Item", type: "custom", showIf: (row) => s(row.whetherPhpApplicable) === "Yes",
           validIf: (row) => (s(row.whetherPhpApplicable) === "Yes" && !childrenOf(row, args.links!.phpItems).length ? "Whether PHP Applicable is Yes: add at least one PHP item." : ""),
           render: (row) => <RelatedParts kind="PHP" npd={row} links={args.links!} /> } as NpdField,
       ] : []),
@@ -416,7 +416,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       // Owner, 9-Dec-2026: ERP Item Code is locked = last code of its own series + 1 (PHP 78…, Plate 77…);
       // a saved item keeps its code. Master ERP is locked to the NPD the item was added from.
       {
-        key: "erpItemCode", label: "ERP Item Code",
+        key: "erpItemCode", label: kind === "PLATE" ? "ERP Code" : "ERP Item Code",
         formula: (row) => (has(row.id) || has(row.draftKey) ? s(row.erpItemCode) : String(Math.max(firstErp - 1, ...rows.map((part) => s(part.erpItemCode)).filter((code) => code.startsWith(series) && code.length === 8).map(Number)) + 1)),
       },
       { key: "masterItemNameErpCode", label: "NPD Item (Master ERP)", formula: (row) => s(row.masterItemNameErpCode) },
@@ -492,7 +492,8 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
     ]),
     ...sec("Commercial", [
       { key: "focOrNonFoc", label: "FOC or Non FOC", type: "enum", options: ["FOC", "NON FOC"], required: kind === "PHP" },
-      { key: "nonFocRate", label: "If Non FOC then Rate", type: "number", showIf: (row) => up(row.focOrNonFoc) === "NON FOC", required: (row) => up(row.focOrNonFoc) === "NON FOC" },
+      // AppSheet (11-Dec read): PHP shows/requires it only for NON FOC; PLATE always shows it, never required.
+      { key: "nonFocRate", label: "If Non FOC then Rate", type: "number", ...(kind === "PHP" ? { showIf: (row: any) => up(row.focOrNonFoc) === "NON FOC", required: (row: any) => up(row.focOrNonFoc) === "NON FOC" } : {}) },
       ...(kind === "PLATE" ? [{ key: "deviation", label: "Deviation" } as NpdField] : []),
     ]),
   ];

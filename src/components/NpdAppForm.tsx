@@ -11,6 +11,8 @@ export type NpdRow = Record<string, any>;
 export type NpdField = {
   key: string;
   label: string;
+  /** Label that changes with the row, as AppSheet's Display name expression (11-Dec-2026). */
+  labelFor?: (row: NpdRow) => string;
   type?: "text" | "longtext" | "number" | "email" | "enum" | "date" | "custom";
   /** type "custom": a block drawn by the page (e.g. Related PHP / Plate items), full width. */
   render?: (row: NpdRow) => React.ReactNode;
@@ -139,7 +141,7 @@ export function NpdAppForm({
     if (field.type === "custom") {
       return (
         <div key={field.key} data-field={field.key} className="sm:col-span-2">
-          <span className="mb-1 block text-sm font-bold text-black">{field.label}</span>
+          <span className="mb-1 block text-sm font-bold text-black">{field.labelFor ? field.labelFor(row) : field.label}</span>
           {field.render ? field.render(row) : null}
           {problem && <span className="mt-1 block text-sm font-bold text-red-700">{problem}</span>}
         </div>
@@ -148,7 +150,7 @@ export function NpdAppForm({
     return (
       <label key={field.key} data-field={field.key} className={`block ${field.type === "longtext" ? "sm:col-span-2" : ""}`}>
         <span className="mb-1 block text-sm font-bold text-black">
-          {field.label}{required && !field.formula ? <span className="text-red-700"> *</span> : null}
+          {field.labelFor ? field.labelFor(row) : field.label}{required && !field.formula ? <span className="text-red-700"> *</span> : null}
           {field.formula ? <span className="ml-1 text-xs font-bold text-black">(auto)</span> : null}
         </span>
         {field.formula ? (
