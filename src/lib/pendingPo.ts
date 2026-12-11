@@ -1,4 +1,5 @@
 import type { Company, Order, OrderSchedule } from "../types";
+import { normalizeOrderItemSource } from "./orderItems";
 
 // Pending PO & ERP Selection (owner, 7-Dec-2026): open orders that are missing
 //  - the PO: PO Number blank, or a Verbal PO for a company marked PO Applicable = Yes, and/or
@@ -79,4 +80,25 @@ export function computePendingPoRows(args: { orders: Order[]; schedules: OrderSc
     schedules.forEach((schedule) => rows.push({ key: `schedule-${schedule.id}`, order, schedule, company, reason, erpPending, pendingFor }));
   });
   return rows;
+}
+
+/**
+ * Pending Production Plan shows only schedules that can be planned now (owner, 11-Dec-2026):
+ * FG order, PO and ERP not pending, Box Type filled in the NPD. Others wait in
+ * Pending Schedule Linking (no order), Pending PO & ERP Selection or Pending NPD.
+ * Without resolveOrderItem the Box Type is not checked.
+ */
+export function isPlannableProductionOrder(
+  order: Order | undefined | null,
+  poApplicable: Set<string>,
+  resolveOrderItem?: (order?: Order) => unknown
+) {
+  if (!order) return false;
+  if (normalizeOrderItemSource(order.itemSource) !== "FG") return false;
+  if (orderPlanningBlocks(order, poApplicable).length) return false;
+  if (resolveOrderItem) {
+    const item = resolveOrderItem(order) as { boxType?: string; raw?: { boxType?: string } } | undefined;
+    if (!String(item?.boxType || item?.raw?.boxType || "").trim()) return false;
+  }
+  return true;
 }

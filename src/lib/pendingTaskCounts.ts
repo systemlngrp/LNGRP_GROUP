@@ -1,4 +1,4 @@
-import { computePendingPoRows } from "./pendingPo";
+import { computePendingPoRows, isPlannableProductionOrder, poApplicableCompanyIds } from "./pendingPo";
 import type {
   Company,
   DispatchPlan,
@@ -244,7 +244,9 @@ function getScheduledQty(schedule: OrderSchedule) {
 
 
 /** Schedules counted in Pending Production Plan, with their pending production qty. */
-export function getPendingProductionPlanSchedules(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[]) {
+export function getPendingProductionPlanSchedules(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[], companies: Company[] = [], resolveOrderItem?: (order?: Order) => OrderCatalogItem | undefined) {
+  const orderById = new Map(orders.map((order) => [String(order.id), order]));
+  const poApplicable = poApplicableCompanyIds(companies);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const cutoffDate = new Date(today);
@@ -262,12 +264,14 @@ export function getPendingProductionPlanSchedules(schedules: OrderSchedule[], pr
     if (pendingQty <= 0) return false;
     const scheduledDate = parseLocalYmd(schedule.scheduledDate);
     if (!scheduledDate) return false;
-    return scheduledDate.getTime() <= cutoffDate.getTime();
+    if (scheduledDate.getTime() > cutoffDate.getTime()) return false;
+    // Same rows as the page: FG orders that can be planned now.
+    return isPlannableProductionOrder(orderById.get(String(schedule.orderId)), poApplicable, resolveOrderItem);
   });
 }
 
-function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[]) {
-  return getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders).length;
+function getPendingProductionPlanCount(schedules: OrderSchedule[], productions: Production[], phpJobs: Production[], plateJobs: Production[], dispatchPlans: DispatchPlan[], loadingSlips: LoadingSlip[], orders: Order[], companies: Company[] = [], resolveOrderItem?: (order?: Order) => OrderCatalogItem | undefined) {
+  return getPendingProductionPlanSchedules(schedules, productions, phpJobs, plateJobs, dispatchPlans, loadingSlips, orders, companies, resolveOrderItem).length;
 }
 
 function getPendingLinkedPlanningCount(
@@ -446,7 +450,7 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
     "/material-receipt/pending-md-approval": args.materialIn.filter((m) => m.status === "Pending MD").length,
     "/material-receipt/pending-tally": args.materialIn.filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in").length,
     "/production/pending-po": computePendingPoRows({ orders: args.orders, schedules: args.schedules, companies: args.companies || [] }).length,
-    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips, args.orders),
+    "/production/pending": getPendingProductionPlanCount(args.schedules, args.productions, args.phpJobMaster, args.plateJobMaster, args.dispatchPlans, args.loadingSlips, args.orders, args.companies || [], args.resolveOrderItem),
     // Same rows as the Pending NPD page: FG orders whose item is missing box
     // type or RAPC.
     "/production/pending-npd": (() => {

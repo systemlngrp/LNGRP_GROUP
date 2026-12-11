@@ -1,4 +1,4 @@
-import { orderPlanningBlocks, poApplicableCompanyIds } from "../lib/pendingPo";
+import { isPlannableProductionOrder, orderPlanningBlocks, poApplicableCompanyIds } from "../lib/pendingPo";
 import React, { useEffect, useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -72,18 +72,6 @@ export function PendingProduction() {
   // Cancel Qty needs a remark (owner's rule, 3-Dec-2026); each cancel is kept for the Cancel Master.
   const [cancelRemarks, setCancelRemarks] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
-  // Unlinked Schedules (owner, 8-Dec-2026): shown as NOT LINKED rows that cannot be planned
-  // until they are linked to an order in Pending Schedule Linking.
-  const [unlinkedRows, setUnlinkedRows] = useState<Array<{ id: string; uschNo: string; companyName: string; itemName: string; erpCode: string | null; itemSource: string; scheduledDate: string; qty: number; enteredBy: string }>>([]);
-  useEffect(() => {
-    let cancelled = false;
-    const token = window.localStorage.getItem("authToken") || "";
-    fetch("/api/unlinked-schedules?status=Pending", { headers: { Authorization: `Bearer ${token}` } })
-      .then((response) => (response.ok ? response.json() : []))
-      .then((rows) => { if (!cancelled && Array.isArray(rows)) setUnlinkedRows(rows); })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [schedules]);
   const [makeConfirmId, setMakeConfirmId] = useState<string | null>(null);
 
   React.useEffect(() => {
@@ -116,13 +104,19 @@ export function PendingProduction() {
     [firms]
   );
 
+  // Owner, 11-Dec-2026: only schedules that can be planned now. Unlinked schedules stay in
+  // Pending Schedule Linking, PO / ERP pending in Pending PO & ERP Selection, Box Type
+  // missing in Pending NPD.
+  const poApplicable = useMemo(() => poApplicableCompanyIds(companies), [companies]);
+  const blocksOf = (order?: Order) => orderPlanningBlocks(order, poApplicable);
+
   const baseRows = useMemo(() => {
     return schedules
       .filter((schedule) => {
         const consumedQty = Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0);
         if (getPendingProductionQty(schedule, consumedQty) <= 0) return false;
         const order = orders.find((row) => row.id === schedule.orderId);
-        if (normalizeOrderItemSource(order?.itemSource) !== "FG") return false;
+        if (!isPlannableProductionOrder(order, poApplicable, resolveOrderItem)) return false;
         const scheduledDate = parseLocalYmd(schedule.scheduledDate);
         if (!scheduledDate) return false;
         return scheduledDate.getTime() <= cutoffDate.getTime();
@@ -168,11 +162,8 @@ export function PendingProduction() {
           pendingQty: getPendingProductionQty(schedule, consumedQty),
         };
       });
-  }, [companies, consumptionByScheduleId, cutoffDate, firmNameById, orders, productions, resolveOrderItem, schedules]);
+  }, [companies, consumptionByScheduleId, cutoffDate, firmNameById, orders, poApplicable, productions, resolveOrderItem, schedules]);
 
-  // Owner, 7-Dec-2026: rows whose PO or ERP is pending show, but cannot be planned.
-  const poApplicable = useMemo(() => poApplicableCompanyIds(companies), [companies]);
-  const blocksOf = (order?: Order) => orderPlanningBlocks(order, poApplicable);
 
   const pendingRows = useMemo(() => {
     const words = searchWords(searchTerm);
@@ -358,36 +349,6 @@ export function PendingProduction() {
             </tr>
           </thead>
           <tbody>
-            {unlinkedRows
-              .filter((row) => ["FG", "OTHER", ""].includes(String(row.itemSource || "").toUpperCase()))
-              .filter((row) => { const date = parseLocalYmd(row.scheduledDate); return Boolean(date) && date!.getTime() <= cutoffDate.getTime(); })
-              .map((row) => (
-                <tr key={`usch-${row.id}`} className="bg-red-50">
-                  <td className="px-3 py-2 border border-black font-bold">-</td>
-                  <td className="px-3 py-2 border border-black"><span className="whitespace-nowrap rounded bg-red-600 px-2 py-1 text-[11px] font-black uppercase text-white">Not linked</span></td>
-                  <td className="px-3 py-2 border border-black font-bold text-red-700 whitespace-nowrap">{row.uschNo}</td>
-                  <td className="px-3 py-2 border border-black whitespace-nowrap">{formatDate(row.scheduledDate)}</td>
-                  <td className="w-[220px] max-w-[220px] px-3 py-2 align-top border border-black"><div className="line-clamp-2 break-words leading-5">{row.companyName || "-"}</div></td>
-                  <td className="px-3 py-2 border border-black">-</td>
-                  <td className="px-3 py-2 border border-black whitespace-nowrap">{row.erpCode || "-"}</td>
-                  <td className="w-[240px] max-w-[240px] px-3 py-2 align-top border border-black"><div className="line-clamp-2 break-words leading-5">{row.itemName || "-"}</div></td>
-                  <td className="px-3 py-2 border border-black">-</td>
-                  <td className="px-3 py-2 border border-black">{row.qty}</td>
-                  <td className="px-3 py-2 border border-black">0</td>
-                  <td className="px-3 py-2 border border-black">0</td>
-                  <td className="px-3 py-2 border border-black">0</td>
-                  <td className="px-3 py-2 border border-black">0</td>
-                  <td className="px-3 py-2 border border-black font-bold">{row.qty}</td>
-                  <td className="px-3 py-2 border border-black"><input type="number" disabled className="w-28 rounded border-2 border-slate-300 bg-slate-100 p-1" /></td>
-                  <td className="px-3 py-2 border border-black"><input type="text" disabled className="w-44 rounded border-2 border-slate-300 bg-slate-100 px-2 py-1" /></td>
-                  <td className="px-3 py-2 border border-black">
-                    <div className="flex gap-2">
-                      <a href="#/orders/schedule-linking" title="Link this schedule to an order in Pending Schedule Linking first" className="self-center whitespace-nowrap rounded bg-red-100 px-2 py-1 text-[11px] font-black uppercase text-red-700 hover:bg-red-200">Link order</a>
-                      <button type="button" disabled title="Not linked to an order yet. Planning is disabled." className="rounded bg-yellow-400 px-3 py-1 font-bold text-black opacity-50">Plan Job</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
             {pendingRows.length === 0 ? (
               <tr><td colSpan={18} className="h-16" aria-label="No records" /></tr>
             ) : (
