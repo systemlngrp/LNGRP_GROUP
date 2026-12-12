@@ -261,27 +261,57 @@ export function getAllAvailableReelPackingSlips(
   });
 }
 
+/**
+ * Issue lines still out on a job, one per reel (owner, 12-Dec-2026). A reel can be issued, returned
+ * and issued again to the same job: it stays returnable while it has more issues than returns
+ * for that job. (Before, any return hid every later issue of the same reel, e.g. job 11584 / reel 11112822.)
+ */
+function openIssueLinesByReel(
+  issueReelLines: MaterialIssueReelLine[],
+  returnReelLines: MaterialReturnReelLine[],
+  resolveProductionId: (line: Pick<MaterialIssueReelLine, "productionId" | "jobNo">) => string,
+  include: (line: MaterialIssueReelLine, productionId: string) => boolean = () => true
+) {
+  const returnCount = new Map<string, number>();
+  returnReelLines.forEach((line) => {
+    if (Number(line.weightKg || 0) <= REEL_BALANCE_TOLERANCE_KG) return;
+    reelIdentityKeys(resolveProductionId(line), line).forEach((key) => returnCount.set(key, (returnCount.get(key) || 0) + 1));
+  });
+  const issuesByReel = new Map<string, { identities: string[]; lines: MaterialIssueReelLine[] }>();
+  issueReelLines.forEach((line) => {
+    const productionId = resolveProductionId(line);
+    if (!include(line, productionId)) return;
+    const key = reelBalanceKey(productionId, line);
+    if (!key) return;
+    const entry = issuesByReel.get(key) || { identities: reelIdentityKeys(productionId, line), lines: [] };
+    entry.lines.push({ ...line, productionId });
+    issuesByReel.set(key, entry);
+  });
+  const open: MaterialIssueReelLine[] = [];
+  issuesByReel.forEach(({ identities, lines }) => {
+    const returned = Math.max(0, ...identities.map((identity) => returnCount.get(identity) || 0));
+    if (lines.length <= returned) return;
+    const sorted = lines.map((line, index) => ({ line, index }))
+      .sort((a, b) => String(a.line.updateTimestamp || "").localeCompare(String(b.line.updateTimestamp || "")) || a.index - b.index);
+    open.push(sorted[sorted.length - 1].line);
+  });
+  return open;
+}
+
 export function getReturnableReelLinesForJob(
   materialId: string,
   productionId: string,
   issueReelLines: MaterialIssueReelLine[],
   returnReelLines: MaterialReturnReelLine[]
 ) {
-  const returnedReelKeys = buildReturnedReelKeys(
+  const latestIssueLineBySlip = openIssueLinesByReel(
+    issueReelLines,
     returnReelLines,
-    (line) => String(line.productionId || "").trim()
+    (line) => String(line.productionId || "").trim(),
+    (line) => line.materialId === materialId && line.productionId === productionId
   );
-  const latestIssueLineBySlip = new Map<string, MaterialIssueReelLine>();
 
-  issueReelLines.forEach((line) => {
-    if (line.materialId !== materialId) return;
-    if (line.productionId !== productionId) return;
-    const key = reelBalanceKey(productionId, line);
-    if (!key || reelIdentityKeys(productionId, line).some((identity) => returnedReelKeys.has(identity))) return;
-    latestIssueLineBySlip.set(key, line);
-  });
-
-  return Array.from(latestIssueLineBySlip.values()).flatMap((line) => {
+  return latestIssueLineBySlip.flatMap((line) => {
     const issuedWeight = round2(Number(line.weightKg || 0));
     if (issuedWeight <= REEL_BALANCE_TOLERANCE_KG) return [];
     return [{ ...line, weightKg: issuedWeight }];
@@ -294,18 +324,9 @@ export function getAllReturnableReelLines(
   productions: Pick<Production, "id" | "transactionNo" | "jobCardNo">[] = []
 ) {
   const resolveProductionId = buildProductionResolver(productions);
-  const returnedReelKeys = buildReturnedReelKeys(returnReelLines, resolveProductionId);
+  const latestIssueLineByJobAndSlip = openIssueLinesByReel(issueReelLines, returnReelLines, resolveProductionId);
 
-  const latestIssueLineByJobAndSlip = new Map<string, MaterialIssueReelLine>();
-
-  issueReelLines.forEach((line) => {
-    const productionId = resolveProductionId(line);
-    const key = reelBalanceKey(productionId, line);
-    if (!key || reelIdentityKeys(productionId, line).some((identity) => returnedReelKeys.has(identity))) return;
-    latestIssueLineByJobAndSlip.set(key, { ...line, productionId });
-  });
-
-  return Array.from(latestIssueLineByJobAndSlip.values()).flatMap((line) => {
+  return latestIssueLineByJobAndSlip.flatMap((line) => {
     const issuedWeight = round2(Number(line.weightKg || 0));
     return issuedWeight > REEL_BALANCE_TOLERANCE_KG ? [{ ...line, weightKg: issuedWeight }] : [];
   });
