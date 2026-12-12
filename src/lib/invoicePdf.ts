@@ -67,8 +67,19 @@ export function amountInWords(value: number) {
   return `Rupees ${words}${paise ? ` and ${twoDigits(paise)} Paise` : ""} Only`;
 }
 
+const COPIES = ["ORIGINAL FOR RECIPIENT", "DUPLICATE FOR TRANSPORTER", "TRIPLICATE FOR SUPPLIER"];
+
 export async function downloadInvoicePdf(data: InvoicePdfData) {
   const doc = new jsPDF("p", "mm", "a4");
+  for (let copy = 0; copy < COPIES.length; copy++) {
+    if (copy > 0) doc.addPage();
+    await drawInvoiceCopy(doc, data, COPIES[copy]);
+  }
+  const safe = (s: string) => String(s || "").replace(/[\\/:*?"<>|]+/g, "-").trim();
+  doc.save(`${safe(data.tallyInvNo || data.appInvoiceNo)}_${safe(data.customer.name).slice(0, 40)}.pdf`);
+}
+
+async function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string) {
   const L = 10, R = 200, W = R - L;
   let y = (await renderOrganizationHeader(doc, data.setting, { firm: data.firm, startY: 8, dividerStartX: L, dividerEndX: R })).currentY - 4;
 
@@ -80,7 +91,7 @@ export async function downloadInvoicePdf(data: InvoicePdfData) {
   doc.setFontSize(13);
   doc.text("TAX INVOICE", 105, y + 5.6, { align: "center" });
   doc.setFontSize(8);
-  doc.text("ORIGINAL FOR RECIPIENT", R - 2, y + 5.4, { align: "right" });
+  doc.text(copyLabel, R - 2, y + 5.4, { align: "right" });
   doc.setTextColor(0, 0, 0);
   y += 10;
 
@@ -89,7 +100,6 @@ export async function downloadInvoicePdf(data: InvoicePdfData) {
     ["Invoice No.", data.tallyInvNo || data.appInvoiceNo || "-"],
     ["Invoice Date", data.invoiceDate ? formatDate(data.invoiceDate) : "-"],
     ["E-Invoice No. (IRN)", data.eInvoiceNo || "-"],
-    ["Ref. (App) No.", data.appInvoiceNo || "-"],
   ];
   const right: Array<[string, string]> = [
     ["PO No.", data.poNumbers || "-"],
@@ -225,7 +235,5 @@ export async function downloadInvoicePdf(data: InvoicePdfData) {
   doc.setFontSize(7);
   doc.setTextColor(90, 90, 90);
   doc.text("This is a computer generated invoice.", 105, Math.min(y, 290), { align: "center" });
-
-  const safe = (s: string) => String(s || "").replace(/[\\/:*?"<>|]+/g, "-").trim();
-  doc.save(`${safe(data.tallyInvNo || data.appInvoiceNo)}_${safe(data.customer.name).slice(0, 40)}.pdf`);
+  doc.setTextColor(0, 0, 0);
 }
