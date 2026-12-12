@@ -135,9 +135,10 @@ export function OrdersPendingAiApproval() {
     }
   };
 
-  const th = "px-3 py-2 border border-black whitespace-nowrap";
-  const td = "px-3 py-2 border border-black align-top";
-
+  const th = "px-2 py-2 border border-black text-center align-middle";
+  const td = "px-2 py-2 border border-black align-top text-left";
+  const box = "block w-full min-w-0 rounded border-2 border-black bg-yellow-50 px-1.5 text-xs font-semibold";
+  const columns = [130, 170, 200, 300, 130, 90, 90, 230, 80, 180, 170, 110];
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
@@ -154,63 +155,65 @@ export function OrdersPendingAiApproval() {
       {message ? <div className="rounded border-2 border-emerald-700 bg-emerald-50 p-2 text-sm font-bold text-emerald-900">{message}</div> : null}
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-2 text-sm font-bold text-red-800">{error}</div> : null}
 
-      <div className="overflow-x-auto border-2 border-black bg-white">
-        <table className="min-w-full border-collapse text-sm">
-          <thead className="bg-slate-100 text-xs font-black uppercase text-black">
+      <div data-plain-table className="overflow-x-auto rounded-lg border-2 border-black bg-white shadow-sm">
+        <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: columns.reduce((sum, width) => sum + width, 0) }}>
+          <colgroup>{columns.map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
+          <thead className="bg-slate-100 text-[11px] font-black uppercase text-black">
             <tr>
-              <th className={th}>Order</th>
-              <th className={th}>Firm</th>
-              <th className={th}>Party</th>
-              <th className={th}>Item</th>
-              <th className={th}>PO</th>
-              <th className={th}>Qty</th>
-              <th className={th}>Rate</th>
-              <th className={th}>Schedule</th>
-              <th className={th}>Mode</th>
-              <th className={th}>From mail</th>
-              <th className={th}>Remark</th>
-              <th className={th}>Action</th>
+              {["Order", "Firm", "Party", "Item", "PO", "Qty", "Rate", "Schedule", "Mode", "From mail", "Remark", "Action"].map((label) => <th key={label} className={th}>{label}</th>)}
             </tr>
           </thead>
           <tbody>
             {loading && !rows.length ? (
-              <tr><td colSpan={11} className="h-16 text-center"><Spinner /></td></tr>
+              <tr><td colSpan={12} className="h-16 text-center"><Spinner /></td></tr>
             ) : !shown.length ? (
-              <tr><td colSpan={11} className="h-16 text-center text-sm font-semibold text-slate-600">No AI orders waiting.</td></tr>
-            ) : shown.map((row) => {
+              <tr><td colSpan={12} className="h-16 text-center text-sm font-semibold text-slate-600">No AI orders waiting.</td></tr>
+            ) : shown.map((row, rowIndex) => {
               const edit = edits[row.id] || {};
               const firmId = edit.firmId ?? row.firmId ?? "";
               const companyId = edit.companyId ?? row.companyId ?? "";
               const busy = savingId === row.id;
+              const firmName = firms.find((firm) => firm.id === firmId)?.firmName || "";
+              const partyName = activeCompanies.find((company) => company.id === companyId)?.name || row.companyName || "";
               return (
-                <tr key={row.id} className="hover:bg-slate-50">
-                  <td className={`${td} whitespace-nowrap font-bold`}>{row.orderNo || "-"}<div className="text-[11px] font-normal text-slate-600">{row.orderDate ? formatDate(row.orderDate) : ""}</div></td>
+                <tr key={row.id} className={`${rowIndex % 2 ? "bg-slate-50/70" : "bg-white"} hover:bg-indigo-50/40`}>
                   <td className={td}>
-                    <select value={firmId} onChange={(event) => setEdit(row.id, { firmId: event.target.value })} className="h-9 min-w-[150px] rounded border-2 border-black bg-yellow-50 px-1 text-xs font-semibold">
+                    <div className="break-all text-xs font-black text-black">{row.orderNo || "-"}</div>
+                    <div className="mt-0.5 text-[11px] text-slate-600">{row.orderDate ? formatDate(row.orderDate) : ""}</div>
+                  </td>
+                  <td className={td}>
+                    <select value={firmId} title={firmName} onChange={(event) => setEdit(row.id, { firmId: event.target.value })} className={`${box} h-9 truncate`}>
                       {firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}
                     </select>
                   </td>
                   <td className={td}>
-                    <select value={companyId} onChange={(event) => setEdit(row.id, { companyId: event.target.value })} className="h-9 min-w-[200px] max-w-[260px] rounded border-2 border-black bg-yellow-50 px-1 text-xs font-semibold">
+                    <select value={companyId} title={partyName} onChange={(event) => setEdit(row.id, { companyId: event.target.value })} className={`${box} h-9 truncate`}>
                       {!activeCompanies.some((company) => company.id === companyId) && companyId ? <option value={companyId}>{row.companyName || companyId}</option> : null}
                       {activeCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}
                     </select>
                   </td>
-                  <td className={`${td} min-w-[220px]`}>
-                    {row.itemId ? <>{row.itemName || "-"}{row.erpCode ? <div className="text-[11px] text-slate-600">ERP {row.erpCode}</div> : null}</> : <span className="font-semibold">{row.itemDescription || "-"}</span>}
-                    {edit.itemId === undefined ? (
-                      <button type="button" onClick={() => { setEdit(row.id, { itemId: row.itemId || "" }); void loadItems(companyId); }} className="mt-1 block text-[11px] font-bold text-indigo-700 underline">Change item</button>
-                    ) : (
-                      <select value={edit.itemId} onFocus={() => void loadItems(companyId)} onChange={(event) => setEdit(row.id, { itemId: event.target.value })} className="mt-1 h-9 w-full max-w-[280px] rounded border-2 border-black bg-yellow-50 px-1 text-xs font-semibold">
+                  <td className={td}>
+                    <div className="break-words text-xs font-bold leading-snug text-black">{row.itemId ? row.itemName || "-" : row.itemDescription || "-"}</div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      {row.erpCode ? <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">ERP {row.erpCode}</span> : null}
+                      {edit.itemId === undefined ? (
+                        <button type="button" onClick={() => { setEdit(row.id, { itemId: row.itemId || "" }); void loadItems(companyId); }} className="rounded border border-indigo-700 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50">Change item</button>
+                      ) : null}
+                    </div>
+                    {edit.itemId !== undefined ? (
+                      <select value={edit.itemId} onFocus={() => void loadItems(companyId)} onChange={(event) => setEdit(row.id, { itemId: event.target.value })} className={`${box} mt-1 h-9 truncate`}>
                         <option value="">{partyItems[companyId] ? "Pick the item" : "Loading items…"}</option>
                         {(partyItems[companyId] || []).map((item) => <option key={item.id} value={item.id}>{item.name} (ERP {item.erp})</option>)}
                       </select>
-                    )}
-                    {row.aiNote ? <div className={`mt-1 text-[11px] ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-600"}`}>{row.aiNote}</div> : null}
+                    ) : null}
+                    {row.aiNote ? <div className={`mt-1 break-words text-[10px] leading-snug ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-500"}`}>{row.aiNote}</div> : null}
                   </td>
-                  <td className={`${td} whitespace-nowrap`}>{row.poNumber || "-"}{row.poDate ? <div className="text-[11px] text-slate-600">{formatDate(row.poDate)}</div> : null}</td>
                   <td className={td}>
-                    <input type="text" inputMode="decimal" value={edit.qty ?? String(row.qty)} onChange={(event) => setEdit(row.id, { qty: event.target.value.replace(/[^0-9.]/g, "") })} className="h-9 w-24 rounded border-2 border-black bg-yellow-50 px-2 text-right text-xs font-bold" />
+                    <div className="break-all text-xs font-bold">{row.poNumber || "-"}</div>
+                    {row.poDate ? <div className="mt-0.5 text-[11px] text-slate-600">{formatDate(row.poDate)}</div> : null}
+                  </td>
+                  <td className={td}>
+                    <input type="text" inputMode="decimal" value={edit.qty ?? String(row.qty)} onChange={(event) => setEdit(row.id, { qty: event.target.value.replace(/[^0-9.]/g, "") })} className={`${box} h-9 text-right font-bold`} />
                   </td>
                   <td className={td}>
                     <input
@@ -218,27 +221,29 @@ export function OrdersPendingAiApproval() {
                       inputMode="decimal"
                       value={edit.rate ?? (row.rate > 0 ? String(row.rate) : "")}
                       onChange={(event) => setEdit(row.id, { rate: event.target.value.replace(/[^0-9.]/g, "") })}
-                      placeholder="Enter rate"
-                      className={`h-9 w-24 rounded border-2 px-2 text-right text-xs font-bold ${Number(edit.rate ?? row.rate) > 0 ? "border-black bg-yellow-50" : "border-red-600 bg-red-50"}`}
+                      placeholder="Rate"
+                      className={`${box} h-9 text-right font-bold ${Number(edit.rate ?? row.rate) > 0 ? "" : "!border-red-600 !bg-red-50"}`}
                     />
                   </td>
-                  <td className={`${td} whitespace-nowrap text-xs`}>
+                  <td className={td}>
                     {schedulesOf(row).map((entry, index) => (
                       <div key={`${entry.id || "new"}-${index}`} className="mb-1 flex items-center gap-1">
-                        <input type="date" value={entry.date} onChange={(event) => setSchedule(row, index, { date: event.target.value })} className="h-8 rounded border border-black bg-yellow-50 px-1 text-[11px]" />
-                        <input type="text" inputMode="decimal" value={entry.qty} onChange={(event) => setSchedule(row, index, { qty: event.target.value.replace(/[^0-9.]/g, "") })} className="h-8 w-20 rounded border border-black bg-yellow-50 px-1 text-right text-[11px] font-bold" />
-                        <button type="button" title="Remove this schedule row" onClick={() => setEdit(row.id, { schedules: schedulesOf(row).filter((_, at) => at !== index) })} className="h-8 rounded border border-black px-1.5 text-[11px] font-bold text-red-700">✕</button>
+                        <input type="date" value={entry.date} onChange={(event) => setSchedule(row, index, { date: event.target.value })} className="h-8 min-w-0 flex-1 rounded border border-black bg-yellow-50 px-1 text-[11px]" />
+                        <input type="text" inputMode="decimal" value={entry.qty} onChange={(event) => setSchedule(row, index, { qty: event.target.value.replace(/[^0-9.]/g, "") })} className="h-8 w-16 shrink-0 rounded border border-black bg-yellow-50 px-1 text-right text-[11px] font-bold" />
+                        <button type="button" title="Remove this schedule row" onClick={() => setEdit(row.id, { schedules: schedulesOf(row).filter((_, at) => at !== index) })} className="h-8 w-7 shrink-0 rounded border border-black text-[11px] font-bold text-red-700 hover:bg-red-50">✕</button>
                       </div>
                     ))}
                     <button type="button" onClick={() => setEdit(row.id, { schedules: [...schedulesOf(row), { date: "", qty: "" }] })} className="text-[11px] font-bold text-indigo-700 underline">+ Add date</button>
                   </td>
-                  <td className={`${td} whitespace-nowrap text-xs font-bold`}>{row.orderMode || "-"}</td>
-                  <td className={`${td} min-w-[180px] text-xs`}>{row.aiTaskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.aiTaskId)}`} className="font-semibold text-indigo-700 underline">{row.taskTitle || "Open task"}</a> : "-"}</td>
-                  <td className={td}><input type="text" value={edit.remark || ""} onChange={(event) => setEdit(row.id, { remark: event.target.value })} maxLength={500} placeholder={corrected(row) ? "Needed: why corrected" : "Needed to reject"} className={`h-9 w-44 rounded border-2 px-2 text-xs ${corrected(row) && !String(edit.remark || "").trim() ? "border-red-600 bg-red-50" : "border-black bg-yellow-50"}`} /></td>
-                  <td className={`${td} whitespace-nowrap`}>
-                    <div className="flex gap-1">
-                      <button type="button" disabled={busy} onClick={() => void decide(row, "Approve")} className="h-9 rounded border-2 border-black bg-emerald-600 px-3 text-xs font-black uppercase text-white disabled:opacity-50">Approve</button>
-                      <button type="button" disabled={busy} onClick={() => void decide(row, "Reject")} className="h-9 rounded border-2 border-black bg-white px-3 text-xs font-black uppercase text-red-700 disabled:opacity-50">Reject</button>
+                  <td className={`${td} text-center`}>
+                    <span className={`inline-block rounded px-2 py-0.5 text-[11px] font-bold ${row.orderMode === "WhatsApp" ? "bg-green-100 text-green-800" : "bg-sky-100 text-sky-800"}`}>{row.orderMode || "-"}</span>
+                  </td>
+                  <td className={td}>{row.aiTaskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.aiTaskId)}`} title={row.taskTitle || ""} className="line-clamp-3 break-words text-[11px] font-semibold text-indigo-700 underline">{row.taskTitle || "Open task"}</a> : "-"}</td>
+                  <td className={td}><textarea rows={2} value={edit.remark || ""} onChange={(event) => setEdit(row.id, { remark: event.target.value })} maxLength={500} placeholder={corrected(row) ? "Needed: why corrected" : "Needed to reject"} className={`block w-full min-w-0 resize-y rounded border-2 px-1.5 py-1 text-xs ${corrected(row) && !String(edit.remark || "").trim() ? "border-red-600 bg-red-50" : "border-black bg-yellow-50"}`} /></td>
+                  <td className={td}>
+                    <div className="flex flex-col gap-1">
+                      <button type="button" disabled={busy} onClick={() => void decide(row, "Approve")} className="h-8 w-full rounded border-2 border-black bg-emerald-600 text-[11px] font-black uppercase text-white hover:bg-emerald-700 disabled:opacity-50">Approve</button>
+                      <button type="button" disabled={busy} onClick={() => void decide(row, "Reject")} className="h-8 w-full rounded border-2 border-black bg-white text-[11px] font-black uppercase text-red-700 hover:bg-red-50 disabled:opacity-50">Reject</button>
                     </div>
                   </td>
                 </tr>
