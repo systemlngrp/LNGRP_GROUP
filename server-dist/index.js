@@ -14008,9 +14008,60 @@ app.post("/api/whatsapp-reports/log/:id/resend", requireAuth, async (req, res) =
     }
 });
 async function getQcScoreWhatsappConfig(db) {
-    const [rows] = await db.query("SELECT loginId, pass, groupId, message FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [QC_SCORE_MENU]);
+    const [rows] = await db.query("SELECT loginId, pass, groupId, message, sendTimes FROM `whatsapp_configs` WHERE active = 'Yes' AND menu = ? ORDER BY updateTimestamp DESC, id DESC LIMIT 1", [QC_SCORE_MENU]);
     const config = rows[0];
     return config?.loginId && config.pass && config.pass !== "********" && config.groupId && config.message ? config : null;
+}
+// Timed QC Score WhatsApp (owner, 12-Dec-2026): at each Send Time of the QC Score config, send
+// YESTERDAY's full-day score once per slot per day; logged as "Scheduled HH:MM".
+let qcScoreScheduleRunning = false;
+async function runQcScoreWhatsappSchedules() {
+    if (qcScoreScheduleRunning)
+        return;
+    qcScoreScheduleRunning = true;
+    try {
+        const db = await getPool();
+        if (!db)
+            return;
+        const config = await getQcScoreWhatsappConfig(db);
+        if (!config || !String(config.sendTimes || "").trim())
+            return;
+        const today = indiaNowParts(new Date()).date;
+        const nowMs = Date.now();
+        for (const slot of parseWhatsappReportSendTimes(config.sendTimes)) {
+            const minutesSince = (nowMs - Date.parse(`${today}T${slot}:00+05:30`)) / 60_000;
+            if (minutesSince < 0 || minutesSince > WHATSAPP_REPORT_SLOT_WINDOW_MIN)
+                continue;
+            const source = `Scheduled ${slot}`;
+            const slotIso = new Date(Date.parse(`${today}T${slot}:00+05:30`)).toISOString();
+            const scoreDate = addIndiaDays(today, -1);
+            let already = false;
+            try {
+                const [done] = await db.query("SELECT id FROM `qc_score_whatsapp_sends` WHERE reportDate = ? AND source = ? AND createdAt >= ? LIMIT 1", [scoreDate, source, slotIso]);
+                already = done.length > 0;
+            }
+            catch {
+                already = false;
+            }
+            if (already)
+                continue;
+            // Claim the slot first so a second worker tick cannot send twice.
+            await logQcScoreWhatsappSend(db, { reportDate: scoreDate, source, sentBy: "System", status: "Sending" });
+            const previousDate = addIndiaDays(scoreDate, -1);
+            const [processingRows] = await db.query("SELECT productionId, jobNo, machineName, qty, date FROM `production_processing` WHERE LEFT(date, 10) IN (?, ?)", [previousDate, scoreDate]);
+            const [boardlineRows] = await db.query("SELECT timestamp FROM `boardline_qc_checks` WHERE LEFT(timestamp, 10) IN (?, ?, ?)", [previousDate, scoreDate, today]);
+            const [printingRows] = await db.query("SELECT timestamp FROM `printing_qc_checks` WHERE LEFT(timestamp, 10) IN (?, ?, ?)", [previousDate, scoreDate, today]);
+            const score = buildQcScoreForDate(scoreDate, processingRows, boardlineRows, printingRows);
+            const result = await sendWhatsappTextMessage(config, renderQcScoreWhatsappTemplate(config.message, score));
+            await db.query("UPDATE `qc_score_whatsapp_sends` SET status = ?, error = ?, boardlinePerformed = ?, printingPerformed = ? WHERE reportDate = ? AND source = ? AND status = 'Sending' AND createdAt >= ?", [result.status, result.error || null, score.boardlineChecksPerformed, score.printingChecksPerformed, scoreDate, source, slotIso]);
+        }
+    }
+    catch (error) {
+        console.warn("[WHATSAPP] QC Score schedule failed:", error.message);
+    }
+    finally {
+        qcScoreScheduleRunning = false;
+    }
 }
 app.get("/api/reports/qc-score/whatsapp-config", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
@@ -25054,6 +25105,7 @@ async function startServer() {
             void retryPendingWhatsappComplaints();
             void retryPrintingShiftReports();
             void runWhatsappReportSchedules();
+            void runQcScoreWhatsappSchedules();
         }, 60_000);
         void retryPrintingShiftReports();
         void getPool().then((db) => (db ? markOldOrdersVerbalOnce(db) : undefined)).catch((error) => console.warn("[ORDERS] Marking old orders Verbal failed:", error.message));
