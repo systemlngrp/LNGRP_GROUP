@@ -59,7 +59,7 @@ export function ReceiptsPendingApproval() {
 
   const th = "border border-black px-1.5 py-1 text-left text-[10px] font-black uppercase text-black";
   const td = "border border-black p-1 align-top";
-  const columns: Array<[string, number]> = [["Payment", 200], ...RECEIPT_FIELD_HEADS, ["Remark", 170], ["Action", 150]];
+  const columns: Array<[string, number]> = [["Payer", 170], ...RECEIPT_FIELD_HEADS, ["Remark", 160], ["Action", 190]];
   return (
     <div className="space-y-3">
       <h2 className="border-b border-black pb-2 text-xl font-bold uppercase tracking-tight text-black">Pending Receipt Approval</h2>
@@ -82,19 +82,14 @@ export function ReceiptsPendingApproval() {
                   <React.Fragment key={row.id}>
                     <tr className={shade}>
                       <td className={td}>
-                        <div className="truncate font-black" title={row.companyName || row.payerText || ""}>{row.companyName || row.payerText || "Customer?"}</div>
-                        <div className="font-black text-indigo-800">{rupees(row.netAmount)}</div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
-                          <span>{row.source || "AI"}</span>
-                          {row.aiNote ? <span title={row.aiNote} className="cursor-help rounded bg-amber-100 px-1 font-bold text-amber-800">AI note</span> : null}
-                          {row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className="font-semibold text-indigo-700 underline">Task</a> : null}
-                          {!draft.lines.length ? <button type="button" onClick={() => set({ ...draft, lines: [emptyLine()] })} className="font-semibold text-indigo-700 underline">+ Invoice</button> : null}
-                        </div>
+                        <div className="truncate font-black" title={row.aiNote || row.companyName || row.payerText || ""}>{row.companyName || row.payerText || "Customer?"}</div>
+                        {row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className="text-[10px] font-semibold text-indigo-700 underline">Task</a> : null}
                       </td>
                       <ReceiptFieldCells draft={draft} onChange={set} firms={firms} companies={companies} cellClass={td} />
                       <td className={td}><input value={remarks[row.id] || ""} onChange={(event) => setRemarks((current) => ({ ...current, [row.id]: event.target.value }))} maxLength={500} placeholder="Remark" className="h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 text-[11px]" /></td>
                       <td className={td}>
                         <div className="flex gap-1">
+                          <button type="button" title="Add an invoice line" onClick={() => set({ ...draft, lines: [...draft.lines, emptyLine()] })} className="h-8 rounded border-2 border-indigo-700 px-1.5 text-[10px] font-black text-indigo-700">+ Inv</button>
                           <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve")} className="h-8 flex-1 rounded border-2 border-black bg-emerald-600 text-[10px] font-black uppercase text-white disabled:opacity-50">Approve</button>
                           <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject")} className="h-8 flex-1 rounded border-2 border-black bg-white text-[10px] font-black uppercase text-red-700 disabled:opacity-50">Reject</button>
                         </div>
@@ -102,7 +97,7 @@ export function ReceiptsPendingApproval() {
                     </tr>
                     {draft.lines.length ? <tr className={shade}>
                       <td className={`${td} border-t-0`} />
-                      <td className={`${td} border-t-0`} colSpan={columns.length - 1}><ReceiptLines draft={draft} onChange={set} /></td>
+                      <td className={`${td} border-t-0`} colSpan={columns.length - 1}><ReceiptLines draft={draft} onChange={set} hideAdd /></td>
                     </tr> : null}
                   </React.Fragment>
                 );

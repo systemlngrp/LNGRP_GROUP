@@ -92,7 +92,7 @@ export function ReceiptFieldCells({ draft, onChange, firms, companies, cellClass
 }
 
 /** The invoice lines of a receipt, with "+ Invoice line". */
-export function ReceiptLines({ draft, onChange }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void }) {
+export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; hideAdd?: boolean }) {
   const { invoices } = useReceiptOptions(draft);
   const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });
   const setLine = (index: number, patch: Partial<ReceiptLine>) => set({ lines: draft.lines.map((line, at) => (at === index ? { ...line, ...patch } : line)) });
@@ -129,10 +129,10 @@ export function ReceiptLines({ draft, onChange }: { draft: ReceiptDraft; onChang
           </table>
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-3 text-[11px]">
-        <button type="button" onClick={() => set({ lines: [...draft.lines, emptyLine()] })} className="font-bold text-indigo-700 underline">+ Invoice line</button>
+      {!hideAdd || (draft.lines.length && Math.abs(gap) > 1) ? <div className="flex flex-wrap items-center gap-3 text-[11px]">
+        {hideAdd ? null : <button type="button" onClick={() => set({ lines: [...draft.lines, emptyLine()] })} className="font-bold text-indigo-700 underline">+ Invoice line</button>}
         {draft.lines.length && Math.abs(gap) > 1 ? <span className="font-bold text-amber-700">Lines {rupees(linesNet)} ≠ net</span> : null}
-      </div>
+      </div> : null}
     </div>
   );
 }
