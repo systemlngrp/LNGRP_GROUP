@@ -312,12 +312,17 @@ export async function queueReceiptMails(db: Db): Promise<number> {
   const [tagRows] = await db.query("SELECT `id`, `name`, `otherNames` FROM `task_tags`");
   const tagIds = (tagRows as any[]).filter((row) => String(row.name || "").trim().toLowerCase() === RECEIPT_TAG).map((row) => String(row.id));
   if (!tagIds.length) return 0;
+  // No JOIN with ai_receipt_jobs: on the live database the new tables and the task tables have
+  // different collations, and a JOIN between them fails (12-Dec-2026). Matched in JS instead.
   const [rows] = await db.query(
-    "SELECT tm.`mailId`, tm.`taskId` FROM `task_tag_links` l JOIN `task_mails` tm ON tm.`taskId` = l.`taskId` JOIN `mail_messages` m ON m.`id` = tm.`mailId` LEFT JOIN `ai_receipt_jobs` j ON j.`mailId` = tm.`mailId` WHERE l.`tagId` IN (?) AND j.`id` IS NULL AND LEFT(COALESCE(m.`receivedAt`, ''), 10) >= ? AND COALESCE(m.`uniqueKey`, '') NOT LIKE 'req:%' LIMIT 20",
+    "SELECT tm.`mailId`, tm.`taskId` FROM `task_tag_links` l JOIN `task_mails` tm ON tm.`taskId` = l.`taskId` JOIN `mail_messages` m ON m.`id` = tm.`mailId` WHERE l.`tagId` IN (?) AND LEFT(COALESCE(m.`receivedAt`, ''), 10) >= ? AND COALESCE(m.`uniqueKey`, '') NOT LIKE 'req:%' ORDER BY m.`receivedAt` DESC LIMIT 500",
     [tagIds, AI_RECEIPTS_FROM],
   );
+  const mailIds = [...new Set((rows as any[]).map((row) => String(row.mailId)))];
+  const [doneRows] = mailIds.length ? await db.query("SELECT `mailId` FROM `ai_receipt_jobs` WHERE `mailId` IN (?)", [mailIds]) : [[]];
+  const known = new Set((doneRows as any[]).map((row) => String(row.mailId)));
   let queued = 0;
-  for (const row of rows as any[]) {
+  for (const row of (rows as any[]).filter((entry) => !known.has(String(entry.mailId))).slice(0, 20)) {
     const [result] = await db.query("INSERT IGNORE INTO `ai_receipt_jobs` (`id`, `mailId`, `taskId`, `status`, `attempts`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, 'Waiting', 0, ?, ?)", [crypto.randomUUID(), String(row.mailId), String(row.taskId), nowIso(), nowIso()]);
     queued += Number((result as any)?.affectedRows || 0);
   }
