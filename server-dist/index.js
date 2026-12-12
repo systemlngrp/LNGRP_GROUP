@@ -4680,6 +4680,19 @@ async function ensureInterFirmSchema(db, database) {
         await ensureColumnExists(db, database, "material_in", "narration", "VARCHAR(1000) NULL");
     }
     catch { }
+    // Tally read-back columns (filled by a separate Tally fetch code; shown in Billing Master).
+    try {
+        await ensureColumnExists(db, database, "invoices", "tallyInvoiceValue", "DECIMAL(16,2) NULL");
+    }
+    catch { }
+    try {
+        await ensureColumnExists(db, database, "invoices", "tallyEInvoiceNo", "VARCHAR(255) NULL");
+    }
+    catch { }
+    try {
+        await ensureColumnExists(db, database, "invoice_line_items", "tallyItemAmount", "DECIMAL(16,2) NULL");
+    }
+    catch { }
     try {
         await ensureColumnExists(db, database, "services", "gstClaimable", "VARCHAR(5) NULL");
     }
