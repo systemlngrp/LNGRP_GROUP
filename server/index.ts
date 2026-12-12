@@ -12195,6 +12195,7 @@ await db.query(`
         { table: "settings", column: "interFirmRatePercent", type: "DECIMAL(5,2) DEFAULT 92.00" },
         { table: "settings", column: "interFirmPairRates", type: "LONGTEXT" },
         { table: "settings", column: "reelErpStartNumber", type: "INT DEFAULT 1" },
+        { table: "settings", column: "npdParams", type: "LONGTEXT" },
         { table: "settings", column: "ourReelNoStartNumber", type: "INT DEFAULT 1" },
         { table: "settings", column: "otherMaterialErpStartNumber", type: "INT DEFAULT 1" },
         { table: "settings", column: "flapAsPerCalculation", type: "TEXT" },
@@ -14550,6 +14551,31 @@ async function runQcScoreWhatsappSchedules() {
     qcScoreScheduleRunning = false;
   }
 }
+
+// NPD APP fixed numbers (Parameters page, Admin only, owner 12-Dec-2026): saved in settings.npdParams
+// as { params, history }; each save adds who / when / what changed.
+app.post("/api/npd-params", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user || user.role !== "Admin") return res.status(403).json({ error: "Admin only" });
+  const params = req.body?.params;
+  if (!params || typeof params !== "object") return res.status(400).json({ error: "params required" });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "Database unavailable." });
+    const [rows] = await db.query("SELECT id, npdParams FROM `settings` LIMIT 1");
+    const row = (rows as any[])[0];
+    if (!row) return res.status(404).json({ error: "Settings not found" });
+    let stored: any = {};
+    try { stored = row.npdParams ? JSON.parse(String(row.npdParams)) : {}; } catch { stored = {}; }
+    const history = Array.isArray(stored.history) ? stored.history : [];
+    history.unshift({ at: new Date().toISOString(), by: String(user.name || user.email || ""), changes: String(req.body?.changes || "").slice(0, 2000) });
+    await db.query("UPDATE `settings` SET npdParams = ? WHERE id = ?", [JSON.stringify({ params, history: history.slice(0, 200) }), row.id]);
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("[npd-params]", error);
+    res.status(500).json({ error: "Could not save." });
+  }
+});
 
 app.get("/api/reports/qc-score/whatsapp-config", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);

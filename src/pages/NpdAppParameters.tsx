@@ -4,6 +4,9 @@ import type { NpdField } from "../components/NpdAppForm";
 import { BOX_TYPES, TAKE_UP, npdFields, partFields } from "./NpdApp";
 import NPD_APP_SOURCE from "./NpdApp.tsx?raw";
 import { extractFieldRules } from "../lib/npdAppFormulaText";
+import { useAuth } from "../auth/AuthContext";
+import { useData } from "../hooks/useData";
+import { DEFAULT_NPD_PARAMS, NPD_PARAM_LABELS, getNpdParams, npdParamsHistory, parseNpdParams, useNpdParams, type NpdParams } from "../lib/npdParams";
 import { APPSHEET_COLUMNS, APPSHEET_READ_DATE, type AppSheetColumn } from "./npdAppSheetColumns";
 
 // AppSheet column matched to each app field (owner, 11-Dec-2026: show AppSheet formula / show / editable /
@@ -103,35 +106,111 @@ const PART_RULES = (kind: "PHP" | "PLATE"): Record<string, Rule> => ({
   nonFocRate: kind === "PHP" ? { required: "Yes when NON FOC", shown: "Only when NON FOC" } : { required: "No", shown: "Always (as AppSheet)" },
 });
 
-const FIXED: Record<Kind, Array<[string, string]>> = {
-  NPD: [
-    ["Take Up table", Object.entries(TAKE_UP).map(([flute, value]) => `${flute} ${value}`).join(" · ")],
-    ["Id to Od 2", "3 ply 40 · 5 ply 50"],
-    ["OD allowance", "3 ply +3 mm · 5 ply +5 mm"],
-    ["Reel width for UPS", "2230"],
-    ["Allowances", "RAPC +40 · single box +16 · reel +16 · cutting with trimming +40 · NON - CONVENTIONAL +50"],
+// Old rules found in old sheet rows (owner, 12-Dec-2026: old items keep their saved values — option A).
+const OLD_RULES = "Old items keep their saved values. Old rules seen in old rows: B+C Take Up 1.38 (now 1.33); Cutting with Trimming +52 (3 ply) / +60 (5 ply) (now Id to Od 2 + allowance). Opening an old item shows its saved values; editing it uses today's numbers.";
+
+const fixedText = (tab: Kind, p: NpdParams): Array<[string, string]> => {
+  const takeUp = Object.entries(p.takeUp).filter(([flute]) => tab === "NPD" || flute !== "B+B").map(([flute, value]) => `${flute} ${value}`).join(" · ");
+  if (tab === "NPD") return [
+    ["Take Up table", takeUp],
+    ["Id to Od 2", `3 ply ${p.idToOd3} · 5 ply ${p.idToOd5}`],
+    ["OD allowance", `3 ply +${p.odAdd3} mm · 5 ply +${p.odAdd5} mm`],
+    ["Reel width for UPS", String(p.reelWidth)],
+    ["Allowances", `RAPC / cutting size +${p.rapcAdd} · single box +${p.singleBoxAdd} · reel +${p.reelAdd} · cutting with trimming +${p.trimAdd} · NON - CONVENTIONAL +${p.nonConvAdd}`],
+    ["Flap Size", "Exact (can end in .5): 3 ply Breadth (OD) ÷ 2 · 5 ply ÷ 2 + 1 · DIE CUT 0"],
     ["Box Types", BOX_TYPES.join(" · ")],
-  ],
-  PHP: [
-    ["Take Up table", Object.entries(TAKE_UP).filter(([flute]) => flute !== "B+B").map(([flute, value]) => `${flute} ${value}`).join(" · ")],
-    ["RAPC width", "2100 (− 16 trim)"],
-    ["Cutting width", "1200 (− 16 trim)"],
-    ["Ply add in ups", "3 ply +1 · 5 ply +3"],
-    ["Ups limit", "max 5 (cutting: min 1)"],
-  ],
-  PLATE: [
-    ["Take Up table", Object.entries(TAKE_UP).filter(([flute]) => flute !== "B+B").map(([flute, value]) => `${flute} ${value}`).join(" · ")],
-    ["RAPC width", "2100 (− 16 trim)"],
-    ["Ply add in ups", "3 ply +1 · 5 ply +3"],
-    ["Ups limit", "max 5"],
-    ["H PLATE", "Ups / RAPC use Breadth (Height is hidden)"],
-  ],
+    ["Old items", OLD_RULES],
+  ];
+  return [
+    ["Take Up table", takeUp],
+    ["RAPC width", `${p.partRapcWidth} (− ${p.partRapcAdd} trim)`],
+    ...(tab === "PHP" ? [["Cutting width", `${p.partCutWidth} (− ${p.partRapcAdd} trim)`] as [string, string]] : []),
+    ["Ply add in ups", `3 ply +${p.partPlyAdd3} · 5 ply +${p.partPlyAdd5}`],
+    ["Ups limit", `max ${p.partMaxUps}${tab === "PHP" ? " (cutting: min 1)" : ""}`],
+    ...(tab === "PLATE" ? [["H PLATE", "Ups / RAPC use Breadth (Height is hidden)"] as [string, string]] : []),
+    ["Old items", OLD_RULES],
+  ];
 };
+
+/** Admin editor for the fixed numbers; saves to settings and the formulas use them straight away. */
+function FixedNumbersEditor({ onClose }: { onClose: () => void }) {
+  const [settings, , , settingsState] = useData<any>("settings", [], { cacheToLocalStorage: false });
+  const [draft, setDraft] = useState<NpdParams>(() => JSON.parse(JSON.stringify(getNpdParams())));
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const input = "w-28 rounded border-2 border-slate-300 px-2 py-1 text-right text-sm text-black";
+  const save = async () => {
+    const before = getNpdParams();
+    const changes: string[] = [];
+    Object.entries(draft.takeUp).forEach(([flute, value]) => { if (before.takeUp[flute] !== value) changes.push(`Take Up ${flute}: ${before.takeUp[flute]} → ${value}`); });
+    NPD_PARAM_LABELS.forEach(([key, label]) => { if ((before as any)[key] !== (draft as any)[key]) changes.push(`${label}: ${(before as any)[key]} → ${(draft as any)[key]}`); });
+    if (!changes.length) { setMessage("Nothing changed."); return; }
+    const bad = [...Object.values(draft.takeUp), ...NPD_PARAM_LABELS.map(([key]) => (draft as any)[key])].some((v) => !Number.isFinite(Number(v)));
+    if (bad) { setMessage("Every value must be a number."); return; }
+    setSaving(true);
+    try {
+      const response = await fetch("/api/npd-params", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` }, body: JSON.stringify({ params: draft, changes: changes.join("; ") }) });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || "Could not save.");
+      await (settingsState as any)?.refresh?.({ force: true });
+      setMessage(`Saved: ${changes.join("; ")}`);
+      setTimeout(() => window.location.reload(), 900);
+    } catch (error) {
+      setMessage((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const history = npdParamsHistory(settings[0]?.npdParams);
+  const num = (value: string) => (value === "" ? ("" as any) : Number(value));
+  return (
+    <div className="space-y-3 rounded-xl border-2 border-orange-500 bg-orange-50 p-4">
+      <div className="text-sm font-black uppercase text-black">Edit fixed numbers (Admin) – the NPD / PHP / Plate formulas use these straight away</div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {Object.keys(draft.takeUp).map((flute) => (
+          <label key={flute} className="flex items-center justify-between gap-2 text-sm font-bold text-black">Take Up {flute}<input className={input} value={String(draft.takeUp[flute])} onChange={(e) => setDraft({ ...draft, takeUp: { ...draft.takeUp, [flute]: num(e.target.value) } })} /></label>
+        ))}
+        {NPD_PARAM_LABELS.map(([key, label]) => (
+          <label key={key} className="flex items-center justify-between gap-2 text-sm font-bold text-black">{label}<input className={input} value={String((draft as any)[key])} onChange={(e) => setDraft({ ...draft, [key]: num(e.target.value) })} /></label>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={saving} onClick={save} className="rounded bg-black px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
+        <button type="button" onClick={() => setDraft(JSON.parse(JSON.stringify(DEFAULT_NPD_PARAMS)))} className="rounded border-2 border-black px-4 py-2 text-sm font-bold">Reset to AppSheet values</button>
+        <button type="button" onClick={onClose} className="rounded border-2 border-slate-400 px-4 py-2 text-sm font-bold">Cancel</button>
+        {message && <span className="text-sm font-bold text-orange-900">{message}</span>}
+      </div>
+      {history.length > 0 && (
+        <div className="max-h-40 overflow-auto text-xs text-black">
+          <div className="font-black uppercase">Change history</div>
+          {history.slice(0, 30).map((h, i) => <div key={i}>{String(h.at).slice(0, 16).replace("T", " ")} · {h.by}: {h.changes}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+async function downloadParametersExcel(tab: Kind, rows: any[], columns: Array<{ key: string; label: string }>) {
+  const XLSX: any = await import("xlsx-js-style");
+  const lib = XLSX.default || XLSX;
+  const wb = lib.utils.book_new();
+  const fixed = [["Parameter", "Value"], ...fixedText(tab, getNpdParams())];
+  lib.utils.book_append_sheet(wb, lib.utils.aoa_to_sheet(fixed), "Fixed numbers");
+  const aoa = [columns.map((c) => c.label), ...rows.map((row) => columns.map((c) => String(row[c.key] ?? "")))];
+  const ws = lib.utils.aoa_to_sheet(aoa);
+  ws["!cols"] = columns.map((c) => ({ wch: /formula|if|rule/i.test(c.label) ? 60 : 20 }));
+  lib.utils.book_append_sheet(wb, ws, `${tab} parameters`);
+  lib.writeFile(wb, `NPD_APP_Parameters_${tab}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
 
 const typeOf = (field: NpdField) => (field.formula ? "Auto" : field.suggest ? "Starting value (editable)" : field.type === "enum" ? "Dropdown" : field.type === "custom" ? "Child lines" : field.initial ? "Typed (starting value)" : "Typed");
 
 export function NpdAppParameters() {
   const [tab, setTab] = useState<Kind>("NPD");
+  const { user } = useAuth();
+  const isAdmin = user?.role === "Admin";
+  const paramsVersion = useNpdParams();
+  const [editing, setEditing] = useState(false);
   const rows = useMemo(() => {
     const fields = tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] });
     // Exact NPD APP formulas, read from the form's own source and written AppSheet-style (owner, 12-Dec-2026).
@@ -171,7 +250,7 @@ export function NpdAppParameters() {
       match: "Not in NPD APP form", appFormula: "", appShowIf: "", appRequiredIf: "", ...appSheetCells(col),
     }));
     return [...appRows, ...sheetOnly];
-  }, [tab]);
+  }, [tab, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
     { key: "no", label: "#" },
     { key: "section", label: "Section" },
@@ -202,13 +281,20 @@ export function NpdAppParameters() {
         ))}
       </div>
       <div className="rounded-xl border-2 border-slate-300 bg-white p-4">
-        <h4 className="mb-2 border-b-2 border-orange-500 pb-1 text-base font-black uppercase text-black">{tab} – fixed numbers</h4>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b-2 border-orange-500 pb-1">
+          <h4 className="text-base font-black uppercase text-black">{tab} – fixed numbers</h4>
+          <div className="flex gap-2">
+            {isAdmin && !editing && <button type="button" onClick={() => setEditing(true)} className="rounded border-2 border-orange-600 px-3 py-1 text-xs font-black text-orange-700">Edit fixed numbers</button>}
+            <button type="button" onClick={() => void downloadParametersExcel(tab, rows, columns as any)} className="rounded bg-emerald-700 px-3 py-1 text-xs font-black text-white">Download Excel</button>
+          </div>
+        </div>
         <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[220px_1fr]">
-          {FIXED[tab].map(([label, value]) => (
+          {fixedText(tab, getNpdParams()).map(([label, value]) => (
             <React.Fragment key={label}><dt className="font-bold text-black">{label}</dt><dd className="text-black">{value}</dd></React.Fragment>
           ))}
         </dl>
       </div>
+      {editing && isAdmin && <FixedNumbersEditor onClose={() => setEditing(false)} />}
       <NpdAppList
         key={tab}
         title={`NPD APP – Parameters (${tab})`}

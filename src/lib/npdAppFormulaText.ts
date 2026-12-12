@@ -1,6 +1,7 @@
 // "NPD APP Formula (exact)" on the Parameters page (owner, 12-Dec-2026): the formula text is taken from
 // the NPD APP form's own source (src/pages/NpdApp.tsx) at build time, then written AppSheet-style with
 // [Field Names], so it always matches what the app runs.
+import { getNpdParams } from "./npdParams";
 export type FieldRule = { formula?: string; start?: string; showIf?: string; required?: string };
 
 /** Text of the expression that starts at `from` (after "name: "), up to the comma / brace that closes it. */
@@ -131,6 +132,9 @@ export function toAppSheetStyle(expression: string, labels: Map<string, string>,
   text = text.replace(/^\(row(?::\s*[A-Za-z]+)?\)\s*=>\s*/, "").replace(/^\(\s*([\s\S]*)\s*\)$/, "$1");
   if (text === "boardGsm") text = "boardGsm(row)";
   if (text === "notRoll") return "[BOX TYPE] <> \"2 PLY ROLL\"";
+  // Editable fixed numbers (Parameters page) are shown with their current value.
+  text = text.replace(/(?:P\(\)|getNpdParams\(\))\.takeUp\[[^\]]*\]\s*\?\?\s*""/g, "TAKE_UP([Flute Type])");
+  text = text.replace(/(?:P\(\)|getNpdParams\(\))\.(\w+)/g, (_, key) => String((getNpdParams() as any)[key] ?? key));
   HELPERS_TEXT.forEach(([re, value]) => { text = text.replace(re, value); });
   if (kind) text = text.replace(/\bkind === "([A-Z]+)"/g, (_, value) => (value === kind ? "TRUE" : "FALSE"));
   const label = (key: string) => `[${labels.get(key) || key}]`;

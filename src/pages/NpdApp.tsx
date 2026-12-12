@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { DEFAULT_NPD_PARAMS, getNpdParams, useNpdParams } from "../lib/npdParams";
 import { NpdAppForm, type NpdField } from "../components/NpdAppForm";
 import { NpdAppLinkedList, NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import { useData } from "../hooks/useData";
@@ -125,14 +126,15 @@ export function NpdAppCompanies() {
 
 // NPD Item form = AppSheet "Add Item" form, with the owner's fixes (9-Dec-2026): B+B flute is 5 ply,
 // B+C take-up 1.33, cutting size (L + B) OD x 2 + 40.
-export const TAKE_UP: Record<string, number> = { A: 1.5, B: 1.35, C: 1.42, E: 1.26, "B+C": 1.33, "B+E": 1.3, "B+B": 1.38 };
+export const TAKE_UP: Record<string, number> = DEFAULT_NPD_PARAMS.takeUp; // defaults; live values: getNpdParams().takeUp
+const P = () => getNpdParams();
 export const BOX_TYPES = ["RSC", "DIE CUT", "NON - CONVENTIONAL", "ONE SIDE FLAP", "2 PLY ROLL", "SEPARATOR PLATE"];
 const YES_NO = ["Yes", "No"];
 const up = (value: unknown) => s(value).toUpperCase();
 const n = (value: unknown) => { const parsed = Number(String(value ?? "").replace(/,/g, "")); return Number.isFinite(parsed) ? parsed : 0; };
 const has = (value: unknown) => s(value) !== "";
 const plyOf = (row: any) => (["A", "B", "C", "E"].includes(up(row.fluteType)) ? 3 : ["B+C", "B+E", "B+B"].includes(up(row.fluteType)) ? 5 : "");
-const odOf = (row: any, id: unknown) => (has(id) ? n(id) + (Number(row.ply) === 3 ? 3 : Number(row.ply) === 5 ? 5 : 0) : "");
+const odOf = (row: any, id: unknown) => (has(id) ? n(id) + (Number(row.ply) === 3 ? getNpdParams().odAdd3 : Number(row.ply) === 5 ? getNpdParams().odAdd5 : 0) : "");
 
 export type NpdPartLinks = { phpItems: any[]; plateItems: any[]; open: (kind: "PHP" | "PLATE", record: any | null, npd: any) => void; remove?: (draftKey: string) => void };
 
@@ -202,10 +204,10 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "status", label: "Status", type: "enum", options: ["Active", "Inactive"], required: req, initial: () => "Active" },
     ]),
     ...sec("Size", [
-      { key: "fluteType", label: "Flute Type", type: "enum", options: Object.keys(TAKE_UP), required: req },
+      { key: "fluteType", label: "Flute Type", type: "enum", options: Object.keys(P().takeUp), required: req },
       { key: "ply", label: "Ply", formula: plyOf },
       { key: "noOfParts", label: "No Of Parts", type: "number", required: req },
-      { key: "idToOd2", label: "Id to Od 2", formula: (row) => (Number(row.ply) === 3 ? 40 : Number(row.ply) === 5 ? 50 : "") },
+      { key: "idToOd2", label: "Id to Od 2", formula: (row) => (Number(row.ply) === 3 ? P().idToOd3 : Number(row.ply) === 5 ? P().idToOd5 : "") },
       { key: "lengthId", label: "Length (ID)", labelFor: (row) => (["DIE CUT", "NON - CONVENTIONAL"].includes(boxType(row)) ? "Open Length" : "Length (ID)"), type: "number", required: notRoll },
       { key: "breadthId", label: "Breadth (ID)", labelFor: (row) => (["DIE CUT", "NON - CONVENTIONAL"].includes(boxType(row)) ? "Open Breadth" : "Breadth (ID)"), type: "number", required: notRoll },
       { key: "heightId", label: "Height (ID)", type: "number", required: notRoll, showIf: (row) => boxType(row) !== "DIE CUT" },
@@ -221,7 +223,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "psL2", label: "PS L2", type: "number", required: req }, { key: "psL2Bf", label: "PS L2-BF", type: "number", required: req },
       { key: "psF2", label: "PS F2", type: "number", required: req }, { key: "psF2Bf", label: "PS F2-BF", type: "number", required: req },
       { key: "psL3", label: "PS L3", type: "number", required: req }, { key: "psL3Bf", label: "PS L3-BF", type: "number", required: req },
-      { key: "takeUpFactor", label: "Take up Factor", formula: (row) => TAKE_UP[up(row.fluteType)] ?? "" },
+      { key: "takeUpFactor", label: "Take up Factor", formula: (row) => P().takeUp[up(row.fluteType)] ?? "" },
       // AppSheet stores Calculated B GSM and Calculated Weight per Box as whole numbers (column type Number).
       { key: "calculatedBGsm", label: "Calculated B GSM", formula: (row) => (has(row.erp) ? Math.round(n(row.psL1) + n(row.psF1) * n(row.takeUpFactor) + n(row.psL2) + n(row.psF2) * n(row.takeUpFactor) + n(row.psL3)) : "") },
       { key: "standardBGsm", label: "Standard B GSM", type: "number", required: req },
@@ -284,32 +286,32 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
         key: "rapcForSingleBox", label: "RAPC for single box",
         // Owner, 10-Dec-2026: DIE CUT has no Height, so RAPC for single box / UPS / Cutting with Trimming /
         // Reel Size stay blank (AppSheet gave meaningless numbers, e.g. UPS 117).
-        formula: (row) => (boxType(row) === "RSC" ? 2 * n(row.flapSize) + 16 + n(row.heightOd)
-          : boxType(row) === "ONE SIDE FLAP" ? n(row.flapSize) + n(row.heightOd) + 16
-          : boxType(row) === "NON - CONVENTIONAL" ? 2 * (n(row.lengthOd) + n(row.breadthOd)) + 50 + 16 : ""),
+        formula: (row) => (boxType(row) === "RSC" ? 2 * n(row.flapSize) + P().singleBoxAdd + n(row.heightOd)
+          : boxType(row) === "ONE SIDE FLAP" ? n(row.flapSize) + n(row.heightOd) + P().singleBoxAdd
+          : boxType(row) === "NON - CONVENTIONAL" ? 2 * (n(row.lengthOd) + n(row.breadthOd)) + P().nonConvAdd + P().singleBoxAdd : ""),
       },
       // AppSheet: initial value, editable (owner, 10-Dec-2026): 2230 / RAPC for single box until typed in.
-      { key: "ups", label: "UPS", type: "number", suggest: (row) => (n(row.rapcForSingleBox) > 0 ? Math.floor(2230 / n(row.rapcForSingleBox)) : "") },
+      { key: "ups", label: "UPS", type: "number", suggest: (row) => (n(row.rapcForSingleBox) > 0 ? Math.floor(P().reelWidth / n(row.rapcForSingleBox)) : "") },
       {
         key: "rapc", label: "RAPC",
         formula: (row) => (!has(row.erp) ? "" : boxType(row) === "2 PLY ROLL" ? n(row.manualRapc)
-          : boxType(row) === "NON - CONVENTIONAL" ? ((n(row.lengthOd) + n(row.breadthOd)) * 2 + 50) * n(row.ups) + 16
-          : boxType(row) === "ONE SIDE FLAP" ? (n(row.flapSize) + n(row.heightOd)) * n(row.ups) + 16
-          : ["RSC", "DIE CUT"].includes(boxType(row)) ? (n(row.lengthOd) + n(row.breadthOd)) * 2 + 40 : ""),
+          : boxType(row) === "NON - CONVENTIONAL" ? ((n(row.lengthOd) + n(row.breadthOd)) * 2 + P().nonConvAdd) * n(row.ups) + P().reelAdd
+          : boxType(row) === "ONE SIDE FLAP" ? (n(row.flapSize) + n(row.heightOd)) * n(row.ups) + P().reelAdd
+          : ["RSC", "DIE CUT"].includes(boxType(row)) ? (n(row.lengthOd) + n(row.breadthOd)) * 2 + P().rapcAdd : ""),
       },
       {
         key: "cuttingWithTrimming", label: "Cutting with Trimming",
         formula: (row) => (boxType(row) === "DIE CUT" ? "" : boxType(row) === "ONE SIDE FLAP" ? (n(row.lengthId) + 10) * n(row.ups) + 16
           : !n(row.breadthId) ? n(row.lengthId)
-          : n(row.noOfParts) === 1 ? (n(row.lengthId) + n(row.breadthId)) * 2 + n(row.idToOd2) + 40
-          : n(row.noOfParts) === 2 ? n(row.lengthId) + n(row.breadthId) + n(row.idToOd2) + 40 : ""),
+          : n(row.noOfParts) === 1 ? (n(row.lengthId) + n(row.breadthId)) * 2 + n(row.idToOd2) + P().trimAdd
+          : n(row.noOfParts) === 2 ? n(row.lengthId) + n(row.breadthId) + n(row.idToOd2) + P().trimAdd : ""),
       },
       {
         key: "cuttingSize", label: "Cutting Size",
         formula: (row) => (!has(row.erp) ? "" : boxType(row) === "NON - CONVENTIONAL" ? 2 * n(row.flapSize) + n(row.heightOd) + 20
-          : ["RSC", "DIE CUT", "ONE SIDE FLAP"].includes(boxType(row)) ? (n(row.lengthOd) + n(row.breadthOd)) * 2 + 40 : ""),
+          : ["RSC", "DIE CUT", "ONE SIDE FLAP"].includes(boxType(row)) ? (n(row.lengthOd) + n(row.breadthOd)) * 2 + P().rapcAdd : ""),
       },
-      { key: "reelSize", label: "Reel Size", formula: (row) => (boxType(row) !== "DIE CUT" && n(row.ups) ? (2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + 16 : "") },
+      { key: "reelSize", label: "Reel Size", formula: (row) => (boxType(row) !== "DIE CUT" && n(row.ups) ? (2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + P().reelAdd : "") },
     ]),
   ];
 }
@@ -348,9 +350,10 @@ export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } 
     });
     setPartForm(null);
   };
-  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links }), [companies, npdItems, colours, links]);
+  const paramsVersion = useNpdParams();
+  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links }), [companies, npdItems, colours, links, paramsVersion]);
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
-  const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories]);
+  const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
     { key: "erp", label: "ERP" },
     { key: "itemName", label: "Item Name", value: (row) => row.itemName || row.name },
@@ -398,7 +401,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
   const { kind, npdItems, rows, categories } = args;
   const npdOf = (row: any) => npdItems.find((npd) => s(npd.erp) && s(npd.erp) === s(row.masterItemNameErpCode));
   const cat = (row: any) => up(row.category);
-  const plyAdd = (row: any) => (Number(row.noOfPly) === 3 ? 1 : Number(row.noOfPly) === 5 ? 3 : 0);
+  const plyAdd = (row: any) => (Number(row.noOfPly) === 3 ? P().partPlyAdd3 : Number(row.noOfPly) === 5 ? P().partPlyAdd5 : 0);
   // H Plate has no Height (hidden, as in AppSheet), so its Ups / RAPC use Breadth; AppSheet used the
   // blank Height and gave RAPC 16 (owner, 10-Dec-2026).
   const side = (row: any) => (kind === "PLATE" && cat(row) === "H PLATE" ? n(row.breadth) : n(row.height));
@@ -406,8 +409,8 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
     if (!has(row.length)) return "";
     const value = n(row.length) === 0
       ? (side(row) > 0 ? Math.floor(width / side(row)) : 0)
-      : Math.floor((width - 16) / (n(row.length) + side(row) + n(row.takeUp) + plyAdd(row)));
-    return Math.max(minimum, Math.min(5, value));
+      : Math.floor((width - P().partRapcAdd) / (n(row.length) + side(row) + n(row.takeUp) + plyAdd(row)));
+    return Math.max(minimum, Math.min(P().partMaxUps, value));
   };
   const boardGsm = (row: any) => Math.round((n(row.l1) + n(row.f1) * n(row.takeUp) + n(row.l2) + n(row.f2) * n(row.takeUp) + n(row.l3)) * 100) / 100;
   const firstErp = kind === "PHP" ? 78000007 : 77000014;
@@ -455,7 +458,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
     ...sec("Board", [
       { key: "fluteType", label: "Flute Type", type: "enum", options: ["A", "B", "C", "E", "B+C", "B+E"] },
       { key: "noOfPly", label: "No. of Ply", formula: plyOf },
-      { key: "takeUp", label: "Take Up", formula: (row) => TAKE_UP[up(row.fluteType)] ?? "" },
+      { key: "takeUp", label: "Take Up", formula: (row) => P().takeUp[up(row.fluteType)] ?? "" },
       { key: "l1", label: "L1", type: "number", required: kind === "PHP" }, { key: "l1Bf", label: "L1 BF", type: "number", required: kind === "PHP" },
       { key: "f1", label: "F1", type: "number", required: kind === "PHP" }, { key: "f1Bf", label: "F1 BF", type: "number", required: kind === "PHP" },
       { key: "l2", label: "L2", type: "number", required: kind === "PHP" }, { key: "l2Bf", label: "L2 BF", type: "number", required: kind === "PHP" },
@@ -479,15 +482,15 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       { key: "noOfWidthPlates", label: "No. of Width Plates", formula: (row) => (has(row.holesOrientationL) ? n(row.holesOrientationL) - 1 : "") },
     ]) : []),
     ...sec("Production", [
-      { key: "noOfUpsForRapc", label: "No. of Ups for RAPC", formula: (row) => upsFor(row, 2100, 0) },
-      { key: "rapc", label: "RAPC", formula: (row) => (has(row.noOfUpsForRapc) ? n(row.noOfUpsForRapc) * side(row) + 16 : "") },
+      { key: "noOfUpsForRapc", label: "No. of Ups for RAPC", formula: (row) => upsFor(row, P().partRapcWidth, 0) },
+      { key: "rapc", label: "RAPC", formula: (row) => (has(row.noOfUpsForRapc) ? n(row.noOfUpsForRapc) * side(row) + P().partRapcAdd : "") },
       ...(kind === "PHP" ? [
-        { key: "noOfUpsForCuttingLengthPiece", label: "No. of Ups for Cutting Length (Length Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
+        { key: "noOfUpsForCuttingLengthPiece", label: "No. of Ups for Cutting Length (Length Piece)", formula: (row: any) => upsFor(row, P().partCutWidth, 1) },
         { key: "cuttingSizeLengthPiece", label: "Cutting Size (Length Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingLengthPiece) ? n(row.noOfUpsForCuttingLengthPiece) * n(row.length) + 10 : "") },
-        { key: "noOfUpsForCuttingWidthPiece", label: "No. of Ups for Cutting Length (Width Piece)", formula: (row: any) => upsFor(row, 1200, 1) },
+        { key: "noOfUpsForCuttingWidthPiece", label: "No. of Ups for Cutting Length (Width Piece)", formula: (row: any) => upsFor(row, P().partCutWidth, 1) },
         { key: "cuttingSizeWidthPiece", label: "Cutting Size (Width Piece)", formula: (row: any) => (has(row.noOfUpsForCuttingWidthPiece) ? n(row.noOfUpsForCuttingWidthPiece) * n(row.height) : "") },
       ] as NpdField[] : [
-        { key: "noOfUpsForCutting", label: "No. of Ups for Cutting", formula: (row: any) => upsFor(row, 2100, 0) },
+        { key: "noOfUpsForCutting", label: "No. of Ups for Cutting", formula: (row: any) => upsFor(row, P().partRapcWidth, 0) },
         { key: "cuttingSizeLengthPiece", label: "Cutting Size (Length Piece)", type: "number" },
       ] as NpdField[]),
       { key: "cutterLocation", label: "Cutter Location", formula: (row) => (n(row.rapc) > 0 ? (n(row.rapc) - 16) / 2 : 0) },
@@ -506,7 +509,8 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const rows = kind === "PHP" ? phpItems : plateItems;
   const [form, setForm] = useState<{ record: any | null } | null>(null);
   const categories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
-  const fields = useMemo(() => partFields({ kind, npdItems, rows, categories }), [kind, npdItems, rows, categories]);
+  const paramsVersion = useNpdParams();
+  const fields = useMemo(() => partFields({ kind, npdItems, rows, categories }), [kind, npdItems, rows, categories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
     { key: "erpItemCode", label: "ERP Item Code" },
     { key: "itemName", label: "Item Name" },
