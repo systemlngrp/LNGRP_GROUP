@@ -11083,6 +11083,8 @@ async function initDb(retries = 5) {
                 { table: "orders", column: "aiApproval", type: "VARCHAR(20) NULL" },
                 { table: "orders", column: "aiTaskId", type: "VARCHAR(64) NULL" },
                 { table: "orders", column: "aiNote", type: "TEXT NULL" },
+                // Possible duplicate found by the AI (owner, 12-Dec-2026): shown in red in Pending AI Approval and in the New Order WhatsApp.
+                { table: "orders", column: "aiDuplicate", type: "TEXT NULL" },
                 // How the order reached us (owner, 10-Dec-2026): Email, WhatsApp or Manual.
                 { table: "orders", column: "orderMode", type: "VARCHAR(20) NULL" },
                 { table: "orders", column: "aiApprovedBy", type: "VARCHAR(255) NULL" },
@@ -13315,7 +13317,10 @@ async function processNewOrderWhatsappDelivery(db, orderId) {
         // AI orders carry the mode of their mail; an older AI order without one leaves the line out.
         const mode = String(order.orderMode || "").trim() || (String(order.orderBy || "").trim() === "AI" ? "" : "Manual");
         const filledOrder = resolveWhatsappGateEntryTemplate(String(config.message || DEFAULT_NEW_ORDER_MESSAGE).replace(/\{\{\s*mode\s*\}\}|\{mode\}/gi, "__MODE__"), values).trim().replace(/__MODE__/g, "{mode}");
-        const message = withModeLine(filledOrder, mode)
+        const duplicateLine = String(order.aiDuplicate || "").trim() && String(order.aiApproval || "") === "Pending"
+            ? `\n\n⚠️ Possible duplicate: ${String(order.aiDuplicate).trim()}. Check in Pending AI Approval before approving.`
+            : "";
+        const message = (withModeLine(filledOrder, mode) + duplicateLine)
             .replace(new RegExp(`(?:₹|Rs\\.?|INR)\\s*${NO_RATE_MARK}`, "g"), "Not available").split(NO_RATE_MARK).join("Not available");
         const result = await sendWhatsappGateEntryMessage({ loginId: String(config.loginId), pass: String(config.pass), groupId: String(config.groupId), message }, message, []);
         if (result.status === "Sent") {

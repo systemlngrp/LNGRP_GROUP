@@ -489,24 +489,32 @@ async function firmFor(db, company) {
     return unitTwo ? { id: String(unitTwo.id), name: String(unitTwo.firmName || "") } : null;
 }
 // ---------- duplicate checks ----------
+/**
+ * Duplicate check (owner, 12-Dec-2026). "skip": a real PO number already on an order for this item
+ * (a true duplicate, not punched). "flag": the same item and qty for this party on an order of the
+ * last days, or a Verbal PO already used: punched anyway into Pending AI Approval, marked in red as a
+ * possible duplicate, so the approver decides (a customer may send exactly the same order again).
+ */
 async function existingOrder(db, input) {
     if (poKey(input.poNumber)) {
         const [rows] = input.itemId
-            ? await db.query("SELECT `orderNo`, `poNumber` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND `itemId` = ?", [input.companyId, input.itemId])
-            : await db.query("SELECT `orderNo`, `poNumber` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND COALESCE(`itemId`, '') = '' AND `itemDescription` = ?", [input.companyId, input.description]);
+            ? await db.query("SELECT `orderNo`, `orderDate`, `qty`, `poNumber` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND `itemId` = ?", [input.companyId, input.itemId])
+            : await db.query("SELECT `orderNo`, `orderDate`, `qty`, `poNumber` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND COALESCE(`itemId`, '') = '' AND `itemDescription` = ?", [input.companyId, input.description]);
         const found = rows.find((row) => samePo(row.poNumber, input.poNumber));
+        if (found && !input.verbal)
+            return { skip: `PO ${input.poNumber} for this item is already on Order ${found.orderNo || ""}`.trim() };
         if (found)
-            return `PO ${input.poNumber} for this item is already on Order ${found.orderNo || ""}`.trim();
+            return { samePo: true, flag: `Order ${found.orderNo || ""} of ${dmy(found.orderDate)} has the same item, qty ${showQty(Number(found.qty || 0))}, PO ${found.poNumber}` };
     }
-    // Same party, item and qty in the last days: not received again on the same day.
+    // Same party, item and qty in the last days: a possible repeat of that order.
     const since = new Date(Date.now() - DUP_DAYS * 86_400_000).toISOString().slice(0, 10);
     const [recent] = input.itemId
-        ? await db.query("SELECT `orderNo`, `orderDate` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND `itemId` = ? AND `qty` = ? AND `orderDate` >= ? LIMIT 1", [input.companyId, input.itemId, input.qty, since])
-        : await db.query("SELECT `orderNo`, `orderDate` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND `itemDescription` = ? AND `qty` = ? AND `orderDate` >= ? LIMIT 1", [input.companyId, input.description, input.qty, since]);
+        ? await db.query("SELECT `orderNo`, `orderDate`, `poNumber` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND `itemId` = ? AND `qty` = ? AND `orderDate` >= ? ORDER BY `orderDate` DESC LIMIT 1", [input.companyId, input.itemId, input.qty, since])
+        : await db.query("SELECT `orderNo`, `orderDate`, `poNumber` FROM `orders` WHERE COALESCE(`status`, '') <> 'Cancelled' AND `companyId` = ? AND `itemDescription` = ? AND `qty` = ? AND `orderDate` >= ? ORDER BY `orderDate` DESC LIMIT 1", [input.companyId, input.description, input.qty, since]);
     const same = recent[0];
     if (same)
-        return `the same item and qty (${showQty(input.qty)}) for this party is already on Order ${same.orderNo || ""} of ${String(same.orderDate || "").slice(0, 10)}`;
-    return "";
+        return { flag: `Order ${same.orderNo || ""} of ${dmy(same.orderDate)} has the same item and qty (${showQty(input.qty)})${same.poNumber ? `, PO ${same.poNumber}` : ""}` };
+    return {};
 }
 /** The last invoice rate of this item to this party within a year, if any. */
 export async function lastPartyBilling(db, itemId, companyId, today = indiaToday()) {
@@ -587,11 +595,25 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 await skip(`qty ${line.qty} is not a whole number`);
                 continue;
             }
-            const duplicate = await existingOrder(db, { companyId: company.id, poNumber, itemId: item?.id || "", description: line.description, qty: line.qty, poDate: po.poDate });
-            if (duplicate) {
-                await skip(duplicate);
+            const duplicate = await existingOrder(db, { companyId: company.id, poNumber, itemId: item?.id || "", description: line.description, qty: line.qty, poDate: po.poDate, verbal });
+            if (duplicate.skip) {
+                await skip(duplicate.skip);
                 continue;
             }
+            // The same Verbal PO number is already used (the same order sent again on the same day):
+            // this order gets its own number so the app takes it.
+            let orderPo = poNumber;
+            if (duplicate.samePo) {
+                for (let n = 2; n < 20; n += 1) {
+                    const candidate = `${poNumber}-${n}`;
+                    const [used] = await db.query("SELECT 1 FROM `orders` WHERE `poNumber` = ? AND COALESCE(`status`, '') <> 'Cancelled' LIMIT 1", [candidate]);
+                    if (!used.length) {
+                        orderPo = candidate;
+                        break;
+                    }
+                }
+            }
+            const duplicateNote = duplicate.flag ? `Possible duplicate: ${duplicate.flag}` : "";
             // No rate in the PO: the last bill of this item to this party within a year; else the
             // order waits in Pending AI Approval without a rate until the approver fills it.
             let rate = line.rate > 0 ? line.rate : 0;
@@ -612,14 +634,14 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
             const id = crypto.randomUUID();
             const payload = {
                 id, firmId: firm.id, firmName: firm.name, orderDate, companyId: company.id,
-                poType: verbal ? "Verbal" : "Ref No.", poNumber, ...(po.poDate && po.poDate <= orderDate ? { poDate: po.poDate } : {}),
+                poType: verbal ? "Verbal" : "Ref No.", poNumber: orderPo, ...(po.poDate && po.poDate <= orderDate ? { poDate: po.poDate } : {}),
                 itemSource: item?.source || "FG", itemId: item?.id || "", npdId: item && (item.source || "FG") === "FG" ? item.id : undefined, erpCode: item?.erp || "",
                 ...(item ? {} : { itemDescription: line.description || line.customerCode }),
                 qty: line.qty, rate, orderAmount: Math.round(line.qty * rate * 100) / 100,
                 orderBy: "AI", orderMode: readNotes.get(job.id)?.mode || "Email", remarks: `Punched by AI from ${readNotes.get(job.id)?.mode === "WhatsApp" ? "WhatsApp" : "mail"}: ${clean(mailSubject, 150)}`,
                 status: "Pending PH", whatsappSendStatus: "Pending",
-                aiApproval: "Pending", aiTaskId: job.taskId,
-                aiNote: [item ? `Item matched: ${label}.` : `${readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || `Item not matched with confidence ("${line.description}")`}; select the ERP in Pending PO & ERP Selection.`, rateNote, waitingNote, readNotes.get(job.id)?.read || ""].filter(Boolean).join(" "),
+                aiApproval: "Pending", aiTaskId: job.taskId, aiDuplicate: duplicate.flag || null,
+                aiNote: [duplicateNote ? `${duplicateNote}.` : "", item ? `Item matched: ${label}.` : `${readNotes.get(job.id)?.codes.get(`${poIndex}:${lineIndex}`) || `Item not matched with confidence ("${line.description}")`}; select the ERP in Pending PO & ERP Selection.`, rateNote, waitingNote, readNotes.get(job.id)?.read || ""].filter(Boolean).join(" "),
                 updatedBy: "AI", updateTimestamp: nowIso(),
             };
             const saved = await deps.saveRecord("orders", payload, actor.id, { aiOrderInternal: true });
@@ -647,7 +669,8 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
                 scheduledQty += delivery.qty;
             }
             const parts = [
-                `Order punched by AI: ${orderNo || "new order"}, ${company.name}, ${label}, Qty ${showQty(line.qty)} @ ${rate || "no rate"}, PO ${poNumber}${verbal ? " (Verbal: no PO number in the message)" : ""}`,
+                `Order punched by AI: ${orderNo || "new order"}, ${company.name}, ${label}, Qty ${showQty(line.qty)} @ ${rate || "no rate"}, PO ${orderPo}${verbal ? " (Verbal: no PO number in the message)" : ""}`,
+                duplicateNote ? `⚠️ ${duplicateNote}; approve if it is a new order, else reject it` : "",
                 rateNote,
                 scheduled ? `${scheduled} schedule row${scheduled === 1 ? "" : "s"}` : "",
                 skippedDates.length ? `schedule dates not added (before today or above the qty): ${skippedDates.join(", ")}` : "",
@@ -1284,7 +1307,7 @@ export function registerAiOrders(app, routeDeps) {
             const status = String(req.query.status || "Pending");
             const where = status === "All" ? "o.`aiApproval` IS NOT NULL AND o.`aiApproval` <> ''" : "o.`aiApproval` = ? AND COALESCE(o.`status`, '') <> 'Cancelled'";
             const [rows] = await ctx.db.query(`SELECT o.\`id\`, o.\`orderNo\`, o.\`orderDate\`, o.\`firmId\`, o.\`firmName\`, o.\`companyId\`, c.\`name\` AS companyName, o.\`itemId\`, o.\`erpCode\`, o.\`itemDescription\`, n.\`itemName\`,
-                o.\`qty\`, o.\`rate\`, o.\`orderAmount\`, o.\`poNumber\`, o.\`poDate\`, o.\`status\`, o.\`aiApproval\`, o.\`aiTaskId\`, o.\`orderMode\`, o.\`aiNote\`, o.\`aiApprovedBy\`, o.\`aiApprovedAt\`, o.\`remarks\`, o.\`whatsappSendStatus\`
+                o.\`qty\`, o.\`rate\`, o.\`orderAmount\`, o.\`poNumber\`, o.\`poDate\`, o.\`status\`, o.\`aiApproval\`, o.\`aiTaskId\`, o.\`orderMode\`, o.\`aiNote\`, o.\`aiDuplicate\`, o.\`aiApprovedBy\`, o.\`aiApprovedAt\`, o.\`remarks\`, o.\`whatsappSendStatus\`
            FROM \`orders\` o LEFT JOIN \`companies\` c ON c.\`id\` = o.\`companyId\` LEFT JOIN \`npd\` n ON n.\`id\` = o.\`itemId\`
           WHERE ${where} ORDER BY o.\`orderDate\` DESC, o.\`orderNo\` DESC LIMIT 500`, status === "All" ? [] : [status]);
             const ids = rows.map((row) => String(row.id));
