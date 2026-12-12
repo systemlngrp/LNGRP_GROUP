@@ -24,10 +24,16 @@ export type QcPendingJob = {
 type Processing = { productionId?: unknown; jobNo?: unknown; machineName?: unknown; qty?: unknown; date?: unknown };
 type Check = { jobNo?: unknown; timestamp?: unknown; qcPerson?: unknown; partyName?: unknown; itemName?: unknown; erp?: unknown };
 type Pdi = { productionId?: unknown; jobNo?: unknown };
-type Job = { id?: unknown; transactionNo?: unknown; jobCardNo?: unknown; status?: unknown; color1?: unknown; color2?: unknown; printingColor?: unknown; companyName?: unknown; erpCode?: unknown; masterErp?: unknown };
+type Job = { id?: unknown; itemId?: unknown; itemSource?: unknown; npdId?: unknown; transactionNo?: unknown; jobCardNo?: unknown; status?: unknown; color1?: unknown; color2?: unknown; printingColor?: unknown; companyName?: unknown; erpCode?: unknown; masterErp?: unknown };
 
 const s = (v: unknown) => String(v ?? "").trim();
 const key = (v: unknown) => s(v).toLowerCase();
+const isBoxJob = (job: Job) => {
+  const source = key(job.itemSource);
+  if (source && source !== "fg") return false;
+  const erp = s(job.erpCode) || s(job.masterErp);
+  return !/^7[78]/.test(erp);
+};
 
 export function buildQcPendingJobs(stage: QcPendingStage, input: {
   processing: Processing[];
@@ -49,7 +55,8 @@ export function buildQcPendingJobs(stage: QcPendingStage, input: {
     const print = machine === "printing";
     if (!board && !print) continue;
     const job = jobById.get(s(row.productionId));
-    if (job && key(job.status) === "cancelled") continue;
+    // Box (FG) job cards only (owner, 12-Dec-2026): PHP / Plate jobs are not in the productions list.
+    if (!job || key(job.status) === "cancelled" || !isBoxJob(job)) continue;
     const jobNo = s(row.jobNo) || s(job?.transactionNo) || s(job?.jobCardNo);
     const id = s(row.productionId) || jobNo;
     if (!id) continue;

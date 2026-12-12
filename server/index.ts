@@ -14564,14 +14564,14 @@ app.get("/api/qc-pending/source", requireAuth, async (req, res) => {
     const boardlineChecks = jobNos.length ? await pick("boardline_qc_checks", checkCols, "WHERE jobNo IN (?)", [jobNos]) : none.rows;
     const printingChecks = jobNos.length ? await pick("printing_qc_checks", checkCols, "WHERE jobNo IN (?)", [jobNos]) : none.rows;
     const pdis = ids.length || jobNos.length ? await pick("pre_dispatch_inspections", "productionId, jobNo", "WHERE productionId IN (?) OR jobNo IN (?)", [ids.length ? ids : [""], jobNos.length ? jobNos : [""]]) : none.rows;
-    const jobs = ids.length ? await pick("productions", "id, transactionNo, jobCardNo, status, color1, color2, printingColor, companyName, erpCode, masterErp", "WHERE id IN (?)", [ids]) : none.rows;
+    const jobs = ids.length ? await pick("productions", "id, transactionNo, jobCardNo, status, color1, color2, printingColor, companyName, erpCode, masterErp, itemId, itemSource, npdId", "WHERE id IN (?)", [ids]) : none.rows;
     const slim = (rows: any[], keys: string[]) => rows.map((row) => Object.fromEntries(keys.map((k) => [k, row[k] ?? null])));
     res.json({
       processing,
       boardlineChecks: slim(boardlineChecks, checkCols.split(", ")),
       printingChecks: slim(printingChecks, checkCols.split(", ")),
       pdis: slim(pdis, ["productionId", "jobNo"]),
-      jobs: slim(jobs, ["id", "transactionNo", "jobCardNo", "status", "color1", "color2", "printingColor", "companyName", "erpCode", "masterErp"]),
+      jobs: slim(jobs, ["id", "transactionNo", "jobCardNo", "status", "color1", "color2", "printingColor", "companyName", "erpCode", "masterErp", "itemId", "itemSource", "npdId"]),
     });
   } catch (error) {
     console.error("QC pending source failed", error);

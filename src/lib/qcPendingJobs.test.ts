@@ -8,8 +8,10 @@ const processing = [
   { productionId: "j2", jobNo: "J-2", machineName: "Corrugation Liner", qty: 50, date: "2026-11-22 09:00" },
   { productionId: "j3", jobNo: "J-3", machineName: "Corrugation Liner", qty: 50, date: "2026-11-10 09:00" }, // before 16-Nov
   { productionId: "j4", jobNo: "J-4", machineName: "Corrugation Liner", qty: 70, date: "2026-11-25 09:00" },
+  { productionId: "j5", jobNo: "J-5", machineName: "Corrugation Liner", qty: 70, date: "2026-11-25 09:00" }, // PHP job: left out
+  { productionId: "php9", jobNo: "P-9", machineName: "Corrugation Liner", qty: 70, date: "2026-11-25 09:00" }, // not a box job card
 ];
-const jobs = [{ id: "j1", color1: "Red" }, { id: "j2", color1: "" }, { id: "j3" }, { id: "j4", color1: "Blue" }];
+const jobs = [{ id: "j1", color1: "Red" }, { id: "j2", color1: "" }, { id: "j3" }, { id: "j4", color1: "Blue" }, { id: "j5", itemSource: "PHP" }];
 const base = { processing, jobs, pdis: [] as any[] };
 
 test("pending boardline / printing QC", () => {
