@@ -76,7 +76,7 @@ describe("AI orders", () => {
     assert.equal(ext.partyName, "Emami Ltd");
     assert.equal(ext.partyGstin, "18AAACE1234F1Z5");
     assert.equal(ext.pos[0].lines.length, 1);
-    assert.deepEqual(ext.pos[0].lines[0], { description: "Master box", customerCode: "", qty: 1300, rate: 12.5, deliveries: [{ date: "2026-12-10", qty: 500 }] });
+    assert.deepEqual(ext.pos[0].lines[0], { description: "Master box", customerCode: "", erpCode: "", qty: 1300, rate: 12.5, deliveries: [{ date: "2026-12-10", qty: 500 }] });
     assert.equal(orders.parseExtraction('{"kind":"something"}').kind, "none");
   });
 
@@ -425,5 +425,17 @@ describe("parties sharing a GSTIN", () => {
     assert.equal(orders.pickGstParty(am, [am, pa], ["c63"], [], "Pacharia").company.id, "c63");
     assert.equal(orders.pickGstParty(am, [am, pa], [], ["c64"], "Kamrup, Assam").company.id, "c64");
     assert.equal(orders.pickGstParty(am, [am, pa], [], [], "Amingaon and Pacharia").company.id, "c63");
+  });
+});
+
+describe("AI orders: our ERP code on the order (12-Dec-2026)", () => {
+  it("takes the party's item whose ERP the line gives", () => {
+    const items = [
+      { id: "a", erp: "90770056", name: "CORRUGATED BOX CONTINENTAL SAUCE 900GM X 12 PCS (120 GSM)", rate: 22, companyId: "c", source: "FG" },
+      { id: "b", erp: "90690001", name: "FRESHY MIXED PICKLE 4.0 KG (5PLY)", rate: 28, companyId: "c", source: "FG" },
+    ] as any;
+    assert.equal(orders.matchByErp({ description: "Corrugated box continental sauce revised", customerCode: "", erpCode: "90690001", qty: 1, rate: 0, deliveries: [] }, items)?.id, "b");
+    assert.equal(orders.matchByErp({ description: "x 90770056", customerCode: "", qty: 1, rate: 0, deliveries: [] }, items)?.id, "a");
+    assert.equal(orders.matchByErp({ description: "no code", customerCode: "", erpCode: "", qty: 1, rate: 0, deliveries: [] }, items), undefined);
   });
 });

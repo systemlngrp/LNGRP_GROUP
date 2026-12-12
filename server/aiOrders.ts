@@ -36,7 +36,7 @@ const MAX_CANDIDATE_ITEMS = 150;
 
 export type OrderKind = "new_order" | "schedule" | "revised_po" | "none";
 export type Delivery = { date: string; qty: number };
-export type ExtractedLine = { description: string; customerCode: string; qty: number; rate: number; deliveries: Delivery[] };
+export type ExtractedLine = { description: string; customerCode: string; erpCode?: string; qty: number; rate: number; deliveries: Delivery[] };
 export type ExtractedPo = { poNumber: string; poDate: string; lines: ExtractedLine[] };
 export type Extracted = { kind: OrderKind; partyName: string; partyGstin: string; deliveryAddress: string; pos: ExtractedPo[]; files?: string[] };
 
@@ -220,6 +220,7 @@ function parseOneOrder(data: any): Extracted {
     lines: (Array.isArray(po?.lines) ? po.lines : []).slice(0, 50).map((line: any) => ({
       description: clean(line?.description, 300),
       customerCode: clean(line?.customerCode, 100),
+      erpCode: clean(line?.erpCode, 30),
       qty: num(line?.qty),
       rate: num(line?.rate),
       deliveries: (Array.isArray(line?.deliveries) ? line.deliveries : []).slice(0, 30)
@@ -281,6 +282,7 @@ Return "orders": one entry per customer's order, each with:
   - "lines": one entry per item line:
     - "description": the item description exactly as written.
     - "customerCode": the customer's item / material code (for example FPBI06957 or a material no.) exactly as written, else "".
+    - "erpCode": our (the supplier's) ERP code when the order gives one, usually in a column named "ERP CODE" or "ERP" (8 digits, for example 90770056), else "".
     - "qty": the ordered quantity in pieces (boxes) as a number. For "revised_po" the NEW total quantity.
     - "rate": the rate per piece before GST as a number; 0 if no rate is written. Never guess a rate.
     - "deliveries": delivery dates with quantities, each {"date":"YYYY-MM-DD","qty":number}; [] if none.
@@ -288,7 +290,7 @@ For "schedule" (only delivery dates, no new PO), put each scheduled item as a li
 Leave out anything that is not an order; when there is no order at all, return "orders": [].
 
 Reply with JSON only:
-{"orders":[{"kind":"new_order","partyName":"","partyGstin":"","deliveryAddress":"","files":[],"pos":[{"poNumber":"","poDate":"","lines":[{"description":"","customerCode":"","qty":0,"rate":0,"deliveries":[]}]}]}]}
+{"orders":[{"kind":"new_order","partyName":"","partyGstin":"","deliveryAddress":"","files":[],"pos":[{"poNumber":"","poDate":"","lines":[{"description":"","customerCode":"","erpCode":"","qty":0,"rate":0,"deliveries":[]}]}]}]}
 
 MAIL START
 From: ${mail.sender}
@@ -466,6 +468,19 @@ export function itemCodes(text: unknown): string[] {
   // A code mixes letters and digits (FPBI06957), or is digits only, 7 to 12 long (Emami's
   // 151047405). Sizes (412X377X180), weights (180ML) and short numbers are not codes.
   return [...new Set(found.filter((token) => (token.length >= 6 && /[A-Z]/.test(token) && /\d{4,}/.test(token)) || /^\d{7,12}$/.test(token)).map(normalizeCode))];
+}
+
+/**
+ * Item by our own ERP code (owner, 12-Dec-2026): customers often write our ERP code (e.g. 90770056)
+ * on the order. When the line carries a code that is exactly the ERP of one of this party's items,
+ * that item is taken.
+ */
+export function matchByErp(line: ExtractedLine, items: Candidate[]): Candidate | undefined {
+  const tokens = new Set(`${line.erpCode || ""} ${line.customerCode || ""} ${line.description || ""}`.match(/\d{7,10}/g) || []);
+  if (!tokens.size) return undefined;
+  const hits = items.filter((item) => item.erp && tokens.has(String(item.erp).trim()));
+  const unique = [...new Map(hits.map((item) => [item.id, item])).values()];
+  return unique.length === 1 ? unique[0] : undefined;
 }
 
 /**
@@ -813,12 +828,14 @@ async function punchPartyOrder(db: Db, job: Job, ext: Extracted, context: { allC
   // First by the customer's item code; then the AI by name for lines without a code.
   const byName: typeof allLines = [];
   for (const entry of allLines) {
+    const byErp = matchByErp(entry.line, partyItems);
+    if (byErp) { matched.set(entry.key, byErp); continue; }
     const found = matchByCode(entry.line, partyItems);
     if (found.item) { matched.set(entry.key, found.item); continue; }
     // An order for an item marked Inactive in the app (owner, 12-Dec-2026): not punched, and the
     // remark names the item so an Admin can make it Active again.
     inactiveItems ??= await loadCompanyItems(db, siblings, { inactive: true });
-    const old = inactiveItems.length ? matchByCode(entry.line, inactiveItems).item : undefined;
+    const old = inactiveItems.length ? matchByErp(entry.line, inactiveItems) || matchByCode(entry.line, inactiveItems).item : undefined;
     if (old) codeNotes.set(entry.key, `Item ${old.name} (ERP ${old.erp}) is Inactive in the app; an Admin can make it Active in NPD Master, then punch the order`);
     else if (found.missing) codeNotes.set(entry.key, `Code ${found.missing} is not on any NPD item of this party (new item or revision?)`);
     else byName.push(entry);
