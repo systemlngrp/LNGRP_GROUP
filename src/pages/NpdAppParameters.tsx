@@ -2,6 +2,8 @@ import React, { useMemo, useState } from "react";
 import { NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import type { NpdField } from "../components/NpdAppForm";
 import { BOX_TYPES, TAKE_UP, npdFields, partFields } from "./NpdApp";
+import NPD_APP_SOURCE from "./NpdApp.tsx?raw";
+import { extractFieldRules } from "../lib/npdAppFormulaText";
 import { APPSHEET_COLUMNS, APPSHEET_READ_DATE, type AppSheetColumn } from "./npdAppSheetColumns";
 
 // AppSheet column matched to each app field (owner, 11-Dec-2026: show AppSheet formula / show / editable /
@@ -132,6 +134,9 @@ export function NpdAppParameters() {
   const [tab, setTab] = useState<Kind>("NPD");
   const rows = useMemo(() => {
     const fields = tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] });
+    // Exact NPD APP formulas, read from the form's own source and written AppSheet-style (owner, 12-Dec-2026).
+    const labelByKey = new Map(fields.map((field) => [field.key, field.label]));
+    const exact = extractFieldRules(NPD_APP_SOURCE, tab === "NPD" ? "npdFields" : "partFields", labelByKey, tab === "NPD" ? "" : tab);
     const rules = tab === "NPD" ? NPD_RULES : PART_RULES(tab);
     const sheetCols = APPSHEET_COLUMNS[tab];
     const used = new Set<string>();
@@ -155,12 +160,15 @@ export function NpdAppParameters() {
         shown: r.shown || (field.showIf ? "Sometimes" : "Always"),
         change: r.change || "",
         match: !col ? "Only in NPD APP" : r.change ? "Changed by owner" : "Same",
+        appFormula: exact.get(field.key)?.formula || (exact.get(field.key)?.start ? `${exact.get(field.key)?.start}  (starting value, editable)` : ""),
+        appShowIf: exact.get(field.key)?.showIf || "Always",
+        appRequiredIf: exact.get(field.key)?.required || (field.required === true ? "Yes" : "No"),
         ...appSheetCells(col),
       };
     });
     const sheetOnly = sheetCols.filter((col) => !used.has(col[0])).map((col, index) => ({
       id: `${tab}-as-${col[0]}`, no: appRows.length + index + 1, section: "AppSheet only", field: "", type: "", rule: "", required: "", shown: "", change: "",
-      match: "Not in NPD APP form", ...appSheetCells(col),
+      match: "Not in NPD APP form", appFormula: "", appShowIf: "", appRequiredIf: "", ...appSheetCells(col),
     }));
     return [...appRows, ...sheetOnly];
   }, [tab]);
@@ -177,11 +185,14 @@ export function NpdAppParameters() {
     { key: "asName", label: "AppSheet column" },
     { key: "asDisplay", label: "AppSheet Display Name" },
     { key: "asType", label: "AppSheet Type" },
+    { key: "appFormula", label: "NPD APP Formula (exact)" },
     { key: "asFormula", label: "AppSheet App Formula" },
+    { key: "appShowIf", label: "NPD APP Show If" },
     { key: "asInitial", label: "AppSheet Initial Value" },
     { key: "asShow", label: "AppSheet Show If" },
     { key: "asEdit", label: "AppSheet Editable If" },
     { key: "asRequired", label: "AppSheet Required If" },
+    { key: "appRequiredIf", label: "NPD APP Required If" },
   ];
   return (
     <div className="space-y-3">
