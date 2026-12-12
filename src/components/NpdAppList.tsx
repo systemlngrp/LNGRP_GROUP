@@ -30,6 +30,7 @@ export function NpdAppList<T extends { id?: string }>({
   linked = [],
   onAdd,
   onEdit,
+  onRowClick,
 }: {
   title: string;
   subtitle?: string;
@@ -43,6 +44,8 @@ export function NpdAppList<T extends { id?: string }>({
   linked?: NpdAppLinked<T>[];
   onAdd?: () => void;
   onEdit?: (row: T) => void;
+  /** When set, clicking a row calls this instead of opening the details panel (owner, 12-Dec-2026). */
+  onRowClick?: (row: T) => void;
 }) {
   const [search, setSearch] = useState("");
   const [filterValues, setFilterValues] = useState<Record<string, string>>({});
@@ -153,7 +156,7 @@ export function NpdAppList<T extends { id?: string }>({
       {/* Phone: cards */}
       <div className="space-y-2 md:hidden">
         {pagination.paginatedItems.map((row, index) => (
-          <div key={row.id || index} role="button" tabIndex={0} onClick={() => setOpen(row)} onKeyDown={(event) => { if (event.key === "Enter") setOpen(row); }} className="w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm active:bg-slate-50">
+          <div key={row.id || index} role="button" tabIndex={0} onClick={() => (onRowClick ? onRowClick(row) : setOpen(row))} onKeyDown={(event) => { if (event.key === "Enter") (onRowClick ? onRowClick(row) : setOpen(row)); }} className="w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm active:bg-slate-50">
             <div className="flex items-start justify-between gap-2">
               <div className="text-sm font-black text-slate-900">{titleOf(row) || "-"}</div>
               {onEdit && <button type="button" onClick={(event) => { event.stopPropagation(); onEdit(row); }} className="shrink-0 rounded-lg border-2 border-orange-600 bg-white px-3 py-1 text-xs font-bold text-orange-700">Edit</button>}
@@ -183,7 +186,7 @@ export function NpdAppList<T extends { id?: string }>({
           </thead>
           <tbody>
             {pagination.paginatedItems.map((row, index) => (
-              <tr key={row.id || index} onClick={() => setOpen(row)} className="group cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
+              <tr key={row.id || index} onClick={() => (onRowClick ? onRowClick(row) : setOpen(row))} className="group cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
                 {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{column.render ? column.render(row) : cell(row, column)}</td>)}
                 {onEdit && (
                   <td className="w-[1%] whitespace-nowrap border border-slate-300 px-1.5 py-1.5 text-center align-top">

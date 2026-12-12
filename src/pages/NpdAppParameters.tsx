@@ -202,10 +202,10 @@ const SAMPLE: Record<Kind, Record<string, unknown>> = {
 };
 
 /** Admin: replace a field's formula / show if / required if with an AppSheet-style formula (owner, 12-Dec-2026). */
-function FormulaEditor({ tab, exactByKey, onClose }: { tab: Kind; exactByKey: Map<string, { formula?: string; showIf?: string; required?: string }>; onClose: () => void }) {
+function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; exactByKey: Map<string, { formula?: string; showIf?: string; required?: string }>; onClose: () => void; initialKey: string }) {
   const fields: NpdField[] = useMemo(() => (tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] })), [tab]);
-  const editable = fields.filter((f) => f.formula || f.suggest || f.type !== "custom");
-  const [key, setKey] = useState(editable.find((f) => f.formula)?.key || "");
+  const editable = fields.filter((f) => f.type !== "custom");
+  const [key, setKey] = useState(initialKey);
   const saved = (getNpdParams().formulas || {})[`${tab}.${key}`] || {};
   const exact = exactByKey.get(key) || {};
   const field = fields.find((f) => f.key === key);
@@ -222,7 +222,8 @@ function FormulaEditor({ tab, exactByKey, onClose }: { tab: Kind; exactByKey: Ma
     try { const value = compileForFields(src, fields)(sample as any); return { ok: true, value: typeof value === "number" ? String(Math.round(value * 1000) / 1000) : String(value) }; }
     catch (error) { return { ok: false, value: (error as Error).message }; }
   };
-  const canFormula = Boolean(field?.formula || field?.suggest);
+  const appCode = (src?: string) => /\b(row|s|n|up|npdOf|company)\(|\?\.|=>/.test(String(src || ""));
+  const canFormula = Boolean(field?.formula || field?.suggest) && !appCode(exact.formula);
   const checkPart = (part: "formula" | "showIf" | "required") => (text[part].trim() === ((saved as any)[part] || (exact as any)[part] || "").trim() && !(saved as any)[part] ? { ok: true, value: "app formula (not changed)" } : check(text[part]));
   const results = { formula: canFormula ? checkPart("formula") : { ok: true, value: "" }, showIf: checkPart("showIf"), required: checkPart("required") };
   const persist = async (next: Record<string, any>, changes: string) => {
@@ -250,23 +251,26 @@ function FormulaEditor({ tab, exactByKey, onClose }: { tab: Kind; exactByKey: Ma
   const box = "w-full rounded border-2 border-slate-300 p-2 font-mono text-xs text-black";
   const res = (r: { ok: boolean; value: string }) => <div className={`text-xs font-bold ${r.ok ? "text-emerald-800" : "text-red-700"}`}>{r.ok ? `Result on sample: ${r.value}` : `Error: ${r.value}`}</div>;
   return (
-    <div className="space-y-3 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-4">
+    <div className="fixed inset-0 z-[130] flex items-start justify-center overflow-auto bg-black/40 p-4" onClick={onClose}>
+    <div className="mt-10 w-full max-w-3xl space-y-3 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
       <div className="text-sm font-black uppercase text-black">Edit formula (Admin) – AppSheet style, e.g. IF([Ply] = 5, [Breadth (OD)] / 2 + 1, [Breadth (OD)] / 2)</div>
       <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-black">Field
         <select value={key} onChange={(e) => { setKey(e.target.value); setMessage(""); }} className="rounded border-2 border-slate-300 px-2 py-1">
           {editable.map((f) => <option key={f.key} value={f.key}>{f.label}{(getNpdParams().formulas || {})[`${tab}.${f.key}`] ? "  (changed by Admin)" : ""}</option>)}
         </select>
       </label>
+      {!canFormula && (field?.formula || field?.suggest) && <div className="rounded border border-amber-400 bg-amber-50 p-2 text-xs font-bold text-amber-900">This value is looked up from another list (e.g. the company or the NPD item), so its formula can't be changed here. Show If / Required If can still be changed.</div>}
       {canFormula && <div><div className="text-xs font-black uppercase">{field?.formula ? "Formula" : "Starting value (editable)"}</div><textarea rows={3} className={box} value={text.formula} onChange={(e) => setText({ ...text, formula: e.target.value })} />{res(results.formula)}</div>}
       <div><div className="text-xs font-black uppercase">Show If (blank = always)</div><textarea rows={2} className={box} value={text.showIf} onChange={(e) => setText({ ...text, showIf: e.target.value })} />{res(results.showIf)}</div>
       <div><div className="text-xs font-black uppercase">Required If (blank = app rule)</div><textarea rows={2} className={box} value={text.required} onChange={(e) => setText({ ...text, required: e.target.value })} />{res(results.required)}</div>
-      <div className="text-xs text-slate-700">Sample item for the test: {Object.entries(SAMPLE[tab]).map(([k, v]) => `${k} ${v}`).join(", ")}. Current app value on it: <b>{String((sample as any)[key] ?? "")}</b></div>
+      <div className="text-xs text-slate-700">Editing: <b>{field?.label}</b>. Sample item for the test: {Object.entries(SAMPLE[tab]).map(([k, v]) => `${k} ${v}`).join(", ")}. Current app value on it: <b>{String((sample as any)[key] ?? "")}</b></div>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" disabled={saving} onClick={save} className="rounded bg-black px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Save</button>
         <button type="button" disabled={saving} onClick={reset} className="rounded border-2 border-black px-4 py-2 text-sm font-bold">Reset to app formula</button>
         <button type="button" onClick={onClose} className="rounded border-2 border-slate-400 px-4 py-2 text-sm font-bold">Close</button>
         {message && <span className="text-sm font-bold text-indigo-900">{message}</span>}
       </div>
+    </div>
     </div>
   );
 }
@@ -292,7 +296,7 @@ export function NpdAppParameters() {
   const isAdmin = user?.role === "Admin";
   const paramsVersion = useNpdParams();
   const [editing, setEditing] = useState(false);
-  const [editingFormula, setEditingFormula] = useState(false);
+  const [editingFormula, setEditingFormula] = useState("");
   const exactByKey = useMemo(() => {
     const fields = tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] });
     const map = new Map<string, { formula?: string; showIf?: string; required?: string }>();
@@ -375,7 +379,6 @@ export function NpdAppParameters() {
           <h4 className="text-base font-black uppercase text-black">{tab} – fixed numbers</h4>
           <div className="flex gap-2">
             {isAdmin && !editing && <button type="button" onClick={() => setEditing(true)} className="rounded border-2 border-orange-600 px-3 py-1 text-xs font-black text-orange-700">Edit fixed numbers</button>}
-            {isAdmin && !editingFormula && <button type="button" onClick={() => setEditingFormula(true)} className="rounded border-2 border-indigo-600 px-3 py-1 text-xs font-black text-indigo-700">Edit formulas</button>}
             <button type="button" onClick={() => void downloadParametersExcel(tab, rows, columns as any)} className="rounded bg-emerald-700 px-3 py-1 text-xs font-black text-white">Download Excel</button>
           </div>
         </div>
@@ -386,7 +389,7 @@ export function NpdAppParameters() {
         </dl>
       </div>
       {editing && isAdmin && <FixedNumbersEditor onClose={() => setEditing(false)} />}
-      {editingFormula && isAdmin && <FormulaEditor key={tab} tab={tab} exactByKey={exactByKey} onClose={() => setEditingFormula(false)} />}
+      {editingFormula && isAdmin && <FormulaEditor key={`${tab}-${editingFormula}`} tab={tab} initialKey={editingFormula} exactByKey={exactByKey} onClose={() => setEditingFormula("")} />}
       <NpdAppList
         key={tab}
         title={`NPD APP – Parameters (${tab})`}
@@ -395,6 +398,8 @@ export function NpdAppParameters() {
         detailColumns={columns}
         searchPlaceholder={`Search field, rule or AppSheet column (AppSheet read ${APPSHEET_READ_DATE})…`}
         titleOf={(row) => `${row.field}`}
+        // Owner 12-Dec-2026: Admin clicks a field row to edit its formula; others see the details.
+        onRowClick={isAdmin ? (row: any) => { const key = String(row.id || "").startsWith(`${tab}-as-`) ? "" : String(row.id || "").slice(tab.length + 1); if (key) setEditingFormula(key); } : undefined}
       />
     </div>
   );
