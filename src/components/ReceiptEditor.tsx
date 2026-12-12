@@ -65,24 +65,25 @@ export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: Re
   const sortedCompanies = [...companies].filter((company: any) => company.active !== "No").sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   const linesNet = draft.lines.reduce((sum, line) => sum + Number(line.net || 0), 0);
   const gap = draft.lines.length ? Number(draft.netAmount || 0) - linesNet : 0;
-  const label = (text: string, field: React.ReactNode, span = "") => <label className={`flex min-w-0 flex-col gap-0.5 ${span}`}><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{field}</label>;
+  // One row on a wide screen (owner, 12-Dec-2026): each field has its own fixed width.
+  const label = (text: string, field: React.ReactNode, width = 100) => <label style={{ width }} className="flex min-w-0 shrink-0 flex-col gap-0.5"><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{field}</label>;
   const box = "h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 text-[11px] font-semibold";
   const missing = "!border-red-600 !bg-red-50";
 
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 md:grid-cols-6 xl:grid-cols-12">
-        {label("Customer", <select value={draft.companyId} title={sortedCompanies.find((company) => company.id === draft.companyId)?.name || ""} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={`${box} truncate ${draft.companyId ? "" : missing}`}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>, "col-span-2 md:col-span-3 xl:col-span-3")}
-        {label("Firm", <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; set({ firmId, bankAccountId: banks.some((bank) => bank.id === draft.bankAccountId && bank.firmId === firmId) ? draft.bankAccountId : "" }); }} className={`${box} truncate ${draft.firmId ? "" : missing}`}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>, "col-span-2 md:col-span-3 xl:col-span-2")}
-        {label("Bank", <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={`${box} truncate ${firmBanks.length && !draft.bankAccountId ? missing : ""}`}><option value="">{firmBanks.length ? "Pick bank" : "No bank"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}</option>)}</select>, "col-span-2 md:col-span-2 xl:col-span-2")}
-        {label("Date", <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={box} />, "xl:col-span-1")}
-        {label("Mode", <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={box}><option value="">-</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>, "xl:col-span-1")}
-        {label("UTR / Cheque", <input value={draft.reference} onChange={(event) => set({ reference: event.target.value })} className={box} />, "col-span-2 md:col-span-2 xl:col-span-3")}
-        {label("Doc no.", <input value={draft.documentNo} onChange={(event) => set({ documentNo: event.target.value })} className={box} />, "col-span-2 md:col-span-2 xl:col-span-2")}
-        {label("Gross", <input inputMode="decimal" value={draft.grossAmount} onChange={(event) => set({ grossAmount: numeric(event.target.value) })} className={`${box} text-right`} />, "xl:col-span-1")}
-        {label("TDS", <input inputMode="decimal" value={draft.tdsAmount} onChange={(event) => set({ tdsAmount: numeric(event.target.value) })} className={`${box} text-right`} />, "xl:col-span-1")}
-        {label("Deductions", <input inputMode="decimal" value={draft.otherDeductions} onChange={(event) => set({ otherDeductions: numeric(event.target.value) })} className={`${box} text-right`} />, "xl:col-span-1")}
-        {label("Net", <input inputMode="decimal" value={draft.netAmount} onChange={(event) => set({ netAmount: numeric(event.target.value) })} className={`${box} text-right font-black`} />, "xl:col-span-1")}
+      <div className="flex flex-wrap items-end gap-x-1.5 gap-y-1.5">
+        {label("Customer", <select value={draft.companyId} title={sortedCompanies.find((company) => company.id === draft.companyId)?.name || ""} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={`${box} truncate ${draft.companyId ? "" : missing}`}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>, 240)}
+        {label("Firm", <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; set({ firmId, bankAccountId: banks.some((bank) => bank.id === draft.bankAccountId && bank.firmId === firmId) ? draft.bankAccountId : "" }); }} className={`${box} truncate ${draft.firmId ? "" : missing}`}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>, 170)}
+        {label("Bank", <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={`${box} truncate ${firmBanks.length && !draft.bankAccountId ? missing : ""}`}><option value="">{firmBanks.length ? "Pick bank" : "No bank"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}</option>)}</select>, 140)}
+        {label("Date", <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={box} />, 118)}
+        {label("Mode", <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={box}><option value="">-</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>, 74)}
+        {label("UTR / Cheque", <input value={draft.reference} onChange={(event) => set({ reference: event.target.value })} className={box} />, 160)}
+        {label("Doc no.", <input value={draft.documentNo} onChange={(event) => set({ documentNo: event.target.value })} className={box} />, 120)}
+        {label("Gross", <input inputMode="decimal" value={draft.grossAmount} onChange={(event) => set({ grossAmount: numeric(event.target.value) })} className={`${box} text-right`} />, 88)}
+        {label("TDS", <input inputMode="decimal" value={draft.tdsAmount} onChange={(event) => set({ tdsAmount: numeric(event.target.value) })} className={`${box} text-right`} />, 72)}
+        {label("Deductions", <input inputMode="decimal" value={draft.otherDeductions} onChange={(event) => set({ otherDeductions: numeric(event.target.value) })} className={`${box} text-right`} />, 80)}
+        {label("Net", <input inputMode="decimal" value={draft.netAmount} onChange={(event) => set({ netAmount: numeric(event.target.value) })} className={`${box} text-right font-black`} />, 92)}
       </div>
       {draft.lines.length ? (
         <div data-plain-table className="overflow-x-auto">
