@@ -46,7 +46,10 @@ export function computeNpdRow(fields: NpdField[], row: NpdRow) {
   let next = { ...row };
   for (let pass = 0; pass < 3; pass += 1) {
     fields.forEach((field) => {
-      if (field.formula) next = { ...next, [field.key]: field.formula(next) };
+      // Option A (owner, 12-Dec-2026): a saved item keeps the values it was saved with (old rules)
+      // until something on it is changed; then everything follows today's formulas.
+      if (field.formula && row.__keepSaved && !blank(row[field.key])) next = { ...next, [field.key]: row[field.key] };
+      else if (field.formula) next = { ...next, [field.key]: field.formula(next) };
       // A typed value wins; emptying the box goes back to the formula.
       else if (field.suggest && !(Array.isArray(next.__typed) && next.__typed.includes(field.key) && !blank(next[field.key]))) next = { ...next, [field.key]: field.suggest(next) };
     });
@@ -78,7 +81,7 @@ export function NpdAppForm({
   const isNew = !record;
   const [values, setValues] = useState<NpdRow>(() => {
     // A saved record (or a child line reopened) keeps the values it has: they count as typed.
-    if (record) return { ...record, __typed: Object.keys(record).filter((key) => !blank(record[key])) };
+    if (record) return { ...record, __keepSaved: true, __typed: Object.keys(record).filter((key) => !blank(record[key])) };
     const start: NpdRow = {};
     fields.forEach((field) => { if (field.initial) start[field.key] = field.initial(start); });
     return prefill ? { ...start, ...prefill } : start;
@@ -112,7 +115,7 @@ export function NpdAppForm({
 
   const set = (key: string, value: unknown) => {
     touched.current.add(key);
-    setValues((prev) => ({ ...prev, [key]: value, __typed: [...new Set([...(Array.isArray(prev.__typed) ? prev.__typed : []), key])] }));
+    setValues((prev) => ({ ...prev, __keepSaved: false, [key]: value, __typed: [...new Set([...(Array.isArray(prev.__typed) ? prev.__typed : []), key])] }));
   };
   const bodyRef = useRef<HTMLDivElement>(null);
   const check = () => {

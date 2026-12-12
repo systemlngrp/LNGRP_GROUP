@@ -51,3 +51,14 @@ test("H Plate Ups / RAPC use Breadth (owner, 10-Dec-2026)", () => {
   const v = computeNpdRow(fields, { category: "V PLATE", fluteType: "B", length: 375, height: 285, l1: 100, f1: 100, l2: 100 });
   assert.equal(v.rapc, v.noOfUpsForRapc * 285 + 16);
 });
+
+test("Option A: a saved item keeps its saved (old-rule) values until something is changed", () => {
+  const fields = npdFields({ companies: [], npdItems: [], colours: [] } as any);
+  const saved = { erp: "94960062", boxType: "RSC", fluteType: "B+C", lengthId: 405, breadthId: 385, heightId: 200, noOfParts: 1, psL1: 150, psF1: 150, psL2: 150, psF2: 150, psL3: 150, cuttingWithTrimming: 1640, calculatedBGsm: 864 };
+  const kept = computeNpdRow(fields, { ...saved, __keepSaved: true });
+  assert.equal(kept.cuttingWithTrimming, 1640);
+  assert.equal(kept.calculatedBGsm, 864);
+  const changed = computeNpdRow(fields, { ...saved, __keepSaved: false });
+  assert.equal(changed.cuttingWithTrimming, (405 + 385) * 2 + 50 + 40);
+  assert.equal(changed.calculatedBGsm, Math.round(150 * 3 + 150 * 1.33 * 2));
+});
