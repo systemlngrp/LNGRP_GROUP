@@ -42,17 +42,15 @@ export function payloadOf(draft: ReceiptDraft) {
   };
 }
 
-const input = "h-9 rounded border-2 border-black bg-yellow-50 px-2 text-xs font-semibold";
 type BankOption = { id: string; firmId: string; bankName: string; masked: string; active: string };
 let bankCache: Promise<BankOption[]> | null = null;
 const loadBanks = () => (bankCache ||= fetch("/api/bank-accounts", { headers: authHeaders() }).then((response) => response.json()).then((body) => (Array.isArray(body?.accounts) ? body.accounts : [])).catch(() => { bankCache = null; return []; }));
 const numeric = (value: string) => value.replace(/[^0-9.-]/g, "");
 
-export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
+function useReceiptOptions(draft: ReceiptDraft) {
   const [invoices, setInvoices] = useState<InvoiceOption[]>([]);
   const [banks, setBanks] = useState<BankOption[]>([]);
   useEffect(() => { let live = true; void loadBanks().then((list) => { if (live) setBanks(list); }); return () => { live = false; }; }, []);
-  const firmBanks = banks.filter((bank) => bank.firmId === draft.firmId && bank.active === "Yes");
   useEffect(() => {
     if (!draft.companyId) { setInvoices([]); return; }
     let live = true;
@@ -60,31 +58,48 @@ export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: Re
       .then((response) => response.json()).then((body) => { if (live) setInvoices(Array.isArray(body) ? body : []); }).catch(() => { if (live) setInvoices([]); });
     return () => { live = false; };
   }, [draft.companyId]);
+  return { invoices, banks, firmBanks: banks.filter((bank) => bank.firmId === draft.firmId && bank.active === "Yes") };
+}
+
+const box = "h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 text-[11px] font-semibold";
+const missing = "!border-red-600 !bg-red-50";
+
+/** The receipt's fields, each with its label and width (owner, 12-Dec-2026). */
+export const RECEIPT_FIELD_HEADS: Array<[string, number]> = [["Customer", 230], ["Firm", 160], ["Bank", 130], ["Date", 118], ["Mode", 74], ["UTR / Cheque", 160], ["Doc no.", 110], ["Gross", 86], ["TDS", 70], ["Deductions", 80], ["Net", 90]];
+
+function receiptFields(draft: ReceiptDraft, onChange: (next: ReceiptDraft) => void, firms: Firm[], companies: Company[], banks: BankOption[], firmBanks: BankOption[]): React.ReactNode[] {
+  const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });
+  const sortedCompanies = [...companies].filter((company: any) => company.active !== "No").sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  return [
+    <select value={draft.companyId} title={sortedCompanies.find((company) => company.id === draft.companyId)?.name || ""} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={`${box} truncate ${draft.companyId ? "" : missing}`}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>,
+    <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; set({ firmId, bankAccountId: banks.some((bank) => bank.id === draft.bankAccountId && bank.firmId === firmId) ? draft.bankAccountId : "" }); }} className={`${box} truncate ${draft.firmId ? "" : missing}`}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>,
+    <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={`${box} truncate ${firmBanks.length && !draft.bankAccountId ? missing : ""}`}><option value="">{firmBanks.length ? "Pick bank" : "No bank"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}</option>)}</select>,
+    <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={box} />,
+    <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={box}><option value="">-</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>,
+    <input value={draft.reference} onChange={(event) => set({ reference: event.target.value })} className={box} />,
+    <input value={draft.documentNo} onChange={(event) => set({ documentNo: event.target.value })} className={box} />,
+    <input inputMode="decimal" value={draft.grossAmount} onChange={(event) => set({ grossAmount: numeric(event.target.value) })} className={`${box} text-right`} />,
+    <input inputMode="decimal" value={draft.tdsAmount} onChange={(event) => set({ tdsAmount: numeric(event.target.value) })} className={`${box} text-right`} />,
+    <input inputMode="decimal" value={draft.otherDeductions} onChange={(event) => set({ otherDeductions: numeric(event.target.value) })} className={`${box} text-right`} />,
+    <input inputMode="decimal" value={draft.netAmount} onChange={(event) => set({ netAmount: numeric(event.target.value) })} className={`${box} text-right font-black`} />,
+  ];
+}
+
+/** The receipt's fields as table cells, for the Pending Receipt Approval table. */
+export function ReceiptFieldCells({ draft, onChange, firms, companies, cellClass }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[]; cellClass: string }) {
+  const { banks, firmBanks } = useReceiptOptions(draft);
+  return <>{receiptFields(draft, onChange, firms, companies, banks, firmBanks).map((field, index) => <td key={index} className={cellClass}>{field}</td>)}</>;
+}
+
+/** The invoice lines of a receipt, with "+ Invoice line". */
+export function ReceiptLines({ draft, onChange }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void }) {
+  const { invoices } = useReceiptOptions(draft);
   const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });
   const setLine = (index: number, patch: Partial<ReceiptLine>) => set({ lines: draft.lines.map((line, at) => (at === index ? { ...line, ...patch } : line)) });
-  const sortedCompanies = [...companies].filter((company: any) => company.active !== "No").sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   const linesNet = draft.lines.reduce((sum, line) => sum + Number(line.net || 0), 0);
   const gap = draft.lines.length ? Number(draft.netAmount || 0) - linesNet : 0;
-  // One row on a wide screen (owner, 12-Dec-2026): each field has its own fixed width.
-  const label = (text: string, field: React.ReactNode, width = 100) => <label style={{ width }} className="flex min-w-0 shrink-0 flex-col gap-0.5"><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{field}</label>;
-  const box = "h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 text-[11px] font-semibold";
-  const missing = "!border-red-600 !bg-red-50";
-
   return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-end gap-x-1.5 gap-y-1.5">
-        {label("Customer", <select value={draft.companyId} title={sortedCompanies.find((company) => company.id === draft.companyId)?.name || ""} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={`${box} truncate ${draft.companyId ? "" : missing}`}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>, 240)}
-        {label("Firm", <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; set({ firmId, bankAccountId: banks.some((bank) => bank.id === draft.bankAccountId && bank.firmId === firmId) ? draft.bankAccountId : "" }); }} className={`${box} truncate ${draft.firmId ? "" : missing}`}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>, 170)}
-        {label("Bank", <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={`${box} truncate ${firmBanks.length && !draft.bankAccountId ? missing : ""}`}><option value="">{firmBanks.length ? "Pick bank" : "No bank"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}</option>)}</select>, 140)}
-        {label("Date", <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={box} />, 118)}
-        {label("Mode", <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={box}><option value="">-</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>, 74)}
-        {label("UTR / Cheque", <input value={draft.reference} onChange={(event) => set({ reference: event.target.value })} className={box} />, 160)}
-        {label("Doc no.", <input value={draft.documentNo} onChange={(event) => set({ documentNo: event.target.value })} className={box} />, 120)}
-        {label("Gross", <input inputMode="decimal" value={draft.grossAmount} onChange={(event) => set({ grossAmount: numeric(event.target.value) })} className={`${box} text-right`} />, 88)}
-        {label("TDS", <input inputMode="decimal" value={draft.tdsAmount} onChange={(event) => set({ tdsAmount: numeric(event.target.value) })} className={`${box} text-right`} />, 72)}
-        {label("Deductions", <input inputMode="decimal" value={draft.otherDeductions} onChange={(event) => set({ otherDeductions: numeric(event.target.value) })} className={`${box} text-right`} />, 80)}
-        {label("Net", <input inputMode="decimal" value={draft.netAmount} onChange={(event) => set({ netAmount: numeric(event.target.value) })} className={`${box} text-right font-black`} />, 92)}
-      </div>
+    <div className="space-y-1">
       {draft.lines.length ? (
         <div data-plain-table className="overflow-x-auto">
           <table className="w-full max-w-[760px] table-fixed border-collapse text-[11px]">
@@ -118,6 +133,22 @@ export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: Re
         <button type="button" onClick={() => set({ lines: [...draft.lines, emptyLine()] })} className="font-bold text-indigo-700 underline">+ Invoice line</button>
         {draft.lines.length && Math.abs(gap) > 1 ? <span className="font-bold text-amber-700">Lines {rupees(linesNet)} ≠ net</span> : null}
       </div>
+    </div>
+  );
+}
+
+/** The receipt as a form (New Receipt in the AI Receipts Register). */
+export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
+  const { banks, firmBanks } = useReceiptOptions(draft);
+  const fields = receiptFields(draft, onChange, firms, companies, banks, firmBanks);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-end gap-x-1.5 gap-y-1.5">
+        {RECEIPT_FIELD_HEADS.map(([text, width], index) => (
+          <label key={text} style={{ width }} className="flex min-w-0 shrink-0 flex-col gap-0.5"><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{fields[index]}</label>
+        ))}
+      </div>
+      <ReceiptLines draft={draft} onChange={onChange} />
     </div>
   );
 }
