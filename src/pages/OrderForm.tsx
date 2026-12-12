@@ -233,6 +233,8 @@ export function OrderForm() {
   const itemOptions = useMemo(() => {
     const selectedCompanyName = normalizeCompanyName(companies.find((company) => company.id === companyId)?.name);
     return currentSourceItems
+      // Only active NPD items are offered (owner, 12-Dec-2026); an order being edited keeps its own item.
+      .filter((item) => itemSource !== "FG" || String(item.raw?.syncStatus || "active").trim().toLowerCase() !== "removed" || item.id === itemId)
       .filter((item) => {
         if (isUniversal || !companyId) return true;
         const itemCompanyName = normalizeCompanyName(item.companyName);
@@ -251,7 +253,7 @@ export function OrderForm() {
           searchText: [itemDisplayName, itemErp, label].filter(Boolean).join(" "),
         };
       });
-  }, [companyId, companies, currentSourceItems, isUniversal]);
+  }, [companyId, companies, currentSourceItems, isUniversal, itemSource, itemId]);
 
   const userOptions = users
     .slice()

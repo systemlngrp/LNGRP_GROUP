@@ -4273,7 +4273,7 @@ async function fetchNpdCatalogItemsFromDb(db: mysql.Pool, options: { search?: st
     params.push(like, like, like, like, like, like);
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
-  const columns = ["id", "npdId", "itemName", "erp", "erpCode", "erpItemCode", "masterItemNameErpCode", "customerName", "companyName", "companyId", "boxType", "rapc", "rate", "gstRate", "uom", "consumable"];
+  const columns = ["id", "npdId", "itemName", "erp", "erpCode", "erpItemCode", "masterItemNameErpCode", "customerName", "companyName", "companyId", "boxType", "rapc", "rate", "gstRate", "uom", "consumable", "syncStatus"];
   const [columnRows] = await db.query("SHOW COLUMNS FROM `npd`");
   const available = new Set((columnRows as any[]).map((row) => String(row.Field || "")));
   const selected = columns.filter((column) => available.has(column)).map((column) => `n.\`${column}\``).join(", ");
