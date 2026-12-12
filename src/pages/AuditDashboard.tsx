@@ -31,7 +31,7 @@ type SyncInfo = { firmId: string; fromDate: string; toDate: string; voucherCount
 type FirmInfo = { id: string; firmName: string; shortName: string; tallyPortNo: string };
 type ApiResult = { firms: FirmInfo[]; invoices: SalesAuditAppInvoice[]; vouchers: SalesAuditTallyVoucher[]; sync: SyncInfo[] };
 
-const STATUSES: SalesAuditStatus[] = ["Value differs", "Other firm Tally", "Round off", "Missing in Tally", "Missing in App", "Not posted to Tally", "Date differs", "Matched"];
+const STATUSES: SalesAuditStatus[] = ["Value differs", "Other firm Tally", "Round off", "Missing in Tally", "Missing in App", "Date differs", "Matched"];
 const STATUS_STYLE: Record<SalesAuditStatus, string> = {
   Matched: "border-emerald-800 bg-emerald-50 text-emerald-700",
   "Round off": "border-sky-800 bg-sky-50 text-sky-800",
@@ -97,7 +97,8 @@ export function AuditDashboard() {
   const perFirm = useMemo(() => {
     if (!data) return new Map<string, ReturnType<typeof computeSalesAuditByFirm> extends Map<string, infer R> ? R : never>();
     const firmIds = new Set<string>([...data.firms.filter((firm) => firm.tallyPortNo).map((firm) => firm.id), ...data.invoices.map((row) => row.firmId), ...data.vouchers.map((row) => row.firmId)]);
-    return computeSalesAuditByFirm(data.invoices, data.vouchers, from, to, Array.from(firmIds).filter(Boolean));
+    // Owner, 12-Dec-2026: the App side is only invoices successfully posted to Tally.
+    return computeSalesAuditByFirm(data.invoices.filter((row) => row.postedToTally), data.vouchers, from, to, Array.from(firmIds).filter(Boolean));
   }, [data, from, to]);
 
   const tabs = useMemo(() => orderedFirmTabs((data?.firms || []).filter((firm) => perFirm.has(firm.id))), [data, perFirm]);
@@ -105,6 +106,7 @@ export function AuditDashboard() {
   const result = perFirm.get(activeFirmId);
   const sync = data?.sync.find((row) => row.firmId === activeFirmId);
   const activeFirmName = tabs.find((tab) => tab.id === activeFirmId)?.label || "";
+  const notPostedCount = useMemo(() => (data?.invoices || []).filter((row) => row.firmId === activeFirmId && !row.postedToTally && row.date >= from && row.date <= to).length, [activeFirmId, data, from, to]);
   const firmLabel = (firmId: string) => orderedFirmTabs((data?.firms || []).filter((firm) => firm.id === firmId))[0]?.label || "other firm";
 
   useEffect(() => setSelectedDay(""), [activeFirmId, from, to]);
@@ -323,7 +325,7 @@ export function AuditDashboard() {
             { label: "App invoices", value: `${count(totals.appCount)} | ${money(totals.appValue)}` },
             { label: "Tally vouchers", value: `${count(totals.tallyCount)} | ${money(totals.tallyValue)}` },
             { label: "Difference (Tally − App)", value: money(totals.difference), bad: Math.abs(totals.difference) >= 0.01 },
-            { label: "Not posted to Tally", value: count(totals.notPosted), warn: totals.notPosted > 0 },
+            { label: "Not yet posted (not compared)", value: count(notPostedCount), warn: notPostedCount > 0 },
             { label: "Round off (< Rs 1)", value: count(totals.roundOff), warn: totals.roundOff > 0 },
             { label: "Issues", value: count(totals.issues), bad: totals.issues > 0 },
           ].map((tile) => (
