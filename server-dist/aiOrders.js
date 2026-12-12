@@ -330,9 +330,10 @@ export async function loadCompanies(db) {
     return rows.filter((row) => String(row.active || "") !== "No").map((row) => ({ id: String(row.id), name: String(row.name || ""), gstNo: String(row.gstNo || ""), orderFirmId: String(row.orderFirmId || ""), address: String(row.address || "") }));
 }
 /** NPD items of these parties, each tagged with its party. */
-async function loadCompanyItems(db, companies) {
-    // Only active NPD items (owner, 12-Dec-2026): removed items are never picked or offered.
-    const [rows] = await db.query("SELECT `id`, `erp`, `itemName`, `rate`, `companyId`, `customerName` FROM `npd` WHERE COALESCE(NULLIF(TRIM(`syncStatus`), ''), 'active') <> 'removed'");
+async function loadCompanyItems(db, companies, options = {}) {
+    // Only active NPD items (owner, 12-Dec-2026): inactive ("removed") items are never picked or offered.
+    // options.inactive loads only the inactive ones, to tell the user why a line was not punched.
+    const [rows] = await db.query(`SELECT \`id\`, \`erp\`, \`itemName\`, \`rate\`, \`companyId\`, \`customerName\` FROM \`npd\` WHERE COALESCE(NULLIF(TRIM(\`syncStatus\`), ''), 'active') ${options.inactive ? "=" : "<>"} 'removed'`);
     const out = [];
     const seen = new Set();
     for (const company of companies) {
@@ -347,6 +348,8 @@ async function loadCompanyItems(db, companies) {
         }
     }
     // Liners, plates and PHP items are kept in the PHP and Plate Item Masters, not in NPD; orders can be for them too.
+    if (options.inactive)
+        return out;
     for (const [table, source] of [["php_item_master", "PHP"], ["plate_item_master", "PLATE"]]) {
         const [extra] = await db.query(`SELECT * FROM \`${table}\``).catch(() => [[]]);
         for (const row of extra) {
@@ -842,12 +845,21 @@ async function punchPartyOrder(db, job, ext, context) {
     const siblings = gstSiblings(allCompanies, picked);
     const partyItems = await loadCompanyItems(db, siblings);
     const codeNotes = new Map();
+    let inactiveItems;
     // First by the customer's item code; then the AI by name for lines without a code.
     const byName = [];
     for (const entry of allLines) {
         const found = matchByCode(entry.line, partyItems);
-        if (found.item)
+        if (found.item) {
             matched.set(entry.key, found.item);
+            continue;
+        }
+        // An order for an item marked Inactive in the app (owner, 12-Dec-2026): not punched, and the
+        // remark names the item so an Admin can make it Active again.
+        inactiveItems ??= await loadCompanyItems(db, siblings, { inactive: true });
+        const old = inactiveItems.length ? matchByCode(entry.line, inactiveItems).item : undefined;
+        if (old)
+            codeNotes.set(entry.key, `Item ${old.name} (ERP ${old.erp}) is Inactive in the app; an Admin can make it Active in NPD Master, then punch the order`);
         else if (found.missing)
             codeNotes.set(entry.key, `Code ${found.missing} is not on any NPD item of this party (new item or revision?)`);
         else
