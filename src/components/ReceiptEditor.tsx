@@ -65,52 +65,57 @@ export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: Re
   const sortedCompanies = [...companies].filter((company: any) => company.active !== "No").sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   const linesNet = draft.lines.reduce((sum, line) => sum + Number(line.net || 0), 0);
   const gap = draft.lines.length ? Number(draft.netAmount || 0) - linesNet : 0;
-  const label = (text: string, field: React.ReactNode) => <label className="flex flex-col gap-0.5"><span className="text-[10px] font-black uppercase tracking-wide text-slate-600">{text}</span>{field}</label>;
+  const label = (text: string, field: React.ReactNode, span = "") => <label className={`flex min-w-0 flex-col gap-0.5 ${span}`}><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{field}</label>;
+  const box = "h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 text-[11px] font-semibold";
+  const missing = "!border-red-600 !bg-red-50";
 
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
-        {label("Firm", <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; set({ firmId, bankAccountId: banks.some((bank) => bank.id === draft.bankAccountId && bank.firmId === firmId) ? draft.bankAccountId : "" }); }} className={input}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>)}
-        {label("Bank account", <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={`${input} ${firmBanks.length && !draft.bankAccountId ? "border-red-600 bg-red-50" : ""}`}><option value="">{firmBanks.length ? "Pick from the advice" : "No bank in Bank Master"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}</option>)}</select>)}
-        {label("Customer", <select value={draft.companyId} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={input}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>)}
-        {label("Receipt date", <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={input} />)}
-        {label("Mode", <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={input}><option value="">Pick mode</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>)}
-        {label("UTR / Cheque no.", <input value={draft.reference} onChange={(event) => set({ reference: event.target.value })} className={input} />)}
-        {label("Customer's doc no.", <input value={draft.documentNo} onChange={(event) => set({ documentNo: event.target.value })} className={input} />)}
-        {label("Gross", <input inputMode="decimal" value={draft.grossAmount} onChange={(event) => set({ grossAmount: numeric(event.target.value) })} className={`${input} text-right`} />)}
-        {label("TDS", <input inputMode="decimal" value={draft.tdsAmount} onChange={(event) => set({ tdsAmount: numeric(event.target.value) })} className={`${input} text-right`} />)}
-        {label("Other deductions", <input inputMode="decimal" value={draft.otherDeductions} onChange={(event) => set({ otherDeductions: numeric(event.target.value) })} className={`${input} text-right`} />)}
-        {label("Net received", <input inputMode="decimal" value={draft.netAmount} onChange={(event) => set({ netAmount: numeric(event.target.value) })} className={`${input} text-right font-black`} />)}
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 md:grid-cols-6 xl:grid-cols-12">
+        {label("Customer", <select value={draft.companyId} title={sortedCompanies.find((company) => company.id === draft.companyId)?.name || ""} onChange={(event) => set({ companyId: event.target.value, lines: draft.lines.map((line) => ({ ...line, invoiceId: "", tallyInvNo: "", matchStatus: "" })) })} className={`${box} truncate ${draft.companyId ? "" : missing}`}><option value="">Pick customer</option>{sortedCompanies.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>, "col-span-2 md:col-span-3 xl:col-span-3")}
+        {label("Firm", <select value={draft.firmId} onChange={(event) => { const firmId = event.target.value; set({ firmId, bankAccountId: banks.some((bank) => bank.id === draft.bankAccountId && bank.firmId === firmId) ? draft.bankAccountId : "" }); }} className={`${box} truncate ${draft.firmId ? "" : missing}`}><option value="">Pick firm</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>, "col-span-2 md:col-span-3 xl:col-span-2")}
+        {label("Bank", <select value={draft.bankAccountId} onChange={(event) => set({ bankAccountId: event.target.value })} className={`${box} truncate ${firmBanks.length && !draft.bankAccountId ? missing : ""}`}><option value="">{firmBanks.length ? "Pick bank" : "No bank"}</option>{firmBanks.map((bank) => <option key={bank.id} value={bank.id}>{bank.bankName} {bank.masked}</option>)}</select>, "col-span-2 md:col-span-2 xl:col-span-2")}
+        {label("Date", <input type="date" value={draft.receiptDate} onChange={(event) => set({ receiptDate: event.target.value })} className={box} />, "xl:col-span-1")}
+        {label("Mode", <select value={draft.mode} onChange={(event) => set({ mode: event.target.value })} className={box}><option value="">-</option>{RECEIPT_MODES.map((mode) => <option key={mode}>{mode}</option>)}</select>, "xl:col-span-1")}
+        {label("UTR / Cheque", <input value={draft.reference} onChange={(event) => set({ reference: event.target.value })} className={box} />, "col-span-2 md:col-span-2 xl:col-span-3")}
+        {label("Doc no.", <input value={draft.documentNo} onChange={(event) => set({ documentNo: event.target.value })} className={box} />, "col-span-2 md:col-span-2 xl:col-span-2")}
+        {label("Gross", <input inputMode="decimal" value={draft.grossAmount} onChange={(event) => set({ grossAmount: numeric(event.target.value) })} className={`${box} text-right`} />, "xl:col-span-1")}
+        {label("TDS", <input inputMode="decimal" value={draft.tdsAmount} onChange={(event) => set({ tdsAmount: numeric(event.target.value) })} className={`${box} text-right`} />, "xl:col-span-1")}
+        {label("Deductions", <input inputMode="decimal" value={draft.otherDeductions} onChange={(event) => set({ otherDeductions: numeric(event.target.value) })} className={`${box} text-right`} />, "xl:col-span-1")}
+        {label("Net", <input inputMode="decimal" value={draft.netAmount} onChange={(event) => set({ netAmount: numeric(event.target.value) })} className={`${box} text-right font-black`} />, "xl:col-span-1")}
       </div>
-      <div className="overflow-x-auto">
-        <table className="min-w-full border-collapse text-xs">
-          <thead className="bg-slate-100 text-left uppercase">
-            <tr>{["Invoice (as written)", "Tally Invoice No.", "Amount", "TDS", "Deductions", "Net", "Match", ""].map((head) => <th key={head} className="border border-black px-2 py-1">{head}</th>)}</tr>
-          </thead>
-          <tbody>
-            {draft.lines.map((line, index) => (
-              <tr key={index}>
-                <td className="border border-black px-1 py-1"><input value={line.invoiceText} onChange={(event) => setLine(index, { invoiceText: event.target.value })} className="h-8 w-36 rounded border border-black bg-yellow-50 px-1" /></td>
-                <td className="border border-black px-1 py-1">
-                  <select value={line.invoiceId} onChange={(event) => { const picked = invoices.find((row) => row.id === event.target.value); setLine(index, { invoiceId: event.target.value, tallyInvNo: picked?.tallyInvNo || "", matchStatus: picked ? "Matched" : "" }); }} className={`h-8 w-48 rounded border px-1 ${line.invoiceId ? "border-black bg-yellow-50" : "border-red-600 bg-red-50"}`}>
-                    <option value="">{line.matchStatus === "Check invoice" ? "Fits several: pick" : "Not matched: pick"}</option>
-                    {line.invoiceId && !invoices.some((row) => row.id === line.invoiceId) ? <option value={line.invoiceId}>{line.tallyInvNo || line.invoiceId}</option> : null}
-                    {invoices.map((row) => <option key={row.id} value={row.id}>{row.tallyInvNo} · {row.tallyInvDate || row.date} · {rupees(row.total)}</option>)}
-                  </select>
-                </td>
-                {(["amount", "tds", "deductions", "net"] as const).map((field) => (
-                  <td key={field} className="border border-black px-1 py-1"><input inputMode="decimal" value={line[field]} onChange={(event) => setLine(index, { [field]: numeric(event.target.value) } as Partial<ReceiptLine>)} className="h-8 w-24 rounded border border-black bg-yellow-50 px-1 text-right" /></td>
-                ))}
-                <td className="border border-black px-1 py-1 text-[11px]">{line.invoiceId ? "Matched" : line.matchStatus || "-"}{line.note ? <div className="text-slate-600">{line.note}</div> : null}</td>
-                <td className="border border-black px-1 py-1"><button type="button" title="Remove line" onClick={() => set({ lines: draft.lines.filter((_, at) => at !== index) })} className="h-8 rounded border border-black px-2 font-bold text-red-700">✕</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="mt-1 flex flex-wrap items-center gap-3 text-xs">
-          <button type="button" onClick={() => set({ lines: [...draft.lines, emptyLine()] })} className="font-bold text-indigo-700 underline">+ Add invoice line</button>
-          {draft.lines.length ? <span className={Math.abs(gap) > 1 ? "font-bold text-amber-700" : "text-slate-600"}>Lines net {rupees(linesNet)}{Math.abs(gap) > 1 ? ` · differs from net received by ${rupees(gap)}` : ""}</span> : null}
+      {draft.lines.length ? (
+        <div data-plain-table className="overflow-x-auto">
+          <table className="w-full max-w-[760px] table-fixed border-collapse text-[11px]">
+            <colgroup><col style={{ width: 130 }} /><col style={{ width: 170 }} /><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 80 }} /><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 34 }} /></colgroup>
+            <thead className="bg-slate-100 text-[9px] font-black uppercase text-slate-600">
+              <tr>{["Invoice", "Tally Inv No.", "Amount", "TDS", "Deductions", "Net", "Match", ""].map((head) => <th key={head} className="border border-slate-400 px-1 py-0.5 text-left">{head}</th>)}</tr>
+            </thead>
+            <tbody>
+              {draft.lines.map((line, index) => (
+                <tr key={index}>
+                  <td className="border border-slate-400 p-0.5"><input value={line.invoiceText} onChange={(event) => setLine(index, { invoiceText: event.target.value })} className="h-7 w-full min-w-0 rounded border border-slate-500 bg-yellow-50 px-1" /></td>
+                  <td className="border border-slate-400 p-0.5">
+                    <select value={line.invoiceId} onChange={(event) => { const picked = invoices.find((row) => row.id === event.target.value); setLine(index, { invoiceId: event.target.value, tallyInvNo: picked?.tallyInvNo || "", matchStatus: picked ? "Matched" : "" }); }} className={`h-7 w-full min-w-0 truncate rounded border px-1 ${line.invoiceId ? "border-slate-500 bg-yellow-50" : "border-red-600 bg-red-50"}`}>
+                      <option value="">Pick</option>
+                      {line.invoiceId && !invoices.some((row) => row.id === line.invoiceId) ? <option value={line.invoiceId}>{line.tallyInvNo || line.invoiceId}</option> : null}
+                      {invoices.map((row) => <option key={row.id} value={row.id}>{row.tallyInvNo} · {row.tallyInvDate || row.date} · {rupees(row.total)}</option>)}
+                    </select>
+                  </td>
+                  {(["amount", "tds", "deductions", "net"] as const).map((field) => (
+                    <td key={field} className="border border-slate-400 p-0.5"><input inputMode="decimal" value={line[field]} onChange={(event) => setLine(index, { [field]: numeric(event.target.value) } as Partial<ReceiptLine>)} className="h-7 w-full min-w-0 rounded border border-slate-500 bg-yellow-50 px-1 text-right" /></td>
+                  ))}
+                  <td className="border border-slate-400 px-1 text-center" title={line.note || ""}>{line.invoiceId ? <span className="font-black text-emerald-700">✓</span> : <span className="font-bold text-red-700">{line.matchStatus === "Check invoice" ? "Check" : "No"}</span>}</td>
+                  <td className="border border-slate-400 p-0.5 text-center"><button type="button" title="Remove line" onClick={() => set({ lines: draft.lines.filter((_, at) => at !== index) })} className="font-bold text-red-700">✕</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-3 text-[11px]">
+        <button type="button" onClick={() => set({ lines: [...draft.lines, emptyLine()] })} className="font-bold text-indigo-700 underline">+ Invoice line</button>
+        {draft.lines.length && Math.abs(gap) > 1 ? <span className="font-bold text-amber-700">Lines {rupees(linesNet)} ≠ net</span> : null}
       </div>
     </div>
   );

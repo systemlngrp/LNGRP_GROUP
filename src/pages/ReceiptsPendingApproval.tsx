@@ -58,29 +58,26 @@ export function ReceiptsPendingApproval() {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Receipt Approval</h2>
-        <p className="mt-1 text-xs font-semibold text-slate-700">Payments read by AI from customers' payment advices. Check and correct them (a correction needs a remark), then approve or reject with a remark.</p>
-      </div>
+    <div className="space-y-3">
+      <h2 className="border-b border-black pb-2 text-xl font-bold uppercase tracking-tight text-black">Pending Receipt Approval</h2>
       {error ? <div className="rounded border-2 border-red-600 bg-red-50 p-2 text-sm font-semibold text-red-700">{error}</div> : null}
       {message ? <div className="rounded border-2 border-emerald-600 bg-emerald-50 p-2 text-sm font-semibold text-emerald-800">{message}</div> : null}
       {loading && !rows.length ? <Spinner /> : null}
       {!loading && !rows.length ? <div className="rounded border-2 border-slate-300 p-4 text-sm font-semibold text-slate-600">No receipts waiting.</div> : null}
       {rows.map((row) => (
-        <div key={row.id} className="space-y-3 rounded border-2 border-black bg-white p-3">
-          <div className="flex flex-wrap items-center gap-2 text-sm">
+        <div key={row.id} className="space-y-2 rounded-lg border-2 border-black bg-white p-2.5 shadow-sm">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <span className="font-black">{row.companyName || row.payerText || "Customer?"}</span>
             <span className="font-black text-indigo-800">{rupees(row.netAmount)}</span>
-            <span className="text-xs text-slate-600">{row.receiptDate ? formatDate(row.receiptDate) : "no date"} · {row.mode || "-"} {row.reference || ""} · {row.source || "AI"}</span>
-            {row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className="text-xs font-semibold text-indigo-700 underline">Open task</a> : null}
+            <span className="text-[11px] text-slate-600">{row.receiptDate ? formatDate(row.receiptDate) : "no date"} · {row.source || "AI"}</span>
+            {row.aiNote ? <span title={row.aiNote} className="cursor-help rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">AI note</span> : null}
+            {row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className="text-[11px] font-semibold text-indigo-700 underline">Task</a> : null}
           </div>
-          {row.aiNote ? <div className="text-xs font-semibold text-amber-800">{row.aiNote}</div> : null}
           {drafts[row.id] ? <ReceiptEditor draft={drafts[row.id]} onChange={(next) => setDrafts((current) => ({ ...current, [row.id]: next }))} firms={firms} companies={companies} /> : null}
-          <div className="flex flex-wrap items-center gap-2">
-            <input value={remarks[row.id] || ""} onChange={(event) => setRemarks((current) => ({ ...current, [row.id]: event.target.value }))} maxLength={500} placeholder="Remark (needed for a correction or to reject)" className="h-9 w-80 max-w-full rounded border-2 border-black bg-yellow-50 px-2 text-xs" />
-            <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve")} className="h-9 rounded border-2 border-black bg-emerald-600 px-4 text-xs font-black uppercase text-white disabled:opacity-50">Approve</button>
-            <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject")} className="h-9 rounded border-2 border-black bg-white px-4 text-xs font-black uppercase text-red-700 disabled:opacity-50">Reject</button>
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-2">
+            <input value={remarks[row.id] || ""} onChange={(event) => setRemarks((current) => ({ ...current, [row.id]: event.target.value }))} maxLength={500} placeholder="Remark" className="h-8 w-72 max-w-full rounded border border-black bg-yellow-50 px-2 text-xs" />
+            <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve")} className="h-8 rounded border-2 border-black bg-emerald-600 px-4 text-[11px] font-black uppercase text-white disabled:opacity-50">Approve</button>
+            <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject")} className="h-8 rounded border-2 border-black bg-white px-4 text-[11px] font-black uppercase text-red-700 disabled:opacity-50">Reject</button>
           </div>
         </div>
       ))}
