@@ -390,7 +390,7 @@ export function WhatsappMaster() {
       alert("Enter the real Pass; the masked value cannot be saved as a password.");
       return;
     }
-    const normalizedTimes = formReportKey ? normalizeSendTimes(sendTimes) : "";
+    const normalizedTimes = formReportKey || menu === QC_SCORE_MENU ? normalizeSendTimes(sendTimes) : "";
     if (normalizedTimes === null) {
       alert("Send Times must be times like 09:00, 14:30 (24-hour), separated by commas.");
       return;
@@ -531,6 +531,12 @@ export function WhatsappMaster() {
                   <label className="space-y-2"><span className="text-blue-700 font-bold">Firm (timed PDF)</span><select value={reportFirmId} onChange={(e) => setReportFirmId(e.target.value)} className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"><option value="">All firms</option>{firmOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
                 ) : null}
                 <div className="md:col-span-2 text-xs font-semibold text-slate-500">Message fields: {formReportKey === "production-plan" ? "{{date}} {{firm}} {{jobs}} {{totalQty}} {{totalPaperWeight}} {{totalValue}}" : formReportKey === "dispatch-plan" ? "{{date}} {{plans}} {{planned}} {{invoiced}} {{cancelled}} {{pending}}" : formReportKey === "php-planning" || formReportKey === "plate-planning" ? "{{dateTime}} {{firm}} {{schedules}} {{required}} {{planned}} {{remaining}}" : formReportKey === "php-production-plan" || formReportKey === "plate-production-plan" ? "{{date}} {{jobs}} {{planned}} {{produced}} {{balance}} {{shiftLines}}" : "{{dateTime}} {{plans}} {{planned}} {{loaded}} {{pending}}"}</div>
+              </>
+            ) : menu === QC_SCORE_MENU ? (
+              // Owner 12-Dec-2026: QC Score sent automatically at these times (yesterday's full-day score).
+              <>
+                <label className="space-y-2"><span className="text-blue-700 font-bold">Send Times (India time)</span><input value={sendTimes} onChange={(e) => setSendTimes(e.target.value)} placeholder="09:00, 18:00" className="w-full rounded-2xl border border-slate-300 px-4 py-3 text-black" /></label>
+                <div className="md:col-span-2 text-xs font-semibold text-slate-500">At each time, yesterday's full-day QC Score is sent to the group (once per time per day). Leave blank for manual Send only.</div>
               </>
             ) : null}
           </form>
