@@ -17,7 +17,7 @@ Usage:
     python sales_audit_sync.py --dry-run       # read Tally, print, upload nothing
 
 Settings (.env next to this file, in TallyCodes, or in the project root):
-    TALLY_SYNC_API_URL   app address (same as the invoice sync)
+    TALLY_AUDIT_API_URL  app address (default https://system.lngrp.in)
     TALLY_SYNC_SECRET    sync secret (same as the invoice sync)
     TALLY_HOST           Tally computer, default 127.0.0.1
 """
@@ -41,23 +41,34 @@ except ImportError:  # python-dotenv is optional
 HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 
 
+def _search_dirs():
+    """This folder and up to three folders above it (the .exe may sit in TallyAudit\\exe)."""
+    dirs, current = [os.getcwd()], HERE
+    for _ in range(4):
+        dirs.append(current)
+        current = os.path.dirname(current)
+    seen, out = set(), []
+    for folder in dirs:
+        if folder and folder not in seen:
+            seen.add(folder)
+            out.append(folder)
+    return out
+
+
 def load_env():
     if not load_dotenv:
         return ""
-    for path in (
-        os.path.join(os.getcwd(), ".env"),
-        os.path.join(HERE, ".env"),
-        os.path.join(os.path.dirname(HERE), ".env"),
-        os.path.join(os.path.dirname(os.path.dirname(HERE)), ".env"),
-    ):
-        if os.path.exists(path):
-            load_dotenv(path, override=True)
-            return path
+    for folder in _search_dirs():
+        for path in (os.path.join(folder, ".env"), os.path.join(folder, "invoice", ".env")):
+            if os.path.exists(path):
+                load_dotenv(path, override=True)
+                return path
     return ""
 
 
 LOADED_ENV = load_env()
-API_URL = os.getenv("TALLY_SYNC_API_URL", "https://system.lngrp.in").strip().rstrip("/")
+# Own setting only: the invoice sync's TALLY_SYNC_API_URL may still name the old address.
+API_URL = (os.getenv("TALLY_AUDIT_API_URL") or "https://system.lngrp.in").strip().rstrip("/")
 TALLY_HOST = os.getenv("TALLY_HOST", "127.0.0.1").strip()
 TALLY_TIMEOUT = float(os.getenv("TALLY_READ_TIMEOUT", "120"))
 
@@ -67,13 +78,16 @@ def sync_secret():
     if secret:
         return secret
     # Not in .env: use the same secret the invoice sync uses (kept in one place).
-    engine = os.path.join(os.path.dirname(HERE), "invoice", "invFirm1.py")
-    try:
-        with open(engine, encoding="utf-8") as handle:
-            match = re.search(r'os\.getenv\("TALLY_SYNC_API_SECRET",\s*"([^"]*)"\)', handle.read())
-        return match.group(1) if match else ""
-    except OSError:
-        return ""
+    for folder in _search_dirs():
+        engine = os.path.join(folder, "invoice", "invFirm1.py")
+        try:
+            with open(engine, encoding="utf-8") as handle:
+                match = re.search(r'os\.getenv\("TALLY_SYNC_API_SECRET",\s*"([^"]*)"\)', handle.read())
+            if match:
+                return match.group(1)
+        except OSError:
+            continue
+    return ""
 
 
 SECRET = sync_secret()
@@ -358,6 +372,9 @@ def main():
     parser.add_argument("--interval", type=float, default=15, help="minutes between runs with --watch (default 15)")
     parser.add_argument("--dry-run", action="store_true", help="read Tally and print; upload nothing")
     args = parser.parse_args()
+    # The .exe opened by double-click (no options) keeps running every 15 minutes.
+    if getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        args.watch = True
 
     if not SECRET:
         log("ERROR", "TALLY_SYNC_SECRET is not set (.env) and could not be read from ../invoice/invFirm1.py.")

@@ -4,7 +4,14 @@ Reads the **Sales vouchers** of the last 15 days from each firm's Tally company
 (Unit-1, Unit-2, LNKI — port from `firms.tallyPortNo`) and sends them to the app.
 The Audit Dashboard compares them with the app's sale invoices, day-wise and invoice-wise.
 
-Run it on the Tally PC (Tally open with all three companies loaded):
+Run it on the Tally PC (Tally open with all three companies loaded).
+
+**Windows .exe (no Python needed):** `exe\LNGRP_Sales_Audit_Sync.exe` — double-click it and it keeps
+running every 15 minutes (options like `--dry-run`, `--days 30`, `--firm LNKI` work from a command prompt).
+GitHub builds it again whenever `sales_audit_sync.py` changes (Actions → "Build Tally Audit exe").
+Keep the `TallyAudit` folder inside `TallyCodes` (next to `invoice`) so it finds the same settings.
+
+With Python:
 
 ```
 run_sales_audit_sync.bat                # keeps running, every 15 minutes
