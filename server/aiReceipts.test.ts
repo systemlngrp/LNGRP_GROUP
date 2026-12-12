@@ -128,3 +128,15 @@ describe("AI receipts", () => {
     assert.deepEqual([list[0].mode, list[0].net, list[0].lines[0].net], ["Cheque", 125000.5, 125000.5]);
   });
 });
+
+describe("AI receipts: customer from our Tally Invoice No. (12-Dec-2026)", () => {
+  it("takes the one customer whose invoices the advice names, never by the bare number", () => {
+    const invoices = [
+      { id: "1", companyId: "itc", firmId: "lnki", tallyInvNo: "LNKI/26-27/0387", tallyInvDate: "2026-11-20", date: "2026-11-20", total: 1 },
+      { id: "2", companyId: "other", firmId: "u2", tallyInvNo: "LNCB2/26-27/0387", tallyInvDate: "2026-11-20", date: "2026-11-20", total: 1 },
+    ];
+    assert.equal(receipts.customerFromInvoices(["LNKI/26-27/0387"], invoices)?.companyId, "itc");
+    assert.equal(receipts.customerFromInvoices(["387"], invoices), null);
+    assert.equal(receipts.customerFromInvoices(["LNKI/26-27/0387", "LNCB2/26-27/0387"], invoices), null);
+  });
+});
