@@ -65,7 +65,7 @@ const box = "h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 
 const missing = "!border-red-600 !bg-red-50";
 
 /** The receipt's fields, each with its label and width (owner, 12-Dec-2026). */
-export const RECEIPT_FIELD_HEADS: Array<[string, number]> = [["Customer", 230], ["Firm", 160], ["Bank", 130], ["Date", 118], ["Mode", 74], ["UTR / Cheque", 160], ["Doc no.", 110], ["Gross", 86], ["TDS", 70], ["Deductions", 80], ["Net", 90]];
+export const RECEIPT_FIELD_HEADS: Array<[string, number]> = [["Customer", 290], ["Firm", 160], ["Bank", 130], ["Date", 118], ["Mode", 74], ["UTR / Cheque", 160], ["Doc no.", 110], ["Gross", 86], ["TDS", 70], ["Deductions", 80], ["Net", 90]];
 
 function receiptFields(draft: ReceiptDraft, onChange: (next: ReceiptDraft) => void, firms: Firm[], companies: Company[], banks: BankOption[], firmBanks: BankOption[]): React.ReactNode[] {
   const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });
@@ -102,10 +102,10 @@ export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: Rece
     <div className="space-y-1">
       {draft.lines.length ? (
         <div data-plain-table className="overflow-x-auto">
-          <table className="w-full max-w-[760px] table-fixed border-collapse text-[11px]">
-            <colgroup><col style={{ width: 130 }} /><col style={{ width: 170 }} /><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 80 }} /><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 34 }} /></colgroup>
+          <table className="w-full max-w-[720px] table-fixed border-collapse text-[11px]">
+            <colgroup><col style={{ width: 130 }} /><col style={{ width: 190 }} /><col style={{ width: 90 }} /><col style={{ width: 70 }} /><col style={{ width: 80 }} /><col style={{ width: 90 }} /><col style={{ width: 34 }} /></colgroup>
             <thead className="bg-slate-100 text-[9px] font-black uppercase text-slate-600">
-              <tr>{["Invoice", "Tally Inv No.", "Amount", "TDS", "Deductions", "Net", "Match", ""].map((head) => <th key={head} className="border border-slate-400 px-1 py-0.5 text-left">{head}</th>)}</tr>
+              <tr>{["Invoice (as written)", "Our Tally Inv No.", "Amount", "TDS", "Deductions", "Net", ""].map((head) => <th key={head} className="border border-slate-400 px-1 py-0.5 text-left">{head}</th>)}</tr>
             </thead>
             <tbody>
               {draft.lines.map((line, index) => (
@@ -113,7 +113,7 @@ export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: Rece
                   <td className="border border-slate-400 p-0.5"><input value={line.invoiceText} onChange={(event) => setLine(index, { invoiceText: event.target.value })} className="h-7 w-full min-w-0 rounded border border-slate-500 bg-yellow-50 px-1" /></td>
                   <td className="border border-slate-400 p-0.5">
                     <select value={line.invoiceId} onChange={(event) => { const picked = invoices.find((row) => row.id === event.target.value); setLine(index, { invoiceId: event.target.value, tallyInvNo: picked?.tallyInvNo || "", matchStatus: picked ? "Matched" : "" }); }} className={`h-7 w-full min-w-0 truncate rounded border px-1 ${line.invoiceId ? "border-slate-500 bg-yellow-50" : "border-red-600 bg-red-50"}`}>
-                      <option value="">Pick</option>
+                      <option value="">{line.matchStatus === "Check invoice" ? "Fits several: pick" : "Not found: pick"}</option>
                       {line.invoiceId && !invoices.some((row) => row.id === line.invoiceId) ? <option value={line.invoiceId}>{line.tallyInvNo || line.invoiceId}</option> : null}
                       {invoices.map((row) => <option key={row.id} value={row.id}>{row.tallyInvNo} · {row.tallyInvDate || row.date} · {rupees(row.total)}</option>)}
                     </select>
@@ -121,7 +121,6 @@ export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: Rece
                   {(["amount", "tds", "deductions", "net"] as const).map((field) => (
                     <td key={field} className="border border-slate-400 p-0.5"><input inputMode="decimal" value={line[field]} onChange={(event) => setLine(index, { [field]: numeric(event.target.value) } as Partial<ReceiptLine>)} className="h-7 w-full min-w-0 rounded border border-slate-500 bg-yellow-50 px-1 text-right" /></td>
                   ))}
-                  <td className="border border-slate-400 px-1 text-center" title={line.note || ""}>{line.invoiceId ? <span className="font-black text-emerald-700">✓</span> : <span className="font-bold text-red-700">{line.matchStatus === "Check invoice" ? "Check" : "No"}</span>}</td>
                   <td className="border border-slate-400 p-0.5 text-center"><button type="button" title="Remove line" onClick={() => set({ lines: draft.lines.filter((_, at) => at !== index) })} className="font-bold text-red-700">✕</button></td>
                 </tr>
               ))}

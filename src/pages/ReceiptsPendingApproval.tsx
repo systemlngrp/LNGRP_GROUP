@@ -59,7 +59,7 @@ export function ReceiptsPendingApproval() {
 
   const th = "border border-black px-1.5 py-1 text-left text-[10px] font-black uppercase text-black";
   const td = "border border-black p-1 align-top";
-  const columns: Array<[string, number]> = [["Payer", 170], ...RECEIPT_FIELD_HEADS, ["Remark", 160], ["Action", 190]];
+  const columns: Array<[string, number]> = [["Payer", 190], ...RECEIPT_FIELD_HEADS, ["Remark", 160], ["Action", 96]];
   return (
     <div className="space-y-3">
       <h2 className="border-b border-black pb-2 text-xl font-bold uppercase tracking-tight text-black">Pending Receipt Approval</h2>
@@ -82,16 +82,17 @@ export function ReceiptsPendingApproval() {
                   <React.Fragment key={row.id}>
                     <tr className={shade}>
                       <td className={td}>
-                        <div className="truncate font-black" title={row.aiNote || row.companyName || row.payerText || ""}>{row.companyName || row.payerText || "Customer?"}</div>
-                        {row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className="text-[10px] font-semibold text-indigo-700 underline">Task</a> : null}
+                        {row.taskId
+                          ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} title={row.aiNote || "Open the task"} className="block break-words font-black text-indigo-800 underline">{row.companyName || row.payerText || "Customer?"}</a>
+                          : <div className="break-words font-black" title={row.aiNote || ""}>{row.companyName || row.payerText || "Customer?"}</div>}
+                        <button type="button" onClick={() => set({ ...draft, lines: [...draft.lines, emptyLine()] })} className="mt-0.5 text-[10px] font-semibold text-indigo-700 underline">+ Invoice line</button>
                       </td>
                       <ReceiptFieldCells draft={draft} onChange={set} firms={firms} companies={companies} cellClass={td} />
                       <td className={td}><input value={remarks[row.id] || ""} onChange={(event) => setRemarks((current) => ({ ...current, [row.id]: event.target.value }))} maxLength={500} placeholder="Remark" className="h-8 w-full min-w-0 rounded border border-black bg-yellow-50 px-1.5 text-[11px]" /></td>
                       <td className={td}>
                         <div className="flex gap-1">
-                          <button type="button" title="Add an invoice line" onClick={() => set({ ...draft, lines: [...draft.lines, emptyLine()] })} className="h-8 rounded border-2 border-indigo-700 px-1.5 text-[10px] font-black text-indigo-700">+ Inv</button>
-                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve")} className="h-8 flex-1 rounded border-2 border-black bg-emerald-600 text-[10px] font-black uppercase text-white disabled:opacity-50">Approve</button>
-                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject")} className="h-8 flex-1 rounded border-2 border-black bg-white text-[10px] font-black uppercase text-red-700 disabled:opacity-50">Reject</button>
+                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve")} title="Approve" className="h-8 flex-1 rounded border-2 border-black bg-emerald-600 text-base text-white disabled:opacity-50">👍</button>
+                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject")} title="Reject (remark needed)" className="h-8 flex-1 rounded border-2 border-black bg-white text-base disabled:opacity-50">👎</button>
                         </div>
                       </td>
                     </tr>
