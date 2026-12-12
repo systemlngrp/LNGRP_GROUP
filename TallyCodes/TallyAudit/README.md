@@ -24,7 +24,7 @@ python sales_audit_sync.py --firm LNKI  # one firm
 - Every Sales-type voucher (not cancelled, not optional) is read; value = the party ledger amount (grand total).
 - Each run replaces that firm's vouchers for those dates, so edits/deletions in Tally show up on the next run.
 - If Tally can't be read, the error shows on the Audit Dashboard and the last figures stay.
-- Defaults to `https://system.lngrp.in`; `TALLY_SYNC_API_URL` and `TALLY_SYNC_SECRET` can be set in `.env`
+- Defaults to `https://system.lngrp.in`; `TALLY_AUDIT_API_URL` and `TALLY_SYNC_SECRET` can be set in `.env`
   (same secret as the invoice sync). Needs `requests` (`python-dotenv` optional). Set `TALLY_HOST` if Tally
   runs on another computer.
 
