@@ -138,7 +138,7 @@ export function OrdersPendingAiApproval() {
   const th = "px-2 py-2 border border-black text-center align-middle";
   const td = "px-2 py-2 border border-black align-top text-left";
   const box = "block w-full min-w-0 rounded border-2 border-black bg-yellow-50 px-1.5 text-xs font-semibold";
-  const columns = [130, 170, 200, 300, 130, 90, 90, 230, 80, 180, 170, 110];
+  const columns = [170, 170, 200, 300, 130, 90, 90, 230, 80, 180, 170, 110];
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
@@ -178,7 +178,7 @@ export function OrdersPendingAiApproval() {
               return (
                 <tr key={row.id} className={`${rowIndex % 2 ? "bg-slate-50/70" : "bg-white"} hover:bg-indigo-50/40`}>
                   <td className={td}>
-                    <div className="break-all text-xs font-black text-black">{row.orderNo || "-"}</div>
+                    <div className="whitespace-nowrap text-xs font-black text-black">{row.orderNo || "-"}</div>
                     <div className="mt-0.5 text-[11px] text-slate-600">{row.orderDate ? formatDate(row.orderDate) : ""}</div>
                   </td>
                   <td className={td}>
