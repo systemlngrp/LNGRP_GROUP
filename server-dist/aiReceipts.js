@@ -242,9 +242,47 @@ async function saveLines(db, receiptId, lines) {
             money(num(line.amount)), money(num(line.tds)), money(num(line.deductions)), money(num(line.net)), clean(line.matchStatus, 20) || null, clean(line.note, 500) || null]);
     }
 }
+/**
+ * The customer by our Tally Invoice Nos. on the advice (owner, 12-Dec-2026), when the payer's name is
+ * masked (ITC LIMI***) or not in Companies Master. Only exact numbers (with or without the year part)
+ * count, never the bare tail number; all lines found must belong to one customer.
+ */
+export function customerFromInvoices(lineTexts, invoices) {
+    const ids = new Set();
+    let found = 0;
+    for (const text of lineTexts) {
+        const want = invoiceKeys(text);
+        if (!want.full || !/[A-Z]/.test(want.full))
+            continue;
+        let hits = invoices.filter((row) => invoiceKeys(row.tallyInvNo).full === want.full);
+        if (!hits.length && want.noYear.length >= 4)
+            hits = invoices.filter((row) => invoiceKeys(row.tallyInvNo).noYear === want.noYear);
+        const owners = new Set(hits.map((row) => row.companyId).filter(Boolean));
+        if (owners.size !== 1)
+            continue;
+        found += 1;
+        owners.forEach((id) => ids.add(id));
+    }
+    return ids.size === 1 && found ? { companyId: [...ids][0], found } : null;
+}
+async function loadAllTallyInvoices(db) {
+    const [rows] = await db.query("SELECT `id`, `companyId`, `firmId`, `tallyInvNo`, `tallyInvDate`, `date`, `totalAfterGst` FROM `invoices` WHERE COALESCE(`tallyInvNo`, '') <> ''");
+    return rows.map((row) => ({ id: String(row.id), companyId: String(row.companyId || ""), firmId: String(row.firmId || ""), tallyInvNo: String(row.tallyInvNo || ""), tallyInvDate: String(row.tallyInvDate || "").slice(0, 10), date: String(row.date || "").slice(0, 10), total: num(row.totalAfterGst) }));
+}
 /** Saves one payment read by the AI as a receipt waiting for approval (or notes the duplicate). */
 async function savePayment(db, job, payment, companies, firms, source) {
-    const { company, reason } = matchCompany(companies, payment.payerName, payment.payerGstin);
+    const byName = matchCompany(companies, payment.payerName, payment.payerGstin);
+    let company = byName.company;
+    const reason = byName.reason;
+    let customerNote = "";
+    if (!company && payment.lines.length) {
+        const owner = customerFromInvoices(payment.lines.map((line) => line.invoiceNo), await loadAllTallyInvoices(db).catch(() => []));
+        const found = owner ? companies.find((row) => row.id === owner.companyId) : undefined;
+        if (found) {
+            company = found;
+            customerNote = `Customer taken from our Tally Invoice No. on the advice (payer written as "${payment.payerName || "-"}"); check it.`;
+        }
+    }
     const date = payment.paymentDate;
     {
         const dup = await duplicateReceipt(db, { companyId: company?.id || "", reference: payment.reference, net: payment.net, date });
@@ -262,7 +300,7 @@ async function savePayment(db, job, payment, companies, firms, source) {
     const firmClash = bank.account && byInvoices && byInvoices.id !== bank.account.firmId ? `The advice's bank account is ${bank.account.firmName}'s, but the invoices are ${byInvoices.name}'s; check the firm.` : "";
     const gross = payment.gross || money(payment.lines.reduce((sum, line) => sum + line.amount, 0));
     const notes = [
-        company ? "" : `Customer not decided: ${reason}`,
+        company ? customerNote : `Customer not decided: ${reason}`,
         firm ? "" : "Firm not decided from the bank account, the invoices or the payee; pick it.",
         bank.account ? "" : `Bank account: ${bank.note} Pick it from the Bank Master.`,
         firmClash,
