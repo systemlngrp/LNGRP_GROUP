@@ -33,6 +33,7 @@ type AiOrder = {
   aiTaskId?: string;
   orderMode?: string;
   aiNote?: string;
+  aiDuplicate?: string | null;
   remarks?: string;
   taskTitle?: string;
   whatsappSendStatus?: string;
@@ -179,10 +180,11 @@ export function OrdersPendingAiApproval() {
               const firmName = firms.find((firm) => firm.id === firmId)?.firmName || "";
               const partyName = activeCompanies.find((company) => company.id === companyId)?.name || row.companyName || "";
               return (
-                <tr key={row.id} className={`${rowIndex % 2 ? "bg-slate-50/70" : "bg-white"} hover:bg-indigo-50/40`}>
+                <tr key={row.id} className={`${row.aiDuplicate ? "bg-red-50" : rowIndex % 2 ? "bg-slate-50/70" : "bg-white"} hover:bg-indigo-50/40`}>
                   <td className={td}>
                     <div className="whitespace-nowrap text-xs font-black text-black">{row.orderNo || "-"}</div>
                     <div className="mt-0.5 text-[11px] text-slate-600">{row.orderDate ? formatDate(row.orderDate) : ""}</div>
+                    {row.aiDuplicate ? <div title={`Possible duplicate: ${row.aiDuplicate}`} className="mt-1 inline-block rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-black uppercase text-white">Possible duplicate</div> : null}
                   </td>
                   <td className={td}>
                     <select value={firmId} title={firmName} onChange={(event) => setEdit(row.id, { firmId: event.target.value })} className={`${box} h-9 truncate`}>
@@ -209,7 +211,8 @@ export function OrdersPendingAiApproval() {
                         {(partyItems[companyId] || []).map((item) => <option key={item.id} value={item.id}>{item.name} (ERP {item.erp})</option>)}
                       </select>
                     ) : null}
-                    {row.aiNote ? <div className={`mt-1 break-words text-[10px] leading-snug ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-500"}`}>{row.aiNote}</div> : null}
+                    {row.aiDuplicate ? <div className="mt-1 rounded border-2 border-red-600 bg-red-100 px-1.5 py-1 text-[11px] font-bold leading-snug text-red-800">⚠️ Possible duplicate: {row.aiDuplicate}. Approve if it is a new order, else reject it.</div> : null}
+                    {row.aiNote ? <div className={`mt-1 break-words text-[10px] leading-snug ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-500"}`}>{String(row.aiNote).replace(/^Possible duplicate:[^.]*\.?\s*/, "")}</div> : null}
                   </td>
                   <td className={td}>
                     <div className="break-all text-xs font-bold">{row.poNumber || "-"}</div>
