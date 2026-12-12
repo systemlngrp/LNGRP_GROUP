@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHorizontalScrollKeys } from "../lib/useHorizontalScrollKeys";
 import { Search } from "lucide-react";
 import { Spinner } from "../components/Spinner";
 import { useData } from "../hooks/useData";
@@ -48,6 +49,8 @@ const authHeaders = (json = false) => {
 };
 
 export function OrdersPendingAiApproval() {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useHorizontalScrollKeys(scrollRef);
   const [companies] = useData<Company>("companies", [], { firmScope: "all" });
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const [rows, setRows] = useState<AiOrder[]>([]);
@@ -155,10 +158,10 @@ export function OrdersPendingAiApproval() {
       {message ? <div className="rounded border-2 border-emerald-700 bg-emerald-50 p-2 text-sm font-bold text-emerald-900">{message}</div> : null}
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-2 text-sm font-bold text-red-800">{error}</div> : null}
 
-      <div data-plain-table className="overflow-x-auto rounded-lg border-2 border-black bg-white shadow-sm">
+      <div ref={scrollRef} data-plain-table className="max-h-[calc(100vh-170px)] overflow-auto rounded-lg border-2 border-black bg-white shadow-sm">
         <table className="w-full table-fixed border-collapse text-sm" style={{ minWidth: columns.reduce((sum, width) => sum + width, 0) }}>
           <colgroup>{columns.map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
-          <thead className="bg-slate-100 text-[11px] font-black uppercase text-black">
+          <thead className="sticky top-0 z-10 bg-slate-100 text-[11px] font-black uppercase text-black">
             <tr>
               {["Order", "Firm", "Party", "Item", "PO", "Qty", "Rate", "Schedule", "Mode", "From mail", "Remark", "Action"].map((label) => <th key={label} className={th}>{label}</th>)}
             </tr>
