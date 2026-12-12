@@ -247,6 +247,7 @@ export function InvoicesMaster() {
             if (storedLine && !masterId) masterId = resolveInvoiceLineItemMasterId(storedLine);
           }
 
+          const poOrder = order || lookup.orderById.get(String(storedLine?.orderId || slipLine.orderId || "")) ;
           const item = lookup.npdById.get(masterId) as (typeof npdItems)[number] | undefined;
           const qty = Number(slipLine.loadedQty || storedLine?.qty || 0);
           const rate = Number(storedLine?.rate ?? order?.rate ?? 0);
@@ -270,9 +271,9 @@ export function InvoicesMaster() {
             tallyItemAmount: tallyNum((storedLine as any)?.tallyItemAmount),
             hsn: String((item as any)?.hsnCode || (item as any)?.hsn || "").trim(),
             uom: String((item as any)?.uom || "PCS").trim(),
-            poNumber: String(order?.poNumber || "").trim(),
-            poDate: String(order?.poDate || "").trim(),
-            orderNo: String(order?.orderNo || "").trim(),
+            poNumber: String(poOrder?.poNumber || "").trim(),
+            poDate: String(poOrder?.poDate || "").trim(),
+            orderNo: String(poOrder?.orderNo || "").trim(),
           };
         });
       });

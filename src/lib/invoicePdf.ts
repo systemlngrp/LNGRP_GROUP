@@ -2,7 +2,8 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { Firm, Setting } from "../types";
 import { formatDate } from "./serial";
-import { renderOrganizationHeader } from "./pdfOrganizationHeader";
+import { resolvePdfFirm } from "./pdfOrganizationHeader";
+import { loadPdfLogo } from "./pdfLogo";
 
 export type InvoicePdfLine = {
   erp: string;
@@ -71,17 +72,59 @@ const COPIES = ["ORIGINAL FOR RECIPIENT", "DUPLICATE FOR TRANSPORTER", "TRIPLICA
 
 export async function downloadInvoicePdf(data: InvoicePdfData) {
   const doc = new jsPDF("p", "mm", "a4");
+  let logo = "";
+  try { logo = await cropLogoMark(await loadPdfLogo(data.setting)); } catch (error) { console.warn("[Invoice PDF] logo", error); }
   for (let copy = 0; copy < COPIES.length; copy++) {
     if (copy > 0) doc.addPage();
-    await drawInvoiceCopy(doc, data, COPIES[copy]);
+    drawInvoiceCopy(doc, data, COPIES[copy], logo);
   }
   const safe = (s: string) => String(s || "").replace(/[\\/:*?"<>|]+/g, "-").trim();
   doc.save(`${safe(data.tallyInvNo || data.appInvoiceNo)}_${safe(data.customer.name).slice(0, 40)}.pdf`);
 }
 
-async function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string) {
+/** The Settings logo has the words "LAXMI NARAYAN" under the mark; the invoice shows the mark only. */
+async function cropLogoMark(dataUrl: string, keep = 0.8) {
+  if (!dataUrl || typeof document === "undefined") return dataUrl;
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => { const el = new Image(); el.onload = () => resolve(el); el.onerror = reject; el.src = dataUrl; });
+  const canvas = document.createElement("canvas");
+  canvas.width = img.naturalWidth;
+  canvas.height = Math.round(img.naturalHeight * keep);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return dataUrl;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+  return canvas.toDataURL("image/png");
+}
+
+function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, logo: string) {
   const L = 10, R = 200, W = R - L;
-  let y = (await renderOrganizationHeader(doc, data.setting, { firm: data.firm, startY: 8, dividerStartX: L, dividerEndX: R })).currentY - 4;
+  const firm = resolvePdfFirm({ firm: data.firm });
+  let y = 8;
+  if (logo) {
+    try {
+      const p = doc.getImageProperties(logo);
+      const w = 26, h = (p.height * w) / p.width;
+      doc.addImage(logo, "PNG", 105 - w / 2, y, w, h, undefined, "FAST");
+      y += h + 7;
+    } catch { /* no logo */ }
+  } else y += 4;
+  doc.setTextColor(0, 0, 0);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(16);
+  doc.text(firm.firmName || "", 105, y, { align: "center" });
+  y += 6;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  const addr = doc.splitTextToSize(String(firm.address || "").trim(), 170);
+  if (addr.length && addr[0]) { doc.text(addr, 105, y, { align: "center" }); y += addr.length * 4.5; }
+  const gst = String(firm.gstDetails || "").trim();
+  if (gst) {
+    doc.setFont("helvetica", "bold");
+    doc.text(/gstin/i.test(gst) ? gst : `GSTIN: ${gst}`, 105, y, { align: "center" });
+    y += 4.5;
+  }
+  y += 2;
 
   // Title bar
   doc.setFillColor(30, 41, 59);
