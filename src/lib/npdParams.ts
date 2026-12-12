@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useData } from "../hooks/useData";
 import { compileForFields } from "./npdExpr";
 
-export type FormulaOverride = { formula?: string; showIf?: string; required?: string };
+export type FormulaOverride = { formula?: string; showIf?: string; required?: string; options?: string };
 
 export type NpdParams = {
   takeUp: Record<string, number>;
@@ -57,7 +57,7 @@ export function parseNpdParams(raw: unknown): NpdParams {
     out.formulas = {};
     Object.entries(params.formulas).forEach(([key, value]: [string, any]) => {
       const clean: FormulaOverride = {};
-      (["formula", "showIf", "required"] as const).forEach((part) => { if (typeof value?.[part] === "string" && value[part].trim()) clean[part] = value[part].trim(); });
+      (["formula", "showIf", "required", "options"] as const).forEach((part) => { if (typeof value?.[part] === "string" && value[part].trim()) clean[part] = value[part].trim(); });
       if (Object.keys(clean).length) out.formulas[key] = clean;
     });
   }
@@ -65,7 +65,7 @@ export function parseNpdParams(raw: unknown): NpdParams {
 }
 
 /** Swaps in Admin-edited formulas / show if / required if. A formula that no longer compiles is skipped. */
-export function applyFormulaOverrides<F extends { key: string; label: string; formula?: any; suggest?: any; showIf?: any; required?: any }>(kind: "NPD" | "PHP" | "PLATE", fields: F[]): F[] {
+export function applyFormulaOverrides<F extends { key: string; label: string; formula?: any; suggest?: any; showIf?: any; required?: any; options?: any }>(kind: "NPD" | "PHP" | "PLATE", fields: F[]): F[] {
   const overrides = current.formulas || {};
   if (!Object.keys(overrides).length) return fields;
   return fields.map((field) => {
@@ -77,6 +77,8 @@ export function applyFormulaOverrides<F extends { key: string; label: string; fo
     if (f) { if (field.suggest && !field.formula) next.suggest = f; else next.formula = f; }
     const sh = compile(o.showIf);
     if (sh) next.showIf = (row: any) => Boolean(sh(row));
+    // Dropdown list (one option per line) for fixed lists only.
+    if (o.options && Array.isArray(field.options)) next.options = o.options.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const rq = compile(o.required);
     if (rq) next.required = (row: any) => Boolean(rq(row));
     return next as F;

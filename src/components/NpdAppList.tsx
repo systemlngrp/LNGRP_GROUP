@@ -31,6 +31,7 @@ export function NpdAppList<T extends { id?: string }>({
   onAdd,
   onEdit,
   onRowClick,
+  onRowDoubleClick,
 }: {
   title: string;
   subtitle?: string;
@@ -46,10 +47,24 @@ export function NpdAppList<T extends { id?: string }>({
   onEdit?: (row: T) => void;
   /** When set, clicking a row calls this instead of opening the details panel (owner, 12-Dec-2026). */
   onRowClick?: (row: T) => void;
+  /** Double-click on a row (owner, 12-Dec-2026: Parameters page opens the edit form). */
+  onRowDoubleClick?: (row: T) => void;
 }) {
   const [search, setSearch] = useState("");
   const [filterValues, setFilterValues] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<T | null>(null);
+  // With a double-click action, a single click waits briefly so a double-click does not open the details too.
+  const clickTimer = React.useRef<number | null>(null);
+  const clickRow = (row: T) => {
+    if (onRowClick) { onRowClick(row); return; }
+    if (!onRowDoubleClick) { setOpen(row); return; }
+    if (clickTimer.current) window.clearTimeout(clickTimer.current);
+    clickTimer.current = window.setTimeout(() => { clickTimer.current = null; setOpen(row); }, 280);
+  };
+  const doubleClickRow = (row: T) => {
+    if (clickTimer.current) { window.clearTimeout(clickTimer.current); clickTimer.current = null; }
+    onRowDoubleClick?.(row);
+  };
   // Owner, 9-Dec-2026: hide columns (remembered per table in this browser) and a filter box per column.
   const storageKey = `npd-app-hidden-columns:${title}`;
   const [hidden, setHidden] = useState<string[]>(() => {
@@ -156,7 +171,7 @@ export function NpdAppList<T extends { id?: string }>({
       {/* Phone: cards */}
       <div className="space-y-2 md:hidden">
         {pagination.paginatedItems.map((row, index) => (
-          <div key={row.id || index} role="button" tabIndex={0} onClick={() => (onRowClick ? onRowClick(row) : setOpen(row))} onKeyDown={(event) => { if (event.key === "Enter") (onRowClick ? onRowClick(row) : setOpen(row)); }} className="w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm active:bg-slate-50">
+          <div key={row.id || index} role="button" tabIndex={0} onClick={() => clickRow(row)} onDoubleClick={onRowDoubleClick ? () => doubleClickRow(row) : undefined} onKeyDown={(event) => { if (event.key === "Enter") (onRowClick ? onRowClick(row) : setOpen(row)); }} className="w-full cursor-pointer rounded-xl border border-slate-200 bg-white p-3 text-left shadow-sm active:bg-slate-50">
             <div className="flex items-start justify-between gap-2">
               <div className="text-sm font-black text-slate-900">{titleOf(row) || "-"}</div>
               {onEdit && <button type="button" onClick={(event) => { event.stopPropagation(); onEdit(row); }} className="shrink-0 rounded-lg border-2 border-orange-600 bg-white px-3 py-1 text-xs font-bold text-orange-700">Edit</button>}
@@ -186,7 +201,7 @@ export function NpdAppList<T extends { id?: string }>({
           </thead>
           <tbody>
             {pagination.paginatedItems.map((row, index) => (
-              <tr key={row.id || index} onClick={() => (onRowClick ? onRowClick(row) : setOpen(row))} className="group cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
+              <tr key={row.id || index} onClick={() => clickRow(row)} onDoubleClick={onRowDoubleClick ? () => doubleClickRow(row) : undefined} className="group cursor-pointer odd:bg-white even:bg-slate-50 hover:bg-sky-50">
                 {shownColumns.map((column) => <td key={column.key} className="border border-slate-300 px-2 py-1.5 align-top">{column.render ? column.render(row) : cell(row, column)}</td>)}
                 {onEdit && (
                   <td className="w-[1%] whitespace-nowrap border border-slate-300 px-1.5 py-1.5 text-center align-top">

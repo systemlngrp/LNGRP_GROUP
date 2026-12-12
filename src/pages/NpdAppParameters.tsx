@@ -209,9 +209,9 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
   const saved = (getNpdParams().formulas || {})[`${tab}.${key}`] || {};
   const exact = exactByKey.get(key) || {};
   const field = fields.find((f) => f.key === key);
-  const [text, setText] = useState<{ formula: string; showIf: string; required: string }>({ formula: "", showIf: "", required: "" });
+  const [text, setText] = useState<{ formula: string; showIf: string; required: string; options: string }>({ formula: "", showIf: "", required: "", options: "" });
   useEffect(() => {
-    setText({ formula: saved.formula || exact.formula || "", showIf: saved.showIf || exact.showIf || "", required: saved.required || exact.required || "" });
+    setText({ formula: saved.formula || exact.formula || "", showIf: saved.showIf || exact.showIf || "", required: saved.required || exact.required || "", options: saved.options || (Array.isArray(field?.options) ? field!.options.join("\n") : "") });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, tab]);
   const [message, setMessage] = useState("");
@@ -225,6 +225,8 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
   const appCode = (src?: string) => /\b(row|s|n|up|npdOf|company)\(|\?\.|=>/.test(String(src || ""));
   const canFormula = Boolean(field?.formula || field?.suggest) && !appCode(exact.formula);
   const checkPart = (part: "formula" | "showIf" | "required") => (text[part].trim() === ((saved as any)[part] || (exact as any)[part] || "").trim() && !(saved as any)[part] ? { ok: true, value: "app formula (not changed)" } : check(text[part]));
+  // Fixed dropdown lists can be edited; lists that come from a master (companies, colours, categories) cannot.
+  const isFixedList = field?.type === "enum" && Array.isArray(field?.options) && !["customerName", "printingColour1", "printingColour2", "category", "npdId"].includes(key);
   const results = { formula: canFormula ? checkPart("formula") : { ok: true, value: "" }, showIf: checkPart("showIf"), required: checkPart("required") };
   const persist = async (next: Record<string, any>, changes: string) => {
     setSaving(true);
@@ -243,6 +245,9 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
     if (canFormula && text.formula.trim() && text.formula.trim() !== (exact.formula || "")) entry.formula = text.formula.trim();
     if (text.showIf.trim() && text.showIf.trim() !== (exact.showIf || "")) entry.showIf = text.showIf.trim();
     if (text.required.trim() && text.required.trim() !== (exact.required || "")) entry.required = text.required.trim();
+    const appOptions = Array.isArray(field?.options) ? (fields.find((f) => f.key === key) as any)?.adminOverride ? "" : field!.options.join("\n") : "";
+    if (isFixedList && text.options.trim() && text.options.trim() !== appOptions.trim() && text.options.trim() !== (saved.options || "").trim()) entry.options = text.options.trim();
+    else if (isFixedList && saved.options && text.options.trim() === (saved.options || "").trim()) entry.options = saved.options;
     const all = { ...(getNpdParams().formulas || {}) };
     if (Object.keys(entry).length) all[`${tab}.${key}`] = entry; else delete all[`${tab}.${key}`];
     void persist(all, `${tab} ${field?.label}: ${Object.keys(entry).length ? Object.entries(entry).map(([part, value]) => `${part} = ${value}`).join(" | ") : "back to app formula"}`);
@@ -261,6 +266,9 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
       </label>
       {!canFormula && (field?.formula || field?.suggest) && <div className="rounded border border-amber-400 bg-amber-50 p-2 text-xs font-bold text-amber-900">This value is looked up from another list (e.g. the company or the NPD item), so its formula can't be changed here. Show If / Required If can still be changed.</div>}
       {canFormula && <div><div className="text-xs font-black uppercase">{field?.formula ? "Formula" : "Starting value (editable)"}</div><textarea rows={3} className={box} value={text.formula} onChange={(e) => setText({ ...text, formula: e.target.value })} />{res(results.formula)}</div>}
+      {field?.type === "enum" && (isFixedList
+        ? <div><div className="text-xs font-black uppercase">Dropdown options (one per line)</div><textarea rows={5} className={box} value={text.options} onChange={(e) => setText({ ...text, options: e.target.value })} />{key === "boxType" || key === "fluteType" ? <div className="text-xs font-bold text-amber-800">Formulas use these names (e.g. "DIE CUT", "B+C"); renaming one changes how items are worked out.</div> : null}</div>
+        : <div className="rounded border border-slate-300 bg-white p-2 text-xs font-bold text-slate-700">Dropdown list comes from its master list (e.g. Companies / Printing Colour Master / item categories) – change it there.</div>)}
       <div><div className="text-xs font-black uppercase">Show If (blank = always)</div><textarea rows={2} className={box} value={text.showIf} onChange={(e) => setText({ ...text, showIf: e.target.value })} />{res(results.showIf)}</div>
       <div><div className="text-xs font-black uppercase">Required If (blank = app rule)</div><textarea rows={2} className={box} value={text.required} onChange={(e) => setText({ ...text, required: e.target.value })} />{res(results.required)}</div>
       <div className="text-xs text-slate-700">Editing: <b>{field?.label}</b>. Sample item for the test: {Object.entries(SAMPLE[tab]).map(([k, v]) => `${k} ${v}`).join(", ")}. Current app value on it: <b>{String((sample as any)[key] ?? "")}</b></div>
@@ -398,8 +406,8 @@ export function NpdAppParameters() {
         detailColumns={columns}
         searchPlaceholder={`Search field, rule or AppSheet column (AppSheet read ${APPSHEET_READ_DATE})…`}
         titleOf={(row) => `${row.field}`}
-        // Owner 12-Dec-2026: Admin clicks a field row to edit its formula; others see the details.
-        onRowClick={isAdmin ? (row: any) => { const key = String(row.id || "").startsWith(`${tab}-as-`) ? "" : String(row.id || "").slice(tab.length + 1); if (key) setEditingFormula(key); } : undefined}
+        // Owner 12-Dec-2026: click = details; Admin double-clicks a field row to edit it.
+        onRowDoubleClick={isAdmin ? (row: any) => { const key = String(row.id || "").startsWith(`${tab}-as-`) ? "" : String(row.id || "").slice(tab.length + 1); if (key) setEditingFormula(key); } : undefined}
       />
     </div>
   );
