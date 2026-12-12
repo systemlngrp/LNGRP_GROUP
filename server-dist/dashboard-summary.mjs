@@ -275,25 +275,35 @@ function buildProductionResolver(productions = []) {
     return productionIdByJobNo.get(normalizeReference(line.jobNo)) || directId;
   };
 }
-function buildReturnedReelKeys(returnReelLines, resolveProductionId) {
-  const keys = /* @__PURE__ */ new Set();
+function openIssueLinesByReel(issueReelLines, returnReelLines, resolveProductionId, include = () => true) {
+  const returnCount = /* @__PURE__ */ new Map();
   returnReelLines.forEach((line) => {
     if (Number(line.weightKg || 0) <= REEL_BALANCE_TOLERANCE_KG) return;
-    reelIdentityKeys(resolveProductionId(line), line).forEach((key2) => keys.add(key2));
+    reelIdentityKeys(resolveProductionId(line), line).forEach((key2) => returnCount.set(key2, (returnCount.get(key2) || 0) + 1));
   });
-  return keys;
+  const issuesByReel = /* @__PURE__ */ new Map();
+  issueReelLines.forEach((line) => {
+    const productionId = resolveProductionId(line);
+    if (!include(line, productionId)) return;
+    const key2 = reelBalanceKey(productionId, line);
+    if (!key2) return;
+    const entry = issuesByReel.get(key2) || { identities: reelIdentityKeys(productionId, line), lines: [] };
+    entry.lines.push({ ...line, productionId });
+    issuesByReel.set(key2, entry);
+  });
+  const open = [];
+  issuesByReel.forEach(({ identities, lines }) => {
+    const returned = Math.max(0, ...identities.map((identity) => returnCount.get(identity) || 0));
+    if (lines.length <= returned) return;
+    const sorted = lines.map((line, index) => ({ line, index })).sort((a, b) => String(a.line.updateTimestamp || "").localeCompare(String(b.line.updateTimestamp || "")) || a.index - b.index);
+    open.push(sorted[sorted.length - 1].line);
+  });
+  return open;
 }
 function getAllReturnableReelLines(issueReelLines, returnReelLines, productions = []) {
   const resolveProductionId = buildProductionResolver(productions);
-  const returnedReelKeys = buildReturnedReelKeys(returnReelLines, resolveProductionId);
-  const latestIssueLineByJobAndSlip = /* @__PURE__ */ new Map();
-  issueReelLines.forEach((line) => {
-    const productionId = resolveProductionId(line);
-    const key2 = reelBalanceKey(productionId, line);
-    if (!key2 || reelIdentityKeys(productionId, line).some((identity) => returnedReelKeys.has(identity))) return;
-    latestIssueLineByJobAndSlip.set(key2, { ...line, productionId });
-  });
-  return Array.from(latestIssueLineByJobAndSlip.values()).flatMap((line) => {
+  const latestIssueLineByJobAndSlip = openIssueLinesByReel(issueReelLines, returnReelLines, resolveProductionId);
+  return latestIssueLineByJobAndSlip.flatMap((line) => {
     const issuedWeight = round2(Number(line.weightKg || 0));
     return issuedWeight > REEL_BALANCE_TOLERANCE_KG ? [{ ...line, weightKg: issuedWeight }] : [];
   });
