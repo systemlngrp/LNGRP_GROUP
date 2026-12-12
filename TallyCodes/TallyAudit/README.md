@@ -11,6 +11,10 @@ running every 15 minutes (options like `--dry-run`, `--days 30`, `--firm LNKI` w
 GitHub builds it again whenever `sales_audit_sync.py` changes (Actions → "Build Tally Audit exe").
 Keep the `TallyAudit` folder inside `TallyCodes` (next to `invoice`) so it finds the same settings.
 
+**exe with the .env inside:** run `build_exe_with_env.bat` on the Tally PC (needs Python once). It packs
+`TallyAudit\.env` (or `TallyCodes\invoice\.env`) into `exe_local\LNGRP_Sales_Audit_Sync.exe`, which then
+runs from any folder. This exe is made only on the PC and never goes to GitHub (the repository is public).
+
 With Python:
 
 ```

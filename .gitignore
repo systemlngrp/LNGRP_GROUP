@@ -57,3 +57,6 @@ TallyCodes/**/tally_debug/
 
 # Mail attachment working copies (server only, never committed)
 mail-files/
+
+# Tally Audit exe built on the Tally PC with the .env inside (never commit)
+TallyCodes/TallyAudit/exe_local/

@@ -58,6 +58,11 @@ def _search_dirs():
 def load_env():
     if not load_dotenv:
         return ""
+    # .env packed inside the .exe (build_exe_with_env.bat on the Tally PC) comes first.
+    bundled = getattr(sys, "_MEIPASS", "")
+    if bundled and os.path.exists(os.path.join(bundled, ".env")):
+        load_dotenv(os.path.join(bundled, ".env"), override=True)
+        return "(inside the exe)"
     for folder in _search_dirs():
         for path in (os.path.join(folder, ".env"), os.path.join(folder, "invoice", ".env")):
             if os.path.exists(path):
