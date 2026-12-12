@@ -1,7 +1,7 @@
 import { displayJobNo } from "../lib/jobNumber";
 import React, { useEffect, useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
-import { Production, Machine, ProductionProcessing, Setting } from "../types";
+import { Production, Machine, ProductionProcessing, Setting, User } from "../types";
 import { Spinner } from "../components/Spinner";
 import { Select } from "../components/Select";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -109,6 +109,36 @@ function getAuditUser(user: { id?: string; name?: string } | null | undefined) {
   };
 }
 
+// Owner 12-Dec-2026: an Operator saving an entry is the operator. Anyone else picks the operator:
+// the machine's assigned operators, or all active users with Role = Operator when none are assigned.
+function useOperatorChoice(user: { id?: string; name?: string; role?: string } | null | undefined, machine: Machine | undefined) {
+  const [users] = useData<User>("users", []);
+  const [operatorId, setOperatorId] = useState("");
+  const isOperator = String(user?.role || "") === "Operator";
+  const options = useMemo(() => {
+    const active = users.filter((row) => row.status !== "Inactive" && String(row.role || "") === "Operator" && String(row.name || "").trim());
+    const assigned = new Set((machine?.assignedOperatorIds || []).map(String));
+    const list = assigned.size ? active.filter((row) => assigned.has(String(row.id))) : active;
+    return (list.length ? list : active).sort((a, b) => a.name.localeCompare(b.name)).map((row) => ({ value: String(row.id), label: row.name }));
+  }, [users, machine]);
+  const resolve = () => {
+    if (isOperator) return getAuditUser(user);
+    const option = options.find((row) => row.value === operatorId);
+    return option ? { id: option.value, name: option.label } : null;
+  };
+  return { needsPick: !isOperator, options, operatorId, setOperatorId, resolve };
+}
+
+function OperatorPicker({ choice }: { choice: ReturnType<typeof useOperatorChoice> }) {
+  if (!choice.needsPick) return null;
+  return (
+    <div className="order-2 flex flex-col space-y-1">
+      <MandatoryLabel label="Operator" required className="font-bold text-black text-sm" />
+      <Select options={choice.options} value={choice.operatorId} onChange={choice.setOperatorId} placeholder={choice.options.length ? "Select operator..." : "No users with Role = Operator"} />
+    </div>
+  );
+}
+
 function getProcessingBackUrl(machineId: string) {
   return machineId ? `/production/pending-machine-processing?machineId=${encodeURIComponent(machineId)}` : "/production/pending-machine-processing";
 }
@@ -116,6 +146,7 @@ function getProcessingBackUrl(machineId: string) {
 function LockedReportForm() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const [lockedMachines] = useData<Machine>("machines", []);
   const [settingsRows] = useData<Setting>("settings", [], { cacheToLocalStorage: false });
   const [searchParams] = useSearchParams();
 
@@ -128,6 +159,7 @@ function LockedReportForm() {
   const initialQty = searchParams.get("qty") || "";
   const initialShift = searchParams.get("shift") || "";
   const returnTo = searchParams.get("returnTo") || "";
+  const operatorChoice = useOperatorChoice(user, lockedMachines.find((row) => row.id === machineId));
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
@@ -228,6 +260,8 @@ function LockedReportForm() {
     }
 
     const auditUser = getAuditUser(user);
+    const operator = operatorChoice.resolve();
+    if (!operator) { alert("Please select the Operator."); return; }
     const newEntry: ProductionProcessing = {
       id: crypto.randomUUID(),
       productionId,
@@ -236,8 +270,8 @@ function LockedReportForm() {
       machineName: normalizeMachineName(machineName),
       shift: shift as "Day" | "Night",
       qty: qtyNumber,
-      operatorId: auditUser.id,
-      operatorName: auditUser.name,
+      operatorId: operator.id,
+      operatorName: operator.name,
       date,
       ...(requiresCompletionStatus ? { completionStatus } : {}),
       updatedBy: auditUser.name,
@@ -329,6 +363,8 @@ function LockedReportForm() {
               <MandatoryLabel label="Machine" required className="font-bold text-black text-sm" />
               <div className="border-2 border-black rounded bg-slate-100 p-2 text-sm font-bold text-black">{normalizeMachineName(machineName) || "-"}</div>
             </div>
+
+            <OperatorPicker choice={operatorChoice} />
 
             <div className="order-2 flex flex-col space-y-1">
               <MandatoryLabel label="Shift" required className="font-bold text-black text-sm" />
@@ -483,6 +519,7 @@ function FullReportForm() {
     () => machines.find((machine) => machine.id === machineId),
     [machineId, machines]
   );
+  const operatorChoice = useOperatorChoice(user, selectedMachine);
   const requiresCompletionStatus = usesPartFullProgress(selectedMachine?.name);
   const isCorrugationLiner = normalizeMachineName(selectedMachine?.name) === "Corrugation Liner";
   const isPrinting = normalizeMachineName(selectedMachine?.name) === "Printing";
@@ -592,6 +629,8 @@ function FullReportForm() {
 
     const normalizedMachineName = qtyContext?.normalizedMachineName ?? normalizeMachineName(selectedMachine.name);
     const auditUser = getAuditUser(user);
+    const operator = operatorChoice.resolve();
+    if (!operator) { alert("Please select the Operator."); return; }
 
     setIsSubmitting(true);
     try {
@@ -603,8 +642,8 @@ function FullReportForm() {
         machineName: normalizedMachineName,
         shift: shift as "Day" | "Night",
         qty: qtyNumber,
-        operatorId: auditUser.id,
-        operatorName: auditUser.name,
+        operatorId: operator.id,
+        operatorName: operator.name,
         date,
         ...(requiresCompletionStatus ? { completionStatus } : {}),
         updatedBy: auditUser.name,
@@ -685,6 +724,8 @@ function FullReportForm() {
                 <div className="text-[11px] font-bold text-slate-600">Machine is locked for this report.</div>
               ) : null}
             </div>
+
+            <OperatorPicker choice={operatorChoice} />
 
             <div className="order-2 flex flex-col space-y-1">
               <MandatoryLabel label="Shift" required className="font-bold text-black text-sm" />
