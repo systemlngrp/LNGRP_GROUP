@@ -559,7 +559,10 @@ async function handleNewOrder(db, job, ext, company, matched, actor, mailSubject
             const label = lineLabel(line, item);
             // An order written only in the message text, with no PO number, is a Verbal PO
             // (VERBAL-DD/MM/YY-ERP, as in the Order Form) when its item is matched (owner, 10-Dec-2026).
-            const verbal = !poKey(po.poNumber) && !(ext.files || []).length && Boolean(item?.erp);
+            // Verbal PO when the order gives no PO number: a typed message, or a photo / screenshot of the
+            // order (owner, 12-Dec-2026). A PDF or other document is a PO, so its missing number is not guessed.
+            const documents = (ext.files || []).filter((name) => !/\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(String(name || "").trim()));
+            const verbal = !poKey(po.poNumber) && !documents.length && Boolean(item?.erp);
             const poNumber = verbal ? verbalPoNumber(orderDate, item.erp) : po.poNumber;
             const lineKey = `${poKey(poNumber)}|${item?.id || normalizeParty(line.description)}|${line.qty}`;
             const skip = async (why) => noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", poNumber, lineKey, outcome: "Skipped", note: `Not punched by AI (${company.name}${poNumber ? `, PO ${poNumber}` : ""}, ${label}): ${why}.` });
