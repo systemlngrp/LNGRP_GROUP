@@ -331,7 +331,8 @@ export async function loadCompanies(db) {
 }
 /** NPD items of these parties, each tagged with its party. */
 async function loadCompanyItems(db, companies) {
-    const [rows] = await db.query("SELECT `id`, `erp`, `itemName`, `rate`, `companyId`, `customerName` FROM `npd`");
+    // Only active NPD items (owner, 12-Dec-2026): removed items are never picked or offered.
+    const [rows] = await db.query("SELECT `id`, `erp`, `itemName`, `rate`, `companyId`, `customerName` FROM `npd` WHERE COALESCE(NULLIF(TRIM(`syncStatus`), ''), 'active') <> 'removed'");
     const out = [];
     const seen = new Set();
     for (const company of companies) {
