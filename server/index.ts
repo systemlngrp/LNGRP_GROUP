@@ -4763,6 +4763,9 @@ async function ensureInterFirmSchema(db: mysql.Pool, database: string) {
   try { await ensureColumnExists(db, database, "invoices", "tallyInvoiceValue", "DECIMAL(16,2) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoices", "tallyEInvoiceNo", "VARCHAR(255) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoice_line_items", "tallyItemAmount", "DECIMAL(16,2) NULL"); } catch {}
+  for (const column of ["bankAccountHolder", "bankName", "bankAccountNo", "bankIfsc", "bankBranch"]) {
+    try { await ensureColumnExists(db, database, "firms", column, "VARCHAR(255) NULL"); } catch {}
+  }
   try { await ensureColumnExists(db, database, "services", "gstClaimable", "VARCHAR(5) NULL"); } catch {}
   // How a reel issue was made: MANUAL (Manual Reel Issue form) or QR (QR scan).
   try { await ensureColumnExists(db, database, "material_issues", "issueMethod", "VARCHAR(20)"); } catch {}

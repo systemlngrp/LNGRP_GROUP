@@ -1882,6 +1882,8 @@ export interface Invoice {
   tallyInvNo?: string;
   tallyInvDate?: string;
   tallyInvId?: string;
+  tallyInvoiceValue?: number | null;
+  tallyEInvoiceNo?: string;
   tallyHold?: string;
   tallyUndoLog?: string;
   updatedBy?: string;
@@ -2018,6 +2020,12 @@ export interface Firm {
   address?: string;
   gstDetails?: string;
   tallyPortNo?: string;
+  /** Bank details printed on the invoice PDF (Billing Master). */
+  bankAccountHolder?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
   routeSourceFirmId?: string;
   routeDestinationFirmId?: string;
   routeSequence?: number;

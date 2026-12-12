@@ -37,6 +37,8 @@ import { FirmTabs, countByFirm } from "../components/FirmTabs";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import * as XLSX from "xlsx";
+import { downloadInvoicePdf } from "../lib/invoicePdf";
+import type { Firm } from "../types";
 
 const tallyNum = (value: unknown): number | null => {
   if (value === null || value === undefined || String(value).trim() === "") return null;
@@ -63,6 +65,11 @@ type InvoiceDetailRow = {
   igst: number;
   amount: number;
   tallyItemAmount: number | null;
+  hsn: string;
+  uom: string;
+  poNumber: string;
+  poDate: string;
+  orderNo: string;
 };
 
 function getInvoiceSortValue(invoiceNo: string) {
@@ -261,6 +268,11 @@ export function InvoicesMaster() {
             igst: Number(storedLine?.igst || 0),
             amount,
             tallyItemAmount: tallyNum((storedLine as any)?.tallyItemAmount),
+            hsn: String((item as any)?.hsnCode || (item as any)?.hsn || "").trim(),
+            uom: String((item as any)?.uom || "PCS").trim(),
+            poNumber: String(order?.poNumber || "").trim(),
+            poDate: String(order?.poDate || "").trim(),
+            orderNo: String(order?.orderNo || "").trim(),
           };
         });
       });
@@ -293,6 +305,11 @@ export function InvoicesMaster() {
         igst: Number(line.igst || 0),
         amount: Number(line.amount || 0),
         tallyItemAmount: tallyNum((line as any).tallyItemAmount),
+        hsn: String((item as any)?.hsnCode || (item as any)?.hsn || "").trim(),
+        uom: String((item as any)?.uom || material?.uom || "PCS").trim(),
+        poNumber: String(lookup.orderById.get(line.orderId as string)?.poNumber || "").trim(),
+        poDate: String(lookup.orderById.get(line.orderId as string)?.poDate || "").trim(),
+        orderNo: String(lookup.orderById.get(line.orderId as string)?.orderNo || "").trim(),
       };
     });
   };
@@ -511,6 +528,44 @@ export function InvoicesMaster() {
   // Excel export at item level: one row per invoice line, for the invoices the
   // current tab, filters and search show (all pages). Invoice-level figures
   // (other charges, round off, grand total) are on the invoice's first row only.
+  const [pdfBusyId, setPdfBusyId] = useState("");
+  const downloadPdf = async (invoice: (typeof sortedInvoices)[number]) => {
+    const firm = (firms as Firm[]).find((row) => row.id === invoice.firmId);
+    if (!firm) { alert("Firm not found for this invoice."); return; }
+    const company = lookup.companyById.get(invoice.companyId) as any;
+    const uniq = (values: string[]) => Array.from(new Set(values.map((v) => String(v || "").trim()).filter(Boolean))).join(", ");
+    const details = invoice.details;
+    setPdfBusyId(invoice.id);
+    try {
+      await downloadInvoicePdf({
+        firm,
+        setting: settings[0],
+        tallyInvNo: String(invoice.tallyInvNo || "").trim(),
+        appInvoiceNo: String(invoice.invoiceNo || "").trim(),
+        invoiceDate: String(invoice.tallyInvDate || invoice.date || ""),
+        eInvoiceNo: String((invoice as any).tallyEInvoiceNo || "").trim(),
+        poNumbers: uniq(details.map((d) => d.poNumber)),
+        poDates: uniq(details.map((d) => (d.poDate ? formatDate(d.poDate) : ""))),
+        orderNos: uniq(details.map((d) => d.orderNo)),
+        truckNos: uniq(details.map((d) => (d.truckNo === "N/A" ? "" : d.truckNo))),
+        slipNos: uniq(details.map((d) => (d.slipNo === "N/A" ? "" : d.slipNo))),
+        transporter: String(invoice.transporter || "").trim(),
+        customer: { name: invoice.companyName || company?.name || "", address: company?.address, gstNo: invoice.gstNo === "N/A" ? "" : invoice.gstNo || company?.gstNo, state: company?.state, pin: company?.pin },
+        shipTo: String(invoice.destination || "").trim(),
+        lines: details.map((d) => ({ erp: d.erp, itemName: d.itemName, hsn: d.hsn, qty: d.qty, uom: d.uom, rate: d.rate, amount: d.amount, gstRate: d.gstRate, cgst: d.cgst, sgst: d.sgst, igst: d.igst })),
+        otherCharges: getOtherCharges(invoice),
+        otherChargesTax: hasTaxableOtherCharges(invoice) ? getOtherChargesGstTotal(invoice) : 0,
+        tcsAmount: Number(invoice.tcsAmount || 0),
+        roundOff: getRoundOff(invoice),
+        grandTotal: getGrandTotal(invoice),
+      });
+    } catch (error) {
+      alert(`Could not make the PDF: ${(error as Error).message}`);
+    } finally {
+      setPdfBusyId("");
+    }
+  };
+
   const exportItemLevel = () => {
     const firmName = new Map(firms.map((firm) => [firm.id, firm.firmName || firm.shortName || ""]));
     const rows: Record<string, string | number>[] = [];
@@ -818,6 +873,14 @@ export function InvoicesMaster() {
                           title="View Full Details"
                         >
                           <FileText size={18} />
+                        </button>
+                        <button
+                          onClick={() => void downloadPdf(invoice)}
+                          disabled={pdfBusyId === invoice.id}
+                          className="rounded border border-rose-700 px-2 py-1 text-[10px] font-black uppercase text-rose-800 hover:bg-rose-50 disabled:opacity-60"
+                          title="Download Invoice PDF"
+                        >
+                          {pdfBusyId === invoice.id ? "..." : "PDF"}
                         </button>
                         {canFullEditInvoice(invoice) && (
                           <button

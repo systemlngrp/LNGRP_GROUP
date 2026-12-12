@@ -24,6 +24,7 @@ export function FirmMaster() {
   const [address, setAddress] = useState("");
   const [gstDetails, setGstDetails] = useState("");
   const [tallyPortNo, setTallyPortNo] = useState("");
+  const [bank, setBank] = useState({ bankAccountHolder: "", bankName: "", bankAccountNo: "", bankIfsc: "", bankBranch: "" });
   const [routeSourceFirmId, setRouteSourceFirmId] = useState("");
   const [routeDestinationFirmId, setRouteDestinationFirmId] = useState("");
   const [routeSequence, setRouteSequence] = useState("1");
@@ -62,6 +63,7 @@ export function FirmMaster() {
     setAddress("");
     setGstDetails("");
     setTallyPortNo("");
+    setBank({ bankAccountHolder: "", bankName: "", bankAccountNo: "", bankIfsc: "", bankBranch: "" });
     setRouteSourceFirmId("");
     setRouteDestinationFirmId("");
     setRouteSequence("1");
@@ -80,6 +82,7 @@ export function FirmMaster() {
     setAddress(firm.address || "");
     setGstDetails(firm.gstDetails || "");
     setTallyPortNo(String(firm.tallyPortNo || ""));
+    setBank({ bankAccountHolder: firm.bankAccountHolder || "", bankName: firm.bankName || "", bankAccountNo: firm.bankAccountNo || "", bankIfsc: firm.bankIfsc || "", bankBranch: firm.bankBranch || "" });
     setRouteSourceFirmId(String(firm.routeSourceFirmId || ""));
     setRouteDestinationFirmId(String(firm.routeDestinationFirmId || ""));
     setRouteSequence(String(firm.routeSequence || 1));
@@ -129,6 +132,11 @@ export function FirmMaster() {
         address: address.trim() || undefined,
         gstDetails: gstDetails.trim() || undefined,
         tallyPortNo: normalizedPort || undefined,
+        bankAccountHolder: bank.bankAccountHolder.trim() || undefined,
+        bankName: bank.bankName.trim() || undefined,
+        bankAccountNo: bank.bankAccountNo.trim() || undefined,
+        bankIfsc: bank.bankIfsc.trim().toUpperCase() || undefined,
+        bankBranch: bank.bankBranch.trim() || undefined,
         routeSourceFirmId: routeSourceFirmId || undefined,
         routeDestinationFirmId: routeDestinationFirmId || undefined,
         routeSequence: Math.max(1, Number(routeSequence) || 1),
@@ -195,6 +203,17 @@ export function FirmMaster() {
             <div className="flex flex-col space-y-1">
               <label className="font-bold text-black">Tally Port No</label>
               <input value={tallyPortNo} onChange={(event) => setTallyPortNo(event.target.value.replace(/\D/g, "").slice(0, 5))} inputMode="numeric" className={inputClass} />
+            </div>
+            <div className="md:col-span-2 border-t-2 border-black pt-4">
+              <h3 className="font-bold text-black">Bank Details (printed on invoice PDF)</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+                {([["bankAccountHolder", "Account Name"], ["bankName", "Bank Name"], ["bankAccountNo", "Account No."], ["bankIfsc", "IFSC"], ["bankBranch", "Branch"]] as const).map(([key, label]) => (
+                  <div key={key} className="flex flex-col space-y-1">
+                    <label className="font-bold text-black">{label}</label>
+                    <input value={bank[key]} onChange={(event) => setBank((prev) => ({ ...prev, [key]: event.target.value }))} className={inputClass} />
+                  </div>
+                ))}
+              </div>
             </div>
 
           </div>
