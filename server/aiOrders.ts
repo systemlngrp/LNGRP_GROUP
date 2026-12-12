@@ -377,7 +377,8 @@ export async function loadCompanies(db: Db): Promise<CompanyRow[]> {
 
 /** NPD items of these parties, each tagged with its party. */
 async function loadCompanyItems(db: Db, companies: CompanyRow[]): Promise<Candidate[]> {
-  const [rows] = await db.query("SELECT `id`, `erp`, `itemName`, `rate`, `companyId`, `customerName` FROM `npd`");
+  // Only active NPD items (owner, 12-Dec-2026): removed items are never picked or offered.
+  const [rows] = await db.query("SELECT `id`, `erp`, `itemName`, `rate`, `companyId`, `customerName` FROM `npd` WHERE COALESCE(NULLIF(TRIM(`syncStatus`), ''), 'active') <> 'removed'");
   const out: Candidate[] = [];
   const seen = new Set<string>();
   for (const company of companies) {

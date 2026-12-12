@@ -48,7 +48,7 @@ function makeDb() {
     CREATE TABLE invoice_line_items (id TEXT PRIMARY KEY, invoiceId TEXT, itemId TEXT, npdId TEXT, rate REAL);
     CREATE TABLE companies (id TEXT PRIMARY KEY, name TEXT, gstNo TEXT, orderFirmId TEXT, active TEXT);
     CREATE TABLE firms (id TEXT PRIMARY KEY, firmName TEXT, shortName TEXT);
-    CREATE TABLE npd (id TEXT PRIMARY KEY, erp TEXT, itemName TEXT, rate TEXT, companyId TEXT, customerName TEXT);
+    CREATE TABLE npd (id TEXT PRIMARY KEY, erp TEXT, itemName TEXT, rate TEXT, companyId TEXT, customerName TEXT, syncStatus TEXT);
     CREATE TABLE orders (id TEXT PRIMARY KEY, orderNo TEXT, orderDate TEXT, firmId TEXT, companyId TEXT, itemId TEXT, itemDescription TEXT, qty REAL, rate REAL, poNumber TEXT, poDate TEXT, status TEXT, aiApproval TEXT, aiTaskId TEXT, orderBy TEXT, aiApprovedBy TEXT);
     CREATE TABLE orders_schedule (id TEXT PRIMARY KEY, orderId TEXT, scheduledDate TEXT, qty REAL);
     CREATE TABLE order_qty_requests (id TEXT PRIMARY KEY, orderId TEXT, status TEXT);
@@ -60,7 +60,7 @@ function makeDb() {
     INSERT INTO companies VALUES ('c1', 'Emami Limited', '18AAACE1234F1Z5', '', 'Yes'),
       ('c2', 'ITC Limited Foods Division', '18AAACI1111A1Z1', 'fk', 'Yes'),
       ('c3', 'ITC Limited Foods Division – (Integrated Foods)', '18AAACI1111A1Z1', 'fk', 'Yes');
-    INSERT INTO npd VALUES ('i1', '90011', 'Emami 5 Ply Master Box 450x300x250', '12', 'c1', 'Emami Limited'),
+    INSERT INTO npd (id, erp, itemName, rate, companyId, customerName) VALUES ('i1', '90011', 'Emami 5 Ply Master Box 450x300x250', '12', 'c1', 'Emami Limited'),
       ('i2', '90012', 'Emami 3 Ply Shipper 300x200x150', '8', 'c1', 'Emami Limited');
   `);
   return { db: { query } as any, sqlite };
@@ -238,7 +238,7 @@ describe("AI orders", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     const now = new Date().toISOString();
     sqlite.exec(`INSERT INTO companies VALUES ('c9', 'Clenovate Technology', '', '', 'Yes');
-      INSERT INTO npd VALUES ('i9', '77001', 'Centrol 500 ml Box', '9', 'c9', 'Clenovate Technology');`);
+      INSERT INTO npd (id, erp, itemName, rate, companyId, customerName) VALUES ('i9', '77001', 'Centrol 500 ml Box', '9', 'c9', 'Clenovate Technology');`);
     sqlite.prepare("INSERT INTO mail_messages (id, sender, subject, bodyText, receivedAt, uniqueKey, primaryMailbox, processStatus) VALUES (?, ?, ?, ?, ?, ?, 'whatsapp', 'Tasked')")
       .run("w1", "Abhijit <919800000000@whatsapp>", "Clenovate technology:", "Clenovate technology: Centrol 500 ml 500 pcs, delivery tomorrow", now, "wa:1");
     sqlite.prepare("INSERT INTO mail_attachments (id, mailId, filename, mimeType, localPath) VALUES ('a1', 'w1', 'PO-212.pdf', 'application/pdf', 'wa/x.pdf')").run();
