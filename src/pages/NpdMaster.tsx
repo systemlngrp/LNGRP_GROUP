@@ -58,6 +58,8 @@ function formatStockValue(rate: NpdRecord[string], balance: NpdRecord[string]) {
   return (rateNumber * balanceNumber).toFixed(2);
 }
 
+const isInactiveRow = (row: any) => String(row?.syncStatus || "active").trim().toLowerCase() === "removed";
+
 export function NpdMaster() {
   const { loading: authLoading, user } = useAuth();
   const isAdmin = String(user?.role || "").trim().toLowerCase() === "admin";
@@ -74,6 +76,9 @@ export function NpdMaster() {
   const [pageSize, setPageSize] = useState(50);
   // Column filters (run on the server so totals and pages stay right).
   const [npdFilters, setNpdFilters] = useState<Record<string, string>>({});
+  // Active / Inactive in the app (owner, 12-Dec-2026); Inactive = syncStatus "removed".
+  const [activeFilter, setActiveFilter] = useState<"all" | "active" | "removed">("all");
+  const [statusSaving, setStatusSaving] = useState<Record<string, boolean>>({});
   const [filterOptions, setFilterOptions] = useState<Record<string, string[]>>({});
   const [exporting, setExporting] = useState(false);
   // Column sort: the server sorts the whole filtered list before paging.
@@ -156,7 +161,7 @@ export function NpdMaster() {
           pageSize: String(pageSize),
         });
         if (customSearchTerm) params.set("search", customSearchTerm);
-        params.set("status", "all");
+        params.set("status", activeFilter);
         Object.entries(npdFilters).forEach(([key, value]) => { if (value) params.set(key, value); });
         if (!Object.keys(filterOptions).length) params.set("options", "1");
         applySortParams(params, sort);
@@ -198,7 +203,7 @@ export function NpdMaster() {
     },
     // filterOptions is only read to ask for the choices once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [authLoading, page, pageSize, searchTerm, npdFilters, sort]
+    [authLoading, page, pageSize, searchTerm, npdFilters, sort, activeFilter]
   );
 
   // Excel: every row matching the search and filters, fetched page by page.
@@ -209,7 +214,7 @@ export function NpdMaster() {
       const token = window.localStorage.getItem("authToken") || "";
       const all: NpdRecord[] = [];
       for (let next = 1; next < 500; next += 1) {
-        const params = new URLSearchParams({ page: String(next), pageSize: "1000", status: "all" });
+        const params = new URLSearchParams({ page: String(next), pageSize: "1000", status: activeFilter });
         if (searchTerm) params.set("search", searchTerm);
         Object.entries(npdFilters).forEach(([key, value]) => { if (value) params.set(key, value); });
         applySortParams(params, sort);
@@ -224,6 +229,7 @@ export function NpdMaster() {
       const XLSX = await import("xlsx");
       const data = all.map((row, index) => Object.fromEntries([
         ["SL No", index + 1],
+        ["Status", isInactiveRow(row) ? "Inactive" : "Active"],
         ...tableColumns.map((column) => [column.label, row[column.key] ?? ""]),
         ...displayFirms.flatMap((firm) => firmColumnsFor(firm).map((column) => [`${firm.firmName} ${column.label}`, row.firmStocks?.[firm.id]?.[column.key] ?? ""])),
       ]));
@@ -428,6 +434,28 @@ export function NpdMaster() {
     }
   };
 
+  const toggleActive = async (row: NpdRecord) => {
+    const makeActive = isInactiveRow(row);
+    if (!window.confirm(`${makeActive ? "Make Active" : "Make Inactive"}: ${row.itemName || row.erp || ""}?${makeActive ? "" : " It will no longer be offered in the Order Form or to AI orders."}`)) return;
+    setStatusSaving((prev) => ({ ...prev, [row.id]: true }));
+    try {
+      const token = window.localStorage.getItem("authToken") || "";
+      const response = await fetch("/api/npd/active-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ ids: [row.id], active: makeActive }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not change the status.");
+      await loadRows(false);
+      window.dispatchEvent(new Event("sync-data-npd"));
+    } catch (error) {
+      alert((error as Error).message || "Could not change the status.");
+    } finally {
+      setStatusSaving((prev) => { const next = { ...prev }; delete next[row.id]; return next; });
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 border-b border-black pb-3">
@@ -463,6 +491,14 @@ export function NpdMaster() {
             </label>
           ))}
           <label className="min-w-0">
+            <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Status</span>
+            <select value={activeFilter} onChange={(e) => { setActiveFilter(e.target.value as any); setPage(1); }} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold">
+              <option value="all">All</option>
+              <option value="active">Active</option>
+              <option value="removed">Inactive</option>
+            </select>
+          </label>
+          <label className="min-w-0">
             <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Consumable</span>
             <select value={npdFilters.consumable || ""} onChange={(e) => setNpdFilter("consumable", e.target.value)} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold">
               <option value="">All</option>
@@ -485,6 +521,7 @@ export function NpdMaster() {
             <thead className="bg-slate-100 divide-x divide-black">
               <tr className="divide-x divide-black">
                 <th rowSpan={2} className="border border-black px-3 py-3 text-right text-xs font-bold uppercase text-black align-top min-w-[72px] whitespace-nowrap">SL No</th>
+                <th rowSpan={2} className="border border-black px-3 py-3 text-left text-xs font-bold uppercase text-black align-top min-w-[110px] whitespace-nowrap">Status</th>
                 {tableColumns.map((column) => (
                   <th rowSpan={2} key={column.key} className="border border-black px-3 py-3 text-left text-xs font-bold uppercase text-black align-top min-w-[92px] max-w-[180px] whitespace-normal break-words">
                     {(() => {
@@ -524,7 +561,7 @@ export function NpdMaster() {
             <tbody className="divide-y divide-black bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={1 + tableColumns.length + firmColumnCount + 1} className="px-6 py-12">
+                  <td colSpan={2 + tableColumns.length + firmColumnCount + 1} className="px-6 py-12">
                     <div className="flex items-center justify-center gap-3 text-black">
                       <span className="font-semibold">Loading NPD items...</span>
                     </div>
@@ -532,13 +569,13 @@ export function NpdMaster() {
                 </tr>
               ) : loadError ? (
                 <tr>
-                  <td colSpan={1 + tableColumns.length + firmColumnCount + 1} className="px-6 py-8 text-center font-semibold text-red-700">
+                  <td colSpan={2 + tableColumns.length + firmColumnCount + 1} className="px-6 py-8 text-center font-semibold text-red-700">
                     {loadError}
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={1 + tableColumns.length + firmColumnCount + 1} className="h-16" aria-label="No records" />
+                  <td colSpan={2 + tableColumns.length + firmColumnCount + 1} className="h-16" aria-label="No records" />
                 </tr>
               ) : (
                 rows.map((row, index) => {
@@ -550,6 +587,14 @@ export function NpdMaster() {
                     <tr key={row.id} className="divide-x divide-black transition-colors hover:bg-slate-50">
                       <td className="border border-black px-3 py-3 text-right text-sm font-bold text-black align-top whitespace-nowrap">
                         {(page - 1) * pageSize + index + 1}
+                      </td>
+                      <td className="border border-black px-3 py-3 text-sm align-top whitespace-nowrap">
+                        <span className={`inline-block rounded px-2 py-0.5 text-xs font-black ${isInactiveRow(row) ? "bg-red-100 text-red-800" : "bg-emerald-100 text-emerald-800"}`}>{isInactiveRow(row) ? "Inactive" : "Active"}</span>
+                        {isAdmin ? (
+                          <button type="button" disabled={Boolean(statusSaving[row.id])} onClick={() => void toggleActive(row)} className="mt-1 block text-[11px] font-bold text-indigo-700 underline disabled:opacity-50">
+                            {statusSaving[row.id] ? "Saving…" : isInactiveRow(row) ? "Make Active" : "Make Inactive"}
+                          </button>
+                        ) : null}
                       </td>
                       {tableColumns.map((column) => {
                         const isWrappedText = column.key === "itemName" || column.key === "customerName";

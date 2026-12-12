@@ -2938,7 +2938,10 @@ app.post("/api/npd-sync", async (req, res) => {
         const insertPlaceholders = columns.map(() => "?").join(", ");
         const updateColumns = columns
           .filter((column) => column !== "id")
-          .map((column) => `\`${column}\` = VALUES(\`${column}\`)`)
+          // An NPD item made Inactive in the app stays Inactive when the sheet sends it again (owner, 12-Dec-2026).
+          .map((column) => config.table === "npd" && column === "syncStatus"
+            ? `\`syncStatus\` = IF(COALESCE(NULLIF(TRIM(\`syncStatus\`), ''), 'active') = 'removed', \`syncStatus\`, VALUES(\`syncStatus\`))`
+            : `\`${column}\` = VALUES(\`${column}\`)`)
           .join(", ");
 
         await conn.query(
@@ -14561,6 +14564,36 @@ async function runQcScoreWhatsappSchedules() {
 
 // NPD APP fixed numbers (Parameters page, Admin only, owner 12-Dec-2026): saved in settings.npdParams
 // as { params, history }; each save adds who / when / what changed.
+// NPD item Active / Inactive in the app (owner, 12-Dec-2026). Inactive uses syncStatus "removed":
+// the Order Form, AI orders and active NPD lists leave the item out; old orders, jobs and
+// invoices keep it. A sheet sync never makes an app-inactive item active again.
+app.post("/api/npd/active-status", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user || user.role !== "Admin") return res.status(403).json({ error: "Admin only" });
+  const active = req.body?.active === true;
+  const clean = (list: unknown) => Array.from(new Set((Array.isArray(list) ? list : []).map((v) => String(v ?? "").trim()).filter(Boolean)));
+  const ids = clean(req.body?.ids);
+  const erps = clean(req.body?.erps);
+  if (!ids.length && !erps.length) return res.status(400).json({ error: "ids or erps required" });
+  if (ids.length + erps.length > 5000) return res.status(400).json({ error: "At most 5000 items at a time." });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "Database unavailable." });
+    const where: string[] = [];
+    const params: string[] = [];
+    if (ids.length) { where.push(`id IN (${ids.map(() => "?").join(",")}) OR npdId IN (${ids.map(() => "?").join(",")})`); params.push(...ids, ...ids); }
+    if (erps.length) { where.push(`erp IN (${erps.map(() => "?").join(",")})`); params.push(...erps); }
+    const [result] = await db.query(
+      `UPDATE \`npd\` SET \`syncStatus\` = ?, \`updatedBy\` = ?, \`updateTimestamp\` = ? WHERE (${where.join(" OR ")}) AND COALESCE(NULLIF(TRIM(\`syncStatus\`), ''), 'active') <> ?`,
+      [active ? "active" : "removed", String(user.name || user.email || "Admin"), new Date().toISOString(), ...params, active ? "active" : "removed"]
+    );
+    markSnapshotTablesChanged(["npd"]);
+    res.json({ ok: true, changed: Number((result as any)?.affectedRows || 0), status: active ? "Active" : "Inactive" });
+  } catch (error) {
+    res.status(500).json({ error: (error as Error).message || "Could not update." });
+  }
+});
+
 app.post("/api/npd-params", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (!user || user.role !== "Admin") return res.status(403).json({ error: "Admin only" });
