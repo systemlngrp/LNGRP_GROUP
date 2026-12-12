@@ -426,6 +426,21 @@ function FieldInput({
   );
 }
 
+// Owner 12-Dec-2026: Operator Name = active users with Role "Operator". A saved name that no longer
+// qualifies (edit) is kept and marked, so old records keep their operator.
+function operatorUserOptions(users: Array<{ name: string; role?: string; status?: string }>, current = "") {
+  const options = users
+    .filter((row) => row.status !== "Inactive" && String(row.role || "").trim().toLowerCase() === "operator" && row.name.trim())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((row) => ({ value: row.name, label: row.name }));
+  const saved = current.trim();
+  if (saved && !options.some((option) => option.value === saved)) {
+    const user = users.find((row) => row.name === saved);
+    options.unshift({ value: saved, label: `${saved} (${user && user.status !== "Inactive" ? "Not Operator" : "Inactive"})` });
+  }
+  return options;
+}
+
 export function PrintingQcForm() {
   useQcTolerances(); // saved QC auto-correction tolerances for the calculations
   const [checks, , , checksApi] = useData<PrintingQcCheck>("printing_qc_checks", []);
@@ -476,14 +491,8 @@ export function PrintingQcForm() {
     () => uniqueOptions(colors.map((color) => color.name)).map((name) => ({ value: name, label: name })),
     [colors]
   );
-  const operatorOptions = useMemo(
-    () =>
-      users
-        .filter((row) => row.status !== "Inactive")
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((row) => ({ value: row.name, label: row.name })),
-    [users]
-  );
+  // Owner 12-Dec-2026: Operator Name lists only active users with Role = Operator.
+  const operatorOptions = useMemo(() => operatorUserOptions(users), [users]);
 
   useEffect(() => {
     setForm((prev) => calculatePrintingQcForm({ ...prev, qcPerson: qcPersonName, pqcNo: nextPqcNo }, settings[0]));
@@ -931,10 +940,7 @@ export function PrintingQcMaster() {
   const editProductionById = useMemo(() => new Map(productions.map((production) => [String(production.id), production])), [productions]);
 
   const colorOptions = useMemo(() => uniqueOptions(colors.map((color) => color.name)).map((name) => ({ value: name, label: name })), [colors]);
-  const operatorOptions = useMemo(
-    () => users.filter((row) => row.status !== "Inactive").sort((a, b) => a.name.localeCompare(b.name)).map((row) => ({ value: row.name, label: row.name })),
-    [users]
-  );
+  const operatorOptions = useMemo(() => operatorUserOptions(users, String(editForm.operatorName || "")), [users, editForm.operatorName]);
 
   const editQcPersonOptions = useMemo(() => {
     const active = users.filter((row) => row.status !== "Inactive" && row.name.trim()).map((row) => ({ value: row.name, label: row.name }));
