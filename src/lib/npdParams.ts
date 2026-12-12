@@ -2,6 +2,9 @@
 // settings.npdParams (JSON); the NPD / PHP / Plate formulas read them through getNpdParams().
 import { useEffect, useState } from "react";
 import { useData } from "../hooks/useData";
+import { compileForFields } from "./npdExpr";
+
+export type FormulaOverride = { formula?: string; showIf?: string; required?: string };
 
 export type NpdParams = {
   takeUp: Record<string, number>;
@@ -10,6 +13,8 @@ export type NpdParams = {
   reelWidth: number;
   rapcAdd: number; singleBoxAdd: number; reelAdd: number; trimAdd: number; nonConvAdd: number;
   partRapcWidth: number; partCutWidth: number; partPlyAdd3: number; partPlyAdd5: number; partMaxUps: number; partRapcAdd: number;
+  /** Admin-edited formulas, keyed "NPD.fieldKey" / "PHP.fieldKey" / "PLATE.fieldKey". */
+  formulas?: Record<string, FormulaOverride>;
 };
 
 export const DEFAULT_NPD_PARAMS: NpdParams = {
@@ -43,11 +48,39 @@ export function parseNpdParams(raw: unknown): NpdParams {
   if (!params || typeof params !== "object") return DEFAULT_NPD_PARAMS;
   const out: any = { ...DEFAULT_NPD_PARAMS, takeUp: { ...DEFAULT_NPD_PARAMS.takeUp } };
   Object.keys(DEFAULT_NPD_PARAMS).forEach((key) => {
+    if (key === "formulas") return;
     if (key === "takeUp") {
       Object.entries(params.takeUp || {}).forEach(([flute, v]) => { if (Number.isFinite(Number(v)) && Number(v) > 0) out.takeUp[flute] = Number(v); });
     } else if (params[key] !== undefined && params[key] !== "" && Number.isFinite(Number(params[key]))) out[key] = Number(params[key]);
   });
+  if (params.formulas && typeof params.formulas === "object") {
+    out.formulas = {};
+    Object.entries(params.formulas).forEach(([key, value]: [string, any]) => {
+      const clean: FormulaOverride = {};
+      (["formula", "showIf", "required"] as const).forEach((part) => { if (typeof value?.[part] === "string" && value[part].trim()) clean[part] = value[part].trim(); });
+      if (Object.keys(clean).length) out.formulas[key] = clean;
+    });
+  }
   return out;
+}
+
+/** Swaps in Admin-edited formulas / show if / required if. A formula that no longer compiles is skipped. */
+export function applyFormulaOverrides<F extends { key: string; label: string; formula?: any; suggest?: any; showIf?: any; required?: any }>(kind: "NPD" | "PHP" | "PLATE", fields: F[]): F[] {
+  const overrides = current.formulas || {};
+  if (!Object.keys(overrides).length) return fields;
+  return fields.map((field) => {
+    const o = overrides[`${kind}.${field.key}`];
+    if (!o) return field;
+    const next: any = { ...field, adminOverride: o };
+    const compile = (src?: string) => { if (!src) return null; try { return compileForFields(src, fields); } catch { return null; } };
+    const f = compile(o.formula);
+    if (f) { if (field.suggest && !field.formula) next.suggest = f; else next.formula = f; }
+    const sh = compile(o.showIf);
+    if (sh) next.showIf = (row: any) => Boolean(sh(row));
+    const rq = compile(o.required);
+    if (rq) next.required = (row: any) => Boolean(rq(row));
+    return next as F;
+  });
 }
 
 export function npdParamsHistory(raw: unknown): Array<{ at: string; by: string; changes: string }> {

@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
-import type { NpdField } from "../components/NpdAppForm";
+import { computeNpdRow, type NpdField } from "../components/NpdAppForm";
+import { compileForFields } from "../lib/npdExpr";
 import { BOX_TYPES, TAKE_UP, npdFields, partFields } from "./NpdApp";
 import NPD_APP_SOURCE from "./NpdApp.tsx?raw";
 import { extractFieldRules } from "../lib/npdAppFormulaText";
@@ -190,6 +191,86 @@ function FixedNumbersEditor({ onClose }: { onClose: () => void }) {
   );
 }
 
+function exactRules(tab: Kind, labelByKey: Map<string, string>) {
+  return extractFieldRules(NPD_APP_SOURCE, tab === "NPD" ? "npdFields" : "partFields", labelByKey, tab === "NPD" ? "" : tab);
+}
+
+const SAMPLE: Record<Kind, Record<string, unknown>> = {
+  NPD: { erp: "94960060", boxType: "RSC", fluteType: "A", noOfParts: 1, lengthId: 543, breadthId: 258, heightId: 215, psL1: 170, psL1Bf: 22, psF1: 140, psF1Bf: 22, psL2: 170, psL2Bf: 22 },
+  PHP: { category: "PHP", fluteType: "B", length: 285, breadth: 213, height: 60, l1: 120, l1Bf: 18, f1: 120, f1Bf: 18, l2: 120, l2Bf: 18, holesOrientationL: 4, holesOrientationW: 3, focOrNonFoc: "FOC" },
+  PLATE: { category: "V PLATE", fluteType: "B+C", length: 335, height: 158, l1: 150, l1Bf: 20, f1: 150, f1Bf: 20, l2: 150, l2Bf: 20, f2: 150, f2Bf: 20, l3: 150, l3Bf: 20 },
+};
+
+/** Admin: replace a field's formula / show if / required if with an AppSheet-style formula (owner, 12-Dec-2026). */
+function FormulaEditor({ tab, exactByKey, onClose }: { tab: Kind; exactByKey: Map<string, { formula?: string; showIf?: string; required?: string }>; onClose: () => void }) {
+  const fields: NpdField[] = useMemo(() => (tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] })), [tab]);
+  const editable = fields.filter((f) => f.formula || f.suggest || f.type !== "custom");
+  const [key, setKey] = useState(editable.find((f) => f.formula)?.key || "");
+  const saved = (getNpdParams().formulas || {})[`${tab}.${key}`] || {};
+  const exact = exactByKey.get(key) || {};
+  const field = fields.find((f) => f.key === key);
+  const [text, setText] = useState<{ formula: string; showIf: string; required: string }>({ formula: "", showIf: "", required: "" });
+  useEffect(() => {
+    setText({ formula: saved.formula || exact.formula || "", showIf: saved.showIf || exact.showIf || "", required: saved.required || exact.required || "" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, tab]);
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  const sample = useMemo(() => computeNpdRow(fields, SAMPLE[tab] as any), [fields, tab]);
+  const check = (src: string) => {
+    if (!src.trim()) return { ok: true, value: "(not changed)" };
+    try { const value = compileForFields(src, fields)(sample as any); return { ok: true, value: typeof value === "number" ? String(Math.round(value * 1000) / 1000) : String(value) }; }
+    catch (error) { return { ok: false, value: (error as Error).message }; }
+  };
+  const canFormula = Boolean(field?.formula || field?.suggest);
+  const checkPart = (part: "formula" | "showIf" | "required") => (text[part].trim() === ((saved as any)[part] || (exact as any)[part] || "").trim() && !(saved as any)[part] ? { ok: true, value: "app formula (not changed)" } : check(text[part]));
+  const results = { formula: canFormula ? checkPart("formula") : { ok: true, value: "" }, showIf: checkPart("showIf"), required: checkPart("required") };
+  const persist = async (next: Record<string, any>, changes: string) => {
+    setSaving(true);
+    try {
+      const params = { ...getNpdParams(), formulas: next };
+      const response = await fetch("/api/npd-params", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` }, body: JSON.stringify({ params, changes }) });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || "Could not save.");
+      setMessage("Saved. Reloading…");
+      setTimeout(() => window.location.reload(), 800);
+    } catch (error) { setMessage((error as Error).message); } finally { setSaving(false); }
+  };
+  const save = () => {
+    if (!results.formula.ok || !results.showIf.ok || !results.required.ok) { setMessage("Fix the formula errors first."); return; }
+    const entry: Record<string, string> = {};
+    if (canFormula && text.formula.trim() && text.formula.trim() !== (exact.formula || "")) entry.formula = text.formula.trim();
+    if (text.showIf.trim() && text.showIf.trim() !== (exact.showIf || "")) entry.showIf = text.showIf.trim();
+    if (text.required.trim() && text.required.trim() !== (exact.required || "")) entry.required = text.required.trim();
+    const all = { ...(getNpdParams().formulas || {}) };
+    if (Object.keys(entry).length) all[`${tab}.${key}`] = entry; else delete all[`${tab}.${key}`];
+    void persist(all, `${tab} ${field?.label}: ${Object.keys(entry).length ? Object.entries(entry).map(([part, value]) => `${part} = ${value}`).join(" | ") : "back to app formula"}`);
+  };
+  const reset = () => { const all = { ...(getNpdParams().formulas || {}) }; delete all[`${tab}.${key}`]; void persist(all, `${tab} ${field?.label}: reset to app formula`); };
+  const box = "w-full rounded border-2 border-slate-300 p-2 font-mono text-xs text-black";
+  const res = (r: { ok: boolean; value: string }) => <div className={`text-xs font-bold ${r.ok ? "text-emerald-800" : "text-red-700"}`}>{r.ok ? `Result on sample: ${r.value}` : `Error: ${r.value}`}</div>;
+  return (
+    <div className="space-y-3 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-4">
+      <div className="text-sm font-black uppercase text-black">Edit formula (Admin) – AppSheet style, e.g. IF([Ply] = 5, [Breadth (OD)] / 2 + 1, [Breadth (OD)] / 2)</div>
+      <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-black">Field
+        <select value={key} onChange={(e) => { setKey(e.target.value); setMessage(""); }} className="rounded border-2 border-slate-300 px-2 py-1">
+          {editable.map((f) => <option key={f.key} value={f.key}>{f.label}{(getNpdParams().formulas || {})[`${tab}.${f.key}`] ? "  (changed by Admin)" : ""}</option>)}
+        </select>
+      </label>
+      {canFormula && <div><div className="text-xs font-black uppercase">{field?.formula ? "Formula" : "Starting value (editable)"}</div><textarea rows={3} className={box} value={text.formula} onChange={(e) => setText({ ...text, formula: e.target.value })} />{res(results.formula)}</div>}
+      <div><div className="text-xs font-black uppercase">Show If (blank = always)</div><textarea rows={2} className={box} value={text.showIf} onChange={(e) => setText({ ...text, showIf: e.target.value })} />{res(results.showIf)}</div>
+      <div><div className="text-xs font-black uppercase">Required If (blank = app rule)</div><textarea rows={2} className={box} value={text.required} onChange={(e) => setText({ ...text, required: e.target.value })} />{res(results.required)}</div>
+      <div className="text-xs text-slate-700">Sample item for the test: {Object.entries(SAMPLE[tab]).map(([k, v]) => `${k} ${v}`).join(", ")}. Current app value on it: <b>{String((sample as any)[key] ?? "")}</b></div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={saving} onClick={save} className="rounded bg-black px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Save</button>
+        <button type="button" disabled={saving} onClick={reset} className="rounded border-2 border-black px-4 py-2 text-sm font-bold">Reset to app formula</button>
+        <button type="button" onClick={onClose} className="rounded border-2 border-slate-400 px-4 py-2 text-sm font-bold">Close</button>
+        {message && <span className="text-sm font-bold text-indigo-900">{message}</span>}
+      </div>
+    </div>
+  );
+}
+
 async function downloadParametersExcel(tab: Kind, rows: any[], columns: Array<{ key: string; label: string }>) {
   const XLSX: any = await import("xlsx-js-style");
   const lib = XLSX.default || XLSX;
@@ -211,11 +292,20 @@ export function NpdAppParameters() {
   const isAdmin = user?.role === "Admin";
   const paramsVersion = useNpdParams();
   const [editing, setEditing] = useState(false);
+  const [editingFormula, setEditingFormula] = useState(false);
+  const exactByKey = useMemo(() => {
+    const fields = tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] });
+    const map = new Map<string, { formula?: string; showIf?: string; required?: string }>();
+    exactRules(tab, new Map(fields.map((f) => [f.key, f.label]))).forEach((rule, key) => map.set(key, { formula: rule.formula || rule.start, showIf: rule.showIf, required: rule.required === "Yes" ? "" : rule.required }));
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, paramsVersion]);
   const rows = useMemo(() => {
     const fields = tab === "NPD" ? npdFields({ companies: [], npdItems: [], colours: [] }) : partFields({ kind: tab, npdItems: [], rows: [], categories: [] });
     // Exact NPD APP formulas, read from the form's own source and written AppSheet-style (owner, 12-Dec-2026).
     const labelByKey = new Map(fields.map((field) => [field.key, field.label]));
-    const exact = extractFieldRules(NPD_APP_SOURCE, tab === "NPD" ? "npdFields" : "partFields", labelByKey, tab === "NPD" ? "" : tab);
+    const exact = exactRules(tab, labelByKey);
+    const overrides = getNpdParams().formulas || {};
     const rules = tab === "NPD" ? NPD_RULES : PART_RULES(tab);
     const sheetCols = APPSHEET_COLUMNS[tab];
     const used = new Set<string>();
@@ -239,9 +329,9 @@ export function NpdAppParameters() {
         shown: r.shown || (field.showIf ? "Sometimes" : "Always"),
         change: r.change || "",
         match: !col ? "Only in NPD APP" : r.change ? "Changed by owner" : "Same",
-        appFormula: exact.get(field.key)?.formula || (exact.get(field.key)?.start ? `${exact.get(field.key)?.start}  (starting value, editable)` : ""),
-        appShowIf: exact.get(field.key)?.showIf || "Always",
-        appRequiredIf: exact.get(field.key)?.required || (field.required === true ? "Yes" : "No"),
+        appFormula: overrides[`${tab}.${field.key}`]?.formula ? `${overrides[`${tab}.${field.key}`]?.formula}  (changed by Admin)` : exact.get(field.key)?.formula || (exact.get(field.key)?.start ? `${exact.get(field.key)?.start}  (starting value, editable)` : ""),
+        appShowIf: overrides[`${tab}.${field.key}`]?.showIf ? `${overrides[`${tab}.${field.key}`]?.showIf}  (changed by Admin)` : exact.get(field.key)?.showIf || "Always",
+        appRequiredIf: overrides[`${tab}.${field.key}`]?.required ? `${overrides[`${tab}.${field.key}`]?.required}  (changed by Admin)` : exact.get(field.key)?.required || (field.required === true ? "Yes" : "No"),
         ...appSheetCells(col),
       };
     });
@@ -285,6 +375,7 @@ export function NpdAppParameters() {
           <h4 className="text-base font-black uppercase text-black">{tab} – fixed numbers</h4>
           <div className="flex gap-2">
             {isAdmin && !editing && <button type="button" onClick={() => setEditing(true)} className="rounded border-2 border-orange-600 px-3 py-1 text-xs font-black text-orange-700">Edit fixed numbers</button>}
+            {isAdmin && !editingFormula && <button type="button" onClick={() => setEditingFormula(true)} className="rounded border-2 border-indigo-600 px-3 py-1 text-xs font-black text-indigo-700">Edit formulas</button>}
             <button type="button" onClick={() => void downloadParametersExcel(tab, rows, columns as any)} className="rounded bg-emerald-700 px-3 py-1 text-xs font-black text-white">Download Excel</button>
           </div>
         </div>
@@ -295,6 +386,7 @@ export function NpdAppParameters() {
         </dl>
       </div>
       {editing && isAdmin && <FixedNumbersEditor onClose={() => setEditing(false)} />}
+      {editingFormula && isAdmin && <FormulaEditor key={tab} tab={tab} exactByKey={exactByKey} onClose={() => setEditingFormula(false)} />}
       <NpdAppList
         key={tab}
         title={`NPD APP – Parameters (${tab})`}

@@ -175,6 +175,7 @@ export function extractFieldRules(source: string, functionName: "npdFields" | "p
       const m = new RegExp(`\\b${name}:\\s*`).exec(scope);
       if (!m) return undefined;
       const raw = readExpression(scope, m.index + m[0].length);
+      if (raw === "req") return "Yes";
       if (!raw || raw === "true" || raw === "false") return raw === "true" ? "Yes" : undefined;
       return toAppSheetStyle(raw, labels, kind);
     };

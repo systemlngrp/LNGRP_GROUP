@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { DEFAULT_NPD_PARAMS, getNpdParams, useNpdParams } from "../lib/npdParams";
+import { DEFAULT_NPD_PARAMS, applyFormulaOverrides, getNpdParams, useNpdParams } from "../lib/npdParams";
 import { NpdAppForm, type NpdField } from "../components/NpdAppForm";
 import { NpdAppLinkedList, NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import { useData } from "../hooks/useData";
@@ -176,7 +176,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
   const sec = (section: string, list: NpdField[]) => list.map((field) => ({ ...field, section }));
   const req = true;
   const notRoll = (row: any) => boxType(row) !== "2 PLY ROLL";
-  return [
+  return applyFormulaOverrides("NPD", [
     ...sec("Item", [
       { key: "boxType", label: "Box Type", type: "enum", options: BOX_TYPES, required: req },
       { key: "customerName", label: "Company Name", type: "enum", options: companyOptions, required: req },
@@ -313,7 +313,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       },
       { key: "reelSize", label: "Reel Size", formula: (row) => (boxType(row) !== "DIE CUT" && n(row.ups) ? (2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + P().reelAdd : "") },
     ]),
-  ];
+  ]);
 }
 
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
@@ -416,7 +416,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
   const firstErp = kind === "PHP" ? 78000007 : 77000014;
   const series = kind === "PHP" ? "78" : "77";
   const sec = (section: string, list: NpdField[]) => list.map((field) => ({ ...field, section }));
-  return [
+  return applyFormulaOverrides(kind, [
     ...sec("Item", [
       // Owner, 9-Dec-2026: ERP Item Code is locked = last code of its own series + 1 (PHP 78…, Plate 77…);
       // a saved item keeps its code. Master ERP is locked to the NPD the item was added from.
@@ -501,7 +501,7 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
       { key: "nonFocRate", label: "If Non FOC then Rate", type: "number", ...(kind === "PHP" ? { showIf: (row: any) => up(row.focOrNonFoc) === "NON FOC", required: (row: any) => up(row.focOrNonFoc) === "NON FOC" } : {}) },
       ...(kind === "PLATE" ? [{ key: "deviation", label: "Deviation" } as NpdField] : []),
     ]),
-  ];
+  ]);
 }
 
 function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
