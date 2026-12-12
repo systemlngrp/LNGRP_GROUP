@@ -186,10 +186,16 @@ async function taskRemark(db, taskId, remark) {
 }
 /** A receipt already in the register (not rejected) for the same payment, or null. */
 export async function duplicateReceipt(db, input) {
-    if (!input.companyId)
-        return null;
-    const [rows] = await db.query("SELECT `id`, `receiptNo`, `reference`, `netAmount`, `receiptDate`, `status` FROM `receipts` WHERE `companyId` = ? AND `status` <> 'Rejected' AND `id` <> ?", [input.companyId, input.excludeId || ""]);
+    // A payment whose customer is not decided yet is still checked (12-Dec-2026): the same UTR on any
+    // receipt, or the same amount and date on another undecided one (the same advice in two mails).
+    const [rows] = input.companyId
+        ? await db.query("SELECT `id`, `receiptNo`, `reference`, `netAmount`, `receiptDate`, `status` FROM `receipts` WHERE `companyId` = ? AND `status` <> 'Rejected' AND `id` <> ?", [input.companyId, input.excludeId || ""])
+        : await db.query("SELECT `id`, `receiptNo`, `reference`, `netAmount`, `receiptDate`, `status`, `companyId` FROM `receipts` WHERE `status` <> 'Rejected' AND `id` <> ?", [input.excludeId || ""]);
     const ref = looseRef(input.reference);
+    if (!input.companyId) {
+        return rows.find((row) => (ref.length >= 6 && looseRef(row.reference) === ref)
+            || (!String(row.companyId || "") && Math.abs(num(row.netAmount) - input.net) < 0.01 && input.net > 0 && String(row.receiptDate || "") === input.date && Boolean(input.date))) || null;
+    }
     return rows.find((row) => (ref.length >= 6 && looseRef(row.reference) === ref)
         || (Math.abs(num(row.netAmount) - input.net) < 0.01 && input.net > 0 && String(row.receiptDate || "") === input.date && Boolean(input.date))) || null;
 }
@@ -240,10 +246,10 @@ async function saveLines(db, receiptId, lines) {
 async function savePayment(db, job, payment, companies, firms, source) {
     const { company, reason } = matchCompany(companies, payment.payerName, payment.payerGstin);
     const date = payment.paymentDate;
-    if (company) {
-        const dup = await duplicateReceipt(db, { companyId: company.id, reference: payment.reference, net: payment.net, date });
+    {
+        const dup = await duplicateReceipt(db, { companyId: company?.id || "", reference: payment.reference, net: payment.net, date });
         if (dup) {
-            await taskRemark(db, job.taskId, `AI: payment of ${rupees(payment.net)} from ${company.name}${payment.reference ? ` (ref ${payment.reference})` : ""} is already in the receipts (${dup.receiptNo || "pending approval"}); not added again.`);
+            await taskRemark(db, job.taskId, `AI: payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the payer"}${payment.reference ? ` (ref ${payment.reference})` : ""} is already in the receipts (${dup.receiptNo || "pending approval"}); not added again.`);
             return "duplicate";
         }
     }
