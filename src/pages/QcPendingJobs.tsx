@@ -84,7 +84,7 @@ export function QcPendingJobs({ stage }: { stage: QcPendingStage }) {
       {!source && !error && <div className="text-sm font-semibold text-slate-600">Loading…</div>}
       {source && (
         // One list, no pages; header stays on top while scrolling (owner, 12-Dec-2026).
-        <div className="max-h-[calc(100vh-230px)] overflow-auto rounded border-2 border-black">
+        <div data-disable-table-pagination="true" className="max-h-[calc(100vh-230px)] overflow-auto rounded border-2 border-black">
           <table className="w-full table-auto text-xs sm:text-sm">
             <thead className="sticky top-0 z-10 bg-slate-800 text-left text-[11px] font-black uppercase text-white">
               <tr>
