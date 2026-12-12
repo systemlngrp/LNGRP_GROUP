@@ -38,6 +38,16 @@ import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import * as XLSX from "xlsx";
 
+const tallyNum = (value: unknown): number | null => {
+  if (value === null || value === undefined || String(value).trim() === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+const tallyMoney = (value: unknown) => {
+  const n = tallyNum(value);
+  return n === null ? "-" : n.toLocaleString(undefined, { minimumFractionDigits: 2 });
+};
+
 type InvoiceDetailRow = {
   id: string;
   itemId: string;
@@ -52,6 +62,7 @@ type InvoiceDetailRow = {
   sgst: number;
   igst: number;
   amount: number;
+  tallyItemAmount: number | null;
 };
 
 function getInvoiceSortValue(invoiceNo: string) {
@@ -249,6 +260,7 @@ export function InvoicesMaster() {
             sgst: Number(storedLine?.sgst || 0),
             igst: Number(storedLine?.igst || 0),
             amount,
+            tallyItemAmount: tallyNum((storedLine as any)?.tallyItemAmount),
           };
         });
       });
@@ -280,6 +292,7 @@ export function InvoicesMaster() {
         sgst: Number(line.sgst || 0),
         igst: Number(line.igst || 0),
         amount: Number(line.amount || 0),
+        tallyItemAmount: tallyNum((line as any).tallyItemAmount),
       };
     });
   };
@@ -463,6 +476,8 @@ export function InvoicesMaster() {
       case "date": return invoice.date || "";
       case "tallyInvNo": return invoice.tallyInvNo || "";
       case "tallyInvDate": return invoice.tallyInvDate || "";
+      case "tallyInvoiceValue": return tallyNum((invoice as any).tallyInvoiceValue) ?? -Infinity;
+      case "tallyEInvoiceNo": return String((invoice as any).tallyEInvoiceNo || "");
       case "tallyTimestamp": return invoice.tallyTimestamp || "";
       case "tallyBy": return invoice.tallyBy || "";
       case "tallySyncRemark": return invoice.tallySyncRemark || "";
@@ -523,9 +538,12 @@ export function InvoicesMaster() {
           SGST: line ? line.sgst : "",
           IGST: line ? line.igst : "",
           "Line Total": line ? Math.round((line.amount + line.cgst + line.sgst + line.igst) * 100) / 100 : "",
+          "Tally Item Amount": line && line.tallyItemAmount !== null ? line.tallyItemAmount : "",
           "Other Charges": first ? getOtherCharges(invoice) : "",
           "Round Off": first ? getRoundOff(invoice) : "",
           "Invoice Total": first ? invoice.grandTotal : "",
+          "Tally Invoice Value": first && tallyNum((invoice as any).tallyInvoiceValue) !== null ? tallyNum((invoice as any).tallyInvoiceValue)! : "",
+          "Tally E-Invoice No": first ? String((invoice as any).tallyEInvoiceNo || "") : "",
           "Tally Posted": invoice.tallyTimestamp ? "Yes" : "No",
         });
       });
@@ -667,13 +685,15 @@ export function InvoicesMaster() {
               <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Amount Before GST"} sortKey="totalBeforeGst" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"GST"} sortKey="gst" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Total Amount"} sortKey="grandTotal" sort={sort} onToggle={toggleSort} align="right" /></th>
+              <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Invoice Value"} sortKey="tallyInvoiceValue" sort={sort} onToggle={toggleSort} align="right" /></th>
+              <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally E-Invoice No"} sortKey="tallyEInvoiceNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-center text-xs font-bold text-black uppercase tracking-wider">Action</th>
             </tr>
           </thead>
           <tbody className="bg-white divide-y divide-black">
             {paginatedInvoices.length === 0 ? (
               <tr>
-                <td colSpan={15} className="px-6 py-12 text-center text-slate-500 italic">
+                <td colSpan={17} className="px-6 py-12 text-center text-slate-500 italic">
                   No invoices found.
                 </td>
               </tr>
@@ -754,6 +774,12 @@ export function InvoicesMaster() {
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-bold text-indigo-700">
                       {getGrandTotal(invoice).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-bold text-slate-900">
+                      {tallyMoney((invoice as any).tallyInvoiceValue)}
+                    </td>
+                    <td className="px-4 py-4 text-xs font-bold text-slate-900 break-all max-w-[220px]">
+                      {String((invoice as any).tallyEInvoiceNo || "").trim() || "-"}
+                    </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       <div className="flex justify-center gap-2">
                         {canInlineEditInvoice(invoice) && (
@@ -832,7 +858,7 @@ export function InvoicesMaster() {
                   </tr>
                   {expandedRows.has(invoice.id) && (
                     <tr className="bg-slate-50">
-                      <td colSpan={15} className="px-4 py-3">
+                      <td colSpan={17} className="px-4 py-3">
                         <div className="border-2 border-black rounded overflow-x-auto overflow-y-hidden shadow-sm">
                           <table className="min-w-[1100px] divide-y divide-black">
                             <thead className="sticky top-0 z-30 bg-slate-200">
@@ -845,12 +871,13 @@ export function InvoicesMaster() {
                                 <th className="px-3 py-2 text-right text-[10px] font-black uppercase w-24">Rate</th>
                                 <th className="px-3 py-2 text-right text-[10px] font-black uppercase w-20">GST %</th>
                                 <th className="px-3 py-2 text-right text-[10px] font-black uppercase w-32">Total</th>
+                                <th className="px-3 py-2 text-right text-[10px] font-black uppercase w-32">Tally Item Amount</th>
                               </tr>
                             </thead>
                             <tbody className="bg-white divide-y divide-black">
                               {invoice.details.length === 0 ? (
                                 <tr>
-                                  <td colSpan={8} className="px-3 py-4 text-center text-xs text-slate-500 italic">
+                                  <td colSpan={9} className="px-3 py-4 text-center text-xs text-slate-500 italic">
                                     No item breakup found for this invoice.
                                   </td>
                                 </tr>
@@ -874,6 +901,7 @@ export function InvoicesMaster() {
                                       <td className="px-3 py-2 text-xs text-right font-bold">
                                         {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                                       </td>
+                                      <td className="px-3 py-2 text-xs text-right font-bold">{tallyMoney(line.tallyItemAmount)}</td>
                                     </tr>
                                   );
                                 })
