@@ -19776,6 +19776,64 @@ async function addScheduleToOrder(conn, input) {
 // Order-level Cancel Qty (owner, 8-Dec-2026): the only way to cancel qty from an order. Admin
 // or users with "Cancel Qty" permission. Only qty not yet scheduled can be cancelled; cancel
 // a schedule first to free scheduled qty. Logged in the Cancel Master.
+// Admin: reverse (part of) an order-level cancel. The order's cancelledQty goes down, a Scheduled
+// order with qty to schedule again goes back to Pending Scheduling, a remark is added and Cancel
+// Master gets a negative "Cancel reversed" entry next to the original (owner, 12-Dec-2026).
+app.post("/api/orders/:id/reverse-cancel", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can reverse a cancel." });
+    const qty = Number(req.body?.qty);
+    const remark = String(req.body?.remark || "").trim().slice(0, 1000);
+    if (!Number.isFinite(qty) || qty <= 0)
+        return res.status(400).json({ error: "Enter the quantity to restore." });
+    if (!remark)
+        return res.status(400).json({ error: "Remark is required." });
+    const db = await getPool().catch(() => null);
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureScheduleCancelTable(db);
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [orderRows] = await conn.query("SELECT id, orderNo, orderDate, qty, cancelledQty, status, firmId, companyId, erpCode, remarks FROM `orders` WHERE id = ? LIMIT 1 FOR UPDATE", [String(req.params.id || "")]);
+        const order = orderRows[0];
+        if (!order) {
+            await conn.rollback();
+            return res.status(404).json({ error: "Order not found." });
+        }
+        const cancelled = Number(order.cancelledQty || 0);
+        if (qty > cancelled + 1e-9) {
+            await conn.rollback();
+            return res.status(400).json({ error: `Only ${cancelled} is cancelled on this order.` });
+        }
+        const who = String(user.name || user.email || "User");
+        const at = new Date().toISOString();
+        const newCancelled = Number((cancelled - qty).toFixed(2));
+        const [scheduleRows] = await conn.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [order.id]);
+        const use = orderScheduleUse({ ...order, cancelledQty: newCancelled }, scheduleRows);
+        const status = String(order.status || "") === "Scheduled" && use.yetToSchedule > 1e-9 ? "Pending Scheduling" : String(order.status || "");
+        const remarks = [String(order.remarks || "").trim(), `Cancel of ${qty} reversed on ${at.slice(0, 10).split("-").reverse().join("-")} by ${who}: ${remark}`].filter(Boolean).join(" | ");
+        await conn.query("UPDATE `orders` SET cancelledQty = ?, status = ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newCancelled, status, remarks, who, at, order.id]);
+        await conn.query("INSERT INTO `schedule_cancel_logs` (id, at, firmId, scheduleId, scheduleNo, scheduledDate, orderId, orderNo, companyId, erpCode, qty, remark, source, byName, byUserId) VALUES (?, ?, ?, '', 'ORDER', NULL, ?, ?, ?, ?, ?, ?, 'Cancel reversed', ?, ?)", [crypto.randomUUID(), at, order.firmId || null, order.id, order.orderNo || null, order.companyId || null, order.erpCode || null, -qty, remark, who, String(user.id || "") || null]);
+        await conn.commit();
+        publishRealtimeDataChange(["orders", "schedule_cancel_logs"]);
+        return res.json({ ok: true, cancelledQty: newCancelled, status, yetToSchedule: use.yetToSchedule });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        console.error("[order-reverse-cancel] failed", error.message);
+        return res.status(500).json({ error: "Unable to reverse the cancel." });
+    }
+    finally {
+        conn.release();
+    }
+});
 app.post("/api/orders/:id/cancel-qty", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
