@@ -642,7 +642,7 @@ export function InvoicesMaster() {
       if (missing.labels.length) { skipped.push(`${record.coaNo} (fields missing: ${missing.labels.slice(0, 4).join(", ")}${missing.labels.length > 4 ? "…" : ""})`); return; }
       const pdfFirmId = String(record.headerData?.pdfFirmId || "");
       const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
-      htmls.push(buildCoaPrintHtml(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) }));
+      htmls.push(buildCoaPrintHtml(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) }, { forPdf: true }));
     });
     return { htmls, skipped };
   };

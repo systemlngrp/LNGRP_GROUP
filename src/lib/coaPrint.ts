@@ -116,13 +116,14 @@ function mergeNotNeeded(row: CoaTemplateRow, notNeeded: Set<string>): CoaTemplat
   return cells;
 }
 
+let plainEmptyCells = false;
 function renderRows(record: CoaRecord, rows: CoaTemplateRow[], serials: Map<string, string> = new Map(), notNeeded: Set<string> = new Set()) {
   return rows.map((row) => `<tr>${mergeNotNeeded(row, notNeeded).map((cell) => {
     if (serials.has(cell.id)) cell = { ...cell, label: serials.get(cell.id) };
     // Data cells are tinted only while empty (a reminder to fill them);
     // filled cells print white. Label/header cells keep their colour.
     const value = String(cellValue(record, cell) ?? "").trim();
-    const background = cell.kind === "static" || !value ? cell.background : "";
+    const background = cell.kind === "static" ? cell.background : !value && !plainEmptyCells ? cell.background : "";
     const styles = [
       background ? `background:${background}` : "",
       cell.color ? `color:${cell.color}` : "",
@@ -143,7 +144,16 @@ export function coaIssuerName(name: unknown) {
 
 export type CoaIssuer = { name?: string; address?: string; gst?: string; logo?: string };
 
-export function buildCoaPrintHtml(record: CoaRecord, issuer: CoaIssuer = {}) {
+/** forPdf (invoice PDF, owner 14-Dec-2026): firm header instead of the letter-pad space, empty cells white. */
+export function buildCoaPrintHtml(record: CoaRecord, issuer: CoaIssuer = {}, opts: { forPdf?: boolean } = {}) {
+  if (opts.forPdf) {
+    record = { ...record, headerData: { ...(record.headerData || {}), letterPad: "No" } } as CoaRecord;
+    plainEmptyCells = true;
+    try { return buildCoaPrintHtmlInner(record, issuer); } finally { plainEmptyCells = false; }
+  }
+  return buildCoaPrintHtmlInner(record, issuer);
+}
+function buildCoaPrintHtmlInner(record: CoaRecord, issuer: CoaIssuer = {}) {
   const layout = record.templateSnapshot;
   const printableRows = printableParameterRows(record, layout.parameterRows || []);
   const notNeededObservations = coaNotNeededObservationIds(layout, (cell) => String(cellValue(record, cell) ?? ""));
