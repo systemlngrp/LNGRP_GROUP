@@ -4725,6 +4725,14 @@ async function ensureInterFirmSchema(db, database) {
     }
     catch { }
     try {
+        await ensureColumnExists(db, database, "invoices", "tallyAckDate", "VARCHAR(32) NULL");
+    }
+    catch { }
+    try {
+        await ensureColumnExists(db, database, "invoices", "tallyEwayBillNo", "VARCHAR(255) NULL");
+    }
+    catch { }
+    try {
         await ensureColumnExists(db, database, "invoice_line_items", "tallyItemAmount", "DECIMAL(16,2) NULL");
     }
     catch { }
