@@ -44,6 +44,8 @@ export type InvoicePdfData = {
   tcsAmount: number;
   roundOff: number;
   grandTotal: number;
+  /** COA print pages (full HTML documents) added after the invoice as portrait A4 pages. */
+  coaHtmls?: string[];
 };
 
 const money = (n: number) => (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -88,6 +90,9 @@ export async function downloadInvoicePdf(data: InvoicePdfData) {
     if (copy > 0) doc.addPage();
     copyStartPageNo = doc.getNumberOfPages();
     drawInvoiceCopy(doc, data, COPIES[copy], logo);
+  }
+  for (const html of data.coaHtmls || []) {
+    try { await addHtmlAsPortraitPages(doc, html); } catch (error) { console.warn("[Invoice PDF] COA page", error); }
   }
   const safe = (s: string) => String(s || "").replace(/[\\/:*?"<>|]+/g, "-").trim();
   doc.save(`${safe(data.tallyInvNo || data.appInvoiceNo)}_${safe(data.customer.name).slice(0, 40)}.pdf`);
@@ -390,3 +395,37 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
 
 function byHsnCount(data: InvoicePdfData) { return new Set(data.lines.map((l) => `${l.hsn || "-"}|${l.gstRate}`)).size; }
 function copyStartPage(_doc: jsPDF) { return copyStartPageNo; }
+
+/** Renders a full HTML page (the COA print) in a hidden frame and adds it as portrait A4 page(s). */
+async function addHtmlAsPortraitPages(doc: jsPDF, html: string) {
+  const { default: html2canvas } = await import("html2canvas");
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;left:-10000px;top:0;width:794px;height:1123px;border:0;visibility:hidden";
+  document.body.appendChild(frame);
+  try {
+    const fdoc = frame.contentDocument!;
+    fdoc.open(); fdoc.write(html.replace(/<script[\s\S]*?<\/script>/gi, "")); fdoc.close();
+    await new Promise((r) => setTimeout(r, 50));
+    await Promise.all(Array.from(fdoc.images).map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
+    await new Promise((r) => setTimeout(r, 100));
+    const body = fdoc.body;
+    frame.style.height = `${Math.max(1123, fdoc.documentElement.scrollHeight)}px`;
+    const canvas = await html2canvas(body, { scale: 2, backgroundColor: "#ffffff", useCORS: true, windowWidth: 794, windowHeight: Math.max(1123, fdoc.documentElement.scrollHeight) });
+    const pageW = 210, pageH = 297, margin = 6;
+    const imgW = pageW - margin * 2;
+    const pxPerMm = canvas.width / imgW;
+    const sliceHpx = Math.floor((pageH - margin * 2) * pxPerMm);
+    for (let top = 0; top < canvas.height; top += sliceHpx) {
+      const h = Math.min(sliceHpx, canvas.height - top);
+      const part = document.createElement("canvas");
+      part.width = canvas.width; part.height = h;
+      const ctx = part.getContext("2d")!;
+      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, part.width, h);
+      ctx.drawImage(canvas, 0, top, canvas.width, h, 0, 0, canvas.width, h);
+      doc.addPage("a4", "p");
+      doc.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", margin, margin, imgW, h / pxPerMm, undefined, "FAST");
+    }
+  } finally {
+    frame.remove();
+  }
+}

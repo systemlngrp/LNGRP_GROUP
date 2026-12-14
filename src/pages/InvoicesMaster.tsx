@@ -550,7 +550,11 @@ export function InvoicesMaster() {
     const details = invoice.details;
     setPdfBusyId(invoice.id);
     try {
+      // Owner, 14-Dec-2026: the invoice's COA(s) go in the same PDF as portrait pages after the invoice.
+      let coa = { htmls: [] as string[], skipped: [] as string[] };
+      try { coa = await invoiceCoaHtmls(invoice); } catch { coa.skipped.push("COAs could not be loaded"); }
       await downloadInvoicePdf({
+        coaHtmls: coa.htmls,
         firm,
         setting: settings[0],
         tallyInvNo: String(invoice.tallyInvNo || "").trim(),
@@ -575,6 +579,7 @@ export function InvoicesMaster() {
         roundOff: getRoundOff(invoice),
         grandTotal: getGrandTotal(invoice),
       });
+      if (coa.skipped.length) alert(`COA not added to the PDF:\n${coa.skipped.join("\n")}`);
     } catch (error) {
       alert(`Could not make the PDF: ${(error as Error).message}`);
     } finally {
@@ -618,6 +623,28 @@ export function InvoicesMaster() {
       if (firstWindow && !firstWindow.closed && !(firstWindow as any).__coaShown) firstWindow.close();
       setCoaBusyId("");
     }
+  };
+  /** COA print HTML for every printable COA of the invoice (for the invoice PDF). */
+  const invoiceCoaHtmls = async (invoice: (typeof sortedInvoices)[number]) => {
+    const key = (v: unknown) => String(v || "").toUpperCase().replace(/\s+/g, "");
+    const numbers = new Set([key(invoice.tallyInvNo), key(invoice.invoiceNo)].filter(Boolean));
+    const response = await fetch("/api/coa-records", { headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` } });
+    const body = await response.json().catch(() => []);
+    const records: any[] = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
+    const htmls: string[] = [];
+    const skipped: string[] = [];
+    records.filter((record) => {
+      if (String(record.status || "").toLowerCase() === "cancelled") return false;
+      const invoiceId = String(record.headerData?.invoiceId || record.invoiceId || "");
+      return invoiceId === invoice.id || numbers.has(key(record.invoiceNo ?? record.headerData?.invoiceNo));
+    }).forEach((record) => {
+      const missing = record.status === "Final" ? { labels: [] as string[] } : coaMissingFields(record);
+      if (missing.labels.length) { skipped.push(`${record.coaNo} (fields missing: ${missing.labels.slice(0, 4).join(", ")}${missing.labels.length > 4 ? "…" : ""})`); return; }
+      const pdfFirmId = String(record.headerData?.pdfFirmId || "");
+      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+      htmls.push(buildCoaPrintHtml(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) }));
+    });
+    return { htmls, skipped };
   };
   const openInvoiceCoas = async (invoice: (typeof sortedInvoices)[number], firstWindow: Window | null) => {
     const key = (v: unknown) => String(v || "").toUpperCase().replace(/\s+/g, "");
