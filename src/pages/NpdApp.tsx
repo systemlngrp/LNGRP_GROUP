@@ -353,6 +353,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const [form, setFormState] = useState<{ record: any | null } | null>(null);
   // Owner, 14-Dec-2026: "NPD Item Form" menu opens a new NPD Item form straight away (once data is loaded).
   const openedRef = React.useRef(false);
+  const [formKey, setFormKey] = useState(0);
   React.useEffect(() => {
     if (!openForm || openedRef.current || loading || !npdItems.length) return;
     openedRef.current = true;
@@ -409,8 +410,10 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || isIncompleteNpd(row)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
-    {form && <NpdAppForm title="NPD Item" fields={fields} record={form.record} onClose={() => setForm(null)} />}
+    {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} onClose={() => { if (openForm) { setFormKey((k) => k + 1); setForm({ record: null }); } else setForm(null); }} />}
+    {openForm && !form && <div className="p-6 text-sm font-semibold text-slate-700">Loading NPD Item form…</div>}
     {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
+    {!openForm && (
     <NpdAppList
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}
@@ -427,6 +430,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
         { title: "Plate Items", render: (npd) => <NpdAppLinkedList rows={childrenOf(npd, plateItems)} empty={s(npd.whetherPlateApplicable) === "Yes" ? "Plate is applicable, but no Plate item is made yet." : "No Plate item."} label={childLabel} /> },
       ]}
     />
+    )}
     </>
   );
 }
