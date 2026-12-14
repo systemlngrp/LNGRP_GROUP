@@ -1309,6 +1309,11 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       ),
     [lines, insurance, otherCharges, roundOff, expenseCGST, expenseSGST, expenseIGST, normalizedInvoiceCurrency, numericExchangeRate, isUsdInvoice]
   );
+  // Owner, 14-Dec-2026: MRR Type Others with an invoice value (incl. GST) above Rs 10,000 needs Our PO No.
+  const OTHERS_PO_REQUIRED_ABOVE = 10000;
+  const othersInvoiceValueForPo = Math.max(Number(totalInvoiceValueAfterGst || 0), Number((linkedGateEntry as any)?.invoiceValue || 0));
+  const othersPoRequiredByValue = mrrType === "Others" && othersInvoiceValueForPo > OTHERS_PO_REQUIRED_ABOVE;
+  const isPoRequired = isPoMandatoryForCurrentMrrType || othersPoRequiredByValue;
   const displayTdsAmount = isDirectService ? normalizeTdsAmount(tdsAmount, totalAmount) : 0;
   const displayNetSupplierPayable = calculateNetSupplierPayable(totalAmount, displayTdsAmount);
 
@@ -1492,8 +1497,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
         ? Number(currentInvoiceRate)
         : fallbackRate;
 
-    if (showPoLineSelection && isPoMandatoryForCurrentMrrType && !currentPoLineId) {
-      alert(`Our PO No. is mandatory before adding a ${mrrType} line.`);
+    if (showPoLineSelection && isPoRequired && !currentPoLineId) {
+      alert(othersPoRequiredByValue && !isPoMandatoryForCurrentMrrType ? "Our PO No. is required (invoice value above ₹10,000)." : `Our PO No. is mandatory before adding a ${mrrType} line.`);
       return;
     }
     if ((mrrType === "Others" || mrrType === "FG Purchase") && (!resolvedInvoiceRateInput || resolvedInvoiceRateInput <= 0)) return;
@@ -1730,7 +1735,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
         throw new Error(`Row ${index + 2}: Invoice Rate must be a valid number.`);
       }
 
-      if (isPoMandatoryForCurrentMrrType && !ourPoSearch) {
+      if (isPoRequired && !ourPoSearch) {
         throw new Error(`Row ${index + 2}: Our PO No. is mandatory for ${material.name}.`);
       }
       const resolvedPo = ourPoSearch ? getResolvedPoForMaterial(material.id, ourPoSearch) : null;
@@ -2785,7 +2790,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           return;
         }
         // A saved MRR may be saved once without PO (to change a wrong party, then link the new supplier's PO).
-        if (isPoMandatoryForCurrentMrrType && slips.some((slip) => !String(slip.ourPoId || "").trim() || !String(slip.ourPoNo || "").trim())
+        if (isPoRequired && slips.some((slip) => !String(slip.ourPoId || "").trim() || !String(slip.ourPoNo || "").trim())
           && !(editingEntry && window.confirm("Some reels have no PO. Save without PO for now (e.g. to change the party), and link the PO afterwards?"))) {
           alert("Our PO No. is mandatory for every reel row.");
           return;
@@ -2793,10 +2798,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       }
     }
 
-    if (showPoLineSelection && isPoMandatoryForCurrentMrrType) {
+    if (showPoLineSelection && isPoRequired) {
       const hasMissingPo = linesForSubmit.some((line) => !String(line.poLineId || line.poNo || "").trim());
       if (hasMissingPo && !(editingEntry && window.confirm("Some rows have no PO. Save without PO for now (e.g. to change the party), and link the PO afterwards?"))) {
-        alert(`Our PO No. is mandatory for every ${mrrType} row.`);
+        alert(othersPoRequiredByValue && !isPoMandatoryForCurrentMrrType ? "Our PO No. is required on every row (invoice value above ₹10,000)." : `Our PO No. is mandatory for every ${mrrType} row.`);
         return;
       }
     }
@@ -3621,8 +3626,9 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             {showPoLineSelection ? (
               <div className="flex flex-col space-y-1 w-full md:w-80">
                 <label className="text-sm font-bold text-black">
-                  Our PO No. {isPoMandatoryForCurrentMrrType ? <span className="text-red-600">*</span> : null}
+                  Our PO No. {isPoRequired ? <span className="text-red-600">*</span> : null}
                 </label>
+                {othersPoRequiredByValue && !isPoMandatoryForCurrentMrrType ? <span className="text-xs font-semibold text-red-600">PO required – invoice value above ₹10,000</span> : null}
                 <Select
                   options={currentItemId ? getApprovedPoOptionsForMaterial(currentItemId, isFgType ? currentItemSource : undefined) : []}
                   value={currentPoLineId}
@@ -3855,7 +3861,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                           <table className="min-w-full border-collapse border border-black">
                             <thead className="sticky top-0 z-30 bg-slate-100">
                               <tr>
-                                {["Supplier Reel No.", "Our Reel No.", "Weight (KG)", "Supplier PO No.", isPoMandatoryForCurrentMrrType ? "Our PO No. *" : "Our PO No.", "Action"].map((heading) => (
+                                {["Supplier Reel No.", "Our Reel No.", "Weight (KG)", "Supplier PO No.", isPoRequired ? "Our PO No. *" : "Our PO No.", "Action"].map((heading) => (
                                   <th key={heading} className="border border-black px-3 py-2 text-left text-xs font-bold uppercase text-black">
                                     {heading}
                                   </th>
