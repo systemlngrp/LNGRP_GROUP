@@ -70,6 +70,7 @@ type InvoiceDetailRow = {
   poNumber: string;
   poDate: string;
   orderNo: string;
+  packing?: string;
 };
 
 function getInvoiceSortValue(invoiceNo: string) {
@@ -274,6 +275,9 @@ export function InvoicesMaster() {
             poNumber: String(poOrder?.poNumber || "").trim(),
             poDate: String(poOrder?.poDate || "").trim(),
             orderNo: String(poOrder?.orderNo || "").trim(),
+            packing: (Array.isArray(slipLine.packingDetails) ? slipLine.packingDetails : [])
+              .filter((p: any) => Number(p?.bundles) > 0 && Number(p?.packSize) > 0)
+              .map((p: any) => `${Number(p.bundles)} BUNDLES X ${Number(p.packSize)} PACK`).join("\n"),
           };
         });
       });
@@ -449,6 +453,7 @@ export function InvoicesMaster() {
     invoice.tallyInvNo,
     String((invoice as any).tallyEInvoiceNo || ""),
     String((invoice as any).tallyAckNo || ""),
+    String((invoice as any).tallyEwayBillNo || ""),
     invoice.tallyInvDate ? formatDate(invoice.tallyInvDate) : "",
     invoice.tallyTimestamp ? formatDate(invoice.tallyTimestamp) : "",
     invoice.tallyBy,
@@ -499,6 +504,8 @@ export function InvoicesMaster() {
       case "tallyInvoiceValue": return tallyNum((invoice as any).tallyInvoiceValue) ?? -Infinity;
       case "tallyEInvoiceNo": return String((invoice as any).tallyEInvoiceNo || "");
       case "tallyAckNo": return String((invoice as any).tallyAckNo || "");
+      case "tallyAckDate": return String((invoice as any).tallyAckDate || "");
+      case "tallyEwayBillNo": return String((invoice as any).tallyEwayBillNo || "");
       case "tallyTimestamp": return invoice.tallyTimestamp || "";
       case "tallyBy": return invoice.tallyBy || "";
       case "tallySyncRemark": return invoice.tallySyncRemark || "";
@@ -548,6 +555,9 @@ export function InvoicesMaster() {
         appInvoiceNo: String(invoice.invoiceNo || "").trim(),
         invoiceDate: String(invoice.tallyInvDate || invoice.date || ""),
         eInvoiceNo: String((invoice as any).tallyEInvoiceNo || "").trim(),
+        ackNo: String((invoice as any).tallyAckNo || "").trim(),
+        ackDate: String((invoice as any).tallyAckDate || "").trim(),
+        eWayBillNo: String((invoice as any).tallyEwayBillNo || "").trim(),
         poNumbers: uniq(details.map((d) => d.poNumber)),
         poDates: uniq(details.map((d) => (d.poDate ? formatDate(d.poDate) : ""))),
         orderNos: uniq(details.map((d) => d.orderNo)),
@@ -556,7 +566,7 @@ export function InvoicesMaster() {
         transporter: String(invoice.transporter || "").trim(),
         customer: { name: invoice.companyName || company?.name || "", address: company?.address, gstNo: invoice.gstNo === "N/A" ? "" : invoice.gstNo || company?.gstNo, state: company?.state, pin: company?.pin },
         shipTo: String(invoice.destination || "").trim(),
-        lines: details.map((d) => ({ erp: d.erp, itemName: d.itemName, hsn: d.hsn, qty: d.qty, uom: d.uom, rate: d.rate, amount: d.amount, gstRate: d.gstRate, cgst: d.cgst, sgst: d.sgst, igst: d.igst })),
+        lines: details.map((d) => ({ erp: d.erp, itemName: d.itemName, packing: d.packing, hsn: d.hsn, qty: d.qty, uom: d.uom, rate: d.rate, amount: d.amount, gstRate: d.gstRate, cgst: d.cgst, sgst: d.sgst, igst: d.igst })),
         otherCharges: getOtherCharges(invoice),
         otherChargesTax: hasTaxableOtherCharges(invoice) ? getOtherChargesGstTotal(invoice) : 0,
         tcsAmount: Number(invoice.tcsAmount || 0),
@@ -604,6 +614,8 @@ export function InvoicesMaster() {
           "Tally Invoice Value": first && tallyNum((invoice as any).tallyInvoiceValue) !== null ? tallyNum((invoice as any).tallyInvoiceValue)! : "",
           "Tally E-Invoice No": first ? String((invoice as any).tallyEInvoiceNo || "") : "",
           "Tally Ack No": first ? String((invoice as any).tallyAckNo || "") : "",
+          "Tally Ack Date": first ? String((invoice as any).tallyAckDate || "") : "",
+          "e-Way Bill No": first ? String((invoice as any).tallyEwayBillNo || "") : "",
           "Tally Posted": invoice.tallyTimestamp ? "Yes" : "No",
         });
       });
@@ -748,13 +760,15 @@ export function InvoicesMaster() {
               <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Invoice Value"} sortKey="tallyInvoiceValue" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally E-Invoice No"} sortKey="tallyEInvoiceNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Ack No"} sortKey="tallyAckNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Ack Date"} sortKey="tallyAckDate" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"e-Way Bill No"} sortKey="tallyEwayBillNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-center text-xs font-bold text-black uppercase tracking-wider">Action</th>
             </tr>
           </thead>
           <tbody className="bg-white divide-y divide-black">
             {paginatedInvoices.length === 0 ? (
               <tr>
-                <td colSpan={18} className="px-6 py-12 text-center text-slate-500 italic">
+                <td colSpan={20} className="px-6 py-12 text-center text-slate-500 italic">
                   No invoices found.
                 </td>
               </tr>
@@ -844,6 +858,12 @@ export function InvoicesMaster() {
                     <td className="px-4 py-4 text-xs font-bold text-slate-900 break-all max-w-[180px]">
                       {String((invoice as any).tallyAckNo || "").trim() || "-"}
                     </td>
+                    <td className="px-4 py-4 whitespace-nowrap text-xs font-bold text-slate-900">
+                      {String((invoice as any).tallyAckDate || "").trim() ? formatDate(String((invoice as any).tallyAckDate)) : "-"}
+                    </td>
+                    <td className="px-4 py-4 text-xs font-bold text-slate-900 break-all max-w-[160px]">
+                      {String((invoice as any).tallyEwayBillNo || "").trim() || "-"}
+                    </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       <div className="flex justify-center gap-2">
                         {canInlineEditInvoice(invoice) && (
@@ -930,7 +950,7 @@ export function InvoicesMaster() {
                   </tr>
                   {expandedRows.has(invoice.id) && (
                     <tr className="bg-slate-50">
-                      <td colSpan={18} className="px-4 py-3">
+                      <td colSpan={20} className="px-4 py-3">
                         <div className="border-2 border-black rounded overflow-x-auto overflow-y-hidden shadow-sm">
                           <table className="min-w-[1100px] divide-y divide-black">
                             <thead className="sticky top-0 z-30 bg-slate-200">
