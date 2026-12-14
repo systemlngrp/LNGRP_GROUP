@@ -6,12 +6,11 @@ import { authHeaders } from "../components/ReceiptEditor";
 import type { Firm } from "../types";
 
 // Bank Master (owner, 11-Dec-2026), in the Receipts section: the firms' bank accounts with their
-// Tally bank ledger and statement folder and format; and the TDS ledger of each firm in Tally.
+// Tally bank ledger (statement folder/format removed from the screen, 14-Dec-2026); and the TDS ledger of each firm in Tally.
 // No default account: a receipt's bank is read from the payment advice. Admins edit; account numbers are masked for others.
 
 type Account = { id: string; firmId: string; firmName: string; bankName: string; branch: string; ifsc: string; accountNo: string; masked: string; tallyLedger: string; statementFolder: string; statementFormat: string; active: string };
-const FORMATS = ["Excel", "CSV", "PDF"];
-const blank = (): Partial<Account> => ({ firmId: "", bankName: "", branch: "", ifsc: "", accountNo: "", tallyLedger: "", statementFolder: "", statementFormat: "Excel", active: "Yes" });
+const blank = (): Partial<Account> => ({ firmId: "", bankName: "", branch: "", ifsc: "", accountNo: "", tallyLedger: "", statementFolder: "", statementFormat: "", active: "Yes" });
 
 export function BankMaster() {
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
@@ -79,7 +78,7 @@ export function BankMaster() {
       <div className="flex flex-wrap items-center gap-2 border-b border-black pb-3">
         <div className="mr-auto">
           <h2 className="text-xl font-bold uppercase tracking-tight text-black">Bank Master</h2>
-          <p className="mt-1 text-xs font-semibold text-slate-700">Each firm's bank accounts with their Tally bank ledger and statement folder, and each firm's TDS ledger in Tally. Statement passwords go in the Password Master.</p>
+          <p className="mt-1 text-xs font-semibold text-slate-700">Each firm's bank accounts with their Tally bank ledger, and each firm's TDS ledger in Tally.</p>
         </div>
         {canEdit ? <button type="button" onClick={() => { setEditing(blank()); setMessage(""); }} className="flex h-9 items-center gap-1 rounded border-2 border-black bg-emerald-600 px-3 text-xs font-black uppercase text-white"><Plus size={14} /> Add Bank Account</button> : null}
       </div>
@@ -96,8 +95,6 @@ export function BankMaster() {
             {field("IFSC", <input value={editing.ifsc || ""} onChange={(event) => set({ ifsc: event.target.value.toUpperCase() })} placeholder="SBIN0001234" className={input} />)}
             {field("Account No.", <input value={editing.accountNo || ""} inputMode="numeric" onChange={(event) => set({ accountNo: event.target.value.replace(/\D/g, "") })} className={input} />)}
             {field("Tally bank ledger", <input value={editing.tallyLedger || ""} onChange={(event) => set({ tallyLedger: event.target.value })} placeholder="Exact name in Tally" className={input} />)}
-            {field("Statement folder", <input value={editing.statementFolder || ""} onChange={(event) => set({ statementFolder: event.target.value })} placeholder="SBI-LNCB2" className={input} />)}
-            {field("Statement format", <select value={editing.statementFormat || ""} onChange={(event) => set({ statementFormat: event.target.value })} className={input}>{FORMATS.map((format) => <option key={format}>{format}</option>)}</select>)}
             {field("Active", <select value={editing.active || "Yes"} onChange={(event) => set({ active: event.target.value })} className={input}><option>Yes</option><option>No</option></select>)}
           </div>
           <button type="button" disabled={saving} onClick={() => void save()} className="h-9 rounded border-2 border-black bg-emerald-600 px-4 text-xs font-black uppercase text-white disabled:opacity-50">Save</button>
@@ -107,11 +104,11 @@ export function BankMaster() {
       <div className="overflow-x-auto rounded border-2 border-black">
         <table className="min-w-full border-collapse text-xs">
           <thead className="bg-[#0e7a63] text-left uppercase text-white">
-            <tr>{["Firm", "Bank", "Branch / IFSC", "Account No.", "Tally Bank Ledger", "Statement folder", "Format", "Active", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
+            <tr>{["Firm", "Bank", "Branch / IFSC", "Account No.", "Tally Bank Ledger", "Active", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
-            {loading && !accounts.length ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!loading && !accounts.length ? <tr><td colSpan={9} className="h-16 text-center font-semibold text-slate-600">No bank accounts yet.</td></tr> : null}
+            {loading && !accounts.length ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!loading && !accounts.length ? <tr><td colSpan={7} className="h-16 text-center font-semibold text-slate-600">No bank accounts yet.</td></tr> : null}
             {accounts.map((account) => (
               <tr key={account.id} className={account.active === "No" ? "text-slate-400" : ""}>
                 <td className={td}>{account.firmName}</td>
@@ -119,8 +116,6 @@ export function BankMaster() {
                 <td className={td}>{account.branch || "-"}<div className="text-[11px] text-slate-600">{account.ifsc || ""}</div></td>
                 <td className={`${td} font-mono`}>{account.accountNo}</td>
                 <td className={`${td} font-semibold`}>{account.tallyLedger || <span className="text-red-700">not set</span>}</td>
-                <td className={td}>{account.statementFolder || "-"}</td>
-                <td className={td}>{account.statementFormat || "-"}</td>
                 <td className={td}>{account.active}</td>
                 <td className={td}>{canEdit ? <button type="button" onClick={() => { setEditing({ ...account }); setMessage(""); }} className="font-bold text-indigo-700 underline">Edit</button> : null}</td>
               </tr>
