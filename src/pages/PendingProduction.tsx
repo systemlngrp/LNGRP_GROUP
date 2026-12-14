@@ -155,6 +155,7 @@ export function PendingProduction() {
         return matchesTableSearch([
           order?.orderNo,
           schedule.scheduleNo,
+          (order as any)?.poNumber,
           formatDate(schedule.scheduledDate),
           company?.name,
           firm,
@@ -186,6 +187,7 @@ export function PendingProduction() {
     switch (key) {
       case "orderNo": return row.order?.orderNo;
       case "scheduleNo": return row.schedule.scheduleNo;
+      case "poNumber": return String((row.order as any)?.poNumber || "");
       case "scheduledDate": return row.schedule.scheduledDate;
       case "company": return row.company?.name;
       case "firm": return row.firm;
@@ -303,6 +305,7 @@ export function PendingProduction() {
               <th className="px-3 py-2 border border-black">SL No</th>
               <th className="px-3 py-2 border border-black"><SortHeader label="Order No" sortKey="orderNo" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-3 py-2 border border-black"><SortHeader label="Schedule No" sortKey="scheduleNo" sort={sort} onToggle={toggleSort} align="center" /></th>
+              <th className="px-3 py-2 border border-black"><SortHeader label="PO Number" sortKey="poNumber" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-3 py-2 border border-black"><SortHeader label="Schedule Date" sortKey="scheduledDate" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-3 py-2 border border-black"><SortHeader label="Company" sortKey="company" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-3 py-2 border border-black"><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggleSort} align="center" /></th>
@@ -322,7 +325,7 @@ export function PendingProduction() {
           </thead>
           <tbody>
             {pendingRows.length === 0 ? (
-              <tr><td colSpan={18} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={19} className="h-16" aria-label="No records" /></tr>
             ) : (
               paginatedRows.map(({ schedule, order, item, company, firm, pendingQty, plannedQty, actualProducedQty, loadedFromOtherQty }, index) => {
                 const canPlanFgJob = normalizeOrderItemSource(order?.itemSource) === "FG";
@@ -334,6 +337,7 @@ export function PendingProduction() {
                   <td className="px-3 py-2 border border-black font-bold">{(page - 1) * pageSize + index + 1}</td>
                   <td className="px-3 py-2 border border-black">{order?.orderNo || "-"}</td>
                   <td className="px-3 py-2 border border-black font-bold text-indigo-700 whitespace-nowrap">{schedule.scheduleNo || "-"}</td>
+                  <td className="px-3 py-2 border border-black whitespace-nowrap">{String((order as any)?.poNumber || "").trim() || "-"}</td>
                   <td className="px-3 py-2 border border-black whitespace-nowrap">{formatDate(schedule.scheduledDate)}</td>
                   <td className="w-[220px] max-w-[220px] px-3 py-2 align-top border border-black" title={company?.name || "-"}><div className="line-clamp-2 break-words leading-5">{company?.name || "-"}</div></td>
                   <td className="px-3 py-2 border border-black">{firm}</td>
