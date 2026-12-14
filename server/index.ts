@@ -5141,6 +5141,7 @@ function splitIntraStateGst(tax: number): [number, number] {
 }
 
 // Material Master item that Unit-I transfers to Unit-II on Corrugation Liner.
+const DEFAULT_INTER_FIRM_GST_RATE = 5;
 const CORRUGATED_BOARD_ERP = "99020017";
 // Corrugation / Printing reports of old jobs migrated without inter-firm automation.
 const MIGRATION_NO_INTER_FIRM = "Migration (no inter-firm)";
@@ -5294,6 +5295,7 @@ async function automateInterFirmProduction(
     // transfer takes it from Corrugated Boards in Material Master (set below);
     // the Printing -> LNKI transfer takes it from the job's item in NPD Master.
     let gstRate = NaN;
+    let gstNote = "";
     if (normalizedMachine !== "Corrugation Liner") {
       // The job's item is an NPD item, or a PHP / Plate item for a job made
       // from the PHP / Plate masters: take the GST Rate from whichever holds it.
@@ -5311,12 +5313,15 @@ async function automateInterFirmProduction(
         }
         if (gstItem) break;
       }
+      // Owner, 14-Dec-2026 (option A): a missing GST Rate no longer blocks the Printing save;
+      // the inter-firm invoice takes 5% (the agreed box rate) and the line notes it.
       if (!gstItem || !Number.isFinite(gstItem.rate) || gstItem.rate <= 0 || gstItem.rate > 100) {
-        throw new Error(gstItem
-          ? `GST Rate of ${gstItem.name || "this item"} (ERP ${gstItem.erp || "-"}) is not set in ${gstItem.master}; set it there, then save this entry again.`
-          : "This job's item was not found in NPD, PHP or Plate Item Master, so its GST Rate is unknown; inter-firm invoice not created.");
-      }
-      gstRate = gstItem.rate;
+        gstRate = DEFAULT_INTER_FIRM_GST_RATE;
+        gstNote = gstItem
+          ? `GST Rate missing in ${gstItem.master} for ${gstItem.name || "item"} (ERP ${gstItem.erp || "-"}); ${DEFAULT_INTER_FIRM_GST_RATE}% used`
+          : `Item not found in NPD/PHP/Plate master; ${DEFAULT_INTER_FIRM_GST_RATE}% GST used`;
+        console.warn("[INTER-FIRM] " + gstNote, { productionId });
+      } else gstRate = gstItem.rate;
     }
     // Unit-I's output is corrugated board, not the customer's finished box.
     // The Unit-I -> Unit-II documents (issue, MRR, invoice) therefore carry
@@ -5338,9 +5343,10 @@ async function automateInterFirmProduction(
       }
       const boardGstRate = Number(board.gstRate);
       if (!Number.isFinite(boardGstRate) || boardGstRate <= 0 || boardGstRate > 100) {
-        throw new Error(`GST Rate of Corrugated Boards (ERP ${CORRUGATED_BOARD_ERP}) is not set in Material Master; set it there, then save this entry again.`);
-      }
-      gstRate = boardGstRate;
+        gstRate = DEFAULT_INTER_FIRM_GST_RATE;
+        gstNote = `GST Rate missing in Material Master for Corrugated Boards (ERP ${CORRUGATED_BOARD_ERP}); ${DEFAULT_INTER_FIRM_GST_RATE}% used`;
+        console.warn("[INTER-FIRM] " + gstNote, { productionId });
+      } else gstRate = boardGstRate;
       docItemId = String(board.id);
       docItemSource = "MATERIAL";
       docNpdId = null;
@@ -5350,6 +5356,7 @@ async function automateInterFirmProduction(
       itemId: docItemId, itemSource: docItemSource,
       npdId: jobNpdId, qty,
       uom: docUom, rate, gstRate,
+      ...(gstNote ? { gstNote } : {}),
     }];
     const [orphanPendingRows] = await conn.query(
       `SELECT ip.* FROM inter_firm_pending_invoices ip
