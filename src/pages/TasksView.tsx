@@ -217,7 +217,7 @@ export function TasksView({ view, dashboardFilter }: { view: TasksViewKind; dash
         <input
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search subject or sender"
+          placeholder="Search subject, mail text, files, remarks"
           className="h-8 w-64 min-w-0 max-w-full flex-1 rounded border-2 border-black bg-yellow-50 px-2 text-sm sm:flex-none"
         />
       </div>
@@ -568,7 +568,7 @@ function TaskPanel({ id, tagOptions, onClose, onChanged }: { id: string; tagOpti
                   joinOpen ? (
                     <div className="space-y-2 rounded border-2 border-black bg-slate-50 p-2">
                       <div className="text-xs font-black uppercase">Join this task into</div>
-                      <input value={joinSearch} onChange={(event) => { setJoinSearch(event.target.value); setJoinInto(""); }} placeholder="Search subject or sender" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
+                      <input value={joinSearch} onChange={(event) => { setJoinSearch(event.target.value); setJoinInto(""); }} placeholder="Search subject, mail text, files, remarks" className="h-9 w-full rounded border-2 border-black bg-yellow-50 px-2 text-sm" />
                       <div className="max-h-48 overflow-y-auto border border-slate-400 bg-white">
                         {joinList.map((task) => (
                           <button key={task.id} type="button" onClick={() => setJoinInto(task.id)} className={`block w-full border-b border-slate-200 px-2 py-1.5 text-left text-xs ${joinInto === task.id ? "bg-indigo-600 text-white" : "text-black hover:bg-indigo-50"}`}>
