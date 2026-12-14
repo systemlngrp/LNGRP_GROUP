@@ -30,6 +30,23 @@ function useNpdAppData() {
 
 const childrenOf = (npd: any, rows: any[]) => rows.filter((row) => (s(row.npdId) && s(row.npdId) === s(npd.id)) || (s(npd.erp) && s(row.masterItemNameErpCode) === s(npd.erp)));
 const parentOf = (row: any, npdItems: any[]) => npdItems.find((npd) => (s(row.npdId) && s(row.npdId) === s(npd.id)) || (s(row.masterItemNameErpCode) && s(row.masterItemNameErpCode) === s(npd.erp)));
+// Owner, 14-Dec-2026: first column = the item's status in the NPD menu masters (Removed when the
+// master marks it removed, else its own Active / Inactive status).
+const masterStatus = (row: any) => {
+  if (s(row.syncStatus).toLowerCase() === "removed") return "Removed";
+  const own = s(row.status);
+  return own ? own.charAt(0).toUpperCase() + own.slice(1).toLowerCase() : "Active";
+};
+const statusColumn: NpdAppColumn<any> = {
+  key: "npdMasterStatus",
+  label: "Status",
+  value: masterStatus,
+  render: (row) => {
+    const value = masterStatus(row);
+    const cls = value === "Active" ? "bg-emerald-100 text-emerald-800 border-emerald-300" : "bg-red-100 text-red-800 border-red-300";
+    return <span className={`inline-block rounded border px-2 py-0.5 text-xs font-bold ${cls}`}>{value}</span>;
+  },
+};
 const childLabel = (row: any) => <><b>{s(row.erpItemCode) || "-"}</b> · {s(row.itemName)} {s(row.category) ? <span className="text-slate-500">({s(row.category)})</span> : null}</>;
 
 // Companies_Form in AppSheet: same order, required fields and options.
@@ -355,6 +372,7 @@ export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } 
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
   const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
+    statusColumn,
     { key: "erp", label: "ERP" },
     { key: "itemName", label: "Item Name", value: (row) => row.itemName || row.name },
     { key: "customerName", label: "Customer" },
@@ -512,6 +530,7 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const paramsVersion = useNpdParams();
   const fields = useMemo(() => partFields({ kind, npdItems, rows, categories }), [kind, npdItems, rows, categories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
+    statusColumn,
     { key: "erpItemCode", label: "ERP Item Code" },
     { key: "itemName", label: "Item Name" },
     { key: "company", label: "Company" },
