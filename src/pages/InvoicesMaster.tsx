@@ -38,6 +38,8 @@ import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import * as XLSX from "xlsx";
 import { downloadInvoicePdf } from "../lib/invoicePdf";
+import { buildCoaPrintHtml, printCoaRecord } from "../lib/coaPrint";
+import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import type { Firm } from "../types";
 
 const tallyNum = (value: unknown): number | null => {
@@ -546,6 +548,9 @@ export function InvoicesMaster() {
     const company = lookup.companyById.get(invoice.companyId) as any;
     const uniq = (values: string[]) => Array.from(new Set(values.map((v) => String(v || "").trim()).filter(Boolean))).join(", ");
     const details = invoice.details;
+    // A tab opened right at the click is not blocked; the first COA is shown in it (closed if none).
+    const coaWindow = window.open("", "_blank");
+    if (coaWindow) { coaWindow.document.write("<p style='font-family:sans-serif'>Looking for COA…</p>"); window.focus(); }
     setPdfBusyId(invoice.id);
     try {
       await downloadInvoicePdf({
@@ -573,11 +578,46 @@ export function InvoicesMaster() {
         roundOff: getRoundOff(invoice),
         grandTotal: getGrandTotal(invoice),
       });
+      await openInvoiceCoas(invoice, coaWindow);
     } catch (error) {
       alert(`Could not make the PDF: ${(error as Error).message}`);
     } finally {
+      if (coaWindow && !coaWindow.closed && !(coaWindow as any).__coaShown) coaWindow.close();
       setPdfBusyId("");
     }
+  };
+  // Owner, 14-Dec-2026: with the invoice PDF, open the COA(s) made for this invoice (Final ones) to print / save.
+  const openInvoiceCoas = async (invoice: (typeof sortedInvoices)[number], firstWindow: Window | null) => {
+    const key = (v: unknown) => String(v || "").toUpperCase().replace(/\s+/g, "");
+    const numbers = new Set([key(invoice.tallyInvNo), key(invoice.invoiceNo)].filter(Boolean));
+    let records: any[] = [];
+    try {
+      const response = await fetch("/api/coa-records", { headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` } });
+      const body = await response.json().catch(() => []);
+      records = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
+    } catch { return; }
+    const coas = records.filter((record) => {
+      if (String(record.status || "").toLowerCase() === "cancelled") return false;
+      const invoiceId = String(record.headerData?.invoiceId || record.invoiceId || "");
+      return invoiceId === invoice.id || numbers.has(key(record.invoiceNo ?? record.headerData?.invoiceNo));
+    });
+    if (!coas.length) return;
+    const notReady: string[] = [];
+    for (const record of coas) {
+      if (record.status !== "Final") { notReady.push(`${record.coaNo} (Draft – finalize it in COA Master)`); continue; }
+      const pdfFirmId = String(record.headerData?.pdfFirmId || "");
+      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+      const issuerInfo = { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
+      let opened = false;
+      if (firstWindow && !firstWindow.closed && !(firstWindow as any).__coaShown) {
+        (firstWindow as any).__coaShown = true;
+        firstWindow.document.open(); firstWindow.document.write(buildCoaPrintHtml(record, issuerInfo)); firstWindow.document.close();
+        firstWindow.focus(); window.setTimeout(() => firstWindow.print(), 300);
+        opened = true;
+      } else opened = printCoaRecord(record, issuerInfo);
+      if (!opened) notReady.push(`${record.coaNo} (pop-up blocked – allow pop-ups for this site)`);
+    }
+    if (notReady.length) alert(`COA not opened:\n${notReady.join("\n")}`);
   };
 
   const exportItemLevel = () => {
