@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { useNavigate } from "react-router-dom";
@@ -583,6 +583,28 @@ export function InvoicesMaster() {
   };
   // Owner, 14-Dec-2026: with the invoice PDF, open the COA(s) made for this invoice (Final ones) to print / save.
   const [coaBusyId, setCoaBusyId] = useState("");
+  // Owner, 14-Dec-2026: COA button green when the invoice has a COA, red when not.
+  const [coaKeys, setCoaKeys] = useState<Set<string>>(new Set());
+  const coaKey = (v: unknown) => String(v || "").toUpperCase().replace(/\s+/g, "");
+  const loadCoaKeys = async () => {
+    try {
+      const response = await fetch("/api/coa-records", { headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` } });
+      const body = await response.json().catch(() => []);
+      const list: any[] = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
+      const keys = new Set<string>();
+      list.forEach((r) => {
+        if (String(r.status || "").toLowerCase() === "cancelled") return;
+        const id = String(r.headerData?.invoiceId || r.invoiceId || "");
+        if (id) keys.add(`id:${id}`);
+        const no = coaKey(r.invoiceNo ?? r.headerData?.invoiceNo);
+        if (no) keys.add(`no:${no}`);
+      });
+      setCoaKeys(keys);
+    } catch { /* keep colours as they are */ }
+  };
+  useEffect(() => { void loadCoaKeys(); }, []);
+  const hasCoa = (invoice: { id: string; tallyInvNo?: string; invoiceNo?: string }) =>
+    coaKeys.has(`id:${invoice.id}`) || coaKeys.has(`no:${coaKey(invoice.tallyInvNo)}`) || coaKeys.has(`no:${coaKey(invoice.invoiceNo)}`);
   const downloadCoa = async (invoice: (typeof sortedInvoices)[number]) => {
     // A tab opened right at the click is not blocked; the first COA is shown in it (closed if none).
     const firstWindow = window.open("", "_blank");
@@ -592,6 +614,7 @@ export function InvoicesMaster() {
       const found = await openInvoiceCoas(invoice, firstWindow);
       if (!found) alert("No COA for this invoice.");
     } finally {
+      void loadCoaKeys();
       if (firstWindow && !firstWindow.closed && !(firstWindow as any).__coaShown) firstWindow.close();
       setCoaBusyId("");
     }
@@ -966,8 +989,8 @@ export function InvoicesMaster() {
                         <button
                           onClick={() => void downloadCoa(invoice)}
                           disabled={coaBusyId === invoice.id}
-                          className="rounded border border-emerald-700 px-2 py-1 text-[10px] font-black uppercase text-emerald-800 hover:bg-emerald-50 disabled:opacity-60"
-                          title="Open COA of this invoice"
+                          className={`rounded border px-2 py-1 text-[10px] font-black uppercase text-white disabled:opacity-60 ${hasCoa(invoice) ? "border-emerald-700 bg-emerald-600 hover:bg-emerald-700" : "border-red-700 bg-red-600 hover:bg-red-700"}`}
+                          title={hasCoa(invoice) ? "Open COA of this invoice" : "No COA for this invoice"}
                         >
                           {coaBusyId === invoice.id ? "..." : "COA"}
                         </button>
