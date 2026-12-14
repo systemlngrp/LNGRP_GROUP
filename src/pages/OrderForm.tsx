@@ -824,7 +824,7 @@ export function OrderForm() {
   const scheduleOver = Math.max(0, -scheduleBalance);
 
   useEffect(() => {
-    if (otherMode || !itemId) { setLastBilling(null); return; }
+    if (otherMode || !itemId || !companyId || !firmId) { setLastBilling(null); return; }
     let active = true;
     setLastBilling(null);
     const token = localStorage.getItem("authToken") || "";
@@ -1040,14 +1040,12 @@ export function OrderForm() {
                 step={0.01}
                 className="w-full border border-slate-300 rounded-md p-3"
               />
-              {!otherMode && itemId ? (
+              {!otherMode && itemId && companyId && firmId ? (
                 lastBilling === null ? null : lastBilling.found ? (
                   <div className={`mt-1 rounded px-2 py-1 text-xs font-semibold ${rate && Math.abs(Number(rate) - Number(lastBilling.rate)) >= 0.0001 ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700"}`}>
                     Last Billing Rate: ₹{Number(lastBilling.rate).toFixed(2)}
                     {lastBilling.date ? ` · ${lastBilling.date.split("-").reverse().join("-")}` : ""}
                     {lastBilling.invoiceNo ? ` · Invoice ${lastBilling.invoiceNo}` : ""}
-                    {lastBilling.otherFirm && lastBilling.firm ? ` · billed by ${lastBilling.firm}` : ""}
-                    {lastBilling.party ? ` · to ${lastBilling.party} (choose Company for its own rate)` : ""}
                     {rate && Math.abs(Number(rate) - Number(lastBilling.rate)) >= 0.0001 ? " — Rate differs from last billing; the order will go to Pending Salesman Approval." : ""}
                   </div>
                 ) : (
