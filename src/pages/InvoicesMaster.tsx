@@ -548,9 +548,6 @@ export function InvoicesMaster() {
     const company = lookup.companyById.get(invoice.companyId) as any;
     const uniq = (values: string[]) => Array.from(new Set(values.map((v) => String(v || "").trim()).filter(Boolean))).join(", ");
     const details = invoice.details;
-    // A tab opened right at the click is not blocked; the first COA is shown in it (closed if none).
-    const coaWindow = window.open("", "_blank");
-    if (coaWindow) { coaWindow.document.write("<p style='font-family:sans-serif'>Looking for COA…</p>"); window.focus(); }
     setPdfBusyId(invoice.id);
     try {
       await downloadInvoicePdf({
@@ -578,15 +575,27 @@ export function InvoicesMaster() {
         roundOff: getRoundOff(invoice),
         grandTotal: getGrandTotal(invoice),
       });
-      await openInvoiceCoas(invoice, coaWindow);
     } catch (error) {
       alert(`Could not make the PDF: ${(error as Error).message}`);
     } finally {
-      if (coaWindow && !coaWindow.closed && !(coaWindow as any).__coaShown) coaWindow.close();
       setPdfBusyId("");
     }
   };
   // Owner, 14-Dec-2026: with the invoice PDF, open the COA(s) made for this invoice (Final ones) to print / save.
+  const [coaBusyId, setCoaBusyId] = useState("");
+  const downloadCoa = async (invoice: (typeof sortedInvoices)[number]) => {
+    // A tab opened right at the click is not blocked; the first COA is shown in it (closed if none).
+    const firstWindow = window.open("", "_blank");
+    if (firstWindow) firstWindow.document.write("<p style='font-family:sans-serif'>Looking for COA…</p>");
+    setCoaBusyId(invoice.id);
+    try {
+      const found = await openInvoiceCoas(invoice, firstWindow);
+      if (!found) alert("No COA for this invoice.");
+    } finally {
+      if (firstWindow && !firstWindow.closed && !(firstWindow as any).__coaShown) firstWindow.close();
+      setCoaBusyId("");
+    }
+  };
   const openInvoiceCoas = async (invoice: (typeof sortedInvoices)[number], firstWindow: Window | null) => {
     const key = (v: unknown) => String(v || "").toUpperCase().replace(/\s+/g, "");
     const numbers = new Set([key(invoice.tallyInvNo), key(invoice.invoiceNo)].filter(Boolean));
@@ -595,13 +604,13 @@ export function InvoicesMaster() {
       const response = await fetch("/api/coa-records", { headers: { Authorization: `Bearer ${window.localStorage.getItem("authToken") || ""}` } });
       const body = await response.json().catch(() => []);
       records = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
-    } catch { return; }
+    } catch { alert("Could not load COAs."); return true; }
     const coas = records.filter((record) => {
       if (String(record.status || "").toLowerCase() === "cancelled") return false;
       const invoiceId = String(record.headerData?.invoiceId || record.invoiceId || "");
       return invoiceId === invoice.id || numbers.has(key(record.invoiceNo ?? record.headerData?.invoiceNo));
     });
-    if (!coas.length) return;
+    if (!coas.length) return false;
     const notReady: string[] = [];
     for (const record of coas) {
       // Same rule as COA Master's Print: Final prints as it is; a Draft must have no missing fields.
@@ -620,6 +629,7 @@ export function InvoicesMaster() {
       if (!opened) notReady.push(`${record.coaNo} (pop-up blocked – allow pop-ups for this site)`);
     }
     if (notReady.length) alert(`COA not opened:\n${notReady.join("\n")}`);
+    return true;
   };
 
   const exportItemLevel = () => {
@@ -952,6 +962,14 @@ export function InvoicesMaster() {
                           title="Download Invoice PDF"
                         >
                           {pdfBusyId === invoice.id ? "..." : "PDF"}
+                        </button>
+                        <button
+                          onClick={() => void downloadCoa(invoice)}
+                          disabled={coaBusyId === invoice.id}
+                          className="rounded border border-emerald-700 px-2 py-1 text-[10px] font-black uppercase text-emerald-800 hover:bg-emerald-50 disabled:opacity-60"
+                          title="Open COA of this invoice"
+                        >
+                          {coaBusyId === invoice.id ? "..." : "COA"}
                         </button>
                         {canFullEditInvoice(invoice) && (
                           <button
