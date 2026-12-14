@@ -38,7 +38,7 @@ import { useClientPagination } from "../hooks/useClientPagination";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import * as XLSX from "xlsx";
 import { downloadInvoicePdf } from "../lib/invoicePdf";
-import { buildCoaPrintHtml, printCoaRecord } from "../lib/coaPrint";
+import { buildCoaPrintHtml, coaMissingFields, printCoaRecord } from "../lib/coaPrint";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import type { Firm } from "../types";
 
@@ -604,7 +604,9 @@ export function InvoicesMaster() {
     if (!coas.length) return;
     const notReady: string[] = [];
     for (const record of coas) {
-      if (record.status !== "Final") { notReady.push(`${record.coaNo} (Draft – finalize it in COA Master)`); continue; }
+      // Same rule as COA Master's Print: Final prints as it is; a Draft must have no missing fields.
+      const missing = record.status === "Final" ? { labels: [] as string[] } : coaMissingFields(record);
+      if (missing.labels.length) { notReady.push(`${record.coaNo} (fields missing: ${missing.labels.slice(0, 4).join(", ")}${missing.labels.length > 4 ? "…" : ""})`); continue; }
       const pdfFirmId = String(record.headerData?.pdfFirmId || "");
       const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
       const issuerInfo = { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
