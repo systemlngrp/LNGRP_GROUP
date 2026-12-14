@@ -4,7 +4,8 @@ import { NpdAppForm, type NpdField } from "../components/NpdAppForm";
 import { NpdAppLinkedList, NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import { useData } from "../hooks/useData";
 import { isExportGstRateMaster } from "../lib/gstExport";
-import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
+import { useNpdItemNames, useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
+import { useNavigate } from "react-router-dom";
 import { NPD_COLUMNS } from "../lib/npdCardConfig";
 import { PHP_ITEM_MASTER_COLUMNS, PLATE_ITEM_MASTER_COLUMNS } from "../lib/sheetMasterConfigs";
 import type { Company } from "../types";
@@ -22,8 +23,12 @@ const NPD_HIDDEN_KEYS = new Set(["approvedRateOfSupplier", "poPdf", "chargeableT
 const NPD_LAST_KEYS = ["artworkUpload", "url"];
 const STOCK_KEYS = new Set(["opening", "receipt", "production", "invoiced", "balance", "tallyStock", "tallyTimestamp", "stockValue", "output", "loadedQty", "openingQty", "hostingerSync", "syncInItemMaster", "planQty"]);
 
-function useNpdAppData() {
-  const { items: npdItems, loading: npdLoading } = useNpdItemsWithoutStockState();
+function useNpdAppData(light = false) {
+  // light (NPD Item Form page, owner 14-Dec-2026): only ids / names / ERPs are needed, from the small catalog.
+  const { items: fullItems, loading: fullLoading } = useNpdItemsWithoutStockState({ enabled: !light });
+  const lightItems = useNpdItemNames({ enabled: light });
+  const npdItems = light ? lightItems : fullItems;
+  const npdLoading = light ? lightItems.length === 0 : fullLoading;
   const [phpItems, , phpLoading] = useData<any>("php_item_master", []);
   const [plateItems, , plateLoading] = useData<any>("plate_item_master", []);
   return { npdItems: npdItems as any[], phpItems, plateItems, loading: Boolean(npdLoading || phpLoading || plateLoading) };
@@ -348,7 +353,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
 export const isIncompleteNpd = (row: any) => !s(row.boxType) && (!s(row.rapc) || Number(row.rapc) === 0);
 
 export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incomplete?: boolean; openForm?: boolean } = {}) {
-  const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
+  const { npdItems, phpItems, plateItems, loading } = useNpdAppData(openForm);
+  const navigate = useNavigate();
   const [companies] = useData<Company>("companies", []);
   const [form, setFormState] = useState<{ record: any | null } | null>(null);
   // Owner, 14-Dec-2026: "NPD Item Form" menu opens a new NPD Item form straight away (once data is loaded).
@@ -410,7 +416,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || isIncompleteNpd(row)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
-    {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} onClose={() => { if (openForm) { setFormKey((k) => k + 1); setForm({ record: null }); } else setForm(null); }} />}
+    {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
     {openForm && !form && <div className="p-6 text-sm font-semibold text-slate-700">Loading NPD Item form…</div>}
     {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
     {!openForm && (
