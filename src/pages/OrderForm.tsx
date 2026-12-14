@@ -81,7 +81,7 @@ export function OrderForm() {
   const canOpenOrdersMaster = canOpenPage("/orders/master");
   const [savedMessage, setSavedMessage] = useState("");
   // Last billing rate of the selected item (any customer) — reference only (owner, 8-Dec-2026).
-  const [lastBilling, setLastBilling] = useState<{ found: boolean; rate?: number; invoiceNo?: string; date?: string } | null>(null);
+  const [lastBilling, setLastBilling] = useState<{ found: boolean; rate?: number; invoiceNo?: string; date?: string; firm?: string; otherFirm?: boolean } | null>(null);
   const [orderBy, setOrderBy] = useState("");
   useEffect(() => {
     if (!editingId && currentUser?.id) setOrderBy(String(currentUser.id));
@@ -824,16 +824,16 @@ export function OrderForm() {
   const scheduleOver = Math.max(0, -scheduleBalance);
 
   useEffect(() => {
-    if (otherMode || !itemId) { setLastBilling(null); return; }
+    if (otherMode || !itemId || !companyId) { setLastBilling(null); return; }
     let active = true;
     setLastBilling(null);
     const token = localStorage.getItem("authToken") || "";
-    fetch(`/api/orders/last-billing?itemId=${encodeURIComponent(itemId)}`, { headers: { Authorization: `Bearer ${token}` } })
+    fetch(`/api/orders/last-billing?itemId=${encodeURIComponent(itemId)}&companyId=${encodeURIComponent(companyId)}&firmId=${encodeURIComponent(firmId)}`, { headers: { Authorization: `Bearer ${token}` } })
       .then((response) => (response.ok ? response.json() : null))
       .then((body) => { if (active && body) setLastBilling(body); })
       .catch(() => undefined);
     return () => { active = false; };
-  }, [itemId, otherMode]);
+  }, [itemId, companyId, firmId, otherMode]);
 
   // Save / Cancel, shown at the top and the bottom of the form.
   const formActions = (
@@ -1046,6 +1046,7 @@ export function OrderForm() {
                     Last Billing Rate: ₹{Number(lastBilling.rate).toFixed(2)}
                     {lastBilling.date ? ` · ${lastBilling.date.split("-").reverse().join("-")}` : ""}
                     {lastBilling.invoiceNo ? ` · Invoice ${lastBilling.invoiceNo}` : ""}
+                    {lastBilling.otherFirm && lastBilling.firm ? ` · billed by ${lastBilling.firm}` : ""}
                     {rate && Math.abs(Number(rate) - Number(lastBilling.rate)) >= 0.0001 ? " — Rate differs from last billing; the order will go to Pending Salesman Approval." : ""}
                   </div>
                 ) : (

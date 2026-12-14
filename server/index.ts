@@ -1480,24 +1480,55 @@ const csActor = (user: any) => String(user?.name || user?.userId || "User");
 // Order Form (owner, 8-Dec-2026): last billing rate of an item (any customer), the same
 // source as the auto-approval rule: latest invoice line for that item.
 app.get("/api/orders/last-billing", requireAuth, async (req, res) => {
+  // Owner, 14-Dec-2026: same source as the Last Billing page (Tally sales registers 9001-9004 +
+  // the app's invoices), matched by Party + Item; the order's firm first, else any firm.
   try {
     const db = await getPool();
     if (!db) return res.status(503).json({ error: "Database unavailable." });
     const itemId = String(req.query.itemId || "").trim();
-    if (!itemId) return res.json({ found: false });
-    const [rows] = await db.query(
-      `SELECT ili.rate, inv.invoiceNo, inv.date
+    const companyId = String(req.query.companyId || "").trim();
+    const firmId = String(req.query.firmId || "").trim();
+    res.setHeader("Cache-Control", "no-store");
+    if (!itemId || !companyId) return res.json({ found: false });
+    await ensureTallySalesHistoryTable(db);
+    const [[npd]] = (await db.query(
+      "SELECT itemName, erp FROM `npd` WHERE id = ? OR npdId = ? LIMIT 1", [itemId, itemId]
+    )) as any;
+    const [[company]] = (await db.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [companyId])) as any;
+    if (!npd?.itemName || !company?.name) return res.json({ found: false });
+    const itemKey = lastBillingKey(npd.itemName);
+    const partyKey = lastBillingKey(company.name);
+    const [firmRows] = await db.query("SELECT id, firmName FROM `firms`");
+    const firms = firmRows as any[];
+    const firmNameById = new Map(firms.map((firm) => [String(firm.id), String(firm.firmName || "")]));
+    type Bill = { firmId: string; firm: string; rate: number; invoiceNo: string; date: string; source: string };
+    const bills: Bill[] = [];
+    const [tallyRows] = await db.query(
+      "SELECT registerCode, voucherDate, voucherNo, party, item, rate FROM `tally_sales_history` WHERE UPPER(item) LIKE ? AND UPPER(party) LIKE ?",
+      [`${itemKey.slice(0, 12)}%`, `${partyKey.slice(0, 8)}%`]
+    );
+    for (const row of tallyRows as any[]) {
+      if (lastBillingKey(row.item) !== itemKey || lastBillingKey(row.party) !== partyKey) continue;
+      const firm = registerFirm(String(row.registerCode), firms);
+      bills.push({ firmId: firm.firmId, firm: firm.firmName, rate: Number(row.rate), invoiceNo: String(row.voucherNo || ""), date: String(row.voucherDate || "").slice(0, 10), source: "Tally" });
+    }
+    const [appRows] = await db.query(
+      `SELECT inv.invoiceNo, inv.tallyInvNo, inv.date, inv.firmId, ili.rate
          FROM \`invoice_line_items\` ili
          JOIN \`invoices\` inv ON inv.id = ili.invoiceId
-         WHERE COALESCE(NULLIF(ili.npdId, ''), ili.itemId) = ?
-         ORDER BY inv.date DESC, inv.id DESC
-         LIMIT 1`,
-      [itemId]
+        WHERE inv.companyId = ? AND COALESCE(NULLIF(ili.npdId, ''), ili.itemId) = ?`,
+      [companyId, itemId]
     );
-    const row = (rows as any[])[0];
-    res.setHeader("Cache-Control", "no-store");
-    if (!row) return res.json({ found: false });
-    return res.json({ found: true, rate: Number(row.rate), invoiceNo: String(row.invoiceNo || ""), date: String(row.date || "").slice(0, 10) });
+    for (const row of appRows as any[]) {
+      const date = String(row.date || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Number(row.rate))) continue;
+      bills.push({ firmId: String(row.firmId || ""), firm: firmNameById.get(String(row.firmId || "")) || "", rate: Number(row.rate), invoiceNo: String(row.tallyInvNo || row.invoiceNo || ""), date, source: "App" });
+    }
+    const newest = (list: Bill[]) => list.sort((x, y) => (x.date !== y.date ? (x.date < y.date ? 1 : -1) : y.invoiceNo.localeCompare(x.invoiceNo, undefined, { numeric: true })))[0];
+    const sameFirm = firmId ? newest(bills.filter((bill) => bill.firmId === firmId)) : undefined;
+    const pick = sameFirm || newest(bills);
+    if (!pick) return res.json({ found: false });
+    return res.json({ found: true, rate: pick.rate, invoiceNo: pick.invoiceNo, date: pick.date, firm: pick.firm, otherFirm: Boolean(firmId && !sameFirm), source: pick.source });
   } catch (error) {
     return res.status(500).json({ error: (error as Error).message });
   }
