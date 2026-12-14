@@ -1884,6 +1884,7 @@ export interface Invoice {
   tallyInvId?: string;
   tallyInvoiceValue?: number | null;
   tallyEInvoiceNo?: string;
+  tallyAckNo?: string;
   tallyHold?: string;
   tallyUndoLog?: string;
   updatedBy?: string;

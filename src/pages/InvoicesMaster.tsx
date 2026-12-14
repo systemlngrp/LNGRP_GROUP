@@ -447,6 +447,8 @@ export function InvoicesMaster() {
     invoice.companyName,
     formatDate(invoice.date),
     invoice.tallyInvNo,
+    String((invoice as any).tallyEInvoiceNo || ""),
+    String((invoice as any).tallyAckNo || ""),
     invoice.tallyInvDate ? formatDate(invoice.tallyInvDate) : "",
     invoice.tallyTimestamp ? formatDate(invoice.tallyTimestamp) : "",
     invoice.tallyBy,
@@ -496,6 +498,7 @@ export function InvoicesMaster() {
       case "tallyInvDate": return invoice.tallyInvDate || "";
       case "tallyInvoiceValue": return tallyNum((invoice as any).tallyInvoiceValue) ?? -Infinity;
       case "tallyEInvoiceNo": return String((invoice as any).tallyEInvoiceNo || "");
+      case "tallyAckNo": return String((invoice as any).tallyAckNo || "");
       case "tallyTimestamp": return invoice.tallyTimestamp || "";
       case "tallyBy": return invoice.tallyBy || "";
       case "tallySyncRemark": return invoice.tallySyncRemark || "";
@@ -600,6 +603,7 @@ export function InvoicesMaster() {
           "Invoice Total": first ? invoice.grandTotal : "",
           "Tally Invoice Value": first && tallyNum((invoice as any).tallyInvoiceValue) !== null ? tallyNum((invoice as any).tallyInvoiceValue)! : "",
           "Tally E-Invoice No": first ? String((invoice as any).tallyEInvoiceNo || "") : "",
+          "Tally Ack No": first ? String((invoice as any).tallyAckNo || "") : "",
           "Tally Posted": invoice.tallyTimestamp ? "Yes" : "No",
         });
       });
@@ -743,13 +747,14 @@ export function InvoicesMaster() {
               <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Total Amount"} sortKey="grandTotal" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-6 py-3 text-right text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Invoice Value"} sortKey="tallyInvoiceValue" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally E-Invoice No"} sortKey="tallyEInvoiceNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Ack No"} sortKey="tallyAckNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-center text-xs font-bold text-black uppercase tracking-wider">Action</th>
             </tr>
           </thead>
           <tbody className="bg-white divide-y divide-black">
             {paginatedInvoices.length === 0 ? (
               <tr>
-                <td colSpan={17} className="px-6 py-12 text-center text-slate-500 italic">
+                <td colSpan={18} className="px-6 py-12 text-center text-slate-500 italic">
                   No invoices found.
                 </td>
               </tr>
@@ -835,6 +840,9 @@ export function InvoicesMaster() {
                     </td>
                     <td className="px-4 py-4 text-xs font-bold text-slate-900 break-all max-w-[220px]">
                       {String((invoice as any).tallyEInvoiceNo || "").trim() || "-"}
+                    </td>
+                    <td className="px-4 py-4 text-xs font-bold text-slate-900 break-all max-w-[180px]">
+                      {String((invoice as any).tallyAckNo || "").trim() || "-"}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       <div className="flex justify-center gap-2">
@@ -922,7 +930,7 @@ export function InvoicesMaster() {
                   </tr>
                   {expandedRows.has(invoice.id) && (
                     <tr className="bg-slate-50">
-                      <td colSpan={17} className="px-4 py-3">
+                      <td colSpan={18} className="px-4 py-3">
                         <div className="border-2 border-black rounded overflow-x-auto overflow-y-hidden shadow-sm">
                           <table className="min-w-[1100px] divide-y divide-black">
                             <thead className="sticky top-0 z-30 bg-slate-200">

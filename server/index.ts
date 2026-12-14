@@ -4797,6 +4797,7 @@ async function ensureInterFirmSchema(db: mysql.Pool, database: string) {
   // Tally read-back columns (filled by a separate Tally fetch code; shown in Billing Master).
   try { await ensureColumnExists(db, database, "invoices", "tallyInvoiceValue", "DECIMAL(16,2) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoices", "tallyEInvoiceNo", "VARCHAR(255) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "invoices", "tallyAckNo", "VARCHAR(255) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoice_line_items", "tallyItemAmount", "DECIMAL(16,2) NULL"); } catch {}
   for (const column of ["bankAccountHolder", "bankName", "bankAccountNo", "bankIfsc", "bankBranch"]) {
     try { await ensureColumnExists(db, database, "firms", column, "VARCHAR(255) NULL"); } catch {}
