@@ -405,26 +405,24 @@ async function addHtmlAsPortraitPages(doc: jsPDF, html: string) {
   try {
     const fdoc = frame.contentDocument!;
     fdoc.open(); fdoc.write(html.replace(/<script[\s\S]*?<\/script>/gi, "")); fdoc.close();
+    // html2canvas draws text low in table cells with "normal" line height; fix the line height for the picture.
+    const fix = fdoc.createElement("style");
+    fix.textContent = "*{line-height:1.25 !important;} td,th{vertical-align:middle !important;} @page{margin:0}";
+    fdoc.head.appendChild(fix);
     await new Promise((r) => setTimeout(r, 50));
     await Promise.all(Array.from(fdoc.images).map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
     await new Promise((r) => setTimeout(r, 100));
     const body = fdoc.body;
     frame.style.height = `${Math.max(1123, fdoc.documentElement.scrollHeight)}px`;
     const canvas = await html2canvas(body, { scale: 2, backgroundColor: "#ffffff", useCORS: true, windowWidth: 794, windowHeight: Math.max(1123, fdoc.documentElement.scrollHeight) });
+    // One COA = one portrait page: shrink to fit instead of cutting it across pages.
     const pageW = 210, pageH = 297, margin = 6;
-    const imgW = pageW - margin * 2;
-    const pxPerMm = canvas.width / imgW;
-    const sliceHpx = Math.floor((pageH - margin * 2) * pxPerMm);
-    for (let top = 0; top < canvas.height; top += sliceHpx) {
-      const h = Math.min(sliceHpx, canvas.height - top);
-      const part = document.createElement("canvas");
-      part.width = canvas.width; part.height = h;
-      const ctx = part.getContext("2d")!;
-      ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, part.width, h);
-      ctx.drawImage(canvas, 0, top, canvas.width, h, 0, 0, canvas.width, h);
-      doc.addPage("a4", "p");
-      doc.addImage(part.toDataURL("image/jpeg", 0.92), "JPEG", margin, margin, imgW, h / pxPerMm, undefined, "FAST");
-    }
+    let imgW = pageW - margin * 2;
+    let imgH = (canvas.height * imgW) / canvas.width;
+    const maxH = pageH - margin * 2;
+    if (imgH > maxH) { imgW = (imgW * maxH) / imgH; imgH = maxH; }
+    doc.addPage("a4", "p");
+    doc.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", (pageW - imgW) / 2, margin, imgW, imgH, undefined, "FAST");
   } finally {
     frame.remove();
   }
