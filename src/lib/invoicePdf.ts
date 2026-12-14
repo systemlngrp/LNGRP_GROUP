@@ -108,200 +108,285 @@ async function cropLogoMark(dataUrl: string, keep = 0.8) {
   return canvas.toDataURL("image/png");
 }
 
+let copyStartPageNo = 1;
+
+/** Owner, 14-Dec-2026: same boxes and alignment as the Tally e-invoice print (A4 landscape). */
 function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, logo: string) {
-  // Owner, 14-Dec-2026: same layout as the Tally e-invoice print (LNCB2 / LNKI samples).
-  const L = 8, R = 289, W = R - L, M = 148.5, CX = 148.5, K = W / 194, BOTTOM = 206;
+  const L = 8, R = 289, W = R - L, M = 140, BOTTOM = 196, B = 0.25;
+  const firmName = String(data.firm.firmName || "");
   const firm = resolvePdfFirm({ firm: data.firm });
-  const firmName = String(data.firm.firmName || firm.firmName || "");
   const firmGstin = gstinOf(String(data.firm.gstDetails || firm.gstDetails || ""));
-  const B = 0.25;
-  doc.setDrawColor(0); doc.setLineWidth(B); doc.setTextColor(0, 0, 0);
-  const txt = (t: string | string[], x: number, y: number, size = 8, bold = false, opts?: any) => { doc.setFont("helvetica", bold ? "bold" : "normal"); doc.setFontSize(size); doc.text(t, x, y, opts); };
-
-  // Title
-  txt(`Tax Invoice`, CX, 9, 11, true, { align: "center" });
-  txt(`(${copyLabel})`, R, 9, 7.5, false, { align: "right" });
-  let y = 11;
-
-  // Seller (left) + IRN block (right)
-  const top = y;
-  let ly = y + 4;
-  let lx = L + 2;
-  if (logo) {
-    try { const p = doc.getImageProperties(logo); const w = 14, h = (p.height * w) / p.width; doc.addImage(logo, "PNG", L + 2, y + 2, w, h, undefined, "FAST"); lx = L + 18; } catch { /* no logo */ }
-  }
-  txt(firmName, lx, ly, 9.5, true); ly += 4;
-  const addr = doc.splitTextToSize(String(firm.address || "").trim(), M - lx - 2) as string[];
-  if (addr[0]) { txt(addr, lx, ly, 7.5); ly += addr.length * 3.4; }
-  txt(`GSTIN/UIN: ${firmGstin || "-"}`, lx, ly, 7.5); ly += 3.4;
-  const sl = stateLine(firmGstin, "Assam"); if (sl) { txt(sl, lx, ly, 7.5); ly += 3.4; }
-  txt("E-Mail : misdesk@lngrp.in", lx, ly, 7.5); ly += 2;
-  // IRN block
-  let ry = y + 4;
-  const irn = String(data.eInvoiceNo || "").trim();
-  txt("IRN", M + 2, ry, 7.5, true);
-  doc.setFontSize(6.8);
-  const irnLines = doc.splitTextToSize(`: ${irn || "-"}`, R - M - 20) as string[];
-  txt(irnLines, M + 16, ry, 6.8); ry += 3 * irnLines.length + 1;
-  txt("Ack No.", M + 2, ry, 7.5, true); txt(`: ${data.ackNo || "-"}`, M + 16, ry, 7.5); ry += 4;
-  txt("Ack Date", M + 2, ry, 7.5, true); txt(`: ${data.ackDate ? tallyDate(data.ackDate) : "-"}`, M + 16, ry, 7.5); ry += 4;
-  if (irn) { txt("e-Invoice", R - 2, ry, 8, true, { align: "right" }); ry += 2; }
-  y = Math.max(ly, ry) + 1;
-  doc.rect(L, top, W, y - top);
-  doc.line(M, top, M, y);
-
-  // Consignee + Buyer (left) | details grid (right)
   const c = data.customer;
-  const partyBlock = (label: string, name: string, addressText: string) => {
-    const g = gstinOf(String(c.gstNo || ""));
-    return { label, lines: [name, ...(doc.splitTextToSize([addressText, [c.state, c.pin].filter(Boolean).join(" - ")].filter((v) => String(v || "").trim()).join(", "), M - L - 4) as string[]), g ? `GSTIN/UIN : ${g}` : "", stateLine(g, c.state)].filter(Boolean) };
-  };
-  const blocks = [partyBlock("Consignee (Ship to)", c.name, data.shipTo && data.shipTo !== c.address ? `${c.address || ""}`.trim() || data.shipTo : String(c.address || "")), partyBlock("Buyer (Bill to)", c.name, String(c.address || ""))];
-  const gridTop = y;
-  let by = y + 3.5;
-  blocks.forEach((b, i) => {
-    if (i) { doc.line(L, by - 2.5, M, by - 2.5); by += 1; }
-    txt(b.label, L + 2, by, 7); by += 3.6;
-    b.lines.forEach((line, k) => { txt(line, L + 2, by, k === 0 ? 8 : 7.5, k === 0); by += 3.5; });
-    by += 1.5;
-  });
-  const cells: Array<[string, string]> = [
-    ["Invoice No.", data.tallyInvNo || data.appInvoiceNo || ""], ["Dated", tallyDate(data.invoiceDate)],
-    ["e-Way Bill No.", data.eWayBillNo || ""], ["Mode/Terms of Payment", ""],
-    ["Delivery Note", ""], ["Reference No. & Date.", ""],
-    ["Buyer's Order No.", data.poNumbers || ""], ["Dated", data.poDates || ""],
-    ["Dispatch Doc No.", data.slipNos || ""], ["Delivery Note Date", ""],
-    ["Dispatched through", "By Road"], ["Destination", data.shipTo || c.state || ""],
-    ["Bill of Lading/LR-RR No.", ""], ["Motor Vehicle No.", data.truckNos || ""],
-    ["Other References", data.poNumbers || ""], ["Terms of Delivery", ""],
-  ];
-  const cw = (R - M) / 2;
-  let gy = gridTop;
-  for (let i = 0; i < cells.length; i += 2) {
-    const rowCells = [cells[i], cells[i + 1]];
-    const wrapped = rowCells.map(([, v]) => doc.setFontSize(7.5) && (doc.splitTextToSize(String(v || ""), cw - 3) as string[]));
-    const h = 3.6 + Math.max(1, ...wrapped.map((w) => w.length)) * 3.3 + 0.8;
-    rowCells.forEach(([label], k) => {
-      const x = M + k * cw;
-      doc.rect(x, gy, cw, h);
-      txt(label, x + 1.5, gy + 3, 6.8);
-      txt(wrapped[k], x + 1.5, gy + 6.4, 7.5, true);
-    });
-    gy += h;
-  }
-  y = Math.max(by, gy);
-  doc.rect(L, gridTop, M - L, y - gridTop);
-  if (gy < y) doc.rect(M, gy, R - M, y - gy);
+  const buyerGstin = gstinOf(String(c.gstNo || ""));
+  const startPage = doc.getNumberOfPages();
+  copyStartPageNo = startPage;
+  const font = (size: number, style: "normal" | "bold" | "italic" | "bolditalic" = "normal") => { doc.setFont("helvetica", style); doc.setFontSize(size); };
+  const txt = (t: string | string[], x: number, y: number, size = 7.5, style: "normal" | "bold" | "italic" | "bolditalic" = "normal", opts?: any) => { font(size, style); doc.text(t, x, y, opts); };
+  const wrap = (t: string, width: number, size: number) => { font(size); return doc.splitTextToSize(String(t || ""), width) as string[]; };
+  doc.setDrawColor(0); doc.setLineWidth(B); doc.setTextColor(0, 0, 0);
 
-  // Items
+  // ---- Header (title, IRN on page 1, seller / parties / details grid) ----
+  const drawHeader = (pageInCopy: number) => {
+    txt(pageInCopy === 1 ? "Tax Invoice" : `Tax Invoice(Page ${pageInCopy})`, 120, 8, 9.5, "bold", { align: "center" });
+    txt(`(${copyLabel})`, 205, 8, 7.5, "italic", { align: "center" });
+    let y = 11;
+    if (pageInCopy === 1) {
+      const irn = String(data.eInvoiceNo || "").trim();
+      if (irn) txt("e-Invoice", R - 2, 8, 8.5, "bold", { align: "right" });
+      txt("IRN", L, 15, 7.5); txt(`:  ${irn}`, L + 18, 15, 7.5, "bold");
+      txt("Ack No.", L, 19, 7.5); txt(`:  ${data.ackNo || ""}`, L + 18, 19, 7.5, "bold");
+      txt("Ack Date", L, 23, 7.5); txt(`:  ${data.ackDate ? tallyDate(data.ackDate) : ""}`, L + 18, 23, 7.5, "bold");
+      y = 26;
+    }
+    const top = y;
+    // Seller: logo left, text right of it
+    let sy = y + 3.4;
+    const sx = L + 44;
+    if (logo) { try { const p = doc.getImageProperties(logo); const w = 12, h = (p.height * w) / p.width; doc.addImage(logo, "PNG", L + 14, y + 2, w, h, undefined, "FAST"); } catch { /* no logo */ } }
+    txt(firmName, sx, sy, 7.5, "bold"); sy += 3.2;
+    for (const line of wrap(String(firm.address || "").trim(), M - sx - 2, 7.2)) { txt(line, sx, sy, 7.2); sy += 3.2; }
+    txt(`GSTIN/UIN: ${firmGstin}`, sx, sy, 7.2); sy += 3.2;
+    const fs = stateLine(firmGstin, "Assam"); if (fs) { txt(fs, sx, sy, 7.2); sy += 3.2; }
+    txt("E-Mail : misdesk@lngrp.in", sx, sy, 7.2); sy += 1.6;
+    doc.line(L, sy, M, sy);
+    // Parties
+    const party = (label: string, yy: number) => {
+      txt(label, L + 1, yy + 3.2, 7.5); yy += 6.6;
+      txt(c.name || "", L + 1, yy, 7.5, "bold"); yy += 3.2;
+      for (const line of wrap(String(c.address || "").trim(), M - L - 4, 7.2)) { txt(line, L + 1, yy, 7.2); yy += 3.2; }
+      if (c.state) { txt(String(c.state), L + 1, yy, 7.2); yy += 3.2; }
+      txt("GSTIN/UIN", L + 1, yy, 7.2); txt(`:  ${buyerGstin}`, L + 40, yy, 7.2); yy += 3.2;
+      const st = stateLine(buyerGstin, c.state).replace(/^State Name : /, "");
+      txt("State Name", L + 1, yy, 7.2); txt(`:  ${st}`, L + 40, yy, 7.2); yy += 1.4;
+      return yy;
+    };
+    let py = party("Consignee (Ship to)", sy);
+    doc.line(L, py, M, py);
+    py = party("Buyer (Bill to)", py);
+    const leftBottom = py;
+
+    // Details grid (Tally order)
+    const cw = (R - M) / 2;
+    const cell = (x: number, yy: number, w: number, label: string, value: string, extra?: [string, string]) => {
+      txt(label, x + 1, yy + 2.8, 6.8);
+      const lines = value ? wrap(value, w - 2, 7.2) : [];
+      lines.forEach((ln, i) => txt(ln, x + 1, yy + 5.9 + i * 3, 7.2, "bold"));
+      if (extra) { txt(extra[0], x + w - 1, yy + 2.8, 6.8, "normal", { align: "right" }); txt(extra[1], x + w - 1, yy + 5.9, 7.2, "bold", { align: "right" }); }
+      return 3.6 + Math.max(1, lines.length) * 3 + 0.6;
+    };
+    const rows: Array<[[string, string, [string, string]?], [string, string]]> = [
+      [["Invoice No.", data.tallyInvNo || data.appInvoiceNo || "", ["e-Way Bill No.", data.eWayBillNo || ""]], ["Dated", tallyDate(data.invoiceDate)]],
+      [["Delivery Note", ""], ["Mode/Terms of Payment", ""]],
+      [["Reference No. & Date.", ""], ["Other References", data.poNumbers || ""]],
+      [["Buyer's Order No.", data.poNumbers || ""], ["Dated", data.poDates || ""]],
+      [["Dispatch Doc No.", data.slipNos || ""], ["Delivery Note Date", ""]],
+      [["Dispatched through", "By Road"], ["Destination", data.shipTo || c.state || ""]],
+      [["Bill of Lading/LR-RR No.", ""], ["Motor Vehicle No.", data.truckNos || ""]],
+    ];
+    let gy = top;
+    for (const [a, b2] of rows) {
+      const ha = Math.max(3.6 + Math.max(1, wrap(a[1], cw - 2, 7.2).length) * 3 + 0.6, 3.6 + Math.max(1, wrap(b2[1], cw - 2, 7.2).length) * 3 + 0.6);
+      cell(M, gy, cw, a[0], a[1], a[2]); cell(M + cw, gy, cw, b2[0], b2[1]);
+      doc.rect(M, gy, cw, ha); doc.rect(M + cw, gy, cw, ha);
+      gy += ha;
+    }
+    const bottom = Math.max(leftBottom, gy + 10);
+    txt("Terms of Delivery", M + 1, gy + 2.8, 6.8);
+    doc.rect(M, gy, R - M, bottom - gy);
+    doc.rect(L, top, W, bottom - top);
+    doc.line(M, top, M, bottom);
+    return bottom;
+  };
+
+  // ---- Items table: column lines only, body runs down to the Total row ----
   const useIgst = data.lines.some((l) => Number(l.igst) > 0);
-  let tTaxable = 0, tCgst = 0, tSgst = 0, tIgst = 0, tQty = 0;
   const uomOf = (l: InvoicePdfLine) => { const u = String(l.uom || "PCS").trim(); return /^pcs$/i.test(u) ? "Pcs" : u; };
-  const body: any[] = [];
+  const widths = useIgst
+    ? [7, 86, 15, 15, 22, 14, 9, 22, 20, 11, 20, 40]
+    : [7, 76, 13, 13, 21, 13, 8, 21, 20, 9, 18, 9, 18, 15];
+  const scale = W / widths.reduce((x, v) => x + v, 0);
+  const colW = widths.map((v) => v * scale);
+  const colX = colW.reduce((acc: number[], w, i) => { acc.push((acc[i] ?? L) + w); return acc; }, [L] as number[]);
+  const n = colW.length;
+  const AMT = 7, RATE = 5, PER = 6, DESC = 1;
+  let tTaxable = 0, tCgst = 0, tSgst = 0, tIgst = 0, tQty = 0;
+  const empty = () => Array(n).fill("") as any[];
+  const body: any[][] = [];
   data.lines.forEach((l, i) => {
     tTaxable += l.amount; tCgst += l.cgst; tSgst += l.sgst; tIgst += l.igst; tQty += l.qty;
     const half = Number(l.gstRate || 0) / 2;
     body.push([
       String(i + 1),
-      { content: `${l.itemName}${l.packing ? `\n${l.packing}` : ""}`, styles: { fontStyle: "bold" } },
+      { content: `${l.itemName}${l.packing ? `\n    ${l.packing.split("\n").join("\n    ")}` : ""}`, styles: { fontStyle: "bold" } },
       l.hsn || "", l.erp || "",
-      `${money(l.qty)} ${uomOf(l)}`, money(l.rate), uomOf(l), money(l.amount), money(l.amount),
+      { content: `${money(l.qty)} ${uomOf(l)}`, styles: { fontStyle: "bold" } }, money(l.rate), uomOf(l),
+      { content: money(l.amount), styles: { fontStyle: "bold" } }, money(l.amount),
       ...(useIgst ? [`${Number(l.gstRate || 0).toFixed(2)}%`, money(l.igst)] : [`${half.toFixed(2)}%`, money(l.cgst), `${half.toFixed(2)}%`, money(l.sgst)]),
       money(l.amount + l.cgst + l.sgst + l.igst),
     ]);
   });
-  const colsN = useIgst ? 12 : 14;
-  const span = (label: string, amount: string) => [{ content: label, colSpan: 7, styles: { halign: "right", fontStyle: "bold" } }, { content: amount, styles: { halign: "right" } }, ...Array(colsN - 8).fill("")];
+  const extraRow = (label: string, rate: string, per: string, amount: string, bold = true) => {
+    const row = empty();
+    row[DESC] = { content: label, styles: { halign: "right", fontStyle: "bolditalic" } };
+    row[RATE] = rate; row[PER] = per;
+    row[AMT] = { content: amount, styles: { fontStyle: bold ? "bold" : "normal" } };
+    return row;
+  };
+  const taxRows: any[][] = [];
   const rates = [...new Set(data.lines.map((l) => Number(l.gstRate || 0)))];
-  const rateText = (r: number) => `${(r % 1 ? r.toFixed(2) : String(r))}%`;
-  if (useIgst) body.push(span(`Tax - IGST @ ${rates.map(rateText).join(", ")}`, money(tIgst)));
-  else {
-    const half = rates.map((r) => rateText(r / 2)).join(", ");
-    body.push(span(`Tax - CGST @ ${half}`, money(tCgst)));
-    body.push(span(`Tax - SGST @ ${half}`, money(tSgst)));
+  const pct = (r: number) => (r % 1 ? r.toFixed(2) : String(r));
+  if (useIgst) rates.forEach((r) => taxRows.push(extraRow(`Tax - IGST @ ${pct(r)}%`, r.toFixed(2), "%", money(data.lines.filter((l) => Number(l.gstRate) === r).reduce((x, l) => x + l.igst, 0)))));
+  else rates.forEach((r) => {
+    const ls = data.lines.filter((l) => Number(l.gstRate) === r);
+    taxRows.push(extraRow(`Tax - CGST @ ${pct(r / 2)}%`, (r / 2).toFixed(2), "%", money(ls.reduce((x, l) => x + l.cgst, 0))));
+    taxRows.push(extraRow(`Tax - SGST @ ${pct(r / 2)}%`, (r / 2).toFixed(2), "%", money(ls.reduce((x, l) => x + l.sgst, 0))));
+  });
+  if (data.otherCharges) taxRows.push(extraRow("Other Charges", "", "", money(data.otherCharges + data.otherChargesTax)));
+  if (data.tcsAmount) taxRows.push(extraRow("TCS ON SALE 206C", "", "", money(data.tcsAmount)));
+  if (data.roundOff) {
+    const row = extraRow("ROUND OFF", "", "", `${data.roundOff < 0 ? "(-)" : ""}${money(Math.abs(data.roundOff))}`);
+    row[DESC] = { content: "ROUND OFF", styles: { halign: "right", fontStyle: "bold" } };
+    taxRows.push(row);
   }
-  if (data.otherCharges) body.push(span("Other Charges", money(data.otherCharges + data.otherChargesTax)));
-  if (data.tcsAmount) body.push(span("TCS ON SALE 206C", money(data.tcsAmount)));
-  if (data.roundOff) body.push(span(`Less : ROUND OFF`, `${data.roundOff < 0 ? "(-)" : ""}${money(Math.abs(data.roundOff))}`));
+  const subtotal = empty(); subtotal[AMT] = { content: money(tTaxable), styles: { lineWidth: { top: B }, lineColor: [0, 0, 0] } };
+  body.push(empty(), subtotal, ...taxRows);
+
   const head = [[
-    { content: "Sl\nNo.", rowSpan: 2 }, { content: "Description of Goods", rowSpan: 2 }, { content: "HSN/SAC", rowSpan: 2 }, { content: "Part No.", rowSpan: 2 },
-    { content: "Quantity", rowSpan: 2 }, { content: "Rate", rowSpan: 2 }, { content: "per", rowSpan: 2 }, { content: "Amount", rowSpan: 2 }, { content: "Taxable\nValue", rowSpan: 2 },
-    ...(useIgst ? [{ content: "IGST", colSpan: 2 }] : [{ content: "CGST", colSpan: 2 }, { content: "SGST/UTGST", colSpan: 2 }]),
-    { content: "Total\nAmount", rowSpan: 2 },
-  ], useIgst ? ["Rate", "Amount"] : ["Rate", "Amount", "Rate", "Amount"]];
-  const foot: any[] = [[
-    "", { content: "Total", styles: { halign: "right" } }, "", "", `${money(tQty)} ${data.lines[0] ? uomOf(data.lines[0]) : ""}`, "", "", { content: `Rs ${money(data.grandTotal)}`, styles: { halign: "right" } }, money(tTaxable),
-    ...(useIgst ? ["", money(tIgst)] : ["", money(tCgst), "", money(tSgst)]), "",
+    "Sl\nNo.", "Description of Goods", "HSN/SAC", "Part No.", "Quantity", "Rate", "per", "Amount", "Taxable\nValue",
+    ...(useIgst ? ["IGST\nRate", "IGST\nAmount"] : ["CGST\nRate", "CGST\nAmount", "SGST\nRate", "SGST/UTGST\nAmount"]),
+    "Total\nAmount",
   ]];
+  const firstHeaderBottom = drawHeader(1);
+  let contHeaderBottom = 0;
+  const headTops = new Map<number, number>();
+  const bodyTops = new Map<number, number>();
   const num = { halign: "right" as const };
+  const colStyles: any = {};
+  colW.forEach((w, i) => { colStyles[i] = { cellWidth: w, ...(i >= 4 && i !== PER ? num : {}) }; });
+  colStyles[0] = { cellWidth: colW[0], halign: "right" };
   autoTable(doc, {
-      startY: y, margin: { left: L, right: 297 - R, top: 12, bottom: 14 }, head, body, foot, theme: "grid", showFoot: "lastPage", showHead: "everyPage",
-    styles: { fontSize: 6.8, cellPadding: 1, lineColor: [0, 0, 0], lineWidth: B, textColor: [0, 0, 0], valign: "top" },
-    headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "normal", halign: "center", valign: "middle" },
-    footStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "bold", ...num },
-    columnStyles: useIgst
-      ? { 0: { cellWidth: 6 * K, halign: "center" }, 1: { cellWidth: 46 * K }, 2: { cellWidth: 14 * K }, 3: { cellWidth: 14 * K }, 4: { cellWidth: 17 * K, ...num }, 5: { cellWidth: 11 * K, ...num }, 6: { cellWidth: 7 * K }, 7: { cellWidth: 17 * K, ...num }, 8: { cellWidth: 17 * K, ...num }, 9: { cellWidth: 10 * K, ...num }, 10: { cellWidth: 15 * K, ...num }, 11: { cellWidth: 20 * K, ...num } }
-      : { 0: { cellWidth: 6 * K, halign: "center" }, 1: { cellWidth: 40 * K }, 2: { cellWidth: 13 * K }, 3: { cellWidth: 13 * K }, 4: { cellWidth: 16 * K, ...num }, 5: { cellWidth: 10 * K, ...num }, 6: { cellWidth: 7 * K }, 7: { cellWidth: 16 * K, ...num }, 8: { cellWidth: 16 * K, ...num }, 9: { cellWidth: 9 * K, ...num }, 10: { cellWidth: 12 * K, ...num }, 11: { cellWidth: 9 * K, ...num }, 12: { cellWidth: 12 * K, ...num }, 13: { cellWidth: 15 * K, ...num } },
+    startY: firstHeaderBottom,
+    margin: { left: L, right: 297 - R, top: 0, bottom: 210 - BOTTOM + 4 },
+    head, body, theme: "plain", showHead: "everyPage",
+    styles: { fontSize: 7, cellPadding: { top: 0.8, bottom: 0.8, left: 1, right: 1 }, textColor: [0, 0, 0], lineWidth: 0, valign: "top" },
+    headStyles: { fontStyle: "normal", halign: "center", valign: "middle", lineWidth: B, lineColor: [0, 0, 0], fontSize: 6.8 },
+    columnStyles: colStyles,
+    willDrawPage: (d: any) => {
+      if (d.pageNumber > 1) {
+        const bottom = drawHeader(doc.getNumberOfPages() - startPage + 1);
+        contHeaderBottom = bottom;
+        d.cursor.y = bottom;
+      }
+    },
+    didDrawCell: (d: any) => {
+      const pg = doc.getNumberOfPages();
+      if (d.section === "head") headTops.set(pg, Math.min(headTops.get(pg) ?? 999, d.cell.y));
+      if (d.section === "head") bodyTops.set(pg, Math.max(bodyTops.get(pg) ?? 0, d.cell.y + d.cell.height));
+    },
+  });
+  void contHeaderBottom;
+  const endPage = doc.getNumberOfPages();
+  let y = (doc as any).lastAutoTable.finalY;
+
+  // Footer block height: total row + words + HSN table + tax words + declaration + 2 lines
+  const footerH = 6 + 8 + (10 + byHsnCount(data) * 3.6 + 4) + 6 + 22 + 8;
+  const totalRowY = BOTTOM - footerH;
+  const drawColumnLines = (pg: number, from: number, to: number) => {
+    doc.setPage(pg);
+    doc.setLineWidth(B);
+    colX.forEach((x) => doc.line(x, from, x, to));
+  };
+  // Pages before the last: column lines down to the page bottom + "continued"
+  for (let pg = startPage; pg < endPage; pg++) {
+    const from = bodyTops.get(pg) ?? 40;
+    drawColumnLines(pg, from, BOTTOM);
+    doc.line(L, BOTTOM, R, BOTTOM);
+    txt(`continued to page number ${pg - startPage + 2}`, R - 2, BOTTOM + 3.5, 7, "normal", { align: "right" });
+    txt("SUBJECT TO GUWAHATI JURISDICTION".replace(/.*/, /unit\s*-?\s*ii\b|unit\s*-?\s*2\b/i.test(firmName) ? "SUBJECT TO GUWAHATI JURISDICTION" : ""), 148.5, BOTTOM + 8, 7.2, "normal", { align: "center" });
+    txt("This is a Computer Generated Invoice", 148.5, BOTTOM + 12, 7, "normal", { align: "center" });
+  }
+  doc.setPage(endPage);
+  let lastPage = endPage;
+  if (y > totalRowY) {
+    drawColumnLines(endPage, bodyTops.get(endPage) ?? 40, BOTTOM);
+    doc.line(L, BOTTOM, R, BOTTOM);
+    txt(`continued to page number ${endPage - startPage + 2}`, R - 2, BOTTOM + 3.5, 7, "normal", { align: "right" });
+    doc.addPage();
+    lastPage = doc.getNumberOfPages();
+    const hb = drawHeader(lastPage - startPage + 1);
+    autoTable(doc, { startY: hb, margin: { left: L, right: 297 - R }, head, body: [empty()], theme: "plain", styles: { fontSize: 1, cellPadding: 0, minCellHeight: 0.5, textColor: [0, 0, 0] }, headStyles: { fontSize: 6.8, cellPadding: 1, fontStyle: "normal", halign: "center", valign: "middle", lineWidth: B, lineColor: [0, 0, 0] }, columnStyles: colStyles });
+    bodyTops.set(lastPage, (doc as any).lastAutoTable.finalY);
+    y = (doc as any).lastAutoTable.finalY;
+  }
+  drawColumnLines(lastPage, bodyTops.get(lastPage) ?? y, totalRowY);
+
+  // Total row
+  const tr = empty();
+  tr[DESC] = { content: "Total", styles: { halign: "right" } };
+  tr[4] = { content: `${money(tQty)} ${data.lines[0] ? uomOf(data.lines[0]) : ""}`, styles: { halign: "right" } };
+  tr[AMT] = { content: `Rs ${money(data.grandTotal)}`, styles: { fontStyle: "bold", halign: "right" } };
+  tr[8] = { content: money(tTaxable), styles: { halign: "right" } };
+  if (useIgst) tr[10] = { content: money(tIgst), styles: { halign: "right" } };
+  else { tr[10] = { content: money(tCgst), styles: { halign: "right" } }; tr[12] = { content: money(tSgst), styles: { halign: "right" } }; }
+  autoTable(doc, {
+    startY: totalRowY, margin: { left: L, right: 297 - R }, body: [tr], theme: "grid",
+    styles: { fontSize: 7, cellPadding: 1, lineColor: [0, 0, 0], lineWidth: B, textColor: [0, 0, 0] },
+    columnStyles: colStyles,
   });
   y = (doc as any).lastAutoTable.finalY;
 
   // Amount in words
-  const ensure = (need: number) => { if (y + need > BOTTOM) { doc.addPage(); y = 12; } };
-  ensure(10);
-  doc.rect(L, y, W, 9);
-  txt("Amount Chargeable (in words)", L + 2, y + 3.4, 7);
-  txt("E. & O.E", R - 2, y + 3.4, 7, false, { align: "right" });
-  txt(inrWords(data.grandTotal), L + 2, y + 7.3, 8.5, true);
-  y += 9;
+  doc.rect(L, y, W, 6);
+  txt("Amount Chargeable (in words)", L + 1, y + 4, 7);
+  txt(inrWords(data.grandTotal), L + 36, y + 4, 7.5, "bold");
+  txt("E. & O.E", R - 1, y + 4, 7, "italic", { align: "right" });
+  y += 6;
 
-  // HSN tax analysis
+  // HSN tax analysis on the right
   const byHsn = new Map<string, { taxable: number; cgst: number; sgst: number; igst: number; rate: number }>();
   data.lines.forEach((l) => { const k = `${l.hsn || "-"}|${l.gstRate}`; const r = byHsn.get(k) || { taxable: 0, cgst: 0, sgst: 0, igst: 0, rate: Number(l.gstRate || 0) }; r.taxable += l.amount; r.cgst += l.cgst; r.sgst += l.sgst; r.igst += l.igst; byHsn.set(k, r); });
   const tBody = [...byHsn.entries()].map(([k, r]) => [k.split("|")[0], money(r.taxable), ...(useIgst ? [`${r.rate.toFixed(2)}%`, money(r.igst)] : [`${(r.rate / 2).toFixed(2)}%`, money(r.cgst), `${(r.rate / 2).toFixed(2)}%`, money(r.sgst)]), money(r.cgst + r.sgst + r.igst)]);
   const totalTax = tCgst + tSgst + tIgst;
+  const hsnLeft = 150;
+  doc.rect(L, y, W, 0.01);
   autoTable(doc, {
-    startY: y, margin: { left: L, right: 297 - R, top: 12, bottom: 14 },
-    head: [[{ content: "HSN/SAC", rowSpan: 2 }, { content: "Taxable\nValue", rowSpan: 2 }, ...(useIgst ? [{ content: "IGST", colSpan: 2 }] : [{ content: "CGST", colSpan: 2 }, { content: "SGST/UTGST", colSpan: 2 }]), { content: "Total\nTax Amount", rowSpan: 2 }], useIgst ? ["Rate", "Amount"] : ["Rate", "Amount", "Rate", "Amount"]],
+    startY: y, margin: { left: hsnLeft, right: 297 - R },
+    head: [["HSN/SAC", "Taxable\nValue", ...(useIgst ? ["IGST\nRate", "IGST\nAmount"] : ["CGST\nRate", "CGST\nAmount", "SGST/UTGST\nRate", "SGST/UTGST\nAmount"]), "Total\nTax Amount"]],
     body: tBody,
     foot: [[{ content: "Total:", styles: { halign: "right" as const } }, money(tTaxable), ...(useIgst ? ["", money(tIgst)] : ["", money(tCgst), "", money(tSgst)]), money(totalTax)]],
     theme: "grid", showFoot: "lastPage",
-    styles: { fontSize: 7, cellPadding: 1, lineColor: [0, 0, 0], lineWidth: B, textColor: [0, 0, 0], halign: "right" },
+    styles: { fontSize: 6.8, cellPadding: 0.8, lineColor: [0, 0, 0], lineWidth: B, textColor: [0, 0, 0], halign: "right" },
     headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "normal", halign: "center", valign: "middle" },
     footStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "bold", halign: "right" },
     columnStyles: { 0: { halign: "left" } },
   });
-  y = (doc as any).lastAutoTable.finalY;
-  ensure(24);
-  txt(`Tax Amount (in words) : `, L + 2, y + 4, 7.5);
-  txt(inrWords(totalTax), L + 33, y + 4, 7.5, true);
-  y += 5.5;
+  const hsnEnd = (doc as any).lastAutoTable.finalY;
+  doc.line(L, y, L, hsnEnd); doc.line(L, hsnEnd, hsnLeft, hsnEnd);
+  y = hsnEnd;
 
-  // Declaration + signatory
+  // Tax amount in words + declaration / signatory
   const isUnit2 = /unit\s*-?\s*ii\b|unit\s*-?\s*2\b/i.test(firmName);
   const declaration = isUnit2
     ? "Interest Shall be charged @ 24% Per Annum if bill not paid in due date."
     : "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.";
-  const h = 13;
-  doc.rect(L, y, W, h);
-  doc.line(M, y, M, y + h);
-  txt("Declaration", L + 2, y + 4, 7.5, true);
-  doc.setFont("helvetica", "normal"); doc.setFontSize(7.2);
-  doc.text(doc.splitTextToSize(declaration, M - L - 4) as string[], L + 2, y + 8);
-  txt(`for ${firmName}`, R - 2, y + 4, 7.5, true, { align: "right" });
-  txt("Authorised Signatory", R - 2, y + h - 2.5, 7.5, false, { align: "right" });
-  y += h + 3;
-  if (isUnit2) { txt("SUBJECT TO GUWAHATI JURISDICTION", CX, y, 7.5, true, { align: "center" }); y += 3.5; }
-  txt("This is a Computer Generated Invoice", CX, y, 7, false, { align: "center" });
-
-  // "continued to page number N" on pages of this copy except its last
-  const pages = doc.getNumberOfPages();
-  for (let pg = copyStartPage(doc); pg < pages; pg++) {
-    doc.setPage(pg);
-    txt(`continued to page number ${pg - copyStartPage(doc) + 2}`, R, 205, 7, false, { align: "right" });
-    if (pg > copyStartPage(doc)) {/* header handled by autoTable repeat */}
-  }
-  doc.setPage(pages);
+  const boxH = 6 + 20;
+  doc.rect(L, y, W, boxH);
+  txt("Tax Amount (in words) :", L + 1, y + 4, 7);
+  txt(inrWords(totalTax), L + 30, y + 4, 7.5, "bold");
+  const sigTop = y + 6;
+  doc.line(M + 8, sigTop, R, sigTop);
+  doc.line(M + 8, sigTop, M + 8, y + boxH);
+  txt(`for ${firmName}`, R - 1, sigTop + 3.5, 7.5, "bold", { align: "right" });
+  txt("Authorised Signatory", R - 1, y + boxH - 1.5, 7.2, "normal", { align: "right" });
+  txt("Declaration", L + 1, y + boxH - 8, 7.2);
+  doc.line(L, y + boxH - 6.6, L + 30, y + boxH - 6.6);
+  txt(wrap(declaration, M - L - 2, 7)[0], L + 1, y + boxH - 3.5, 7);
+  const more = wrap(declaration, M - L - 2, 7).slice(1);
+  if (more.length) txt(more, L + 1, y + boxH - 0.8, 7);
+  y += boxH + 4;
+  if (isUnit2) { txt("SUBJECT TO GUWAHATI JURISDICTION", 148.5, y, 7.2, "normal", { align: "center" }); y += 4; }
+  txt("This is a Computer Generated Invoice", 148.5, y, 7, "normal", { align: "center" });
 }
 
-let copyStartPageNo = 1;
+function byHsnCount(data: InvoicePdfData) { return new Set(data.lines.map((l) => `${l.hsn || "-"}|${l.gstRate}`)).size; }
 function copyStartPage(_doc: jsPDF) { return copyStartPageNo; }
