@@ -439,3 +439,13 @@ describe("AI orders: our ERP code on the order (12-Dec-2026)", () => {
     assert.equal(orders.matchByErp({ description: "no code", customerCode: "", erpCode: "", qty: 1, rate: 0, deliveries: [] }, items), undefined);
   });
 });
+
+describe("AI orders: our firm from the PO's addressee (14-Dec-2026)", () => {
+  it("reads LNPI, LNKI and the units", () => {
+    assert.equal(orders.firmFromAddressee("Laxmi Narayan Packaging Industries"), "LNPI");
+    assert.equal(orders.firmFromAddressee("LAXMI NARAYAN KRAFT INDUSTRIES"), "LNKI");
+    assert.equal(orders.firmFromAddressee("Laxmi Narayan Corrugated Boards LLP Unit-I"), "UNIT1");
+    assert.equal(orders.firmFromAddressee("Laxmi Narayan Corrugated Boards LLP (Unit-II)"), "UNIT2");
+    assert.equal(orders.firmFromAddressee("Laxmi Narayan Corrugated Boards"), "");
+  });
+});

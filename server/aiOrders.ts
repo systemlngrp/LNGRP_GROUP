@@ -38,7 +38,7 @@ export type OrderKind = "new_order" | "schedule" | "revised_po" | "none";
 export type Delivery = { date: string; qty: number };
 export type ExtractedLine = { description: string; customerCode: string; erpCode?: string; qty: number; rate: number; deliveries: Delivery[] };
 export type ExtractedPo = { poNumber: string; poDate: string; lines: ExtractedLine[] };
-export type Extracted = { kind: OrderKind; partyName: string; partyGstin: string; deliveryAddress: string; pos: ExtractedPo[]; files?: string[] };
+export type Extracted = { kind: OrderKind; partyName: string; partyGstin: string; deliveryAddress: string; addressedTo?: string; pos: ExtractedPo[]; files?: string[] };
 
 export type SaveResult = { status: number; body: any };
 export type AiOrderDeps = {
@@ -229,7 +229,7 @@ function parseOneOrder(data: any): Extracted {
     })).filter((line: ExtractedLine) => line.description || line.customerCode),
   })).filter((po: ExtractedPo) => po.lines.length);
   const files = (Array.isArray(data?.files) ? data.files : []).slice(0, 20).map((name: unknown) => clean(name, 255)).filter(Boolean);
-  return { kind, partyName: clean(data?.partyName, 200), partyGstin: clean(data?.partyGstin, 20).toUpperCase(), deliveryAddress: clean(data?.deliveryAddress, 400), pos, files };
+  return { kind, partyName: clean(data?.partyName, 200), partyGstin: clean(data?.partyGstin, 20).toUpperCase(), deliveryAddress: clean(data?.deliveryAddress, 400), addressedTo: clean(data?.addressedTo, 200), pos, files };
 }
 
 /**
@@ -275,6 +275,7 @@ Return "orders": one entry per customer's order, each with:
 - "partyName": the customer (the buyer) as written. Never Laxmi Narayan Group or its units (LNCB, LNKI, LNPI, Laxmi Narayan Corrugated, Laxmi Narayan Kraft, Laxmi Narayan Packaging).
 - "partyGstin": the customer's GSTIN if shown, else "".
 - "deliveryAddress": the customer's delivery / plant address if shown, else "".
+- "addressedTo": which of our firms the purchase order is addressed to (the "To:" / vendor / supplier name on the PO), exactly as written, for example "Laxmi Narayan Packaging Industries" or "Laxmi Narayan Corrugated Boards LLP Unit-II"; "" if not shown.
 - "files": the names of the attached files this customer's order was read from, exactly as listed under "Attached files"; [] when it was read from the message text only.
 - "pos": one entry per purchase order of this customer:
   - "poNumber": the PO number exactly as written ("" if none).
@@ -290,7 +291,7 @@ For "schedule" (only delivery dates, no new PO), put each scheduled item as a li
 Leave out anything that is not an order; when there is no order at all, return "orders": [].
 
 Reply with JSON only:
-{"orders":[{"kind":"new_order","partyName":"","partyGstin":"","deliveryAddress":"","files":[],"pos":[{"poNumber":"","poDate":"","lines":[{"description":"","customerCode":"","erpCode":"","qty":0,"rate":0,"deliveries":[]}]}]}]}
+{"orders":[{"kind":"new_order","partyName":"","partyGstin":"","deliveryAddress":"","addressedTo":"","files":[],"pos":[{"poNumber":"","poDate":"","lines":[{"description":"","customerCode":"","erpCode":"","qty":0,"rate":0,"deliveries":[]}]}]}]}
 
 MAIL START
 From: ${mail.sender}
@@ -512,18 +513,36 @@ function shortlist(items: Candidate[], lines: ExtractedLine[]): Candidate[] {
   return [...keep.values()].slice(0, MAX_CANDIDATE_ITEMS);
 }
 
-async function firmFor(db: Db, company: CompanyRow): Promise<{ id: string; name: string } | null> {
+/**
+ * Our firm the order is for (owner, 14-Dec-2026): the firm the customer's PO is addressed to.
+ * LNPI (Laxmi Narayan Packaging Industries) is not one of our three firms in the app: its orders are
+ * ignored. A party locked to a firm (the LNKI-only parties) always gets that firm; else LNKI or
+ * Unit-I when the PO names it, and Unit-II otherwise.
+ */
+export function firmFromAddressee(addressedTo: string): "LNPI" | "LNKI" | "UNIT1" | "UNIT2" | "" {
+  const text = String(addressedTo || "").toLowerCase();
+  if (!text.trim()) return "";
+  if (/packaging|\blnpi\b/.test(text)) return "LNPI";
+  if (/kraft|\blnki\b/.test(text)) return "LNKI";
+  if (/unit\s*[-–]?\s*(ii|2)\b|lncb\s*[-–]?\s*2\b/.test(text)) return "UNIT2";
+  if (/unit\s*[-–]?\s*(i|1)\b|lncb\s*[-–]?\s*1\b/.test(text)) return "UNIT1";
+  return "";
+}
+
+async function firmFor(db: Db, company: CompanyRow, addressedTo = ""): Promise<{ id: string; name: string } | { skip: string } | null> {
   const [rows] = await db.query("SELECT `id`, `firmName`, `shortName` FROM `firms`");
   const firms = rows as any[];
+  const named = firmFromAddressee(addressedTo);
+  if (named === "LNPI") return { skip: `the PO is addressed to ${addressedTo.trim()} (LNPI), which is not one of our firms in the app, so it is ignored` };
   if (company.orderFirmId) {
     const locked = firms.find((firm) => String(firm.id) === company.orderFirmId);
     if (locked) return { id: String(locked.id), name: String(locked.firmName || "") };
   }
-  const unitTwo = firms.find((firm) => {
-    const name = String(firm.firmName || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-    return name.endsWith("unit2") || name.endsWith("unitii");
-  });
-  return unitTwo ? { id: String(unitTwo.id), name: String(unitTwo.firmName || "") } : null;
+  const key = (firm: any) => String(firm.firmName || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const pick = (test: (firm: any) => boolean) => { const found = firms.find(test); return found ? { id: String(found.id), name: String(found.firmName || "") } : null; };
+  if (named === "LNKI") { const firm = pick((row) => /kraft/.test(key(row)) || String(row.shortName || "").toUpperCase() === "LNKI"); if (firm) return firm; }
+  if (named === "UNIT1") { const firm = pick((row) => key(row).endsWith("unit1") || key(row).endsWith("uniti")); if (firm) return firm; }
+  return pick((row) => key(row).endsWith("unit2") || key(row).endsWith("unitii"));
 }
 
 // ---------- duplicate checks ----------
@@ -602,7 +621,9 @@ type FileReader = (files: any[]) => Promise<Part[]>;
 const lineLabel = (line: ExtractedLine, item?: Candidate) => item ? `${item.name}${item.erp ? ` (ERP ${item.erp})` : ""}` : line.description || line.customerCode;
 
 async function handleNewOrder(db: Db, job: Job, ext: Extracted, company: CompanyRow, matched: Map<string, Candidate>, actor: { id: string; name: string }, mailSubject: string) {
-  const firm = await firmFor(db, company);
+  const chosen = await firmFor(db, company, ext.addressedTo || "");
+  if (chosen && "skip" in chosen) { await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", outcome: "Skipped", note: `Not punched by AI (${company.name}): ${chosen.skip}.` }); return; }
+  const firm = chosen as { id: string; name: string } | null;
   if (!firm) { await noteLine(db, { taskId: job.taskId, mailId: job.mailId, kind: "new_order", outcome: "Skipped", note: "Not punched by AI: the firm (Unit-II) was not found in Firm Master." }); return; }
   const orderDate = indiaToday();
   for (const [poIndex, po] of ext.pos.entries()) {
