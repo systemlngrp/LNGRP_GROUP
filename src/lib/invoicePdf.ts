@@ -81,7 +81,7 @@ function stateLine(gstin: string, fallback?: string) { const code = String(gstin
 const tallyDate = (value?: string) => { const d = value ? new Date(String(value).slice(0, 10) + "T00:00:00") : null; if (!d || Number.isNaN(d.getTime())) return String(value || ""); return `${d.getDate()}-${d.toLocaleString("en-GB", { month: "short" })}-${String(d.getFullYear()).slice(2)}`; };
 
 export async function downloadInvoicePdf(data: InvoicePdfData) {
-  const doc = new jsPDF("p", "mm", "a4");
+  const doc = new jsPDF("l", "mm", "a4");
   let logo = "";
   try { logo = await cropLogoMark(await loadPdfLogo(data.setting)); } catch (error) { console.warn("[Invoice PDF] logo", error); }
   for (let copy = 0; copy < COPIES.length; copy++) {
@@ -110,7 +110,7 @@ async function cropLogoMark(dataUrl: string, keep = 0.8) {
 
 function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, logo: string) {
   // Owner, 14-Dec-2026: same layout as the Tally e-invoice print (LNCB2 / LNKI samples).
-  const L = 8, R = 202, W = R - L, M = 105;
+  const L = 8, R = 289, W = R - L, M = 148.5, CX = 148.5, K = W / 194, BOTTOM = 206;
   const firm = resolvePdfFirm({ firm: data.firm });
   const firmName = String(data.firm.firmName || firm.firmName || "");
   const firmGstin = gstinOf(String(data.firm.gstDetails || firm.gstDetails || ""));
@@ -119,7 +119,7 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
   const txt = (t: string | string[], x: number, y: number, size = 8, bold = false, opts?: any) => { doc.setFont("helvetica", bold ? "bold" : "normal"); doc.setFontSize(size); doc.text(t, x, y, opts); };
 
   // Title
-  txt(`Tax Invoice`, 105, 9, 11, true, { align: "center" });
+  txt(`Tax Invoice`, CX, 9, 11, true, { align: "center" });
   txt(`(${copyLabel})`, R, 9, 7.5, false, { align: "right" });
   let y = 11;
 
@@ -235,18 +235,18 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
   ]];
   const num = { halign: "right" as const };
   autoTable(doc, {
-      startY: y, margin: { left: L, right: 210 - R, top: 12, bottom: 14 }, head, body, foot, theme: "grid", showFoot: "lastPage", showHead: "everyPage",
+      startY: y, margin: { left: L, right: 297 - R, top: 12, bottom: 14 }, head, body, foot, theme: "grid", showFoot: "lastPage", showHead: "everyPage",
     styles: { fontSize: 6.8, cellPadding: 1, lineColor: [0, 0, 0], lineWidth: B, textColor: [0, 0, 0], valign: "top" },
     headStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "normal", halign: "center", valign: "middle" },
     footStyles: { fillColor: [255, 255, 255], textColor: [0, 0, 0], fontStyle: "bold", ...num },
     columnStyles: useIgst
-      ? { 0: { cellWidth: 6, halign: "center" }, 1: { cellWidth: 46 }, 2: { cellWidth: 14 }, 3: { cellWidth: 14 }, 4: { cellWidth: 17, ...num }, 5: { cellWidth: 11, ...num }, 6: { cellWidth: 7 }, 7: { cellWidth: 17, ...num }, 8: { cellWidth: 17, ...num }, 9: { cellWidth: 10, ...num }, 10: { cellWidth: 15, ...num }, 11: { cellWidth: 20, ...num } }
-      : { 0: { cellWidth: 6, halign: "center" }, 1: { cellWidth: 40 }, 2: { cellWidth: 13 }, 3: { cellWidth: 13 }, 4: { cellWidth: 16, ...num }, 5: { cellWidth: 10, ...num }, 6: { cellWidth: 7 }, 7: { cellWidth: 16, ...num }, 8: { cellWidth: 16, ...num }, 9: { cellWidth: 9, ...num }, 10: { cellWidth: 12, ...num }, 11: { cellWidth: 9, ...num }, 12: { cellWidth: 12, ...num }, 13: { cellWidth: 15, ...num } },
+      ? { 0: { cellWidth: 6 * K, halign: "center" }, 1: { cellWidth: 46 * K }, 2: { cellWidth: 14 * K }, 3: { cellWidth: 14 * K }, 4: { cellWidth: 17 * K, ...num }, 5: { cellWidth: 11 * K, ...num }, 6: { cellWidth: 7 * K }, 7: { cellWidth: 17 * K, ...num }, 8: { cellWidth: 17 * K, ...num }, 9: { cellWidth: 10 * K, ...num }, 10: { cellWidth: 15 * K, ...num }, 11: { cellWidth: 20 * K, ...num } }
+      : { 0: { cellWidth: 6 * K, halign: "center" }, 1: { cellWidth: 40 * K }, 2: { cellWidth: 13 * K }, 3: { cellWidth: 13 * K }, 4: { cellWidth: 16 * K, ...num }, 5: { cellWidth: 10 * K, ...num }, 6: { cellWidth: 7 * K }, 7: { cellWidth: 16 * K, ...num }, 8: { cellWidth: 16 * K, ...num }, 9: { cellWidth: 9 * K, ...num }, 10: { cellWidth: 12 * K, ...num }, 11: { cellWidth: 9 * K, ...num }, 12: { cellWidth: 12 * K, ...num }, 13: { cellWidth: 15 * K, ...num } },
   });
   y = (doc as any).lastAutoTable.finalY;
 
   // Amount in words
-  const ensure = (need: number) => { if (y + need > 283) { doc.addPage(); y = 12; } };
+  const ensure = (need: number) => { if (y + need > BOTTOM) { doc.addPage(); y = 12; } };
   ensure(10);
   doc.rect(L, y, W, 9);
   txt("Amount Chargeable (in words)", L + 2, y + 3.4, 7);
@@ -260,7 +260,7 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
   const tBody = [...byHsn.entries()].map(([k, r]) => [k.split("|")[0], money(r.taxable), ...(useIgst ? [`${r.rate.toFixed(2)}%`, money(r.igst)] : [`${(r.rate / 2).toFixed(2)}%`, money(r.cgst), `${(r.rate / 2).toFixed(2)}%`, money(r.sgst)]), money(r.cgst + r.sgst + r.igst)]);
   const totalTax = tCgst + tSgst + tIgst;
   autoTable(doc, {
-    startY: y, margin: { left: L, right: 210 - R, top: 12, bottom: 14 },
+    startY: y, margin: { left: L, right: 297 - R, top: 12, bottom: 14 },
     head: [[{ content: "HSN/SAC", rowSpan: 2 }, { content: "Taxable\nValue", rowSpan: 2 }, ...(useIgst ? [{ content: "IGST", colSpan: 2 }] : [{ content: "CGST", colSpan: 2 }, { content: "SGST/UTGST", colSpan: 2 }]), { content: "Total\nTax Amount", rowSpan: 2 }], useIgst ? ["Rate", "Amount"] : ["Rate", "Amount", "Rate", "Amount"]],
     body: tBody,
     foot: [[{ content: "Total:", styles: { halign: "right" as const } }, money(tTaxable), ...(useIgst ? ["", money(tIgst)] : ["", money(tCgst), "", money(tSgst)]), money(totalTax)]],
@@ -271,17 +271,17 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
     columnStyles: { 0: { halign: "left" } },
   });
   y = (doc as any).lastAutoTable.finalY;
-  ensure(30);
+  ensure(24);
   txt(`Tax Amount (in words) : `, L + 2, y + 4, 7.5);
   txt(inrWords(totalTax), L + 33, y + 4, 7.5, true);
-  y += 7;
+  y += 5.5;
 
   // Declaration + signatory
   const isUnit2 = /unit\s*-?\s*ii\b|unit\s*-?\s*2\b/i.test(firmName);
   const declaration = isUnit2
     ? "Interest Shall be charged @ 24% Per Annum if bill not paid in due date."
     : "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.";
-  const h = 20;
+  const h = 13;
   doc.rect(L, y, W, h);
   doc.line(M, y, M, y + h);
   txt("Declaration", L + 2, y + 4, 7.5, true);
@@ -289,15 +289,15 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
   doc.text(doc.splitTextToSize(declaration, M - L - 4) as string[], L + 2, y + 8);
   txt(`for ${firmName}`, R - 2, y + 4, 7.5, true, { align: "right" });
   txt("Authorised Signatory", R - 2, y + h - 2.5, 7.5, false, { align: "right" });
-  y += h + 3.5;
-  if (isUnit2) { txt("SUBJECT TO GUWAHATI JURISDICTION", 105, y, 7.5, true, { align: "center" }); y += 3.5; }
-  txt("This is a Computer Generated Invoice", 105, y, 7, false, { align: "center" });
+  y += h + 3;
+  if (isUnit2) { txt("SUBJECT TO GUWAHATI JURISDICTION", CX, y, 7.5, true, { align: "center" }); y += 3.5; }
+  txt("This is a Computer Generated Invoice", CX, y, 7, false, { align: "center" });
 
   // "continued to page number N" on pages of this copy except its last
   const pages = doc.getNumberOfPages();
   for (let pg = copyStartPage(doc); pg < pages; pg++) {
     doc.setPage(pg);
-    txt(`continued to page number ${pg - copyStartPage(doc) + 2}`, R, 290, 7, false, { align: "right" });
+    txt(`continued to page number ${pg - copyStartPage(doc) + 2}`, R, 205, 7, false, { align: "right" });
     if (pg > copyStartPage(doc)) {/* header handled by autoTable repeat */}
   }
   doc.setPage(pages);
