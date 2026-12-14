@@ -423,6 +423,7 @@ export default function App() {
           <Route path="orders/schedule-linking" element={<ScheduleLinking />} />
           <Route path="npd-app/companies" element={<NpdAppCompanies />} />
           <Route path="npd-app/npd-items" element={<NpdAppNpdItems />} />
+          <Route path="npd-app/npd-item-form" element={<NpdAppNpdItems openForm />} />
           <Route path="npd-app/php-items" element={<NpdAppPhpItems />} />
           <Route path="npd-app/plate-items" element={<NpdAppPlateItems />} />
           <Route path="npd-app/incomplete-items" element={<NpdAppNpdItems incomplete />} />

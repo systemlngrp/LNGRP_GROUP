@@ -347,10 +347,17 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
 export const isIncompleteNpd = (row: any) => !s(row.boxType) && (!s(row.rapc) || Number(row.rapc) === 0);
 
-export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } = {}) {
+export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incomplete?: boolean; openForm?: boolean } = {}) {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const [companies] = useData<Company>("companies", []);
   const [form, setFormState] = useState<{ record: any | null } | null>(null);
+  // Owner, 14-Dec-2026: "NPD Item Form" menu opens a new NPD Item form straight away (once data is loaded).
+  const openedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!openForm || openedRef.current || loading || !npdItems.length) return;
+    openedRef.current = true;
+    setFormState({ record: null });
+  }, [openForm, loading, npdItems.length]);
   // Child line items (owner, 9-Dec-2026): PHP / Plate items added inside the open NPD form; any number
   // of each. In trial mode they live only in the open form; at switch-over they save with the NPD.
   const [drafts, setDrafts] = useState<Array<{ draftKey: string; kind: "PHP" | "PLATE"; row: any }>>([]);

@@ -439,6 +439,7 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-orange-700",
     items: [
       { name: "Companies", href: "/npd-app/companies", icon: Database },
+      { name: "NPD Item Form", href: "/npd-app/npd-item-form", icon: Database },
       { name: "NPD Item", href: "/npd-app/npd-items", icon: Database },
       { name: "PHP Item", href: "/npd-app/php-items", icon: Database },
       { name: "Plate Item", href: "/npd-app/plate-items", icon: Database },
