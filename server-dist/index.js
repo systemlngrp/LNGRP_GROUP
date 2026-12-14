@@ -1462,55 +1462,53 @@ const csActor = (user) => String(user?.name || user?.userId || "User");
 //  - specialRemarks: special remarks recorded for the item (ERP)
 // Order Form (owner, 8-Dec-2026): last billing rate of an item (any customer), the same
 // source as the auto-approval rule: latest invoice line for that item.
-app.get("/api/orders/last-billing", requireAuth, async (req, res) => {
-    // Owner, 14-Dec-2026: same source as the Last Billing page (Tally sales registers 9001-9004 +
-    // the app's invoices), matched by Party + Item; the order's firm first, else any firm.
-    try {
-        const db = await getPool();
-        if (!db)
-            return res.status(503).json({ error: "Database unavailable." });
-        const itemId = String(req.query.itemId || "").trim();
-        const companyId = String(req.query.companyId || "").trim();
-        const firmId = String(req.query.firmId || "").trim();
-        res.setHeader("Cache-Control", "no-store");
-        if (!itemId)
-            return res.json({ found: false });
-        await ensureTallySalesHistoryTable(db);
-        const [[npd]] = (await db.query("SELECT itemName, erp FROM `npd` WHERE id = ? OR npdId = ? LIMIT 1", [itemId, itemId]));
-        // No company chosen yet (owner, 14-Dec-2026): the item's last bill to any party.
-        const [[company]] = companyId ? (await db.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [companyId])) : [[null]];
-        if (!npd?.itemName || (companyId && !company?.name))
-            return res.json({ found: false });
-        const itemKey = lastBillingKey(npd.itemName);
-        const partyKey = company?.name ? lastBillingKey(company.name) : "";
-        const [firmRows] = await db.query("SELECT id, firmName FROM `firms`");
-        const firms = firmRows;
-        const firmNameById = new Map(firms.map((firm) => [String(firm.id), String(firm.firmName || "")]));
-        const bills = [];
-        const [tallyRows] = await db.query("SELECT registerCode, voucherDate, voucherNo, party, item, rate FROM `tally_sales_history` WHERE UPPER(item) LIKE ? AND UPPER(party) LIKE ?", [`${itemKey.slice(0, 12)}%`, `${partyKey.slice(0, 8)}%`]);
-        for (const row of tallyRows) {
-            if (lastBillingKey(row.item) !== itemKey || (partyKey && lastBillingKey(row.party) !== partyKey))
-                continue;
-            const firm = registerFirm(String(row.registerCode), firms);
-            bills.push({ firmId: firm.firmId, firm: firm.firmName, party: String(row.party || ""), rate: Number(row.rate), invoiceNo: String(row.voucherNo || ""), date: String(row.voucherDate || "").slice(0, 10), source: "Tally" });
-        }
-        const [appRows] = await db.query(`SELECT inv.invoiceNo, inv.tallyInvNo, inv.date, inv.firmId, ili.rate, c.name AS party
+async function findExactLastBilling(db, itemId, companyId, firmId) {
+    if (!itemId || !companyId || !firmId)
+        return null;
+    await ensureTallySalesHistoryTable(db);
+    const [[npd]] = (await db.query("SELECT itemName, erp FROM `npd` WHERE id = ? OR npdId = ? LIMIT 1", [itemId, itemId]));
+    const [[company]] = companyId ? (await db.query("SELECT name FROM `companies` WHERE id = ? LIMIT 1", [companyId])) : [[null]];
+    if (!npd?.itemName || (companyId && !company?.name))
+        return null;
+    const itemKey = lastBillingKey(npd.itemName);
+    const partyKey = company?.name ? lastBillingKey(company.name) : "";
+    const [firmRows] = await db.query("SELECT id, firmName FROM `firms`");
+    const firms = firmRows;
+    const firmNameById = new Map(firms.map((firm) => [String(firm.id), String(firm.firmName || "")]));
+    const bills = [];
+    const [tallyRows] = await db.query("SELECT registerCode, voucherDate, voucherNo, party, item, rate FROM `tally_sales_history` WHERE UPPER(item) LIKE ? AND UPPER(party) LIKE ?", [`${itemKey.slice(0, 12)}%`, `${partyKey.slice(0, 8)}%`]);
+    for (const row of tallyRows) {
+        if (lastBillingKey(row.item) !== itemKey || (partyKey && lastBillingKey(row.party) !== partyKey))
+            continue;
+        const firm = registerFirm(String(row.registerCode), firms);
+        bills.push({ firmId: firm.firmId, firm: firm.firmName, party: String(row.party || ""), rate: Number(row.rate), invoiceNo: String(row.voucherNo || ""), date: String(row.voucherDate || "").slice(0, 10), source: "Tally" });
+    }
+    const [appRows] = await db.query(`SELECT inv.invoiceNo, inv.tallyInvNo, inv.date, inv.firmId, ili.rate, c.name AS party
          FROM \`invoice_line_items\` ili
          JOIN \`invoices\` inv ON inv.id = ili.invoiceId
          LEFT JOIN \`companies\` c ON c.id = inv.companyId
         WHERE (? = '' OR inv.companyId = ?) AND COALESCE(NULLIF(ili.npdId, ''), ili.itemId) = ?`, [companyId, companyId, itemId]);
-        for (const row of appRows) {
-            const date = String(row.date || "").slice(0, 10);
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Number(row.rate)))
-                continue;
-            bills.push({ firmId: String(row.firmId || ""), firm: firmNameById.get(String(row.firmId || "")) || "", party: String(row.party || ""), rate: Number(row.rate), invoiceNo: String(row.tallyInvNo || row.invoiceNo || ""), date, source: "App" });
-        }
-        const newest = (list) => list.sort((x, y) => (x.date !== y.date ? (x.date < y.date ? 1 : -1) : y.invoiceNo.localeCompare(x.invoiceNo, undefined, { numeric: true })))[0];
-        const sameFirm = firmId ? newest(bills.filter((bill) => bill.firmId === firmId)) : undefined;
-        const pick = sameFirm || newest(bills);
+    for (const row of appRows) {
+        const date = String(row.date || "").slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Number(row.rate)))
+            continue;
+        bills.push({ firmId: String(row.firmId || ""), firm: firmNameById.get(String(row.firmId || "")) || "", party: String(row.party || ""), rate: Number(row.rate), invoiceNo: String(row.tallyInvNo || row.invoiceNo || ""), date, source: "App" });
+    }
+    const newest = (list) => list.sort((x, y) => (x.date !== y.date ? (x.date < y.date ? 1 : -1) : y.invoiceNo.localeCompare(x.invoiceNo, undefined, { numeric: true })))[0];
+    return newest(bills.filter((bill) => bill.firmId === firmId)) || null;
+}
+app.get("/api/orders/last-billing", requireAuth, async (req, res) => {
+    // Owner, 14-Dec-2026: same source as the Last Billing page (Tally registers 9001-9004 + the
+    // app's invoices); exact Firm + Company + Item only.
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "Database unavailable." });
+        res.setHeader("Cache-Control", "no-store");
+        const pick = await findExactLastBilling(db, String(req.query.itemId || "").trim(), String(req.query.companyId || "").trim(), String(req.query.firmId || "").trim());
         if (!pick)
             return res.json({ found: false });
-        return res.json({ found: true, rate: pick.rate, invoiceNo: pick.invoiceNo, date: pick.date, firm: pick.firm, otherFirm: Boolean(firmId && !sameFirm), source: pick.source, party: companyId ? "" : pick.party });
+        return res.json({ found: true, rate: pick.rate, invoiceNo: pick.invoiceNo, date: pick.date, firm: pick.firm, source: pick.source });
     }
     catch (error) {
         return res.status(500).json({ error: error.message });
