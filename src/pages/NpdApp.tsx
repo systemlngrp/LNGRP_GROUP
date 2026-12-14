@@ -3,6 +3,7 @@ import { DEFAULT_NPD_PARAMS, applyFormulaOverrides, getNpdParams, useNpdParams }
 import { NpdAppForm, type NpdField } from "../components/NpdAppForm";
 import { NpdAppLinkedList, NpdAppList, type NpdAppColumn } from "../components/NpdAppList";
 import { useData } from "../hooks/useData";
+import { isExportGstRateMaster } from "../lib/gstExport";
 import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
 import { NPD_COLUMNS } from "../lib/npdCardConfig";
 import { PHP_ITEM_MASTER_COLUMNS, PLATE_ITEM_MASTER_COLUMNS } from "../lib/sheetMasterConfigs";
@@ -185,8 +186,9 @@ function RelatedParts({ kind, npd, links }: { kind: "PHP" | "PLATE"; npd: any; l
   );
 }
 
-export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks }): NpdField[] {
+export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks; gstRates?: string[] }): NpdField[] {
   const { companies, npdItems, colours } = args;
+  const gstRates = args.gstRates && args.gstRates.length ? args.gstRates : ["0", "5", "12", "18", "28"];
   const companyOptions = companies.map((company) => s(company.name)).filter(Boolean).sort();
   const company = (row: any) => companies.find((entry) => norm(entry.name) === norm(row.customerName));
   const boxType = (row: any) => up(row.boxType);
@@ -202,21 +204,30 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "email", label: "Email", formula: (row) => s(company(row)?.email) },
       {
         key: "itemName", label: "Item Name", required: req,
+        // Owner, 14-Dec-2026: no duplicate Item Name (spaces and capital/small letters ignored, removed items included).
         validIf: (row) => {
-          const name = s(row.itemName).toLowerCase();
+          const name = norm(row.itemName);
           if (!name) return "";
-          const clash = npdItems.find((item) => s(item.itemName || item.name).toLowerCase() === name && s(item.erp) !== s(row.erp) && s(item.id) !== s(row.id));
+          const clash = npdItems.find((item) => norm(item.itemName || item.name) === name && s(item.id) !== s(row.id));
           return clash ? `Item Name already exists under ERP ${s(clash.erp)}.` : "";
         },
       },
       {
         key: "erp", label: "ERP", required: req,
-        // AppSheet: highest ERP + 1 (from 94960027). Only 8-digit ERPs count, so a mistyped long code does not jump the series.
-        initial: () => {
-          const max = Math.max(94960026, ...npdItems.map((item) => n(item.erp)).filter((value) => value > 0 && value < 100000000));
+        // Owner, 14-Dec-2026: ERP is locked = highest 8-digit ERP + 1 for a new item; an existing item keeps its ERP.
+        formula: (row) => {
+          if (s(row.id) && s(row.erp)) return s(row.erp);
+          const max = Math.max(94960026, ...npdItems.filter((item) => s(item.id) !== s(row.id)).map((item) => n(item.erp)).filter((value) => value > 0 && value < 100000000));
           return String(max + 1);
         },
+        validIf: (row) => {
+          const erp = s(row.erp);
+          const clash = erp ? npdItems.find((item) => s(item.erp) === erp && s(item.id) !== s(row.id)) : null;
+          return clash ? `ERP ${erp} already exists (${s(clash.itemName || clash.name)}).` : "";
+        },
       },
+      // Owner, 14-Dec-2026: GST Rate is mandatory; options from the GST Rate Master, 5% for a new item.
+      { key: "gstRate", label: "GST Rate (%)", type: "enum", options: gstRates, required: req, initial: () => (gstRates.includes("5") ? "5" : "") },
       { key: "uom", label: "UOM", type: "enum", options: ["PCS", "KGS"], required: req },
       { key: "status", label: "Status", type: "enum", options: ["Active", "Inactive"], required: req, initial: () => "Active" },
     ]),
@@ -368,7 +379,9 @@ export function NpdAppNpdItems({ incomplete = false }: { incomplete?: boolean } 
     setPartForm(null);
   };
   const paramsVersion = useNpdParams();
-  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links }), [companies, npdItems, colours, links, paramsVersion]);
+  const [gstMasters] = useData<any>("gst_rate_masters", []);
+  const gstRates = useMemo(() => [...new Set(gstMasters.filter((entry: any) => entry.active !== "No" && !isExportGstRateMaster(entry)).map((entry: any) => Number(entry.rate || 0)).filter((rate: number) => Number.isFinite(rate)))].sort((a, b) => a - b).map(String), [gstMasters]);
+  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links, gstRates }), [companies, npdItems, colours, links, paramsVersion, gstRates]);
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
   const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
