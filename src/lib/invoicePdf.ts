@@ -142,7 +142,7 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
     // Seller: logo left, text right of it
     let sy = y + 3.4;
     const sx = L + 44;
-    if (logo) { try { const p = doc.getImageProperties(logo); const w = 12, h = (p.height * w) / p.width; doc.addImage(logo, "PNG", L + 14, y + 2, w, h, undefined, "FAST"); } catch { /* no logo */ } }
+    if (logo) { try { const p = doc.getImageProperties(logo); const h = 15, w = Math.min(30, (p.width * h) / p.height); doc.addImage(logo, "PNG", L + 3 + (36 - w) / 2, y + 1.5, w, h, undefined, "FAST"); } catch { /* no logo */ } }
     txt(firmName, sx, sy, 7.5, "bold"); sy += 3.2;
     for (const line of wrap(String(firm.address || "").trim(), M - sx - 2, 7.2)) { txt(line, sx, sy, 7.2); sy += 3.2; }
     txt(`GSTIN/UIN: ${firmGstin}`, sx, sy, 7.2); sy += 3.2;
