@@ -522,6 +522,24 @@ async function myRole(db, taskId, userId) {
 async function touchTask(db, taskId, userName) {
     await db.query("UPDATE `tasks` SET `lastUpdateAt` = ?, `lastUpdateBy` = ? WHERE `id` = ?", [nowIso(), userName, taskId]);
 }
+/**
+ * Task search (owner, 14-Dec-2026): the subject and sender, and from 3 letters also the AI summary,
+ * the text, To / CC and attachment names of every mail (or WhatsApp message) of the task, and the
+ * task remarks (e.g. the order number of an order punched by AI).
+ */
+function taskSearchClause(search) {
+    const like = `%${search}%`;
+    if (search.length < 3)
+        return { sql: "(t.`title` LIKE ? OR t.`sender` LIKE ?)", params: [like, like] };
+    return {
+        sql: `(t.\`title\` LIKE ? OR t.\`sender\` LIKE ?
+      OR EXISTS (SELECT 1 FROM \`task_ai\` sa WHERE sa.\`taskId\` = t.\`id\` AND sa.\`summary\` LIKE ?)
+      OR EXISTS (SELECT 1 FROM \`task_mails\` sm JOIN \`mail_messages\` mm ON mm.\`id\` = sm.\`mailId\` WHERE sm.\`taskId\` = t.\`id\` AND (mm.\`subject\` LIKE ? OR mm.\`bodyText\` LIKE ? OR mm.\`sender\` LIKE ? OR mm.\`toList\` LIKE ? OR mm.\`ccList\` LIKE ?))
+      OR EXISTS (SELECT 1 FROM \`task_mails\` sf JOIN \`mail_attachments\` ma ON ma.\`mailId\` = sf.\`mailId\` WHERE sf.\`taskId\` = t.\`id\` AND ma.\`filename\` LIKE ?)
+      OR EXISTS (SELECT 1 FROM \`task_remarks\` sr WHERE sr.\`taskId\` = t.\`id\` AND sr.\`remark\` LIKE ?))`,
+        params: [like, like, like, like, like, like, like, like, like, like],
+    };
+}
 export function registerMailTasks(app, deps) {
     const guard = async (req, res) => {
         if (!MAIL_TASKS_ENABLED) {
@@ -627,8 +645,9 @@ export function registerMailTasks(app, deps) {
                 params.push(tagId);
             }
             if (search) {
-                where.push("(t.`title` LIKE ? OR t.`sender` LIKE ?)");
-                params.push(`%${search}%`, `%${search}%`);
+                const clause = taskSearchClause(search);
+                where.push(clause.sql);
+                params.push(...clause.params);
             }
             // The small tiles above a list: how many of these tasks are with each assignee. The
             // assignee filter itself is left out, so every tile keeps its number while one is chosen.
@@ -1182,8 +1201,9 @@ export function registerMailTasks(app, deps) {
                 params.push(user.id);
             }
             if (search) {
-                where.push("(t.`title` LIKE ? OR t.`sender` LIKE ?)");
-                params.push(`%${search}%`, `%${search}%`);
+                const clause = taskSearchClause(search);
+                where.push(clause.sql);
+                params.push(...clause.params);
             }
             const [rows] = await db.query(`SELECT t.\`id\`, t.\`title\`, t.\`sender\`, t.\`lastMailAt\` FROM \`tasks\` t WHERE ${where.join(" AND ")} ORDER BY t.\`lastMailAt\` DESC LIMIT 30`, params);
             return res.json(rows);
