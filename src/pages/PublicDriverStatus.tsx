@@ -49,14 +49,14 @@ function SearchableDropdown({ label, value, placeholder, options, onChange }: Se
             setOpen(true);
           }}
           onBlur={() => window.setTimeout(() => setOpen(false), 150)}
-          className="w-full border-0 border-b-2 border-slate-300 bg-transparent px-1 py-3 pr-10 text-base font-semibold uppercase focus:border-violet-700 focus:outline-none"
+          className="w-full rounded border-2 border-black bg-white px-4 py-4 pr-11 text-base font-black uppercase focus:outline-none focus:ring-2 focus:ring-indigo-600"
           placeholder={placeholder}
           autoComplete="off"
         />
         <ChevronDown className="pointer-events-none absolute right-4 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-700" />
       </div>
       {open ? (
-        <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+        <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded border-2 border-black bg-white shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
           {filteredOptions.length > 0 ? filteredOptions.map((option) => (
             <button
               key={`${label}-${option.value}`}
@@ -67,7 +67,7 @@ function SearchableDropdown({ label, value, placeholder, options, onChange }: Se
                 setSearchQuery("");
                 setOpen(false);
               }}
-              className="block w-full border-b border-slate-100 px-4 py-3 text-left text-sm font-semibold uppercase text-black hover:bg-violet-50 focus:bg-violet-50 focus:outline-none"
+              className="block w-full border-b border-slate-200 px-4 py-3 text-left text-sm font-black uppercase text-black hover:bg-indigo-50 focus:bg-indigo-50 focus:outline-none"
             >
               <span className="block truncate">{option.label}</span>
             </button>
@@ -201,87 +201,66 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [message]);
 
-  const card = "rounded-lg border border-slate-200 bg-white p-5 shadow-sm";
-  const q = (n: number, text: string) => <div className="mb-3 text-base font-semibold text-slate-900">{n}. {text} <span className="text-red-600">*</span></div>;
+  // Owner, 15-Dec-2026: standard app form look (same as Vehicle Live Update), no login.
+  const LABEL = "text-xs font-black uppercase text-slate-600";
+  const INPUT = "w-full rounded border-2 border-black bg-white px-4 py-4 text-base font-black uppercase focus:outline-none focus:ring-2 focus:ring-indigo-600";
+  const title = isSecurity ? "Security Vehicle In / Out" : "Driver Status Update";
 
   return (
-    <div className="min-h-screen bg-violet-50 px-3 py-6 text-black sm:px-6">
-      <div className="mx-auto w-full max-w-xl space-y-3">
-        <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-          <div className="h-2.5 bg-violet-700" />
-          <div className="p-5">
-            <div className="flex items-center gap-3">
-              <TruckIcon size={28} className="text-violet-700" />
-              <h1 className="text-2xl font-bold text-slate-900">{isSecurity ? "LNGRP – Security Vehicle In / Out" : "LNGRP – Driver Status"}</h1>
-            </div>
-            
-            <p className="mt-2 text-xs text-red-600">* Required</p>
-          </div>
+    <div className="min-h-screen bg-slate-100 px-3 py-6 text-black sm:px-6">
+      <div className="mx-auto w-full max-w-md overflow-visible rounded border-2 border-black bg-white sm:shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
+        <div className="rounded-t-sm border-b-2 border-black bg-indigo-700 px-4 py-4 text-white">
+          <h1 className="flex items-center justify-center gap-2 text-center text-xl font-black uppercase leading-tight sm:text-2xl"><TruckIcon size={24} /> {title}</h1>
         </div>
 
         {loading ? (
-          <div className={`${card} flex justify-center py-12`}><Spinner /></div>
+          <div className="flex justify-center py-12"><Spinner /></div>
         ) : done ? (
-          <div className={card}>
-            <div className="flex items-center gap-2 text-lg font-semibold text-emerald-700"><CheckCircle size={22} /> Your response has been recorded.</div>
-            <p className="mt-2 text-sm text-slate-700">{vehicleText} – {lastSaved} – {driverName}</p>
-            <button type="button" onClick={() => { setDone(false); setMessage(""); setStatus(""); }} className="mt-4 text-sm font-semibold text-violet-700 underline">Submit another response</button>
+          <div className="space-y-4 p-5">
+            <div className="flex items-center gap-2 rounded border border-emerald-700 bg-emerald-50 px-3 py-3 text-sm font-black uppercase text-emerald-700"><CheckCircle size={20} /> Saved</div>
+            <div className="space-y-1 text-sm font-bold uppercase">
+              <div>Vehicle: {vehicleText}</div>
+              <div>{isSecurity ? "In / Out" : "Status"}: {lastSaved}</div>
+              <div>{isSecurity ? "Guard" : "Driver"}: {driverName}</div>
+            </div>
+            <button type="button" onClick={() => { setDone(false); setMessage(""); setStatus(""); }} className="w-full rounded border-2 border-black bg-indigo-700 px-4 py-3 text-base font-black uppercase text-white hover:bg-indigo-800">New Entry</button>
           </div>
         ) : (
-          <>
-            {error ? <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{error}</div> : null}
-            {!error && trucks.length === 0 ? <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">No internal vehicles found in Truck Master.</div> : null}
+          <div className="space-y-4 p-4 sm:space-y-5 sm:p-5">
+            {error ? <div className="rounded border border-red-700 bg-red-50 px-3 py-2 text-sm font-bold text-red-700">{error}</div> : null}
+            {!error && trucks.length === 0 ? <div className="rounded border border-amber-700 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800">No internal vehicles found in Truck Master.</div> : null}
 
-            <div className={card}>
-              {q(1, "Vehicle No.")}
-              <SearchableDropdown label="" value={vehicleText} placeholder="Type to search vehicle" options={vehicleOptions} onChange={pickVehicle} />
-              {vehicleText && !truckId ? <div className="mt-2 text-xs font-semibold text-red-600">Pick a vehicle from the list.</div> : null}
+            <div className="block space-y-2">
+              <span className={LABEL}>Vehicle No. *</span>
+              <SearchableDropdown label="" value={vehicleText} placeholder="Choose vehicle / type to search" options={vehicleOptions} onChange={pickVehicle} />
+              {vehicleText && !truckId ? <div className="text-xs font-bold text-red-600">Pick a vehicle from the list.</div> : null}
             </div>
 
-            <div className={card}>
-              {q(2, isSecurity ? "Guard Name" : "Driver Name")}
+            <div className="block space-y-2">
+              <span className={LABEL}>{isSecurity ? "Guard Name *" : "Driver Name *"}</span>
               {isSecurity
-                ? <input value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Your name" className="w-full border-0 border-b-2 border-slate-300 bg-transparent px-1 py-3 text-base font-semibold uppercase focus:border-violet-700 focus:outline-none" />
+                ? <input value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Your name" className={INPUT} />
                 : <SearchableDropdown label="" value={driverName} placeholder="Type to search or enter name" options={driverOptions} onChange={setDriverName} />}
             </div>
 
-            <div className={card}>
-              {q(3, isSecurity ? "In / Out" : "Status")}
-              <div className="grid gap-2">
-                {statusOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    onClick={() => setStatus(option.value)}
-                    className={`flex items-center gap-3 rounded-lg border px-4 py-4 text-left text-base font-semibold uppercase ${status === option.value ? "border-violet-700 bg-violet-50 text-violet-900" : "border-slate-300 bg-white text-slate-900 hover:bg-slate-50"}`}
-                  >
-                    <span className={`inline-block h-5 w-5 rounded-full border-2 ${status === option.value ? "border-violet-700 bg-violet-700 shadow-[inset_0_0_0_3px_white]" : "border-slate-400"}`} />
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <label className="block space-y-2">
+              <span className={LABEL}>{isSecurity ? "In / Out *" : "Status *"}</span>
+              <select value={status} onChange={(e) => setStatus(e.target.value)} className={INPUT}>
+                <option value="">{isSecurity ? "Select In / Out" : "Select status"}</option>
+                {statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
 
-            <div className="flex items-center justify-between pt-1">
-              <button
-                type="button"
-                onClick={() => void submit()}
-                disabled={saving || !truckId || !driverName || !status}
-                className="flex items-center gap-2 rounded-md bg-violet-700 px-7 py-3 text-base font-semibold text-white hover:bg-violet-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {saving ? <Spinner size={18} className="text-white" /> : null}
-                Submit
-              </button>
-              <button
-                type="button"
-                onClick={() => { setTruckId(""); setVehicleText(""); setDriverName(""); setStatus(""); setError(""); setMessage(""); }}
-                className="flex items-center gap-1 text-sm font-semibold text-violet-700 hover:underline"
-              >
-                <RotateCcw size={14} /> Clear form
-              </button>
-            </div>
-            <p className="pt-2 text-center text-xs text-slate-500">LNGRP GROUP</p>
-          </>
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={saving || !truckId || !driverName || !status}
+              className="flex w-full items-center justify-center gap-2 rounded border-2 border-black bg-indigo-700 px-4 py-4 text-lg font-black uppercase text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {saving ? <Spinner size={18} className="text-white" /> : null}
+              Submit
+            </button>
+          </div>
         )}
       </div>
     </div>
