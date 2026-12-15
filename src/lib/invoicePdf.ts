@@ -29,6 +29,9 @@ export type InvoicePdfData = {
   eInvoiceNo?: string;
   ackNo?: string;
   ackDate?: string;
+  /** e-invoice Signed QR Code text (from Tally); drawn as the QR on page 1 of each copy. */
+  signedQr?: string;
+  qrImage?: string;
   eWayBillNo?: string;
   poNumbers: string;
   poDates: string;
@@ -86,6 +89,12 @@ export async function downloadInvoicePdf(data: InvoicePdfData) {
   const doc = new jsPDF("l", "mm", "a4");
   let logo = "";
   try { logo = await cropLogoMark(await loadPdfLogo(data.setting)); } catch (error) { console.warn("[Invoice PDF] logo", error); }
+  if (String(data.signedQr || "").trim()) {
+    try {
+      const QRCode = (await import("qrcode")).default;
+      data = { ...data, qrImage: await QRCode.toDataURL(String(data.signedQr).trim(), { margin: 0, errorCorrectionLevel: "M", width: 600 }) };
+    } catch (error) { console.warn("[Invoice PDF] QR", error); }
+  }
   for (let copy = 0; copy < COPIES.length; copy++) {
     if (copy > 0) doc.addPage();
     copyStartPageNo = doc.getNumberOfPages();
@@ -142,6 +151,11 @@ function drawInvoiceCopy(doc: jsPDF, data: InvoicePdfData, copyLabel: string, lo
       txt("Ack No.", L, 19, 7.5); txt(`:  ${data.ackNo || ""}`, L + 18, 19, 7.5, "bold");
       txt("Ack Date", L, 23, 7.5); txt(`:  ${data.ackDate ? tallyDate(data.ackDate) : ""}`, L + 18, 23, 7.5, "bold");
       y = 26;
+      // e-invoice QR (Signed QR Code) on the top right, as in Tally.
+      if (data.qrImage) {
+        const q = 27;
+        try { doc.addImage(data.qrImage, "PNG", R - q, 11, q, q, undefined, "FAST"); y = 11 + q + 1.5; } catch { /* no QR */ }
+      }
     }
     const top = y;
     // Seller: logo left, text right of it

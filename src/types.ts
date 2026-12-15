@@ -1887,6 +1887,7 @@ export interface Invoice {
   tallyAckNo?: string;
   tallyAckDate?: string;
   tallyEwayBillNo?: string;
+  tallySignedQr?: string;
   tallyHold?: string;
   tallyUndoLog?: string;
   updatedBy?: string;

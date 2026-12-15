@@ -4800,6 +4800,7 @@ async function ensureInterFirmSchema(db: mysql.Pool, database: string) {
   try { await ensureColumnExists(db, database, "invoices", "tallyAckNo", "VARCHAR(255) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoices", "tallyAckDate", "VARCHAR(32) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoices", "tallyEwayBillNo", "VARCHAR(255) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "invoices", "tallySignedQr", "TEXT NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoice_line_items", "tallyItemAmount", "DECIMAL(16,2) NULL"); } catch {}
   for (const column of ["bankAccountHolder", "bankName", "bankAccountNo", "bankIfsc", "bankBranch"]) {
     try { await ensureColumnExists(db, database, "firms", column, "VARCHAR(255) NULL"); } catch {}

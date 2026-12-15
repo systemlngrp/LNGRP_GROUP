@@ -508,6 +508,7 @@ export function InvoicesMaster() {
       case "tallyAckNo": return String((invoice as any).tallyAckNo || "");
       case "tallyAckDate": return String((invoice as any).tallyAckDate || "");
       case "tallyEwayBillNo": return String((invoice as any).tallyEwayBillNo || "");
+      case "tallySignedQr": return String((invoice as any).tallySignedQr || "").trim() ? "1" : "0";
       case "tallyTimestamp": return invoice.tallyTimestamp || "";
       case "tallyBy": return invoice.tallyBy || "";
       case "tallySyncRemark": return invoice.tallySyncRemark || "";
@@ -564,6 +565,7 @@ export function InvoicesMaster() {
         ackNo: String((invoice as any).tallyAckNo || "").trim(),
         ackDate: String((invoice as any).tallyAckDate || "").trim(),
         eWayBillNo: String((invoice as any).tallyEwayBillNo || "").trim(),
+        signedQr: String((invoice as any).tallySignedQr || "").trim(),
         poNumbers: uniq(details.map((d) => d.poNumber)),
         poDates: uniq(details.map((d) => (d.poDate ? formatDate(d.poDate) : ""))),
         orderNos: uniq(details.map((d) => d.orderNo)),
@@ -864,13 +866,14 @@ export function InvoicesMaster() {
               <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Ack No"} sortKey="tallyAckNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"Tally Ack Date"} sortKey="tallyAckDate" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"e-Way Bill No"} sortKey="tallyEwayBillNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-4 py-3 text-center text-xs font-bold text-black uppercase tracking-wider"><SortHeader label={"QR"} sortKey="tallySignedQr" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-6 py-3 text-center text-xs font-bold text-black uppercase tracking-wider">Action</th>
             </tr>
           </thead>
           <tbody className="bg-white divide-y divide-black">
             {paginatedInvoices.length === 0 ? (
               <tr>
-                <td colSpan={20} className="px-6 py-12 text-center text-slate-500 italic">
+                <td colSpan={21} className="px-6 py-12 text-center text-slate-500 italic">
                   No invoices found.
                 </td>
               </tr>
@@ -966,6 +969,9 @@ export function InvoicesMaster() {
                     <td className="px-4 py-4 text-xs font-bold text-slate-900 break-all max-w-[160px]">
                       {String((invoice as any).tallyEwayBillNo || "").trim() || "-"}
                     </td>
+                    <td className="px-4 py-4 text-center text-sm font-black">
+                      {String((invoice as any).tallySignedQr || "").trim() ? <span className="text-emerald-700">✓</span> : "-"}
+                    </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm">
                       <div className="flex justify-center gap-2">
                         {canInlineEditInvoice(invoice) && (
@@ -1060,7 +1066,7 @@ export function InvoicesMaster() {
                   </tr>
                   {expandedRows.has(invoice.id) && (
                     <tr className="bg-slate-50">
-                      <td colSpan={20} className="px-4 py-3">
+                      <td colSpan={21} className="px-4 py-3">
                         <div className="border-2 border-black rounded overflow-x-auto overflow-y-hidden shadow-sm">
                           <table className="min-w-[1100px] divide-y divide-black">
                             <thead className="sticky top-0 z-30 bg-slate-200">
