@@ -421,7 +421,7 @@ async function addHtmlAsPortraitPages(doc: jsPDF, html: string) {
     fdoc.open(); fdoc.write(html.replace(/<script[\s\S]*?<\/script>/gi, "")); fdoc.close();
     // html2canvas draws text low in table cells with "normal" line height; fix the line height for the picture.
     const fix = fdoc.createElement("style");
-    fix.textContent = "body{padding:0 !important}.sheet{max-width:none !important;margin:0 !important;padding:4mm} .brand-address,.brand-gst{max-width:none !important;line-height:1.35 !important;white-space:normal !important} .brand-address{font-size:11px !important} @page{margin:0}";
+    fix.textContent = "body{padding:0 !important}.sheet{max-width:none !important;margin:0 !important;padding:4mm} .brand-address,.brand-gst{max-width:none !important;line-height:1.4 !important;white-space:nowrap !important;display:block !important} .brand-address{font-size:10.5px !important;margin-bottom:2px !important} @page{margin:0}";
     fdoc.head.appendChild(fix);
     await new Promise((r) => setTimeout(r, 50));
     await Promise.all(Array.from(fdoc.images).map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
