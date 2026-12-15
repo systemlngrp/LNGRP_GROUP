@@ -6,6 +6,7 @@ import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { Firm, Material } from "../types";
+import { useAuth } from "../auth/AuthContext";
 
 type ConsumptionLine = {
   id: string;
@@ -16,7 +17,12 @@ type ConsumptionLine = {
 export function DailyConsumptionIssueForm() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const [materials] = useData<Material>("materials", []);
+  const [materials, setMaterials] = useData<Material>("materials", []);
+  const [materialGroups] = useData<any>("material-groups", []);
+  const [units] = useData<any>("units", []);
+  const [settingsRows] = useData<any>("settings", []);
+  const { canOpenPage } = useAuth();
+  const canAddMaterial = canOpenPage("/masters/materials");
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
 
   const requestedDate = String(searchParams.get("date") || "").trim();
@@ -74,6 +80,42 @@ export function DailyConsumptionIssueForm() {
 
   const handleRemoveLine = (lineId: string) => setLines((prev) => { const next = prev.filter((line) => line.id !== lineId); return next.length ? next : [blankLine()]; });
   const addRow = () => setLines((prev) => [...prev, blankLine()]);
+
+  // Owner, 15-Dec-2026: "+" next to Material creates a new (Other) material in Material Master and selects it.
+  const [newMat, setNewMat] = useState<null | { lineId: string; name: string; groupId: string; uom: string; hsn: string; saving: boolean }>(null);
+  const nextOtherErp = () => {
+    const start = Math.max(1, Number(settingsRows[0]?.otherMaterialErpStartNumber) || 1);
+    const highest = materials.filter((m) => m.type !== "Reel").reduce((max, m) => (/^\d{8}$/.test(String(m.erpCode || "").trim()) ? Math.max(max, Number(m.erpCode)) : max), 0);
+    return String(Math.max(start, highest + 1)).padStart(8, "0");
+  };
+  const openNewMaterial = (lineId: string) => {
+    const note = aiNote[lineId] || "";
+    const fromAi = note.match(/AI read: "([^"]*)"/)?.[1] || "";
+    setNewMat({ lineId, name: fromAi, groupId: "", uom: "", hsn: "", saving: false });
+  };
+  const saveNewMaterial = async () => {
+    if (!newMat) return;
+    const name = newMat.name.trim();
+    if (!name) { alert("Item Name is required."); return; }
+    if (!newMat.groupId) { alert("Item Group is required."); return; }
+    if (!newMat.uom) { alert("UOM is required."); return; }
+    const key = name.toUpperCase().replace(/\s+/g, " ");
+    const dup = materials.find((m) => String(m.name || "").toUpperCase().replace(/\s+/g, " ") === key);
+    if (dup) { alert(`"${dup.name}" already exists (ERP ${dup.erpCode || "-"}). Pick it from the list.`); return; }
+    const erpCode = nextOtherErp();
+    if (materials.some((m) => String(m.erpCode || "") === erpCode)) { alert("Could not make a new ERP code. Try again."); return; }
+    setNewMat({ ...newMat, saving: true });
+    const id = crypto.randomUUID();
+    const material = { id, type: "Other", erpCode, name, uom: newMat.uom, materialGroupId: newMat.groupId, hsnCode: newMat.hsn.trim() || null, active: "Yes", updatedBy: "System User", updateTimestamp: new Date().toISOString() } as unknown as Material;
+    try {
+      await setMaterials([material, ...materials]);
+      updateLine(newMat.lineId, { materialId: id });
+      setNewMat(null);
+    } catch (error) {
+      alert(`Could not save the material: ${(error as Error).message}`);
+      setNewMat((cur) => (cur ? { ...cur, saving: false } : cur));
+    }
+  };
 
   // Owner, 15-Dec-2026: AI read of consumption register / slip (photos or PDF).
   const [aiFiles, setAiFiles] = useState<Array<{ id: string; name: string; mimeType: string; base64: string }>>([]);
@@ -257,7 +299,7 @@ export function DailyConsumptionIssueForm() {
                     <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
                       <td className="border border-black px-2 py-1">{index + 1}</td>
                       <td className="border border-black px-1 py-1">
-                        <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." /></div>
+                        <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." onAdd={canAddMaterial ? () => openNewMaterial(line.id) : undefined} /></div>
                         {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
                       </td>
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
@@ -298,6 +340,28 @@ export function DailyConsumptionIssueForm() {
             {isSubmitting ? <Spinner size={22} className="text-white" /> : "Save"}
           </button>
         </div>
+      {newMat ? (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded border-2 border-black bg-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
+            <div className="border-b-2 border-black bg-indigo-700 px-4 py-3 text-lg font-black uppercase text-white">New Material</div>
+            <div className="space-y-3 p-4">
+              <label className="block space-y-1"><span className="text-xs font-black uppercase">Item Name *</span>
+                <input value={newMat.name} onChange={(e) => setNewMat({ ...newMat, name: e.target.value })} className="w-full rounded border-2 border-black p-2 uppercase" autoFocus /></label>
+              <div className="space-y-1"><span className="text-xs font-black uppercase">Item Group *</span>
+                <Select options={materialGroups.filter((g: any) => String(g.name || "").toLowerCase() !== "reel").map((g: any) => ({ value: g.id, label: g.name })).sort((a: any, b: any) => a.label.localeCompare(b.label))} value={newMat.groupId} onChange={(v) => setNewMat({ ...newMat, groupId: v })} placeholder="Select group" /></div>
+              <div className="space-y-1"><span className="text-xs font-black uppercase">UOM *</span>
+                <Select options={units.filter((u: any) => u.active !== "No").map((u: any) => ({ value: u.name, label: u.name })).sort((a: any, b: any) => a.label.localeCompare(b.label))} value={newMat.uom} onChange={(v) => setNewMat({ ...newMat, uom: v })} placeholder="Select UOM" /></div>
+              <label className="block space-y-1"><span className="text-xs font-black uppercase">HSN Code</span>
+                <input value={newMat.hsn} onChange={(e) => setNewMat({ ...newMat, hsn: e.target.value })} className="w-full rounded border-2 border-black p-2" /></label>
+              <div className="text-xs font-bold text-slate-600">ERP Code (auto): {nextOtherErp()} · Type: Others</div>
+            </div>
+            <div className="flex justify-end gap-2 border-t-2 border-black p-3">
+              <button type="button" onClick={() => setNewMat(null)} className="rounded border-2 border-black bg-white px-4 py-2 text-sm font-black uppercase">Cancel</button>
+              <button type="button" disabled={newMat.saving} onClick={() => void saveNewMaterial()} className="rounded border-2 border-black bg-indigo-700 px-4 py-2 text-sm font-black uppercase text-white disabled:opacity-50">{newMat.saving ? "Saving…" : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       </form>
     </div>
   );
