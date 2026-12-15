@@ -1638,6 +1638,8 @@ export interface Truck {
   statusUpdatedBy?: string;
   partyName?: string;
   categoryId?: string | null;
+  /** Live GPS tracking link from the GPS provider (owner, 15-Dec-2026). */
+  gpsLink?: string;
   updatedBy?: string;
   updateTimestamp?: string;
 }

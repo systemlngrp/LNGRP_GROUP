@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Copy, Search } from "lucide-react";
+import { Copy, MapPin, Search } from "lucide-react";
 import { useData } from "../hooks/useData";
 import type { Company, DispatchPlan, LoadingSlip, Order, Truck, TruckStatusLog } from "../types";
 import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES } from "../lib/truckStatus";
@@ -16,6 +16,13 @@ function getSortTime(value?: string) {
   return Number.isFinite(time) ? time : 0;
 }
 
+
+/** Owner, 15-Dec-2026: open the truck's live GPS link (set in Trucks Master). */
+function gpsButton(link?: string) {
+  return link
+    ? <a href={link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-xs font-black uppercase text-white hover:bg-emerald-700"><MapPin size={12} /> Open GPS</a>
+    : <span title="No GPS link – add it in Trucks Master" className="inline-flex cursor-not-allowed items-center gap-1 rounded bg-slate-200 px-2 py-1 text-xs font-black uppercase text-slate-500"><MapPin size={12} /> GPS</span>;
+}
 
 export function TruckStatusReport() {
   const [trucks] = useData<Truck>("trucks", []);
@@ -245,7 +252,7 @@ export function TruckStatusReport() {
             <div key={truck.id} className="rounded-lg border-2 border-black bg-white p-3 text-black">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-black uppercase text-blue-800">{truck.truckNo}</span>
-                {badge(liveStatus)}
+                <span className="flex items-center gap-2">{gpsButton(truck.gpsLink)}{badge(liveStatus)}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
                 <span>{formatTruckDateTime(truck.statusUpdatedAt)}</span>
@@ -275,12 +282,13 @@ export function TruckStatusReport() {
                 <th className={TH}><SortHeader label={"Duration"} sortKey="duration" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className={TH}><SortHeader label={"Driver Name"} sortKey="driverName" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}><SortHeader label={"Driver Number"} sortKey="mobileNo" sort={sort} onToggle={toggleSort} /></th>
+                <th className={TH}>GPS</th>
               </tr>
             </thead>
             <tbody>
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
+                  <td colSpan={8} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
                 </tr>
               ) : sortedRows.map(({ truck, liveStatus, party }) => {
                 const duration = formatTruckDuration(truck.statusUpdatedAt, now);
@@ -294,6 +302,7 @@ export function TruckStatusReport() {
                     <td className={`${TD} whitespace-nowrap text-right font-black ${longDuration ? "bg-red-600 text-white" : ""}`}>{duration}</td>
                     <td className={`${TD} uppercase`}>{truck.driverName || "-"}</td>
                     <td className={`${TD} whitespace-nowrap`}>{truck.mobileNo || "-"}</td>
+                    <td className={`${TD} whitespace-nowrap text-center`}>{gpsButton(truck.gpsLink)}</td>
                   </tr>
                 );
               })}

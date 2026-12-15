@@ -11,6 +11,14 @@ import { MasterHeader } from "../components/MasterHeader";
 import { ReportFilterBox, SelectFilter, toFilterOptions } from "../components/ReportFilterBox";
 import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+/** Owner, 15-Dec-2026: GPS link must be http(s); "www.x" gets https://. */
+function normalizeGpsLink(value: string) {
+  const v = String(value || "").trim();
+  if (!v) return "";
+  if (/^https?:\/\//i.test(v)) return v;
+  return `https://${v.replace(/^\/+/, "")}`;
+}
+
 export function Trucks() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
@@ -30,6 +38,7 @@ export function Trucks() {
   const [truckNo, setTruckNo] = useState("");
   const [driverName, setDriverName] = useState("");
   const [mobileNo, setMobileNo] = useState("");
+  const [gpsLink, setGpsLink] = useState("");
   const [truckType, setTruckType] = useState<"Internal" | "External">("Internal");
   const [categoryId, setCategoryId] = useState("");
   // Active categories, plus this truck's current one even if it was later made Inactive.
@@ -62,6 +71,7 @@ export function Trucks() {
         truckNo: truckNo.trim().toUpperCase(), 
         driverName: driverName.trim().toUpperCase(), 
         mobileNo: mobileNo.trim(), 
+        gpsLink: normalizeGpsLink(gpsLink),
         truckType,
         categoryId,
         ...audit 
@@ -81,7 +91,7 @@ export function Trucks() {
   const resetForm = () => {
     setTruckNo("");
     setDriverName("");
-    setMobileNo("");
+    setMobileNo(""); setGpsLink("");
     setTruckType("Internal");
     setCategoryId("");
     setEditingId(null);
@@ -118,7 +128,7 @@ export function Trucks() {
   const filteredTrucks = useTableSearch(
     narrowedTrucks,
     searchTerm,
-    (truck) => [truck.truckNo, String(truck.driverName || "").toUpperCase(), truck.mobileNo, truck.truckType || "External", categoryName(truck.categoryId), loadingCountByTruckId.get(truck.id) || 0],
+    (truck) => [truck.truckNo, String(truck.driverName || "").toUpperCase(), truck.mobileNo, String(truck.gpsLink || ""), truck.truckType || "External", categoryName(truck.categoryId), loadingCountByTruckId.get(truck.id) || 0],
     [loadingCountByTruckId, categories],
   );
   const { sorted: sortedTruckRows, sort, toggle: toggleSort } = useTableSort(filteredTrucks, (truck, key) => {
@@ -158,6 +168,7 @@ export function Trucks() {
     setTruckNo(truck.truckNo);
     setDriverName(truck.driverName);
     setMobileNo(truck.mobileNo);
+    setGpsLink(String(truck.gpsLink || ""));
     setTruckType(truck.truckType === "Internal" ? "Internal" : "External");
     setCategoryId(String(truck.categoryId || ""));
     setEditingId(truck.id);
@@ -213,6 +224,19 @@ export function Trucks() {
                 pattern="[0-9]*"
                 value={mobileNo}
                 onChange={(e) => setMobileNo(e.target.value.replace(/\D/g, ""))}
+                className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
+              />
+            </div>
+            <div className="flex flex-col space-y-1">
+              <label htmlFor="gpsLink" className="font-bold text-black text-sm uppercase">
+                GPS Link
+              </label>
+              <input
+                id="gpsLink"
+                type="url"
+                value={gpsLink}
+                onChange={(e) => setGpsLink(e.target.value)}
+                placeholder="Paste live GPS tracking link"
                 className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
               />
             </div>
@@ -333,6 +357,7 @@ export function Trucks() {
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Truck No" sortKey="truckNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Driver Name" sortKey="driverName" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Mobile No." sortKey="mobileNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-6 py-3 text-center text-sm font-bold text-black uppercase border border-black">GPS Link</th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Truck Type" sortKey="truckType" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Category" sortKey="category" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-center text-sm font-bold text-black uppercase border border-black"><SortHeader label="Loadings" sortKey="loadings" sort={sort} onToggle={toggleSort} align="center" /></th>
@@ -342,7 +367,7 @@ export function Trucks() {
           <tbody className="divide-y divide-black bg-white">
             {filteredTrucks.length === 0 ? (
               <tr>
-                <td colSpan={8} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                <td colSpan={9} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                   {isLoading ? <div className="flex justify-center"><Spinner /></div> : 'No trucks found. Click "Add New Truck" to create one.'}
                 </td>
               </tr>
@@ -355,6 +380,7 @@ export function Trucks() {
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.truckNo}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-black border border-black">{truck.driverName.toUpperCase()}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-black border border-black">{truck.mobileNo || "-"}</td>
+                  <td className="px-6 py-4 whitespace-nowrap text-center text-sm border border-black">{truck.gpsLink ? <a href={truck.gpsLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700">Open GPS</a> : "-"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.truckType || "External"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-black border border-black">{categoryName(truck.categoryId) || <span className="font-bold text-amber-700">Not set</span>}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-center text-sm font-bold text-black border border-black">{loadingCount}</td>
