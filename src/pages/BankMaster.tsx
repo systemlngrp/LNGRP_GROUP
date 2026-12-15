@@ -14,6 +14,8 @@ const blank = (): Partial<Account> => ({ firmId: "", bankName: "", branch: "", i
 
 export function BankMaster() {
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
+  // The firm's abbreviation (e.g. LNCB-2) in the list; the full name on hover (owner, 15-Dec-2026).
+  const firmShort = (firmId: string, name: string) => String((firms.find((firm) => firm.id === firmId) as any)?.shortName || "").trim() || name;
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [tds, setTds] = useState<Record<string, string>>({});
   const [canEdit, setCanEdit] = useState(false);
@@ -104,16 +106,17 @@ export function BankMaster() {
       <div className="overflow-x-auto rounded border-2 border-black">
         <table className="min-w-full border-collapse text-xs">
           <thead className="bg-[#0e7a63] text-left uppercase text-white">
-            <tr>{["Firm", "Bank", "Branch / IFSC", "Account No.", "Tally Bank Ledger", "Active", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
+            <tr>{["Firm", "Bank", "Branch", "IFSC", "Account No.", "Tally Bank Ledger", "Active", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
-            {loading && !accounts.length ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!loading && !accounts.length ? <tr><td colSpan={7} className="h-16 text-center font-semibold text-slate-600">No bank accounts yet.</td></tr> : null}
+            {loading && !accounts.length ? <tr><td colSpan={8} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!loading && !accounts.length ? <tr><td colSpan={8} className="h-16 text-center font-semibold text-slate-600">No bank accounts yet.</td></tr> : null}
             {accounts.map((account) => (
               <tr key={account.id} className={account.active === "No" ? "text-slate-400" : ""}>
-                <td className={td}>{account.firmName}</td>
+                <td className={`${td} font-bold`} title={account.firmName}>{firmShort(account.firmId, account.firmName)}</td>
                 <td className={`${td} font-bold`}>{account.bankName}</td>
-                <td className={td}>{account.branch || "-"}<div className="text-[11px] text-slate-600">{account.ifsc || ""}</div></td>
+                <td className={td}>{account.branch || "-"}</td>
+                <td className={`${td} font-mono`}>{account.ifsc || "-"}</td>
                 <td className={`${td} font-mono`}>{account.accountNo}</td>
                 <td className={`${td} font-semibold`}>{account.tallyLedger || <span className="text-red-700">not set</span>}</td>
                 <td className={td}>{account.active}</td>
