@@ -4,6 +4,7 @@ import { useData } from "../hooks/useData";
 import type { Company, Truck, TruckLiveStatus } from "../types";
 import { TRUCK_LIVE_STATUSES } from "../lib/truckStatus";
 import { Spinner } from "../components/Spinner";
+import { Select } from "../components/Select";
 
 type SearchableOption = {
   value: string;
@@ -175,19 +176,16 @@ export function VehicleLiveUpdate() {
           {message ? <div className="rounded border border-emerald-700 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-700">{message}</div> : null}
           {internalTrucks.length === 0 ? <div className="rounded border border-amber-700 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800">No internal vehicles found in Truck Master.</div> : null}
 
-          <label className="block space-y-2">
+          <div className="block space-y-2">
             <span className="text-xs font-black uppercase text-slate-600">Vehicle No. *</span>
-            <select
+            {/* Owner, 15-Dec-2026: searchable vehicle no. */}
+            <Select
+              options={internalTrucks.map((truck) => ({ value: truck.id, label: truck.truckNo }))}
               value={truckId}
-              onChange={(event) => handleTruckChange(event.target.value)}
-              className="w-full rounded border-2 border-black bg-white px-4 py-4 text-base font-black uppercase focus:outline-none focus:ring-2 focus:ring-indigo-600"
-            >
-              <option value="">Choose vehicle</option>
-              {internalTrucks.map((truck) => (
-                <option key={truck.id} value={truck.id}>{truck.truckNo}</option>
-              ))}
-            </select>
-          </label>
+              onChange={(value) => handleTruckChange(value)}
+              placeholder="Choose vehicle / type to search"
+            />
+          </div>
 
           <label className="block space-y-2">
             <span className="text-xs font-black uppercase text-slate-600">Live Status *</span>
