@@ -140,3 +140,18 @@ describe("AI receipts: customer from our Tally Invoice No. (12-Dec-2026)", () =>
     assert.equal(receipts.customerFromInvoices(["LNKI/26-27/0387", "LNCB2/26-27/0387"], invoices), null);
   });
 });
+
+describe("AI receipts: deductions on their invoice, and the narration (15-Dec-2026)", () => {
+  it("folds a minus line into its invoice with the reason", () => {
+    const lines = receipts.foldDeductions([
+      { invoiceNo: "LNKI/26-27/0342", amount: 974229, tds: 0, deductions: 0, net: 974229, note: "" },
+      { invoiceNo: "LNKI/26-27/0342", amount: -4622.74, tds: 0, deductions: 0, net: -4622.74, note: "", deductionReason: "Debit note DN/118 shortage" },
+    ] as any);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].deductions, 4622.74);
+    assert.equal(lines[0].net, 969606.26);
+    assert.match(String(lines[0].deductionReason), /DN\/118/);
+    const narration = receipts.buildNarration({ companyName: "DABUR INDIA LIMITED", mode: "NEFT", reference: "UTR1" }, [{ invoiceText: "LNKI/26-27/0342", deductions: 4622.74, deductionReason: "Debit note DN/118 shortage" }]);
+    assert.match(narration, /Received from DABUR INDIA LIMITED via NEFT UTR UTR1, against Inv LNKI\/26-27\/0342, less ₹4,622.74 \(Debit note DN\/118 shortage\)/);
+  });
+});
