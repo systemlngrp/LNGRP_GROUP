@@ -934,6 +934,7 @@ const TRUCK_LIVE_STATUSES = [
   "BILL PENDING",
   "NOT UNLOADED",
   "REJECTED",
+  "BREAKDOWN",
 ] as const;
 
 function normalizeTruckLiveStatus(raw: unknown) {

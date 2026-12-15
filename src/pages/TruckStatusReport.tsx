@@ -236,7 +236,7 @@ export function TruckStatusReport() {
       </div>
 
       {/* Status counts: tap one to show only those trucks. */}
-      <div className="grid grid-cols-3 gap-2 md:grid-cols-5 xl:grid-cols-9">
+      <div className="grid grid-cols-3 gap-2 md:grid-cols-5 xl:grid-cols-10">
         {TRUCK_LIVE_STATUSES.map((status) => {
           const style = TRUCK_STATUS_STYLES[status];
           const active = statusFilter === status;

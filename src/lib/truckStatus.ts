@@ -11,6 +11,7 @@ export const TRUCK_LIVE_STATUSES: TruckLiveStatus[] = [
   "BILL PENDING",
   "NOT UNLOADED",
   "REJECTED",
+  "BREAKDOWN",
 ];
 
 export const TRUCK_DRIVER_UPDATE_STATUSES: TruckLiveStatus[] = [...TRUCK_LIVE_STATUSES];
@@ -24,6 +25,7 @@ export const TRUCK_STATUS_STYLES: Record<string, { label: string; tile: string; 
   LOADING: { label: "LOADING", tile: "bg-yellow-300 text-black", badge: "bg-yellow-300 text-black border-yellow-600" },
   REJECTED: { label: "REJECTED", tile: "bg-red-600 text-white", badge: "bg-red-600 text-white border-red-800" },
   UNLOADING: { label: "UNLOADING", tile: "bg-black text-white", badge: "bg-black text-white border-black" },
+  BREAKDOWN: { label: "BREAKDOWN", tile: "bg-orange-600 text-white", badge: "bg-orange-600 text-white border-orange-800" },
   "REPORTED TO PARTY": { label: "REPORTED TO PARTY", tile: "bg-cyan-300 text-black", badge: "bg-cyan-300 text-black border-cyan-700" },
 };
 
