@@ -214,7 +214,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               <TruckIcon size={28} className="text-violet-700" />
               <h1 className="text-2xl font-bold text-slate-900">{isSecurity ? "LNGRP – Security Vehicle In / Out" : "LNGRP – Driver Status"}</h1>
             </div>
-            {isSecurity ? null : <p className="mt-2 text-sm text-slate-600">Update your vehicle's status. No login needed.</p>}
+            
             <p className="mt-2 text-xs text-red-600">* Required</p>
           </div>
         </div>
