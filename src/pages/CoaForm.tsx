@@ -93,9 +93,17 @@ export function CoaForm() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [boardlineRows, companies, firms, invoiceLines, invoices, npdItems, orders, pdis, printingRows, production, schedules, jobLoading, latestPdi, phpItems, plateItemRows]);
   // Vehicle No. = truck of the loading slip(s) of the job's invoice(s); EXP Date = Mfg + template shelf life (6-Dec-2026).
-  const withFormSources = (map: Record<string, string>, ctx: any, months?: number) => {
-    const invoiceIds = new Set([...(ctx?.jobInvoices || []), ...(ctx?.invoice ? [ctx.invoice] : [])].map((entry: any) => String(entry?.id || "")).filter(Boolean));
-    map.vehicleNo = [...new Set(loadingSlips.filter((slip: any) => invoiceIds.has(String(slip.invoiceId || "")) && slip.status !== "Cancelled").map((slip: any) => String(slip.truckNo || "").trim()).filter(Boolean))].join(", ");
+  // Owner, 15-Dec-2026: Vehicle No. = Invoice No. picked on the COA -> its loading slip(s) that carry THIS job -> truck.
+  const vehicleForInvoice = (invoiceId: string, job: any) => {
+    if (!invoiceId || !job) return "";
+    const jobId = String(job.id || "");
+    const jobNo = String(job.transactionNo || job.jobCardNo || "").trim();
+    const slips = loadingSlips.filter((slip: any) => String(slip.invoiceId || "") === invoiceId && slip.status !== "Cancelled");
+    const withJob = slips.filter((slip: any) => { const j = JSON.stringify(slip); return (jobId && j.includes(jobId)) || (jobNo && j.includes(`"${jobNo}"`)); });
+    return [...new Set((withJob.length ? withJob : slips).map((slip: any) => String(slip.truckNo || "").trim()).filter(Boolean))].join(", ");
+  };
+  const withFormSources = (map: Record<string, string>, ctx: any, months?: number, pickedInvoiceId?: string) => {
+    map.vehicleNo = vehicleForInvoice(String(pickedInvoiceId || ""), ctx?.job || production);
     const mfg = String(map.mfgDate || "");
     if (Number(months || 0) > 0 && /^\d{4}-\d{2}-\d{2}$/.test(mfg)) {
       const date = new Date(`${mfg}T00:00:00`);
@@ -104,7 +112,7 @@ export function CoaForm() {
     } else map.expDate = "";
     return map;
   };
-  const sourceMap = useMemo(() => context ? withFormSources(buildCoaSourceMap(context, headerData.coaDate || new Date().toISOString().slice(0, 10)), context, layout.expiryMonths) : {}, [context, headerData.coaDate, loadingSlips, layout.expiryMonths]);
+  const sourceMap = useMemo(() => context ? withFormSources(buildCoaSourceMap(context, headerData.coaDate || new Date().toISOString().slice(0, 10)), context, layout.expiryMonths, headerData.invoiceId) : {}, [context, headerData.coaDate, headerData.invoiceId, loadingSlips, layout.expiryMonths]);
   const activeTemplate = context?.company ? activeTemplateForCompany(templates, context.company.id) : undefined;
   const pdiTag = (status?: JobPdiStatus) => status === "PASS" ? "✅ PDI PASS" : status === "FAIL" ? "❌ PDI FAIL" : status === "PENDING" ? "⚠️ PDI not PASS" : "⚠️ PDI not recorded";
   const jobOptions = productions.filter((value) => value.status !== "Cancelled").map((value) => ({ value: value.id, label: `${displayJobNo(text(value.transactionNo || value.jobCardNo))} – ${pdiTag(pdiStatus.get(value.id))}`, searchText: `${value.transactionNo || value.jobCardNo} ${displayJobNo(value.transactionNo || value.jobCardNo)} ${value.companyName || ""} ${value.erpCode || value.masterErp || ""}` }));
@@ -150,7 +158,7 @@ export function CoaForm() {
     // One COA per job + invoice: a single free invoice is picked by itself; with several the user picks one.
     const free = coaInvoiceChoices(nextContext).filter((choice) => !usedKeys.has(`${nextProductionId}|${choice.invoiceId}`) && !usedKeys.has(`${nextProductionId}|${choice.invoiceNo.toUpperCase().replace(/\s+/g, "")}`) && !usedKeys.has(`${nextProductionId}|${choice.appInvoiceNo.toUpperCase().replace(/\s+/g, "")}`));
     const picked = free.length === 1 ? free[0] : undefined;
-    const nextSource = { ...withFormSources(buildCoaSourceMap(nextContext), nextContext, nextTemplate?.layout?.expiryMonths), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
+    const nextSource = { ...withFormSources(buildCoaSourceMap(nextContext), { ...nextContext, job: productions.find((p: any) => p.id === nextProductionId) }, nextTemplate?.layout?.expiryMonths, picked?.invoiceId || ""), invoiceId: picked?.invoiceId || "", invoiceNo: picked?.invoiceNo || "", invoiceQty: picked?.invoiceQty || "" };
     const nextValues = nextTemplate ? buildInitialCellValues(nextTemplate.layout, nextSource, coaParameters) : {};
     setEditingRecord(null); setProductionId(nextProductionId); setTemplateId(nextTemplate?.id || ""); setLayout(nextTemplate ? dropRowsWithoutSource(lockFluteFixedCells(lockMetReadings(applyCoaParameterMarks(nextTemplate.layout, coaParameters), nextValues, coaParameters), nextSource["production.flute"] || "", coaParameters), nextSource, coaParameters) : defaultCoaLayout()); setHeaderData({ ...nextSource, ...(nextTemplate?.layout?.pdfFirmId ? { pdfFirmId: nextTemplate.layout.pdfFirmId, pdfFirmName: nextTemplate.layout.pdfFirmName || firms.find((row) => row.id === nextTemplate.layout.pdfFirmId)?.firmName || "" } : {}) }); setCellValues(nextValues); setMessage(nextTemplate ? "" : "No active COA template is configured for this customer company.");
   };
@@ -274,6 +282,7 @@ export function CoaForm() {
       const updated = { ...current };
       cellRows(layout).forEach((row) => row.cells.forEach((cell: any) => {
         if (cell.binding === "invoiceNo" || cell.binding === "invoiceQty") { const value = next[cell.binding as "invoiceNo" | "invoiceQty"]; updated[cell.id] = { value, sourceValue: value, source: value ? "auto" : "default" }; }
+        if (cell.binding === "vehicleNo") { const value = vehicleForInvoice(next.invoiceId, production); updated[cell.id] = { value, sourceValue: value, source: value ? "auto" : "default" }; }
       }));
       return updated;
     });

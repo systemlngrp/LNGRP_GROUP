@@ -29,7 +29,7 @@ export const COA_HEADER_FIELDS: CoaHeaderField[] = [
   { code: "BOX_SIZE", label: "BOX SIZE (L X B X H)", binding: "boxSize", inputType: "text", source: "Box size of the job" },
   { code: "SUPPLIER", label: "SUPPLIER NAME & ADDRESS", binding: "supplierNameAddress", inputType: "text", source: "Firm name + address (Firm master)" },
   { code: "CUSTOMER_ADDRESS", label: "CUSTOMER NAME & ADDRESS", binding: "customerNameAddress", inputType: "text", source: "Company name + address + PIN (Companies master)" },
-  { code: "VEHICLE_NO", label: "VEHICLE NO.", binding: "vehicleNo", inputType: "text", source: "Truck No. on the loading slip of the job's invoice" },
+  { code: "VEHICLE_NO", label: "VEHICLE NO.", binding: "vehicleNo", inputType: "text", source: "Truck No. of the loading slip (of this job) under the invoice picked on the COA" },
   { code: "PAPER_STRUCTURE", label: "PAPER STRUCTURE & NO. OF PLY", binding: "paperStructure", inputType: "text", source: "Layer GSMs + ply of the job, e.g. 140 / 120 / 120 & 3 PLY" },
   { code: "PO_DATE", label: "P.O. DATE", binding: "poDate", inputType: "date", source: "PO Date on the job's order (Order Date when not filled)" },
   { code: "EXP_DATE", label: "EXP DATE", binding: "expDate", inputType: "date", source: "Mfg. Date + shelf life (months) set on the template" },
