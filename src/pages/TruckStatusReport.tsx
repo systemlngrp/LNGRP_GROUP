@@ -161,11 +161,13 @@ export function TruckStatusReport() {
     }
   }, [now]);
 
-  const handleCopyDriverFormLink = async () => {
-    const url = new URL("/driver-status", window.location.origin).toString();
+  const [copiedWhich, setCopiedWhich] = useState("");
+  const handleCopyDriverFormLink = async (which: "driver" | "security" = "driver") => {
+    const url = `${window.location.origin}/#/${which === "security" ? "security-vehicle" : "driver-status"}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopyFeedback(true);
+      setCopiedWhich(which);
       window.setTimeout(() => setCopyFeedback(false), 2000);
     } catch (error) {
       console.error("Failed to copy driver form link:", error);
@@ -196,16 +198,28 @@ export function TruckStatusReport() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Truck Status</h2>
+        <div className="flex flex-wrap gap-2">
         <button
           type="button"
           data-header-action="true"
-          title="Copy Driver Form Link"
-          onClick={() => void handleCopyDriverFormLink()}
+          title={`${window.location.origin}/#/driver-status`}
+          onClick={() => void handleCopyDriverFormLink("driver")}
           className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50"
         >
           <Copy size={14} />
-          {copyFeedback ? "Link Copied" : "Copy Driver Form Link"}
+          {copyFeedback && copiedWhich === "driver" ? "Link Copied" : "Copy Driver Form Link"}
         </button>
+        <button
+          type="button"
+          data-header-action="true"
+          title={`${window.location.origin}/#/security-vehicle`}
+          onClick={() => void handleCopyDriverFormLink("security")}
+          className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50"
+        >
+          <Copy size={14} />
+          {copyFeedback && copiedWhich === "security" ? "Link Copied" : "Copy Security Form Link"}
+        </button>
+        </div>
       </div>
 
       <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">

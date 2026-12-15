@@ -300,6 +300,7 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
         <Route path="/driver-status" element={<PublicDriverStatus />} />
+        <Route path="/security-vehicle" element={<PublicDriverStatus mode="security" />} />
         <Route
           path="/"
           element={

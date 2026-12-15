@@ -18437,6 +18437,9 @@ function mapPublicDriverStatus(raw: unknown) {
   if (status === "REPORTED") return "REPORTED TO PARTY";
   if (status === "UNLOADING") return "UNLOADING";
   if (status === "RELEASED") return "RETURNING";
+  // Security gate form (15-Dec-2026): IN = back at the factory, OUT = left the factory.
+  if (status === "VEHICLE IN") return "EMPTY";
+  if (status === "VEHICLE OUT") return "IN-TRANSIT";
   return normalizeTruckLiveStatus(raw);
 }
 
@@ -18464,7 +18467,16 @@ app.post("/api/public/truck-status", async (req, res) => {
   if (!db) return res.status(500).json({ error: "DB connection not available" });
 
   try {
-    const result = await applyTruckStatusUpdate(db, {
+    const isSecurity = String(req.body?.source || "") === "security";
+    const guard = String(req.body?.guardName || "").trim().slice(0, 80);
+    const result = await applyTruckStatusUpdate(db, isSecurity ? {
+      truckId,
+      liveStatus,
+      statusUpdatedBy: guard ? `Security: ${guard}` : "Security Public Link",
+      updateSource: "PublicSecurity",
+      sourceRefType: "Public Security Form",
+      sourceRefId: truckId,
+    } as any : {
       truckId,
       liveStatus,
       statusUpdatedBy: "Driver Public Link",

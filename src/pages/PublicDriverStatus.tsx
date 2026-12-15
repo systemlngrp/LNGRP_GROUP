@@ -86,7 +86,17 @@ const DRIVER_STATUS_OPTIONS = [
   { value: "Released", label: "Released" },
 ];
 
-export function PublicDriverStatus() {
+// Owner, 15-Dec-2026: the same form for the gate security (no login): Vehicle IN / OUT.
+const SECURITY_STATUS_OPTIONS = [
+  { value: "VEHICLE IN", label: "Vehicle IN (entered factory)" },
+  { value: "VEHICLE OUT", label: "Vehicle OUT (left factory)" },
+];
+
+export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "security" } = {}) {
+  const isSecurity = mode === "security";
+  const statusOptions = isSecurity ? SECURITY_STATUS_OPTIONS : DRIVER_STATUS_OPTIONS;
+  const storeKey = isSecurity ? "lngrp-security-form" : "lngrp-driver-form";
+  const [lastSaved, setLastSaved] = useState("");
   const [trucks, setTrucks] = useState<Truck[]>([]);
   const [truckId, setTruckId] = useState("");
   const [driverName, setDriverName] = useState("");
@@ -133,12 +143,12 @@ export function PublicDriverStatus() {
   const handleTruckChange = (value: string) => {
     setTruckId(value);
     const truck = trucks.find((row) => row.id === value);
-    setDriverName(truck?.driverName || "");
+    if (!isSecurity) setDriverName(truck?.driverName || "");
   };
 
   const handleSubmit = async () => {
     if (!truckId || !driverName || !status) {
-      setError("Select vehicle, driver name and status.");
+      setError(isSecurity ? "Select vehicle, guard name and In / Out." : "Select vehicle, driver name and status.");
       return;
     }
     setSaving(true);
@@ -148,10 +158,11 @@ export function PublicDriverStatus() {
       const response = await fetch("/api/public/truck-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ truckId, driverName, status }),
+        body: JSON.stringify(isSecurity ? { truckId, guardName: driverName, status, source: "security" } : { truckId, driverName, status }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Unable to update status.");
+      setLastSaved(statusOptions.find((o) => o.value === status)?.label || status);
       setMessage("Vehicle status updated successfully.");
       setStatus("");
     } catch (err) {
@@ -168,9 +179,9 @@ export function PublicDriverStatus() {
   useEffect(() => {
     if (!trucks.length) return;
     try {
-      const last = JSON.parse(window.localStorage.getItem("lngrp-driver-form") || "{}");
+      const last = JSON.parse(window.localStorage.getItem(storeKey) || "{}");
       const t = trucks.find((row) => row.id === last.truckId);
-      if (t && !truckId) { setTruckId(t.id); setVehicleText(t.truckNo); setDriverName(last.driverName || t.driverName || ""); }
+      if (t && !truckId) { setTruckId(t.id); setVehicleText(t.truckNo); setDriverName(last.driverName || (isSecurity ? "" : t.driverName || "")); }
     } catch { /* no saved values */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trucks]);
@@ -184,7 +195,7 @@ export function PublicDriverStatus() {
   };
   useEffect(() => {
     if (message) {
-      try { window.localStorage.setItem("lngrp-driver-form", JSON.stringify({ truckId, driverName })); } catch { /* ignore */ }
+      try { window.localStorage.setItem(storeKey, JSON.stringify({ truckId, driverName })); } catch { /* ignore */ }
       setDone(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -201,9 +212,9 @@ export function PublicDriverStatus() {
           <div className="p-5">
             <div className="flex items-center gap-3">
               <TruckIcon size={28} className="text-violet-700" />
-              <h1 className="text-2xl font-bold text-slate-900">LNGRP – Driver Status</h1>
+              <h1 className="text-2xl font-bold text-slate-900">{isSecurity ? "LNGRP – Security Vehicle In / Out" : "LNGRP – Driver Status"}</h1>
             </div>
-            <p className="mt-2 text-sm text-slate-600">Update your vehicle's status. No login needed.</p>
+            <p className="mt-2 text-sm text-slate-600">{isSecurity ? "Gate security: record a vehicle coming in or going out. No login needed." : "Update your vehicle's status. No login needed."}</p>
             <p className="mt-2 text-xs text-red-600">* Required</p>
           </div>
         </div>
@@ -213,7 +224,7 @@ export function PublicDriverStatus() {
         ) : done ? (
           <div className={card}>
             <div className="flex items-center gap-2 text-lg font-semibold text-emerald-700"><CheckCircle size={22} /> Your response has been recorded.</div>
-            <p className="mt-2 text-sm text-slate-700">{vehicleText} – {status} – {driverName}</p>
+            <p className="mt-2 text-sm text-slate-700">{vehicleText} – {lastSaved} – {driverName}</p>
             <button type="button" onClick={() => { setDone(false); setMessage(""); setStatus(""); }} className="mt-4 text-sm font-semibold text-violet-700 underline">Submit another response</button>
           </div>
         ) : (
@@ -228,14 +239,16 @@ export function PublicDriverStatus() {
             </div>
 
             <div className={card}>
-              {q(2, "Driver Name")}
-              <SearchableDropdown label="" value={driverName} placeholder="Type to search or enter name" options={driverOptions} onChange={setDriverName} />
+              {q(2, isSecurity ? "Guard Name" : "Driver Name")}
+              {isSecurity
+                ? <input value={driverName} onChange={(e) => setDriverName(e.target.value)} placeholder="Your name" className="w-full border-0 border-b-2 border-slate-300 bg-transparent px-1 py-3 text-base font-semibold uppercase focus:border-violet-700 focus:outline-none" />
+                : <SearchableDropdown label="" value={driverName} placeholder="Type to search or enter name" options={driverOptions} onChange={setDriverName} />}
             </div>
 
             <div className={card}>
-              {q(3, "Status")}
+              {q(3, isSecurity ? "In / Out" : "Status")}
               <div className="grid gap-2">
-                {DRIVER_STATUS_OPTIONS.map((option) => (
+                {statusOptions.map((option) => (
                   <button
                     key={option.value}
                     type="button"
