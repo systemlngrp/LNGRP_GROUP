@@ -24,6 +24,7 @@ import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useClientPagination } from "../hooks/useClientPagination";
 import { computePurchaseOrderTaxes, summarizePurchaseOrderLines } from "../lib/purchaseOrderTaxes";
 import { renderOrganizationHeader } from "../lib/pdfOrganizationHeader";
+import { amountInWords } from "../lib/invoicePdf";
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
@@ -1194,23 +1195,34 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
       const pageHeight = doc.internal.pageSize.getHeight();
       // Summary needs about 36 mm; start a new page only when it does not fit.
       let summaryY = finalY + 8;
-      if (summaryY + 36 > pageHeight - 12) { doc.addPage(); summaryY = 16; }
+      if (summaryY + 48 > pageHeight - 12) { doc.addPage(); summaryY = 16; }
 
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10);
-      doc.setTextColor(0);
-      doc.text("Summary", 140, summaryY);
-      drawMeta("Taxable Amount", formatMoney(taxableAmount), 140, summaryY + 6);
-      if (showIntegratedTax) {
-        drawMeta("IGST", formatMoney(igst), 140, summaryY + 12);
-        drawMeta("Round Off", formatMoney(roundOff), 140, summaryY + 18);
-        drawMeta("Grand Total", formatMoney(grandTotal), 140, summaryY + 26);
-      } else {
-        drawMeta("CGST", formatMoney(cgst), 140, summaryY + 12);
-        drawMeta("SGST", formatMoney(sgst), 140, summaryY + 18);
-        drawMeta("Round Off", formatMoney(roundOff), 140, summaryY + 24);
-        drawMeta("Grand Total", formatMoney(grandTotal), 140, summaryY + 32);
-      }
+      // Owner, 15-Dec-2026: Summary as a bordered table, amounts right-aligned, ending at the item table's right edge.
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const summaryWidth = 72;
+      const summaryLeft = pageWidth - 14 - summaryWidth;
+      const summaryRows: any[] = [["Taxable Amount", formatMoney(taxableAmount)]];
+      if (showIntegratedTax) summaryRows.push(["IGST", formatMoney(igst)]);
+      else summaryRows.push(["CGST", formatMoney(cgst)], ["SGST", formatMoney(sgst)]);
+      summaryRows.push(["Round Off", formatMoney(roundOff)]);
+      summaryRows.push([{ content: "Grand Total", styles: { fontStyle: "bold", fillColor: [229, 231, 235] } }, { content: formatMoney(grandTotal), styles: { fontStyle: "bold", fillColor: [229, 231, 235] } }]);
+      autoTable(doc, {
+        startY: summaryY - 4,
+        margin: { left: summaryLeft, right: 14 },
+        tableWidth: summaryWidth,
+        theme: "grid",
+        head: [[{ content: "Summary", colSpan: 2, styles: { halign: "left" } }]],
+        body: summaryRows,
+        headStyles: { fillColor: [229, 231, 235], textColor: 0, fontStyle: "bold", lineColor: [0, 0, 0], lineWidth: 0.2 },
+        styles: { fontSize: 9, cellPadding: 1.8, textColor: 0, lineColor: [0, 0, 0], lineWidth: 0.2 },
+        columnStyles: { 0: { cellWidth: 34, fontStyle: "bold" }, 1: { cellWidth: summaryWidth - 34, halign: "right" } },
+      });
+      const summaryEnd = (doc as any).lastAutoTable?.finalY || summaryY + 30;
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(8);
+      const words = doc.splitTextToSize(amountInWords(grandTotal).replace(/^Rupees /, "INR "), summaryWidth) as string[];
+      doc.text(words, summaryLeft, summaryEnd + 4);
+      doc.setFont("helvetica", "normal");
 
       // PO Terms of the first item's material group (PO Terms view), in the space left of the
       // Summary (x 14 to about 132 mm) so they stay on the same page; long terms continue on
@@ -1225,7 +1237,7 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         termsY += 5.5;
         doc.setFont("helvetica", "normal");
         doc.setFontSize(8);
-        const termLines: string[] = doc.splitTextToSize(terms.text, 118);
+        const termLines: string[] = doc.splitTextToSize(terms.text, summaryLeft - 14 - 6);
         termLines.forEach((textLine) => {
           if (termsY > pageHeight - 12) { doc.addPage(); termsY = 16; }
           doc.text(textLine, 14, termsY);
