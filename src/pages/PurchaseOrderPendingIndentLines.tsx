@@ -162,6 +162,7 @@ export function PurchaseOrderPendingIndentLines() {
   const itemTypeOptions = useMemo(() => Array.from(new Set(rows.map((r) => String(r.materialItemType || materialById.get(String(r.materialId))?.type || "Others")))).sort().map((value) => ({ value, label: value })), [materialById, rows]);
   const indentNoOptions = useMemo(() => Array.from(new Set(rows.map((r) => r.indentNo).filter(Boolean))).sort().map((value) => ({ value, label: value })), [rows]);
   const supplierOptions = useMemo(() => suppliers.map((s) => ({ value: s.id, label: s.name })), [suppliers]);
+  const sortedSupplierOptions = useMemo(() => supplierOptions.slice().sort((a, b) => a.label.localeCompare(b.label)), [supplierOptions]);
   const gstRateOptions = useMemo(() => {
     const rates = new Set<number>([0]);
     gstRateMasters.filter((rate) => rate.active !== "No" && !isExportGstRateMaster(rate)).forEach((rate) => {
@@ -542,22 +543,17 @@ export function PurchaseOrderPendingIndentLines() {
                     <td className="border border-black px-4 py-3 text-sm text-black whitespace-nowrap">{row.materialItemType || materialById.get(String(row.materialId))?.type || "Others"}</td>
                     <td className="border border-black px-4 py-3 text-sm text-black whitespace-nowrap">{row.uom}</td>
                     <td className="border border-black px-4 py-3 text-sm text-black whitespace-nowrap">
-                      <select
-                        value={rowInputs[row.indentLineId]?.supplierId || ""}
-                        onChange={(e) => updateInput(row.indentLineId, { supplierId: e.target.value })}
-                        disabled={!selectedIds.has(row.indentLineId)}
-                        className={`w-48 rounded border ${!rowInputs[row.indentLineId]?.supplierId && selectedIds.has(row.indentLineId) ? 'border-red-500' : 'border-black'} bg-white px-2 py-1 text-sm disabled:opacity-50`}
-                      >
-                        <option value="">-- Supplier --</option>
-                        {suppliers
-                          .slice()
-                          .sort((a, b) => a.name.localeCompare(b.name))
-                          .map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name}
-                            </option>
-                          ))}
-                      </select>
+                      {/* Owner, 15-Dec-2026: searchable supplier (all vendors). */}
+                      <div className={`w-56 rounded ${!rowInputs[row.indentLineId]?.supplierId && selectedIds.has(row.indentLineId) ? "ring-2 ring-red-500" : ""}`}>
+                        <Select
+                          compact
+                          options={sortedSupplierOptions}
+                          value={rowInputs[row.indentLineId]?.supplierId || ""}
+                          onChange={(value) => updateInput(row.indentLineId, { supplierId: value })}
+                          disabled={!selectedIds.has(row.indentLineId)}
+                          placeholder="-- Supplier --"
+                        />
+                      </div>
                     </td>
                     <td className="border border-black px-4 py-3 text-sm text-black text-right whitespace-nowrap">
                       {row.lastPoRate ? Number(row.lastPoRate).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "-"}
