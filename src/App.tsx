@@ -193,6 +193,7 @@ const PendingPhpLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLo
 const PendingPlateLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPlateLoadingTallyPosting })));
 const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage").then((module) => ({ default: module.PendingLoadingWastage })));
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
+const BillingPendingEInvoice = lazy(() => import("./pages/BillingPendingEInvoice").then((module) => ({ default: module.BillingPendingEInvoice })));
 const BillingPendingTally = lazy(() => import("./pages/BillingPendingTally").then((module) => ({ default: module.BillingPendingTally })));
 const InvoicesMaster = lazy(() => import("./pages/InvoicesMaster").then((module) => ({ default: module.InvoicesMaster })));
 const LastBilling = lazy(() => import("./pages/LastBilling").then((module) => ({ default: module.LastBilling })));
@@ -560,6 +561,7 @@ export default function App() {
           <Route path="billing/pending-loading-wastage" element={<PendingLoadingWastage />} />
           <Route path="loading/pending-loading-wastage" element={<PendingLoadingWastage />} />
           <Route path="billing/pending-tally" element={<BillingPendingTally />} />
+          <Route path="billing/pending-einvoice" element={<BillingPendingEInvoice />} />
           <Route path="billing/master" element={<InvoicesMaster />} />
           <Route path="billing/last-billing" element={<LastBilling />} />
 

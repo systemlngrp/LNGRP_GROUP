@@ -309,6 +309,7 @@ const billingItems: NavItem[] = [
   { name: "Pending Loading Wastage", href: "/billing/pending-loading-wastage", icon: ClipboardList, countKey: "/billing/pending-loading-wastage" },
   { name: "Pending Invoicing", href: "/billing/pending", icon: Receipt, countKey: "/billing/pending" },
   { name: "Pending Tally Posting", href: "/billing/pending-tally", icon: CheckCircle, countKey: "/billing/pending-tally" },
+  { name: "Pending E-Invoice", href: "/billing/pending-einvoice", icon: CheckCircle },
   { name: "Billing Master", href: "/billing/master", icon: FileText },
   { name: "Last Billing", href: "/billing/last-billing", icon: FileText },
 ];
