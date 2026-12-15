@@ -12,6 +12,7 @@ type ConsumptionLine = {
   id: string;
   materialId: string;
   qty: number;
+  firmId?: string;
 };
 
 export function DailyConsumptionIssueForm() {
@@ -33,7 +34,8 @@ export function DailyConsumptionIssueForm() {
   const [currentMaterialId, setCurrentMaterialId] = useState("");
   const [currentQty, setCurrentQty] = useState<number | "">("");
   // Owner, 15-Dec-2026: editable rows — "+" adds a blank row; pick material and type qty in the row.
-  const blankLine = (): ConsumptionLine => ({ id: crypto.randomUUID(), materialId: "", qty: 0 } as ConsumptionLine);
+  // Owner, 15-Dec-2026: firm is chosen per row; a new row takes the firm of the row above.
+  const blankLine = (firm = requestedFirmId): ConsumptionLine => ({ id: crypto.randomUUID(), materialId: "", qty: 0, firmId: firm } as ConsumptionLine);
   const [lines, setLines] = useState<ConsumptionLine[]>(() => [blankLine()]);
   const updateLine = (lineId: string, patch: Partial<ConsumptionLine>) => setLines((prev) => prev.map((line) => (line.id === lineId ? { ...line, ...patch } : line)));
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -78,8 +80,8 @@ export function DailyConsumptionIssueForm() {
     setCurrentQty("");
   };
 
-  const handleRemoveLine = (lineId: string) => setLines((prev) => { const next = prev.filter((line) => line.id !== lineId); return next.length ? next : [blankLine()]; });
-  const addRow = () => setLines((prev) => [...prev, blankLine()]);
+  const handleRemoveLine = (lineId: string) => setLines((prev) => { const next = prev.filter((line) => line.id !== lineId); return next.length ? next : [blankLine(prev[0]?.firmId || requestedFirmId)]; });
+  const addRow = () => setLines((prev) => [...prev, blankLine(prev[prev.length - 1]?.firmId || requestedFirmId)]);
 
   // Owner, 15-Dec-2026: "+" next to Material creates a new (Other) material in Material Master and selects it.
   const [newMat, setNewMat] = useState<null | { lineId: string; name: string; groupId: string; uom: string; hsn: string; saving: boolean }>(null);
@@ -160,19 +162,20 @@ export function DailyConsumptionIssueForm() {
       const notes: Record<string, string> = {};
       setLines((prev) => {
         const next = prev.filter((l) => l.materialId || Number(l.qty || 0) > 0).map((l) => ({ ...l }));
+        const aiFirm = prev[prev.length - 1]?.firmId || requestedFirmId;
         let unmatched = 0;
         aiLines.forEach((row) => {
           const qty = Number(row?.qty || 0);
           if (!(qty > 0)) return;
           const m = matchMaterial(String(row?.itemName || ""), String(row?.erpCode || ""));
           if (m) {
-            const same = next.find((l) => l.materialId === m.id);
+            const same = next.find((l) => l.materialId === m.id && (l.firmId || "") === aiFirm);
             if (same) { same.qty = Number(same.qty || 0) + qty; return; }
-            next.push({ id: crypto.randomUUID(), materialId: m.id, qty } as ConsumptionLine);
+            next.push({ id: crypto.randomUUID(), materialId: m.id, qty, firmId: aiFirm } as ConsumptionLine);
           } else {
             const id = crypto.randomUUID();
             notes[id] = `AI read: "${String(row?.itemName || "").trim()}"${row?.uom ? ` (${row.uom})` : ""} – pick the material`;
-            next.push({ id, materialId: "", qty } as ConsumptionLine);
+            next.push({ id, materialId: "", qty, firmId: aiFirm } as ConsumptionLine);
             unmatched += 1;
           }
         });
@@ -194,47 +197,53 @@ export function DailyConsumptionIssueForm() {
     const filledLines = lines.filter((line) => line.materialId && Number(line.qty || 0) > 0);
     const halfFilled = lines.filter((line) => (line.materialId && !(Number(line.qty || 0) > 0)) || (!line.materialId && Number(line.qty || 0) > 0));
     if (halfFilled.length) { alert("Every row needs both Material and Qty (or remove the row)."); return; }
-    const dupes = filledLines.map((l) => l.materialId).filter((id, i, all) => all.indexOf(id) !== i);
-    if (dupes.length) { alert(`${getMaterial(dupes[0])?.name || "A material"} is added twice. Put it in one row.`); return; }
-    if (!date || !firmId || filledLines.length === 0) { if (!filledLines.length) alert("Add at least one item."); return; }
-    if (existingCount > 0) {
-      alert("Daily Consumption (General) issue already exists for this date.");
-      return;
-    }
+    const noFirm = filledLines.filter((l) => !l.firmId);
+    if (noFirm.length) { alert("Pick the Firm in every row."); return; }
+    const dupeKey = filledLines.map((l) => `${l.firmId}|${l.materialId}`);
+    const dupeAt = dupeKey.findIndex((k, i) => dupeKey.indexOf(k) !== i);
+    if (dupeAt >= 0) { alert(`${getMaterial(filledLines[dupeAt].materialId)?.name || "A material"} is added twice for the same firm. Put it in one row.`); return; }
+    if (!date || filledLines.length === 0) { if (!filledLines.length) alert("Add at least one item."); return; }
+    const firmIds = [...new Set(filledLines.map((l) => String(l.firmId)))];
+    const firmLabel = (id: string) => { const f = firms.find((x) => x.id === id); return f ? getFirmDisplayName(f) : id; };
 
     setIsSubmitting(true);
     try {
-      const response = await fetch("/api/material-issues/daily-upsert", {
-        method: "POST",
-        headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          issue: { id: crypto.randomUUID(), firmId, date, issueType: "General", remarks: remarks.trim(), tallyPostingStatus: "Pending", updatedBy: "System User" },
-          lines: filledLines.map((line) => {
-        const material = getMaterial(line.materialId);
-        return {
-          id: crypto.randomUUID(),
-          materialId: line.materialId,
-          qty: Number(Number(line.qty || 0).toFixed(2)),
-          uom: material?.uom || "",
-          updatedBy: "System User",
-            updateTimestamp: new Date().toISOString(),
-        };
-          }),
-          reelLines: [],
-        }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(String(result?.error || response.statusText || "Failed to save Daily Consumption."));
-      const savedIssue = result?.issue || {};
+      // One issue per firm per date: block firms that already have one.
+      const already: string[] = [];
+      for (const fid of firmIds) {
+        const params = new URLSearchParams({ page: "1", pageSize: "1", date, firmId: fid });
+        const r = await fetch(`/api/daily-consumptions?${params.toString()}`, { headers: getDataAuthHeaders(false) });
+        const b = await r.json().catch(() => ({}));
+        if (Number(b?.total) > 0) already.push(firmLabel(fid));
+      }
+      if (already.length) { alert(`Daily Consumption already exists on ${date} for: ${already.join(", ")}. Remove those rows or change the date.`); return; }
 
-      setDate(new Date().toISOString().split("T")[0]);
+      const saved: string[] = [];
+      for (const fid of firmIds) {
+        const response = await fetch("/api/material-issues/daily-upsert", {
+          method: "POST",
+          headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
+          body: JSON.stringify({
+            issue: { id: crypto.randomUUID(), firmId: fid, date, issueType: "General", remarks: remarks.trim(), tallyPostingStatus: "Pending", updatedBy: "System User" },
+            lines: filledLines.filter((l) => l.firmId === fid).map((line) => {
+              const material = getMaterial(line.materialId);
+              return { id: crypto.randomUUID(), materialId: line.materialId, qty: Number(Number(line.qty || 0).toFixed(2)), uom: material?.uom || "", updatedBy: "System User", updateTimestamp: new Date().toISOString() };
+            }),
+            reelLines: [],
+          }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(`${firmLabel(fid)}: ${String(result?.error || response.statusText || "save failed")}${saved.length ? `\n(Already saved: ${saved.join("; ")})` : ""}`);
+        const savedIssue = result?.issue || {};
+        saved.push(`${firmLabel(fid)} – Issue No ${savedIssue.issueNo || "-"} / Consumption No ${savedIssue.consumptionTransactionNo || "-"}`);
+      }
       setRemarks("");
       setLines([blankLine()]);
-      alert(`Daily Consumption saved with Issue No: ${savedIssue.issueNo || "Generated by server"} | Consumption No: ${savedIssue.consumptionTransactionNo || "Generated by server"}`);
+      alert(`Daily Consumption saved:\n${saved.join("\n")}`);
       navigate("/material-movement/pending-non-job-issue", { replace: true });
     } catch (error) {
       console.error("Failed to save daily consumption issue:", error);
-      alert("Failed to save daily consumption issue.");
+      alert(`Failed to save daily consumption.\n${(error as Error).message}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -246,18 +255,11 @@ export function DailyConsumptionIssueForm() {
 
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Owner, 15-Dec-2026: Date, Firm, Remarks in one row; Issue No comes on Submit. */}
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
           <Field label="Date" required>
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required className="w-full border-2 border-black rounded p-2" />
-            <div className={`text-xs font-bold ${existingCount > 0 ? "text-red-600" : "text-slate-600"}`}>Issues already on this date: {existingCount}</div>
           </Field>
-          <Field label="Firm" required>
-            <select value={firmId} onChange={(e) => setFirmId(e.target.value)} required className="w-full border-2 border-black rounded p-2 bg-white">
-              <option value="">Select firm...</option>
-              {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
-            </select>
-            <div className="text-xs font-bold text-slate-600" aria-live="polite">{selectedFirm?.firmName || ""}</div>
-          </Field>
+
           <Field label="Remarks">
             <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="w-full border-2 border-black rounded p-2" />
           </Field>
@@ -284,11 +286,12 @@ export function DailyConsumptionIssueForm() {
             <table className="w-full table-fixed border-collapse text-sm">
               <thead className="bg-slate-100">
                 <tr>
-                  <th className="w-[6%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
-                  <th className="w-[52%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
-                  <th className="w-[12%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
-                  <th className="w-[14%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
-                  <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
+                  <th className="w-[5%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
+                  <th className="w-[13%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
+                  <th className="w-[44%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
+                  <th className="w-[11%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
+                  <th className="w-[12%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
+                  <th className="w-[8%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
                   <th className="w-[7%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Delete</th>
                 </tr>
               </thead>
@@ -298,6 +301,12 @@ export function DailyConsumptionIssueForm() {
                   return (
                     <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
                       <td className="border border-black px-2 py-1">{index + 1}</td>
+                      <td className="border border-black px-1 py-1">
+                        <select value={line.firmId || ""} onChange={(e) => updateLine(line.id, { firmId: e.target.value })} className={`w-full rounded border-2 p-[6px] text-xs font-bold ${line.firmId ? "border-black bg-white" : "border-red-600 bg-red-50"}`}>
+                          <option value="">Firm…</option>
+                          {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
+                        </select>
+                      </td>
                       <td className="border border-black px-1 py-1">
                         <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." onAdd={canAddMaterial ? () => openNewMaterial(line.id) : undefined} /></div>
                         {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
@@ -334,14 +343,14 @@ export function DailyConsumptionIssueForm() {
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={isSubmitting || !firmId || lines.length === 0 || existingCount > 0}
+            disabled={isSubmitting || lines.length === 0}
             className="min-w-[180px] bg-indigo-600 text-white px-6 py-3 rounded font-bold hover:bg-indigo-700 disabled:opacity-50"
           >
             {isSubmitting ? <Spinner size={22} className="text-white" /> : "Save"}
           </button>
         </div>
       {newMat ? (
-        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/40 p-4">
+        <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded border-2 border-black bg-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
             <div className="border-b-2 border-black bg-indigo-700 px-4 py-3 text-lg font-black uppercase text-white">New Material</div>
             <div className="space-y-3 p-4">
