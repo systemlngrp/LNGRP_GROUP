@@ -167,21 +167,39 @@ export function DailyConsumptionIssueForm() {
           {lines.length === 0 ? (
             <div className="p-4 bg-slate-50 border border-dashed border-black text-center text-sm">No consumption lines added yet.</div>
           ) : (
-            <div className="space-y-3">
-              {lines.map((line) => {
-                const material = getMaterial(line.materialId);
-                return (
-                  <div key={line.id} className="rounded border border-black p-4 flex items-start justify-between gap-4">
-                    <div>
-                      <div className="font-bold">{material?.name || "Unknown Material"}</div>
-                      <div className="text-sm text-slate-500">Qty: {Number(line.qty || 0)}</div>
-                    </div>
-                    <button type="button" onClick={() => handleRemoveLine(line.id)} className="text-red-600 hover:text-red-800">
-                      <Trash2 size={18} />
-                    </button>
-                  </div>
-                );
-              })}
+            /* Owner, 15-Dec-2026: added items as a table. */
+            <div className="overflow-x-auto rounded border-2 border-black">
+              <table className="w-full border-collapse text-sm">
+                <thead className="bg-slate-100">
+                  <tr>
+                    <th className="border border-black px-3 py-2 text-left text-xs font-black uppercase">Sl</th>
+                    <th className="border border-black px-3 py-2 text-left text-xs font-black uppercase">ERP</th>
+                    <th className="border border-black px-3 py-2 text-left text-xs font-black uppercase">Material</th>
+                    <th className="border border-black px-3 py-2 text-right text-xs font-black uppercase">Qty</th>
+                    <th className="border border-black px-3 py-2 text-left text-xs font-black uppercase">Unit</th>
+                    <th className="border border-black px-3 py-2 text-center text-xs font-black uppercase">Delete</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((line, index) => {
+                    const material = getMaterial(line.materialId);
+                    return (
+                      <tr key={line.id} className="hover:bg-slate-50">
+                        <td className="border border-black px-3 py-2">{index + 1}</td>
+                        <td className="border border-black px-3 py-2 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
+                        <td className="border border-black px-3 py-2 font-bold uppercase">{material?.name || "Unknown Material"}</td>
+                        <td className="border border-black px-3 py-2 text-right font-bold">{Number(line.qty || 0).toLocaleString("en-IN")}</td>
+                        <td className="border border-black px-3 py-2">{(material as any)?.uom || "-"}</td>
+                        <td className="border border-black px-3 py-2 text-center">
+                          <button type="button" onClick={() => handleRemoveLine(line.id)} className="text-red-600 hover:text-red-800" title="Remove">
+                            <Trash2 size={16} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
