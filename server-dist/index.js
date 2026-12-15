@@ -4733,6 +4733,10 @@ async function ensureInterFirmSchema(db, database) {
     }
     catch { }
     try {
+        await ensureColumnExists(db, database, "invoices", "tallySignedQr", "TEXT NULL");
+    }
+    catch { }
+    try {
         await ensureColumnExists(db, database, "invoice_line_items", "tallyItemAmount", "DECIMAL(16,2) NULL");
     }
     catch { }
