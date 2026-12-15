@@ -203,26 +203,20 @@ export function DailyConsumptionIssueForm() {
       <h2 className="text-xl font-bold text-black mb-6 uppercase tracking-tight border-b border-black pb-2">Daily Consumption Form</h2>
 
       <form onSubmit={handleSubmit} className="space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Owner, 15-Dec-2026: Date, Firm, Remarks in one row; Issue No comes on Submit. */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <Field label="Date" required>
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required className="w-full border-2 border-black rounded p-2" />
+            <div className={`text-xs font-bold ${existingCount > 0 ? "text-red-600" : "text-slate-600"}`}>Issues already on this date: {existingCount}</div>
           </Field>
           <Field label="Firm" required>
             <select value={firmId} onChange={(e) => setFirmId(e.target.value)} required className="w-full border-2 border-black rounded p-2 bg-white">
               <option value="">Select firm...</option>
               {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
             </select>
-            <div className="text-xs font-bold text-slate-600" aria-live="polite">
-              Selected firm: {selectedFirm?.firmName || "None selected"}
-            </div>
+            <div className="text-xs font-bold text-slate-600" aria-live="polite">{selectedFirm?.firmName || ""}</div>
           </Field>
-          <Field label="Issue No (Auto)">
-            <input type="text" value="Generated on Submit" disabled className="w-full border-2 border-black rounded p-2 bg-slate-50 opacity-70" />
-          </Field>
-          <div className="md:col-span-2 rounded border border-black bg-slate-50 p-3 text-sm font-bold">
-            Daily Consumption (General) issues on {date}: {existingCount}
-          </div>
-          <Field label="Remarks" className="md:col-span-2">
+          <Field label="Remarks">
             <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="w-full border-2 border-black rounded p-2" />
           </Field>
         </div>

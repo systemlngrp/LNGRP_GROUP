@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Copy, MapPin, Search } from "lucide-react";
+import { Copy, Download, MapPin, Search } from "lucide-react";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import { useData } from "../hooks/useData";
 import type { Company, DispatchPlan, LoadingSlip, Order, Truck, TruckStatusLog } from "../types";
 import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES } from "../lib/truckStatus";
@@ -174,6 +176,31 @@ export function TruckStatusReport() {
     }
   };
 
+  // Owner, 15-Dec-2026: PDF of the list as shown (filters, search and sort applied).
+  const downloadPdf = () => {
+    const doc = new jsPDF("l", "mm", "a4");
+    const stamp = new Date();
+    doc.setFont("helvetica", "bold"); doc.setFontSize(14);
+    doc.text("TRUCK STATUS", 14, 14);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9);
+    doc.text(`As on ${stamp.toLocaleString("en-IN")}  ·  ${sortedRows.length} truck(s)`, 14, 20);
+    const summary = TRUCK_LIVE_STATUSES.map((s) => `${s}: ${counts.get(s) || 0}`).join("   ");
+    doc.text(doc.splitTextToSize(summary, 268) as string[], 14, 25);
+    autoTable(doc, {
+      startY: 31,
+      head: [["Sl", "Vehicle No.", "Live Status", "Date & Time", "Party", "Duration", "Driver Name", "Driver Number"]],
+      body: sortedRows.map(({ truck, liveStatus, party }: any, i: number) => [
+        String(i + 1), truck.truckNo, liveStatus, formatTruckDateTime(truck.statusUpdatedAt) || "-", party || "-",
+        formatTruckDuration(truck.statusUpdatedAt, now) || "-", truck.driverName || "-", truck.mobileNo || "-",
+      ]),
+      theme: "grid",
+      styles: { fontSize: 8, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.15, textColor: 0 },
+      headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: "bold" },
+      columnStyles: { 0: { cellWidth: 10 }, 1: { fontStyle: "bold" }, 2: { fontStyle: "bold" } },
+    });
+    doc.save(`Truck_Status_${stamp.toISOString().slice(0, 10)}.pdf`);
+  };
+
   const counts = useMemo(() => {
     const map = new Map<string, number>();
     TRUCK_LIVE_STATUSES.forEach((status) => map.set(status, 0));
@@ -218,6 +245,9 @@ export function TruckStatusReport() {
         >
           <Copy size={14} />
           {copyFeedback && copiedWhich === "security" ? "Link Copied" : "Copy Security Form Link"}
+        </button>
+        <button type="button" data-header-action="true" onClick={downloadPdf} title="Download PDF" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50">
+          <Download size={14} /> PDF
         </button>
         </div>
       </div>
