@@ -71,9 +71,14 @@ export async function ensureReceiptSchema(db) {
     UNIQUE KEY \`uq_ai_receipt_jobs_mail\` (\`mailId\`)
   )`);
     // The bank account a payment went to (Bank Master, owner 11-Dec-2026).
-    await db.query("ALTER TABLE `receipts` ADD COLUMN `bankAccountId` VARCHAR(36) NULL").catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME" && !/duplicate column/i.test(String(error?.message || "")))
+    const addColumn = (sql) => db.query(sql).catch((error) => { if (error?.code !== "ER_DUP_FIELDNAME" && !/duplicate column/i.test(String(error?.message || "")))
         throw error; });
+    await addColumn("ALTER TABLE `receipts` ADD COLUMN `bankAccountId` VARCHAR(36) NULL");
+    // The Tally narration (owner, 15-Dec-2026) and each deduction's reason as the payer gave it.
+    await addColumn("ALTER TABLE `receipts` ADD COLUMN `narration` TEXT NULL");
+    await addColumn("ALTER TABLE `receipt_lines` ADD COLUMN `deductionReason` VARCHAR(300) NULL");
     schemaReady = true;
+    await tidyPendingReceipts(db).catch((error) => console.warn("[receipts] tidy:", error.message));
 }
 /** A Tally invoice number compared loosely: letters and digits only, and the same without the year part. */
 export function invoiceKeys(value) {
@@ -134,12 +139,13 @@ For each payment received give:
 - "reference": the UTR / bank reference / cheque number exactly as written ("" if none).
 - "documentNo": the customer's own payment or clearing document number ("" if none).
 - "gross": total of the invoices settled before deductions; "tds": TDS deducted; "otherDeductions": all other deductions (debit notes, rejection, shortage, penalty, discount, advance adjusted); "net": the amount actually paid. Numbers only; 0 when not shown.
-- "lines": one per invoice (or debit note) in the advice: "invoiceNo" exactly as written, "invoiceDate" YYYY-MM-DD or "", "amount" (invoice amount), "tds", "deductions", "net" (paid against it; a debit note is negative), "note" (e.g. "debit note", "rejection") or "".
+- "lines": one per invoice of ours in the advice: "invoiceNo" exactly as written, "invoiceDate" YYYY-MM-DD or "", "amount" (invoice amount), "tds", "deductions" (all other deductions against that invoice, as a POSITIVE number), "net" (paid against it), "deductionReason" (why it was deducted, as the payer wrote it, e.g. "Debit note DN/118 - shortage 120 boxes", "rate difference", "GST TDS 2%"; "" when no reason is given), "note" or "".
+  A debit note, shortage, rejection or other deduction listed against one of our invoices goes into THAT invoice's "deductions" and "deductionReason"; never a separate line with a minus amount.
 Never guess a number that is not written.
 When there is no payment received, return "payments": [].
 
 Reply with JSON only:
-{"payments":[{"payerName":"","payerGstin":"","payeeName":"","payeeAccountNo":"","payeeIfsc":"","payeeBank":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"note":""}]}]}
+{"payments":[{"payerName":"","payerGstin":"","payeeName":"","payeeAccountNo":"","payeeIfsc":"","payeeBank":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"deductionReason":"","note":""}]}]}
 
 Attached files: ${fileNames.length ? fileNames.join(", ") : "none"}
 
@@ -174,9 +180,69 @@ export function parsePayments(textValue) {
         gross: money(num(entry?.gross)), tds: money(num(entry?.tds)), otherDeductions: money(num(entry?.otherDeductions)), net: money(num(entry?.net)),
         lines: (Array.isArray(entry?.lines) ? entry.lines : []).slice(0, 200).map((line) => ({
             invoiceNo: clean(line?.invoiceNo, 100), invoiceDate: toDate(line?.invoiceDate), amount: money(num(line?.amount)), tds: money(num(line?.tds)),
-            deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 200),
+            deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 200), deductionReason: clean(line?.deductionReason, 300),
         })).filter((line) => line.invoiceNo || line.net || line.amount),
-    })).filter((entry) => entry.net > 0 || entry.lines.length);
+    })).map((entry) => ({ ...entry, lines: foldDeductions(entry.lines) })).filter((entry) => entry.net > 0 || entry.lines.length);
+}
+/**
+ * Deductions belong to their invoice (owner, 15-Dec-2026): a minus or zero-amount line (a debit note,
+ * shortage, rate difference) is folded into the line of the same invoice as a positive deduction,
+ * with its reason. A deduction that names no invoice of the advice stays as its own line, its
+ * deduction positive.
+ */
+export function foldDeductions(lines) {
+    const keyOf = (line) => invoiceKeys(String(line.invoiceNo ?? line.invoiceText ?? ""));
+    const out = lines.map((line) => ({ ...line }));
+    const isDeduction = (line) => num(line.amount) <= 0 && (num(line.net) < 0 || num(line.amount) < 0 || num(line.deductions) > 0);
+    const kept = [];
+    for (const line of out) {
+        if (!isDeduction(line)) {
+            kept.push(line);
+            continue;
+        }
+        const amountOff = money(Math.max(Math.abs(num(line.amount)), Math.abs(num(line.net)), Math.abs(num(line.deductions))));
+        const reason = [line.deductionReason, line.note].map((text) => String(text || "").trim()).filter(Boolean).join("; ");
+        const key = keyOf(line);
+        const home = key.full ? out.find((other) => other !== line && !isDeduction(other) && (keyOf(other).full === key.full || (key.noYear && keyOf(other).noYear === key.noYear))) : undefined;
+        if (home) {
+            home.deductions = money(num(home.deductions) + amountOff);
+            home.net = money(num(home.amount) - num(home.tds) - num(home.deductions));
+            home.deductionReason = [home.deductionReason, reason].map((text) => String(text || "").trim()).filter(Boolean).join("; ");
+        }
+        else {
+            kept.push({ ...line, amount: 0, deductions: amountOff, net: money(-amountOff), deductionReason: reason });
+        }
+    }
+    return kept;
+}
+/** The receipt voucher's narration for Tally (owner, 15-Dec-2026). */
+export function buildNarration(receipt, lines) {
+    const who = receipt.companyName || receipt.payerText || "customer";
+    const via = [receipt.mode ? `via ${receipt.mode}` : "", receipt.reference ? `UTR ${receipt.reference}` : ""].filter(Boolean).join(" ");
+    const invoices = [...new Set(lines.map((line) => line.tallyInvNo || line.invoiceText || "").filter(Boolean))];
+    const tds = lines.reduce((sum, line) => sum + num(line.tds), 0);
+    const cuts = lines.filter((line) => num(line.deductions) > 0).map((line) => `₹${num(line.deductions).toLocaleString("en-IN", { maximumFractionDigits: 2 })}${line.deductionReason ? ` (${line.deductionReason})` : ""}`);
+    return [
+        `Received from ${who}${via ? ` ${via}` : ""}`,
+        invoices.length ? `against Inv ${invoices.join(", ")}` : "",
+        tds > 0 ? `TDS ₹${tds.toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "",
+        cuts.length ? `less ${cuts.join(", ")}` : "",
+        receipt.documentNo ? `Doc ${receipt.documentNo}` : "",
+    ].filter(Boolean).join(", ").slice(0, 1000);
+}
+/** Pending receipts: deductions folded into their invoices and a narration filled (runs once per start). */
+async function tidyPendingReceipts(db) {
+    const [rows] = await db.query("SELECT `id`, `companyName`, `payerText`, `mode`, `reference`, `documentNo`, `narration` FROM `receipts` WHERE `status` = 'Pending'");
+    for (const receipt of rows) {
+        const [lineRows] = await db.query("SELECT * FROM `receipt_lines` WHERE `receiptId` = ? ORDER BY `lineNo`", [receipt.id]);
+        const lines = lineRows.map((line) => ({ ...line, amount: num(line.amount), tds: num(line.tds), deductions: num(line.deductions), net: num(line.net), deductionReason: line.deductionReason || "" }));
+        const folded = foldDeductions(lines);
+        const changed = folded.length !== lines.length || folded.some((line, index) => num(line.deductions) !== num(lines[index]?.deductions));
+        if (changed)
+            await saveLines(db, String(receipt.id), folded);
+        if (!String(receipt.narration || "").trim() || changed)
+            await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [buildNarration(receipt, folded), receipt.id]);
+    }
 }
 // ---------- receipts ----------
 async function taskRemark(db, taskId, remark) {
@@ -238,8 +304,8 @@ export function matchLines(lines, invoices, receiptDate) {
 async function saveLines(db, receiptId, lines) {
     await db.query("DELETE FROM `receipt_lines` WHERE `receiptId` = ?", [receiptId]);
     for (const [index, line] of lines.entries()) {
-        await db.query("INSERT INTO `receipt_lines` (`id`, `receiptId`, `lineNo`, `invoiceText`, `tallyInvNo`, `invoiceId`, `invoiceDate`, `amount`, `tds`, `deductions`, `net`, `matchStatus`, `note`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), receiptId, index + 1, clean(line.invoiceText, 120) || null, clean(line.tallyInvNo, 120) || null, clean(line.invoiceId, 64) || null, clean(line.invoiceDate, 20) || null,
-            money(num(line.amount)), money(num(line.tds)), money(num(line.deductions)), money(num(line.net)), clean(line.matchStatus, 20) || null, clean(line.note, 500) || null]);
+        await db.query("INSERT INTO `receipt_lines` (`id`, `receiptId`, `lineNo`, `invoiceText`, `tallyInvNo`, `invoiceId`, `invoiceDate`, `amount`, `tds`, `deductions`, `net`, `matchStatus`, `note`, `deductionReason`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), receiptId, index + 1, clean(line.invoiceText, 120) || null, clean(line.tallyInvNo, 120) || null, clean(line.invoiceId, 64) || null, clean(line.invoiceDate, 20) || null,
+            money(num(line.amount)), money(num(line.tds)), money(num(line.deductions)), money(num(line.net)), clean(line.matchStatus, 20) || null, clean(line.note, 500) || null, clean(line.deductionReason, 300) || null]);
     }
 }
 /**
@@ -310,7 +376,9 @@ async function savePayment(db, job, payment, companies, firms, source) {
     const id = crypto.randomUUID();
     await db.query("INSERT INTO `receipts` (`id`, `bankAccountId`, `firmId`, `firmName`, `companyId`, `companyName`, `payerText`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `taskId`, `mailId`, `aiNote`, `status`, `createdBy`, `createdAt`, `updatedAt`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', 'AI', ?, ?)", [id, bank.account?.id || null, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
         gross, payment.tds, payment.otherDeductions, payment.net, source, job.taskId, job.mailId, notes || null, nowIso(), nowIso()]);
-    await saveLines(db, id, payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, note: [line.note, matched[index].note].filter(Boolean).join("; ") })));
+    const savedLines = payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, deductionReason: line.deductionReason || "", note: [line.note, matched[index].note].filter(Boolean).join("; ") }));
+    await saveLines(db, id, savedLines);
+    await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [buildNarration({ companyName: company?.name, payerText: payment.payerName, mode: payment.mode, reference: payment.reference, documentNo: payment.documentNo }, savedLines), id]);
     await taskRemark(db, job.taskId, `AI read a payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the customer"}${payment.reference ? ` (${payment.mode || "ref"} ${payment.reference})` : ""}${date ? ` on ${date}` : ""}; it waits in Pending Receipt Approval.${notes ? ` ${notes}` : ""}`);
     return "saved";
 }
@@ -420,8 +488,8 @@ function readInput(body) {
         grossAmount: money(num(body?.grossAmount)), tdsAmount: money(num(body?.tdsAmount)), otherDeductions: money(num(body?.otherDeductions)), netAmount: money(num(body?.netAmount)),
         lines: (Array.isArray(body?.lines) ? body.lines : []).slice(0, 200).map((line) => ({
             invoiceText: clean(line?.invoiceText, 120), invoiceId: clean(line?.invoiceId, 64), amount: money(num(line?.amount)), tds: money(num(line?.tds)),
-            deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 500),
-        })).filter((line) => line.invoiceText || line.invoiceId || line.net || line.amount),
+            deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 500), deductionReason: clean(line?.deductionReason, 300),
+        })).filter((line) => line.invoiceText || line.invoiceId || line.net || line.amount || line.deductions),
     };
 }
 /** Checks a receipt before it is approved or entered; resolves its lines' invoices. */
@@ -600,18 +668,37 @@ export function registerAiReceipts(app, routeDeps) {
             const sig = (list) => list.map((line) => `${line.invoiceId || line.invoiceText}|${money(num(line.net))}`).join(";");
             if (sig(oldLines) !== sig(checked.lines))
                 changes.push("Invoice lines changed");
-            if (changes.length && !remark)
+            if (changes.length && !clean(req.body?.correctionRemark, 500) && !remark)
                 return res.status(400).json({ error: "Enter a remark for the corrections before approving." });
             const receiptNo = String(receipt.receiptNo || "") || await deps.newReceiptNo(input.firmId, input.receiptDate);
             await ctx.db.query("UPDATE `receipts` SET `receiptNo` = ?, `bankAccountId` = ?, `firmId` = ?, `firmName` = ?, `companyId` = ?, `companyName` = ?, `receiptDate` = ?, `mode` = ?, `reference` = ?, `documentNo` = ?, `grossAmount` = ?, `tdsAmount` = ?, `otherDeductions` = ?, `netAmount` = ?, `status` = 'Approved', `approvedBy` = ?, `approvedAt` = ?, `remark` = ?, `corrections` = ?, `tallyStatus` = 'Pending', `updatedAt` = ? WHERE `id` = ? AND `status` = 'Pending'", [receiptNo, input.bankAccountId || null, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
                 input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, remark || null, changes.join("; ") || null, now, receipt.id]);
             await saveLines(ctx.db, String(receipt.id), checked.lines);
+            // The remark box carries the narration (owner, 15-Dec-2026): what is in it on approval goes to Tally.
+            await ctx.db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [remark || buildNarration({ ...checked, companyName: checked.companyName, mode: input.mode, reference: input.reference, documentNo: input.documentNo }, checked.lines), receipt.id]);
             await taskRemark(ctx.db, String(receipt.taskId || ""), `Receipt ${receiptNo} (${rupees(input.netAmount)} from ${checked.companyName}) approved by ${who(ctx.user)}.${changes.length ? ` Corrected: ${changes.join("; ")}. Remark: ${remark}.` : ""} Now in Pending Tally Posting.`);
             return res.json({ ok: true, receiptNo });
         }
         catch (error) {
             return res.status(500).json({ error: `Unable to save the decision: ${String(error.message || "").slice(0, 200)}` });
         }
+    });
+    // Admin: the AI reads this receipt's mail again (e.g. after the reader improved); this copy is rejected.
+    app.post("/api/receipts/:id/reread", async (req, res) => {
+        const ctx = await guard(req, res);
+        if (!ctx)
+            return;
+        if (String(ctx.user?.role || "") !== "Admin")
+            return res.status(403).json({ error: "Admin only." });
+        const [rows] = await ctx.db.query("SELECT `id`, `mailId`, `status` FROM `receipts` WHERE `id` = ? LIMIT 1", [String(req.params.id || "")]);
+        const receipt = rows[0];
+        if (!receipt || String(receipt.status) !== "Pending" || !receipt.mailId)
+            return res.status(400).json({ error: "Only a pending receipt read from a mail can be read again." });
+        const [siblings] = await ctx.db.query("SELECT `id` FROM `receipts` WHERE `mailId` = ? AND `status` = 'Pending'", [receipt.mailId]);
+        const ids = siblings.map((row) => row.id);
+        await ctx.db.query("UPDATE `receipts` SET `status` = 'Rejected', `remark` = 'Read again by the AI', `updatedAt` = ? WHERE `id` IN (?)", [nowIso(), ids]);
+        await ctx.db.query("DELETE FROM `ai_receipt_jobs` WHERE `mailId` = ?", [receipt.mailId]);
+        return res.json({ ok: true, rejected: ids.length });
     });
     // A receipt that failed in Tally is sent again.
     app.post("/api/receipts/:id/tally-retry", async (req, res) => {
@@ -643,8 +730,8 @@ export function registerAiReceipts(app, routeDeps) {
                 tdsLedger: tdsLedgers.get(String(row.firmId || "")) || "",
                 id: row.id, receiptNo: row.receiptNo, firmId: row.firmId, firmName: row.firmName, receiptDate: row.receiptDate, mode: row.mode, reference: row.reference, documentNo: row.documentNo,
                 customer: { id: row.companyId, ...(ledgers.get(String(row.companyId)) || { name: row.companyName }) },
-                grossAmount: row.grossAmount, tdsAmount: row.tdsAmount, otherDeductions: row.otherDeductions, netAmount: row.netAmount, narration: [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
-                bills: row.lines.filter((line) => line.tallyInvNo).map((line) => ({ tallyInvNo: line.tallyInvNo, invoiceDate: line.invoiceDate, amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net })),
+                grossAmount: row.grossAmount, tdsAmount: row.tdsAmount, otherDeductions: row.otherDeductions, netAmount: row.netAmount, narration: String(row.narration || "").trim() || [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
+                bills: row.lines.filter((line) => line.tallyInvNo).map((line) => ({ tallyInvNo: line.tallyInvNo, invoiceDate: line.invoiceDate, amount: line.amount, tds: line.tds, deductions: line.deductions, deductionReason: line.deductionReason || "", net: line.net })),
                 unmatchedLines: row.lines.filter((line) => !line.tallyInvNo).map((line) => ({ invoiceText: line.invoiceText, net: line.net, note: line.note })),
             })));
         }
