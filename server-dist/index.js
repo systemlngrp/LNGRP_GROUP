@@ -23029,6 +23029,67 @@ app.delete("/api/material-issues/pending-tally/:id", requireAuth, async (req, re
         conn.release();
     }
 });
+// Owner, 15-Dec-2026: Admin edit of a Daily Consumption still pending in Tally — replace its item lines.
+app.put("/api/daily-consumptions/:id/edit", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can edit Daily Consumption." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        await ensureDailyConsumptionReady(db);
+    }
+    catch {
+        return res.status(503).json({ error: "Daily Consumption schema unavailable. Please retry shortly." });
+    }
+    const id = String(req.params.id || "").trim();
+    const incoming = Array.isArray(req.body?.lines) ? req.body.lines : [];
+    if (!incoming.length)
+        return res.status(400).json({ error: "Add at least one item." });
+    const conn = await db.getConnection();
+    const now = new Date().toISOString();
+    const updatedBy = String(user.name || user.email || "Admin");
+    try {
+        await conn.beginTransaction();
+        const [issueRows] = await conn.query(`SELECT id FROM daily_consumptions dc WHERE dc.id = ? AND ${pendingDailyTallyWhere("dc")} FOR UPDATE`, [id]);
+        if (!issueRows[0]) {
+            await conn.rollback();
+            return res.status(409).json({ error: "This Daily Consumption is already posted (or cancelled) and cannot be edited." });
+        }
+        await conn.query("UPDATE daily_consumptions SET remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [String(req.body?.remarks ?? "").trim(), updatedBy, now, id]);
+        await conn.query("DELETE FROM daily_consumption_items WHERE dailyConsumptionId = ?", [id]);
+        for (const raw of incoming) {
+            const [materialRows] = await conn.query("SELECT id, type, uom FROM materials WHERE id = ? LIMIT 1", [String(raw?.materialId || "").trim()]);
+            const material = materialRows[0];
+            if (!material?.id)
+                throw new Error("A selected material was not found.");
+            if (String(material.type || "").trim().toLowerCase() === "reel")
+                throw new Error("Reel materials cannot be in Daily Consumption.");
+            const qty = Number(raw?.qty || 0);
+            if (!(qty > 0))
+                throw new Error("Every row needs a qty above 0.");
+            const line = { id: crypto.randomUUID(), dailyConsumptionId: id, materialId: material.id, qty: Number(qty.toFixed(2)), uom: String(raw?.uom || material.uom || "") };
+            await applyMaterialIssueLineValuation(conn, line);
+            await conn.query(`INSERT INTO \`daily_consumption_items\` (id, dailyConsumptionId, materialId, qty, uom, lastPurchaseRate, openingRate, rate, amount, updatedBy, updateTimestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [line.id, id, line.materialId, line.qty, line.uom, Number(line.lastPurchaseRate || 0), Number(line.openingRate || 0), Number(line.rate || 0), Number(line.amount || 0), updatedBy, now]);
+        }
+        await conn.commit();
+        publishRealtimeDataChange(["daily_consumptions", "daily_consumption_items"]);
+        return res.json({ success: true, id });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        console.error("[DB] Daily Consumption edit failed:", error);
+        return res.status(500).json({ error: error.message || "Failed to edit Daily Consumption." });
+    }
+    finally {
+        conn.release();
+    }
+});
 const PENDING_DAILY_SORT_KEYS = ["firm", "date", "day", "daysPending"];
 app.get("/api/material-issues/pending-daily", requireAuth, async (req, res) => {
     const db = await getPool();
