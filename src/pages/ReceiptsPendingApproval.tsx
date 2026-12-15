@@ -82,13 +82,15 @@ export function ReceiptsPendingApproval() {
                 const span = hasLines ? 2 : 1;
                 const remark = remarks[row.id] ?? row.narration ?? "";
                 const checks = String(row.aiNote || "").trim();
+                // No "approve"/"reject" in a title here: the app-wide action-cell CSS keys on it and would
+                // force this cell onto one line.
                 return (
                   <React.Fragment key={row.id}>
                     <tr className="bg-white">
                       <td className={td} rowSpan={span}>
                         <div className="flex gap-1">
-                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve", remark)} title="Approve" className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-50 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-300 transition hover:bg-emerald-600 hover:text-white disabled:opacity-50"><Check size={15} strokeWidth={2.5} />Approve</button>
-                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject", remark)} title="Reject (write the reason in the box)" className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-white text-[11px] font-semibold text-red-600 ring-1 ring-red-300 transition hover:bg-red-600 hover:text-white disabled:opacity-50"><X size={15} strokeWidth={2.5} />Reject</button>
+                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Approve", remark)} className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-50 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-300 transition hover:bg-emerald-600 hover:text-white disabled:opacity-50"><Check size={15} strokeWidth={2.5} />Approve</button>
+                          <button type="button" disabled={busy === row.id} onClick={() => void decide(row, "Reject", remark)} className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-white text-[11px] font-semibold text-red-600 ring-1 ring-red-300 transition hover:bg-red-600 hover:text-white disabled:opacity-50"><X size={15} strokeWidth={2.5} />Reject</button>
                         </div>
                         <textarea value={remark} onChange={(event) => setRemarks((current) => ({ ...current, [row.id]: event.target.value }))} maxLength={1000} rows={4} placeholder="Narration / reason" title="Goes to Tally as the narration on approval; the reason on rejection" className="mt-1 w-full min-w-0 resize-y rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] leading-snug focus:border-indigo-400 focus:outline-none" />
                         {checks ? <div className="mt-0.5 break-words text-[10px] leading-snug text-red-600">{checks}</div> : null}
