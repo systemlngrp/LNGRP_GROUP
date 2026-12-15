@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { getFirmDisplayName } from "../lib/firmDisplay";
-import { ChevronDown, ChevronRight, Search, XCircle } from "lucide-react";
+import { ChevronDown, ChevronRight, Pencil, Search, Trash2, XCircle } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { DailyConsumptionLine, DailyConsumptionRow, useDailyConsumptions } from "../hooks/useDailyConsumptions";
@@ -40,7 +41,29 @@ export function NonJobIssueMaster() {
   const { rows, total, loading, error, httpStatus, loadLines, refresh, retry } = useDailyConsumptions({ page, pageSize, date: "", firmId: firmFilter, search: searchTerm, dateFrom, dateTo, status: statusFilter, sort });
   const canCancelIssues = String(user?.email || "").trim().toLowerCase() === CANCEL_ALLOWED_EMAIL;
   const expandedLines = expandedIssueId ? linesById[expandedIssueId] || [] : [];
-  const colSpan = canCancelIssues ? 10 : 9;
+  // Owner, 15-Dec-2026: Admin can Edit / Delete while Tally Status is Pending.
+  const isAdmin = user?.role === "Admin";
+  const showActions = canCancelIssues || isAdmin;
+  const colSpan = showActions ? 10 : 9;
+  const navigate = useNavigate();
+  const isPendingRow = (row: DailyConsumptionRow) => /^pending$|^$/i.test(String(row.tallyPostingStatus || "").trim());
+  const deleteIssue = async (row: DailyConsumptionRow) => {
+    if (!window.confirm(`Delete ${row.issueNo} (${firmCode(row)}, ${formatDate(row.date)}, ${row.itemCount || 0} items)?\nThis cannot be undone.`)) return;
+    try {
+      const response = await fetch(`/api/material-issues/pending-tally/${encodeURIComponent(row.id)}`, { method: "DELETE", headers: getDataAuthHeaders(false) });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(body?.error || response.statusText));
+      await refresh();
+    } catch (cause) {
+      alert(`Could not delete: ${(cause as Error).message}`);
+    }
+  };
+  const adminButtons = (row: DailyConsumptionRow) => !isAdmin ? null : isPendingRow(row) ? (
+    <>
+      <button type="button" title="Edit" onClick={() => navigate(`/material-movement/daily-consumption?edit=${encodeURIComponent(row.id)}`)} className="inline-flex h-8 w-8 items-center justify-center rounded-md border-2 border-indigo-600 bg-white text-indigo-600"><Pencil size={15} /></button>
+      <button type="button" title="Delete" onClick={() => void deleteIssue(row)} className="inline-flex h-8 w-8 items-center justify-center rounded-md border-2 border-red-600 bg-white text-red-600"><Trash2 size={15} /></button>
+    </>
+  ) : <span className="text-[10px] font-bold text-slate-500">Posted – cannot change</span>;
 
   const toggleExpanded = (id: string) => {
     const opening = expandedIssueId !== id;
@@ -233,7 +256,7 @@ export function NonJobIssueMaster() {
               <th className="border border-black px-3 py-3 text-right"><SortHeader label="Total Qty" sortKey="totalQty" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="border border-black px-3 py-3 text-right"><SortHeader label="Total Value" sortKey="totalValue" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="border border-black px-3 py-3 text-left"><SortHeader label="Remarks" sortKey="remarks" sort={sort} onToggle={toggleSort} align="left" /></th>
-              {canCancelIssues ? <th className="border border-black px-3 py-3 text-center">Actions</th> : null}
+              {showActions ? <th className="border border-black px-3 py-3 text-center">Actions</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -258,7 +281,7 @@ export function NonJobIssueMaster() {
                     <td className="border border-black px-3 py-2 text-right font-bold tabular-nums">{Number(row.totalQty || 0).toLocaleString()}</td>
                     <td className="border border-black px-3 py-2 text-right font-black tabular-nums text-emerald-700">{formatMoney(row.totalValue)}</td>
                     <td className="border border-black px-3 py-2">{row.remarks || "-"}</td>
-                    {canCancelIssues ? <td className="border border-black px-3 py-2 text-center">{cancelButton(row)}</td> : null}
+                    {showActions ? <td className="border border-black px-3 py-2 text-center"><div className="flex items-center justify-center gap-1">{adminButtons(row)}{canCancelIssues ? cancelButton(row) : null}</div></td> : null}
                   </tr>
                   {expanded ? (
                     <tr className="bg-slate-50"><td colSpan={colSpan} className="border border-black px-3 py-3">{renderDetailsBody(row)}</td></tr>
@@ -294,7 +317,7 @@ export function NonJobIssueMaster() {
                   <button type="button" onClick={() => toggleExpanded(row.id)} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1.5 text-xs font-bold">
                     {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} {row.itemCount || 0} {(row.itemCount || 0) === 1 ? "item" : "items"}
                   </button>
-                  {canCancelIssues ? cancelButton(row) : null}
+                  <div className="flex items-center gap-1">{adminButtons(row)}{canCancelIssues ? cancelButton(row) : null}</div>
                 </div>
                 {expanded ? <div className="mt-2">{renderDetailsBody(row)}</div> : null}
               </div>

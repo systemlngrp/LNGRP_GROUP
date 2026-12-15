@@ -27,6 +27,9 @@ export function DailyConsumptionIssueForm() {
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
 
   const requestedDate = String(searchParams.get("date") || "").trim();
+  // Owner, 15-Dec-2026: ?edit=<id> opens an existing (Tally-pending) issue for Admin edit.
+  const editId = String(searchParams.get("edit") || "").trim();
+  const [editInfo, setEditInfo] = useState<null | { issueNo: string; firmId: string; firmName: string; consumptionNo: string }>(null);
   const requestedFirmId = String(searchParams.get("firmId") || "").trim();
   const [date, setDate] = useState(() => requestedDate || new Date().toISOString().split("T")[0]);
   const [firmId, setFirmId] = useState(requestedFirmId);
@@ -37,6 +40,27 @@ export function DailyConsumptionIssueForm() {
   // Owner, 15-Dec-2026: firm is chosen per row; a new row takes the firm of the row above.
   const blankLine = (firm = requestedFirmId): ConsumptionLine => ({ id: crypto.randomUUID(), materialId: "", qty: 0, firmId: firm } as ConsumptionLine);
   const [lines, setLines] = useState<ConsumptionLine[]>(() => [blankLine()]);
+  useEffect(() => {
+    if (!editId) return;
+    (async () => {
+      try {
+        const h = getDataAuthHeaders(false);
+        const head = await fetch(`/api/daily-consumptions?${new URLSearchParams({ page: "1", pageSize: "250", search: "" }).toString()}`, { headers: h }).then((r) => r.json());
+        const row = (Array.isArray(head?.rows) ? head.rows : []).find((r: any) => r.id === editId);
+        const body = await fetch(`/api/daily-consumptions/${encodeURIComponent(editId)}/lines`, { headers: h }).then((r) => r.json());
+        const rows: any[] = Array.isArray(body?.rows) ? body.rows : [];
+        if (row) {
+          setDate(String(row.date || "").slice(0, 10));
+          setRemarks(String(row.remarks || ""));
+          setEditInfo({ issueNo: row.issueNo, firmId: row.firmId, firmName: row.firmName || "", consumptionNo: row.consumptionTransactionNo || "" });
+        }
+        setLines(rows.length ? rows.map((r) => ({ id: crypto.randomUUID(), materialId: r.materialId, qty: Number(r.qty || 0), firmId: row?.firmId || "" } as ConsumptionLine)) : [blankLine(row?.firmId || "")]);
+      } catch (error) {
+        alert(`Could not open the issue for editing: ${(error as Error).message}`);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId]);
   const updateLine = (lineId: string, patch: Partial<ConsumptionLine>) => setLines((prev) => prev.map((line) => (line.id === lineId ? { ...line, ...patch } : line)));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingCount, setExistingCount] = useState(0);
@@ -197,6 +221,29 @@ export function DailyConsumptionIssueForm() {
     const filledLines = lines.filter((line) => line.materialId && Number(line.qty || 0) > 0);
     const halfFilled = lines.filter((line) => (line.materialId && !(Number(line.qty || 0) > 0)) || (!line.materialId && Number(line.qty || 0) > 0));
     if (halfFilled.length) { alert("Every row needs both Material and Qty (or remove the row)."); return; }
+    if (editId && editInfo) {
+      const dupeIds = filledLines.map((l) => l.materialId);
+      const d = dupeIds.findIndex((m, i) => dupeIds.indexOf(m) !== i);
+      if (d >= 0) { alert(`${getMaterial(dupeIds[d])?.name || "A material"} is added twice. Put it in one row.`); return; }
+      if (!filledLines.length) { alert("Add at least one item."); return; }
+      setIsSubmitting(true);
+      try {
+        const response = await fetch(`/api/daily-consumptions/${encodeURIComponent(editId)}/edit`, {
+          method: "PUT",
+          headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
+          body: JSON.stringify({ remarks: remarks.trim(), lines: filledLines.map((l) => ({ materialId: l.materialId, qty: Number(Number(l.qty || 0).toFixed(2)), uom: getMaterial(l.materialId)?.uom || "" })) }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(String(result?.error || response.statusText));
+        alert(`${editInfo.issueNo} updated.`);
+        navigate("/material-movement/non-job-issue-master", { replace: true });
+      } catch (error) {
+        alert(`Could not update: ${(error as Error).message}`);
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
     const noFirm = filledLines.filter((l) => !l.firmId);
     if (noFirm.length) { alert("Pick the Firm in every row."); return; }
     const dupeKey = filledLines.map((l) => `${l.firmId}|${l.materialId}`);
@@ -251,13 +298,13 @@ export function DailyConsumptionIssueForm() {
 
   return (
     <div className="bg-white p-6 rounded shadow-sm border border-black text-black">
-      <h2 className="text-xl font-bold text-black mb-6 uppercase tracking-tight border-b border-black pb-2">Daily Consumption Form</h2>
+      <h2 className="text-xl font-bold text-black mb-6 uppercase tracking-tight border-b border-black pb-2">Daily Consumption Form{editInfo ? <span className="ml-2 rounded bg-amber-300 px-2 py-0.5 text-sm">Editing {editInfo.issueNo} · {editInfo.consumptionNo}</span> : null}</h2>
 
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Owner, 15-Dec-2026: Date, Firm, Remarks in one row; Issue No comes on Submit. */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
           <Field label="Date" required>
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required className="w-full border-2 border-black rounded p-2" />
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required disabled={Boolean(editId)} className="w-full border-2 border-black rounded p-2 disabled:bg-slate-100" />
           </Field>
 
           <Field label="Remarks">
@@ -302,7 +349,7 @@ export function DailyConsumptionIssueForm() {
                     <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
                       <td className="border border-black px-2 py-1">{index + 1}</td>
                       <td className="border border-black px-1 py-1">
-                        <select value={line.firmId || ""} onChange={(e) => updateLine(line.id, { firmId: e.target.value })} className={`w-full rounded border-2 p-[6px] text-xs font-bold ${line.firmId ? "border-black bg-white" : "border-red-600 bg-red-50"}`}>
+                        <select value={line.firmId || ""} disabled={Boolean(editId)} onChange={(e) => updateLine(line.id, { firmId: e.target.value })} className={`w-full rounded border-2 p-[6px] text-xs font-bold ${line.firmId ? "border-black bg-white" : "border-red-600 bg-red-50"}`}>
                           <option value="">Firm…</option>
                           {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
                         </select>
