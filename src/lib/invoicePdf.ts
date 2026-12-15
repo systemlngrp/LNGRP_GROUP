@@ -421,14 +421,23 @@ async function addHtmlAsPortraitPages(doc: jsPDF, html: string) {
     fdoc.open(); fdoc.write(html.replace(/<script[\s\S]*?<\/script>/gi, "")); fdoc.close();
     // html2canvas draws text low in table cells with "normal" line height; fix the line height for the picture.
     const fix = fdoc.createElement("style");
-    fix.textContent = "body{padding:0 !important}.sheet{max-width:none !important;margin:0 !important;padding:4mm}*{line-height:1.25 !important;} td,th{vertical-align:middle !important;} @page{margin:0}";
+    fix.textContent = "body{padding:0 !important}.sheet{max-width:none !important;margin:0 !important;padding:4mm} @page{margin:0}";
     fdoc.head.appendChild(fix);
     await new Promise((r) => setTimeout(r, 50));
     await Promise.all(Array.from(fdoc.images).map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
+    // The browser draws the page itself (foreignObject), so images must be inline data.
+    await Promise.all(Array.from(fdoc.images).map(async (img) => {
+      if (!img.src || img.src.startsWith("data:")) return;
+      try {
+        const blob = await (await fetch(img.src)).blob();
+        const dataUrl = await new Promise<string>((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result)); fr.readAsDataURL(blob); });
+        await new Promise((r) => { img.onload = img.onerror = r; img.src = dataUrl; });
+      } catch { /* keep as is */ }
+    }));
     await new Promise((r) => setTimeout(r, 100));
     const body = fdoc.body;
     frame.style.height = `${Math.max(1123, fdoc.documentElement.scrollHeight)}px`;
-    const canvas = await html2canvas(body, { scale: 3, backgroundColor: "#ffffff", useCORS: true, windowWidth: 794, windowHeight: Math.max(1123, fdoc.documentElement.scrollHeight) });
+    const canvas = await html2canvas(body, { scale: 3, backgroundColor: "#ffffff", useCORS: true, foreignObjectRendering: true, windowWidth: 794, windowHeight: Math.max(1123, fdoc.documentElement.scrollHeight) });
     // One COA = one portrait page: shrink to fit instead of cutting it across pages.
     const pageW = 210, pageH = 297, margin = 8;
     let imgW = pageW - margin * 2;
