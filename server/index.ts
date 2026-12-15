@@ -2689,6 +2689,42 @@ Use Reel only for paper reel/roll items with reel, roll, kraft, paper, GSM, BF, 
     return res.status(code).json({ error: code === 504 ? detail : `AI service error (${resolveGeminiModel()}): ${detail}` });
   }
 });
+// Owner, 15-Dec-2026: Daily Consumption Form — read consumption register / slip photos or PDFs.
+app.post("/api/daily-consumption/ai-fetch", async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  const photos = Array.isArray(req.body?.photos) ? req.body.photos : [];
+  if (photos.length === 0) return res.status(400).json({ error: "Upload at least one photo or PDF." });
+  if (photos.length > 8) return res.status(400).json({ error: "Upload up to 8 files at a time." });
+  const parts: any[] = [{
+    text: `These are photos/PDFs of a factory's daily store consumption (material issue) register or slip.
+Return only valid JSON with this exact shape:
+{ "date": "YYYY-MM-DD or blank", "lines": [ { "itemName": "", "erpCode": "", "qty": 0, "uom": "", "confidence": 0 } ] }
+One line per material consumed/issued. itemName exactly as written (expand obvious short forms only if clear). erpCode only when a material/ERP code is written next to the item, else blank. qty numeric (total for that item on the page; add up repeated rows of the same item). uom as written (KG, PCS, LTR, NOS, ROLL...). Skip totals, signatures, headings and paper reels/rolls (reel numbers). Dates ISO. If unsure, lower confidence (0-1).`,
+  }];
+  for (const photo of photos) {
+    const data = String(photo?.base64 || "").replace(/^data:.*;base64,/, "").trim();
+    if (data) parts.push({ inlineData: { mimeType: String(photo?.mimeType || "image/jpeg"), data } });
+  }
+  if (parts.length === 1) return res.status(400).json({ error: "No readable file data was supplied." });
+  if (!GEMINI_API_KEY) return res.status(503).json({ error: "GEMINI_API_KEY is not configured on the server." });
+  try {
+    const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+    const geminiModel = resolveGeminiModel();
+    let timer: NodeJS.Timeout | undefined;
+    const response = await Promise.race([
+      ai.models.generateContent({ model: geminiModel, contents: [{ role: "user", parts }], config: { responseMimeType: "application/json" } }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error("The AI did not answer within 50 seconds. Try again with fewer / smaller files."), { code: "AI_TIMEOUT" })), 50_000); }),
+    ]).finally(() => clearTimeout(timer));
+    const draft = JSON.parse(extractJsonObject(response.text || ""));
+    return res.json({ draft });
+  } catch (error) {
+    console.error("[AI DAILY CONSUMPTION] failed:", error);
+    const code = (error as any)?.code === "AI_TIMEOUT" ? 504 : 500;
+    return res.status(code).json({ error: (error as Error).message || "AI read failed." });
+  }
+});
+
 app.post("/api/npd-sync", async (req, res) => {
   const providedSecret = stringOrEmpty(
     req.headers["x-npd-sync-secret"] ||

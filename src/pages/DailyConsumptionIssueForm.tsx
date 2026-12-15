@@ -1,4 +1,4 @@
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Sparkles, Trash2, Upload } from "lucide-react";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -74,6 +74,78 @@ export function DailyConsumptionIssueForm() {
 
   const handleRemoveLine = (lineId: string) => setLines((prev) => { const next = prev.filter((line) => line.id !== lineId); return next.length ? next : [blankLine()]; });
   const addRow = () => setLines((prev) => [...prev, blankLine()]);
+
+  // Owner, 15-Dec-2026: AI read of consumption register / slip (photos or PDF).
+  const [aiFiles, setAiFiles] = useState<Array<{ id: string; name: string; mimeType: string; base64: string }>>([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNote, setAiNote] = useState<Record<string, string>>({});
+  const readFiles = (files?: FileList | null) => {
+    Array.from(files || []).slice(0, Math.max(0, 8 - aiFiles.length)).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => setAiFiles((prev) => [...prev, { id: crypto.randomUUID(), name: file.name, mimeType: file.type || "application/octet-stream", base64: String(reader.result || "") }].slice(0, 8));
+      reader.readAsDataURL(file);
+    });
+  };
+  const norm = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const matchMaterial = (name: string, erp: string) => {
+    const pool = materials.filter((m) => m.active !== "No" && m.type !== "Reel");
+    if (erp) { const byErp = pool.find((m) => norm(m.erpCode) === norm(erp)); if (byErp) return byErp; }
+    const n = norm(name);
+    if (!n) return undefined;
+    const exact = pool.find((m) => norm(m.name) === n);
+    if (exact) return exact;
+    const contains = pool.filter((m) => { const mn = norm(m.name); return mn && (mn.includes(n) || n.includes(mn)); });
+    if (contains.length === 1) return contains[0];
+    // best word overlap
+    const words = String(name).toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w.length > 1);
+    let best: Material | undefined; let bestScore = 0;
+    pool.forEach((m) => { const mw = String(m.name).toUpperCase(); const score = words.filter((w) => mw.includes(w)).length / Math.max(words.length, 1); if (score > bestScore) { bestScore = score; best = m; } });
+    return bestScore >= 0.75 ? best : undefined;
+  };
+  const runAi = async () => {
+    if (!aiFiles.length) { alert("Upload at least one photo or PDF."); return; }
+    setAiBusy(true);
+    try {
+      const response = await fetch("/api/daily-consumption/ai-fetch", {
+        method: "POST",
+        headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
+        body: JSON.stringify({ photos: aiFiles.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 })) }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(body?.error || "AI read failed."));
+      const draft = body.draft || {};
+      const aiLines: any[] = Array.isArray(draft.lines) ? draft.lines : [];
+      const notes: Record<string, string> = {};
+      setLines((prev) => {
+        const next = prev.filter((l) => l.materialId || Number(l.qty || 0) > 0).map((l) => ({ ...l }));
+        let unmatched = 0;
+        aiLines.forEach((row) => {
+          const qty = Number(row?.qty || 0);
+          if (!(qty > 0)) return;
+          const m = matchMaterial(String(row?.itemName || ""), String(row?.erpCode || ""));
+          if (m) {
+            const same = next.find((l) => l.materialId === m.id);
+            if (same) { same.qty = Number(same.qty || 0) + qty; return; }
+            next.push({ id: crypto.randomUUID(), materialId: m.id, qty } as ConsumptionLine);
+          } else {
+            const id = crypto.randomUUID();
+            notes[id] = `AI read: "${String(row?.itemName || "").trim()}"${row?.uom ? ` (${row.uom})` : ""} – pick the material`;
+            next.push({ id, materialId: "", qty } as ConsumptionLine);
+            unmatched += 1;
+          }
+        });
+        window.setTimeout(() => alert(`AI read ${aiLines.length} item(s).${unmatched ? ` ${unmatched} need a material picked (yellow rows).` : ""} Check and Submit.`), 0);
+        return next.length ? next : [blankLine()];
+      });
+      setAiNote((prev) => ({ ...prev, ...notes }));
+      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date)) && !requestedDate) setDate(String(draft.date));
+      if (!remarks.trim()) setRemarks(`AI read: ${aiFiles.map((f) => f.name).join(", ")}`.slice(0, 250));
+    } catch (error) {
+      alert((error as Error).message);
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -157,6 +229,21 @@ export function DailyConsumptionIssueForm() {
 
         <div className="border-t border-black pt-4 space-y-4">
           <h3 className="text-lg font-bold uppercase">Items</h3>
+          <div className="flex flex-wrap items-center gap-2 rounded border border-black bg-violet-50 p-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase hover:bg-slate-50">
+              <Upload size={14} /> Upload PDF / Photo
+              <input type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={(e) => { readFiles(e.target.files); e.target.value = ""; }} />
+            </label>
+            {aiFiles.map((f) => (
+              <span key={f.id} className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-xs font-bold">
+                {f.name}
+                <button type="button" onClick={() => setAiFiles((prev) => prev.filter((x) => x.id !== f.id))} className="text-red-600">×</button>
+              </span>
+            ))}
+            <button type="button" onClick={() => void runAi()} disabled={aiBusy || !aiFiles.length} className="inline-flex items-center gap-2 rounded border-2 border-black bg-violet-700 px-3 py-2 text-xs font-black uppercase text-white hover:bg-violet-800 disabled:opacity-50">
+              <Sparkles size={14} /> {aiBusy ? "Reading…" : "Read with AI"}
+            </button>
+          </div>
           <div className="overflow-x-auto rounded border-2 border-black">
             <table className="w-full border-collapse text-sm">
               <thead className="bg-slate-100">
@@ -173,10 +260,11 @@ export function DailyConsumptionIssueForm() {
                 {lines.map((line, index) => {
                   const material = getMaterial(line.materialId);
                   return (
-                    <tr key={line.id}>
+                    <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
                       <td className="border border-black px-2 py-1">{index + 1}</td>
                       <td className="border border-black px-1 py-1">
                         <Select options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." />
+                        {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
                       </td>
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
                       <td className="border border-black px-1 py-1">
