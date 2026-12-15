@@ -245,11 +245,11 @@ export function DailyConsumptionIssueForm() {
             </button>
           </div>
           <div className="overflow-x-auto rounded border-2 border-black">
-            <table className="w-full border-collapse text-sm">
+            <table className="w-full table-fixed border-collapse text-sm">
               <thead className="bg-slate-100">
                 <tr>
                   <th className="w-12 border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
-                  <th className="min-w-[280px] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
+                  <th className="w-[45%] min-w-[280px] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
                   <th className="w-28 border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
                   <th className="w-32 border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
                   <th className="w-20 border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
@@ -263,7 +263,7 @@ export function DailyConsumptionIssueForm() {
                     <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
                       <td className="border border-black px-2 py-1">{index + 1}</td>
                       <td className="border border-black px-1 py-1">
-                        <Select options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." />
+                        <div className="w-full min-w-0"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." /></div>
                         {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
                       </td>
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
