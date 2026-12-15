@@ -19325,6 +19325,71 @@ app.get("/api/tally-sync-debug", (req, res) => {
         matches: Boolean(providedSecret) && providedSecret === TALLY_SYNC_SECRET,
     });
 });
+// Owner, 15-Dec-2026: e-invoice details from Tally (IRN, Ack, e-Way Bill, Signed QR) for the invoice PDF.
+app.get("/api/tally-sync/firms", tallySyncSecretGuard, async (_req, res) => {
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const [rows] = await db.query("SELECT id, firmName, shortName, tallyPortNo FROM `firms` WHERE COALESCE(tallyPortNo,'') <> ''");
+        return res.json(rows);
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/tally-sync/invoices/einvoice", tallySyncSecretGuard, async (req, res) => {
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const list = Array.isArray(req.body?.invoices) ? req.body.invoices : [req.body];
+        const norm = (v) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        const firmId = String(req.body?.firmId || "").trim();
+        const results = [];
+        for (const item of list.slice(0, 500)) {
+            const tallyInvNo = String(item?.tallyInvNo || "").trim();
+            if (!tallyInvNo) {
+                results.push({ tallyInvNo, status: "skipped", reason: "no invoice no" });
+                continue;
+            }
+            const params = [norm(tallyInvNo)];
+            let sql = "SELECT id FROM `invoices` WHERE REPLACE(REPLACE(REPLACE(UPPER(COALESCE(tallyInvNo,'')),'/',''),'-',''),' ','') = ?";
+            if (firmId) {
+                sql += " AND firmId = ?";
+                params.push(firmId);
+            }
+            const [rows] = (await db.query(sql + " LIMIT 2", params));
+            if (!rows.length) {
+                results.push({ tallyInvNo, status: "not found" });
+                continue;
+            }
+            if (rows.length > 1) {
+                results.push({ tallyInvNo, status: "skipped", reason: "more than one app invoice" });
+                continue;
+            }
+            const fields = {
+                tallyEInvoiceNo: String(item?.irn || "").trim(),
+                tallyAckNo: String(item?.ackNo || "").trim(),
+                tallyAckDate: String(item?.ackDate || "").trim(),
+                tallyEwayBillNo: String(item?.eWayBillNo || "").trim(),
+                tallySignedQr: String(item?.signedQr || "").trim(),
+            };
+            const set = Object.entries(fields).filter(([, v]) => v); // blank never overwrites
+            if (!set.length) {
+                results.push({ tallyInvNo, status: "skipped", reason: "nothing to save" });
+                continue;
+            }
+            await db.query(`UPDATE \`invoices\` SET ${set.map(([k]) => `\`${k}\` = ?`).join(", ")} WHERE id = ?`, [...set.map(([, v]) => v), rows[0].id]);
+            results.push({ tallyInvNo, status: "saved", fields: set.map(([k]) => k) });
+        }
+        return res.json({ ok: true, results });
+    }
+    catch (error) {
+        console.error("[TALLY_SYNC_API] einvoice failed:", error);
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.get("/api/tally-sync/pending-invoices", tallySyncSecretGuard, async (_req, res) => {
     try {
         console.info("[TALLY_SYNC_API] pending-invoices route entered");
