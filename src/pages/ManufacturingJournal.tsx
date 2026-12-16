@@ -16,7 +16,7 @@ import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { completionStatusLabel } from "../lib/productionProcessingProgress";
 
-type JournalRow = ProductionProcessing & { unit: "Unit-1" | "Unit-2"; firmId: string; firmName: string; itemName: string; erp: string };
+type JournalRow = ProductionProcessing & { reels: "Settled" | "Return pending" | "No reel issue" | "-"; unit: "Unit-1" | "Unit-2"; firmId: string; firmName: string; itemName: string; erp: string };
 
 const stageNames = ["Corrugation Liner", "Printing"] as const;
 const normalize = (value: unknown) => String(value || "").trim().toLowerCase();
@@ -38,6 +38,7 @@ export function ManufacturingJournal() {
   const [firmFilter, setFirmFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
   const [tallyFilter, setTallyFilter] = useState("");
+  const [reelFilter, setReelFilter] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
 
@@ -48,6 +49,12 @@ export function ManufacturingJournal() {
   // Reel completion checked with lists indexed once (same answers as checking
   // every reel line for every entry, which took over a minute).
   const unitOneReelsComplete = useMemo(() => buildUnitOneReelsChecker(issueReels, returnReels, jobs), [issueReels, returnReels, jobs]);
+  // Owner, 16-Dec-2026: show every Corrugation Liner job with its reel status instead of hiding unsettled ones.
+  const issuedKeys = useMemo(() => { const set = new Set<string>(); issueReels.forEach((r: any) => { if (r.productionId) set.add(`id:${r.productionId}`); if (r.jobNo) set.add(`job:${normalize(r.jobNo)}`); }); return set; }, [issueReels]);
+  const reelStatus = (productionId: string, jobNo: unknown): JournalRow["reels"] => {
+    if (unitOneReelsComplete(productionId, jobNo)) return "Settled";
+    return issuedKeys.has(`id:${productionId}`) || issuedKeys.has(`job:${normalize(jobNo)}`) ? "Return pending" : "No reel issue";
+  };
   const jobById = useMemo(() => { const map = new Map<string, Production>(); jobs.forEach((job) => { if (!map.has(job.id)) map.set(job.id, job); }); return map; }, [jobs]);
 
   const words = useMemo(() => searchWords(search), [search]);
@@ -60,14 +67,14 @@ export function ManufacturingJournal() {
       const stage = normalizeMachineName(entry.machineName) as "Corrugation Liner" | "Printing";
       const production = jobById.get(entry.productionId);
       const firm = stage === "Corrugation Liner" ? unit1 : unit2;
-      return { ...entry, machineName: stage, unit: (stage === "Corrugation Liner" ? "Unit-1" : "Unit-2") as JournalRow["unit"], firmId: String(firm?.id || ""), firmName: firm ? getFirmDisplayNameById(String(firm.id), firms) : stage === "Corrugation Liner" ? "Unit-1" : "Unit-2", itemName: entry.itemName || production?.remarks || "-", erp: String(entry.erp || production?.erpCode || "-") };
+      return { ...entry, reels: (stage === "Corrugation Liner" ? reelStatus(entry.productionId, entry.jobNo) : "-") as JournalRow["reels"], machineName: stage, unit: (stage === "Corrugation Liner" ? "Unit-1" : "Unit-2") as JournalRow["unit"], firmId: String(firm?.id || ""), firmName: firm ? getFirmDisplayNameById(String(firm.id), firms) : stage === "Corrugation Liner" ? "Unit-1" : "Unit-2", itemName: entry.itemName || production?.remarks || "-", erp: String(entry.erp || production?.erpCode || "-") };
     })
     .filter((row) => {
-      if (row.machineName === "Corrugation Liner" && !unitOneReelsComplete(row.productionId, row.jobNo)) return false;
+      if (reelFilter && row.reels !== reelFilter) return false;
       const tally = String(row.tallyPostingStatus || "Pending").trim() || "Pending";
       return matchesTableSearch([row.date, row.jobNo, `${row.unit} - ${row.firmName}`, row.itemName, row.erp, row.machineName, row.shift || "Day", Number(row.qty || 0), row.operatorName, completionStatusLabel(row.completionStatus), row.tallyPostingStatus || "Pending"], words) && (!firmFilter || row.firmId === firmFilter) && (!tallyFilter || tally === tallyFilter) && (!fromDate || row.date >= fromDate) && (!toDate || row.date <= toDate);
     })
-    .sort((a, b) => String(b.date).localeCompare(String(a.date))), [firmFilter, firms, fromDate, jobById, processing, tallyFilter, toDate, unit1, unit2, unitOneReelsComplete, visibleStages, words]);
+    .sort((a, b) => String(b.date).localeCompare(String(a.date))), [firmFilter, firms, fromDate, jobById, processing, tallyFilter, toDate, unit1, unit2, unitOneReelsComplete, issuedKeys, reelFilter, visibleStages, words]);
   const rows = useMemo(() => stageFilter ? allStageRows.filter((row) => row.machineName === stageFilter) : allStageRows, [allStageRows, stageFilter]);
   const stageTabs = useMemo(() => visibleStages.map((stage) => ({ value: stage, label: stage, count: allStageRows.filter((row) => row.machineName === stage).length })), [allStageRows, visibleStages]);
 
@@ -81,9 +88,9 @@ export function ManufacturingJournal() {
     return (row as any)[key];
   });
   const { page, setPage, pageSize, setPageSize, totalItems, paginatedItems: pageRows } = useClientPagination(sortedRows, 25);
-  const clear = () => { setSearch(""); setFirmFilter(""); setTallyFilter(""); setFromDate(""); setToDate(""); setPage(1); };
+  const clear = () => { setSearch(""); setFirmFilter(""); setTallyFilter(""); setReelFilter(""); setFromDate(""); setToDate(""); setPage(1); };
   const exportExcel = () => {
-    const data = rows.map((row) => ({ Date: row.date, "Job No": row.jobNo, Unit: row.unit, Firm: row.firmName, "Item Name": row.itemName, ERP: row.erp, Stage: row.machineName, Shift: row.shift || "Day", Quantity: row.qty, Operator: row.operatorName, Completion: completionStatusLabel(row.completionStatus), "Tally Posting": row.tallyPostingStatus || "Pending" }));
+    const data = rows.map((row) => ({ Date: row.date, "Job No": row.jobNo, Unit: row.unit, Firm: row.firmName, "Item Name": row.itemName, ERP: row.erp, Stage: row.machineName, Shift: row.shift || "Day", Quantity: row.qty, Operator: row.operatorName, Completion: completionStatusLabel(row.completionStatus), Reels: row.reels, "Tally Posting": row.tallyPostingStatus || "Pending" }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(data), "Manufacturing Journal");
     XLSX.writeFile(workbook, "Manufacturing_Journal.xlsx");
@@ -108,20 +115,21 @@ export function ManufacturingJournal() {
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-6">
         <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Unit / Firm</span><select value={firmFilter} onChange={(e) => { setFirmFilter(e.target.value); setPage(1); }} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold"><option value="">All</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}</select></label>
         <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Tally Status</span><select value={tallyFilter} onChange={(e) => { setTallyFilter(e.target.value); setPage(1); }} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold"><option value="">All</option><option>Pending</option><option>Posted</option><option>Completed</option><option>Not Applicable</option></select></label>
+        <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Reels</span><select value={reelFilter} onChange={(e) => { setReelFilter(e.target.value); setPage(1); }} className="h-[34px] w-full rounded border-2 border-black bg-white px-2 text-xs font-semibold"><option value="">All</option><option>Settled</option><option>Return pending</option><option>No reel issue</option></select></label>
         <div data-date-pair="true" className="col-span-2 grid min-w-0 grid-cols-2 gap-2">
           <label className="block min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">From Date</span><input type="date" value={fromDate} max={toDate || undefined} onChange={(e) => { setFromDate(e.target.value); setPage(1); }} className="h-[34px] w-full rounded border-2 border-black px-2 text-xs font-semibold" /></label>
           <label className="block min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">To Date</span><input type="date" value={toDate} min={fromDate || undefined} onChange={(e) => { setToDate(e.target.value); setPage(1); }} className="h-[34px] w-full rounded border-2 border-black px-2 text-xs font-semibold" /></label>
         </div>
       </div>
         <div data-mf-actions="true" className="flex justify-end gap-2">
-          {search.trim() || firmFilter || tallyFilter || fromDate || toDate ? (
+          {search.trim() || firmFilter || tallyFilter || reelFilter || fromDate || toDate ? (
             <button type="button" onClick={clear} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-100">Clear</button>
           ) : null}
           <button type="button" data-mf-apply="true" className="h-[34px] rounded border-2 border-indigo-700 bg-indigo-700 px-4 text-xs font-bold text-white md:hidden">Apply</button>
         </div>
     </div>
     <MachineTabs tabs={stageTabs} value={stageFilter} onChange={(value) => { setStageFilter(value); setPage(1); }} allCount={allStageRows.length} />
-    <div className="overflow-x-auto rounded border border-black bg-white"><table className="min-w-full border-collapse"><thead><tr className="bg-slate-100 text-xs font-black uppercase text-black">{[["Date", "date"], ["Job No", "jobNo"], ["Unit / Firm", "unitFirm"], ["Item Name", "itemName"], ["ERP", "erp"], ["Stage", "machineName"], ["Shift", "shift"], ["Quantity", "qty"], ["Operator", "operatorName"], ["Completion", "completionStatus"], ["Tally Posting", "tallyPostingStatus"]].map(([heading, key]) => <th key={heading} className="border border-black px-2 py-2"><SortHeader label={heading} sortKey={key} sort={sort} onToggle={toggleSort} align="center" /></th>)}</tr></thead><tbody>{pageRows.length === 0 ? <tr><td colSpan={11} className="h-16" aria-label="No records" /></tr> : pageRows.map((row) => <tr key={row.id} className="divide-x divide-black"><td className="border border-black px-2 py-2 text-sm whitespace-nowrap">{formatDate(row.date)}</td><td className="border border-black px-2 py-2 text-sm font-bold whitespace-nowrap">{row.jobNo}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.unit} - {row.firmName}</td><td className="border border-black px-2 py-2 text-sm">{row.itemName}</td><td className="border border-black px-2 py-2 text-sm">{row.erp}</td><td className="border border-black px-2 py-2 text-sm">{row.machineName}</td><td className="border border-black px-2 py-2 text-sm">{row.shift || "Day"}</td><td className="border border-black px-3 py-3 text-right text-sm font-bold">{Number(row.qty || 0).toLocaleString()}</td><td className="border border-black px-2 py-2 text-sm">{row.operatorName || "-"}</td><td className="border border-black px-2 py-2 text-sm">{completionStatusLabel(row.completionStatus)}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.tallyPostingStatus || "Pending"}</td></tr>)}</tbody></table></div>
+    <div className="overflow-x-auto rounded border border-black bg-white"><table className="min-w-full border-collapse"><thead><tr className="bg-slate-100 text-xs font-black uppercase text-black">{[["Date", "date"], ["Job No", "jobNo"], ["Unit / Firm", "unitFirm"], ["Item Name", "itemName"], ["ERP", "erp"], ["Stage", "machineName"], ["Shift", "shift"], ["Quantity", "qty"], ["Operator", "operatorName"], ["Completion", "completionStatus"], ["Reels", "reels"], ["Tally Posting", "tallyPostingStatus"]].map(([heading, key]) => <th key={heading} className="border border-black px-2 py-2"><SortHeader label={heading} sortKey={key} sort={sort} onToggle={toggleSort} align="center" /></th>)}</tr></thead><tbody>{pageRows.length === 0 ? <tr><td colSpan={12} className="h-16" aria-label="No records" /></tr> : pageRows.map((row) => <tr key={row.id} className="divide-x divide-black"><td className="border border-black px-2 py-2 text-sm whitespace-nowrap">{formatDate(row.date)}</td><td className="border border-black px-2 py-2 text-sm font-bold whitespace-nowrap">{row.jobNo}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.unit} - {row.firmName}</td><td className="border border-black px-2 py-2 text-sm">{row.itemName}</td><td className="border border-black px-2 py-2 text-sm">{row.erp}</td><td className="border border-black px-2 py-2 text-sm">{row.machineName}</td><td className="border border-black px-2 py-2 text-sm">{row.shift || "Day"}</td><td className="border border-black px-3 py-3 text-right text-sm font-bold">{Number(row.qty || 0).toLocaleString()}</td><td className="border border-black px-2 py-2 text-sm">{row.operatorName || "-"}</td><td className="border border-black px-2 py-2 text-sm">{completionStatusLabel(row.completionStatus)}</td><td className={`border border-black px-2 py-2 text-xs font-black whitespace-nowrap ${row.reels === "Settled" ? "text-emerald-700" : row.reels === "Return pending" ? "bg-amber-100 text-amber-800" : row.reels === "No reel issue" ? "bg-red-100 text-red-700" : "text-slate-400"}`}>{row.reels}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.tallyPostingStatus || "Pending"}</td></tr>)}</tbody></table></div>
     <ClientPagination page={page} pageSize={pageSize} totalItems={totalItems} onPageChange={setPage} onPageSizeChange={setPageSize} />
   </div>;
 }
