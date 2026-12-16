@@ -895,6 +895,8 @@ export interface MaterialIn {
   md_approval_remark?: string;
   tallyTimestamp?: string;
   tallySyncRemark?: string;
+  tallyVoucherNo?: string;
+  tallyVoucherDate?: string;
   whatsappSendStatus?: "Sending" | "Sent" | "Failed" | "Not Configured" | string;
   whatsappSendError?: string;
   whatsappSentAt?: string;

@@ -71,7 +71,7 @@ export function MrrTallyPosted() {
       if (fromDate && d < fromDate) return false;
       if (toDate && d > toDate) return false;
       if (!words.length) return true;
-      const text = [r.m.transactionNo, r.party, r.m.invoiceNo, r.firm, r.m.mrrType, r.lines.map((l) => itemName(l.itemId)).join(" ")].join(" ").toLowerCase();
+      const text = [r.m.transactionNo, r.m.tallyVoucherNo, r.party, r.m.invoiceNo, r.firm, r.m.mrrType, r.lines.map((l) => itemName(l.itemId)).join(" ")].join(" ").toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [rows, firmTab, search, dateBy, fromDate, toDate, itemName]);
@@ -109,6 +109,8 @@ export function MrrTallyPosted() {
       "Invoice Date": day(r.m.invDate),
       "Round Off": Number((r.m as any).roundOff || 0),
       "MRR Total": Math.round(r.total * 100) / 100,
+      "Tally Voucher No": r.m.tallyVoucherNo || "",
+      "Tally Voucher Date": day(r.m.tallyVoucherDate),
       "Posted On": fmtStamp(r.posted),
       Item: l ? itemName(l.itemId) : "",
       Qty: l ? Number(l.qty || 0) : "",
@@ -136,7 +138,7 @@ export function MrrTallyPosted() {
       <FirmTabs firms={firms} counts={firmCounts} value={firmTab} onChange={setFirmTab} />
 
       <div className="space-y-3 rounded border border-black bg-white p-3">
-        <div className="relative w-full"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input type="text" placeholder="Search MRR No, party, invoice no, item" value={search} onChange={(e) => setSearch(e.target.value)} className="w-full rounded border-2 border-black bg-white py-2 pl-9 pr-3 text-sm focus:border-indigo-600 focus:outline-none" /></div>
+        <div className="relative w-full"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input type="text" placeholder="Search MRR No, voucher no, party, invoice no, item" value={search} onChange={(e) => setSearch(e.target.value)} className="w-full rounded border-2 border-black bg-white py-2 pl-9 pr-3 text-sm focus:border-indigo-600 focus:outline-none" /></div>
         <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
           <div><span className={LABEL}>Date By</span><select value={dateBy} onChange={(e) => setDateBy(e.target.value as any)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="posted">Posted Date</option><option value="mrr">MRR Date</option></select></div>
           <div><span className={LABEL}>From Date</span><input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></div>
@@ -162,13 +164,14 @@ export function MrrTallyPosted() {
                 <th className={TH}>Invoice No / Date</th>
                 <th className={TH}>Round Off</th>
                 <th className={TH}><SortHeader label="Total Amount" sortKey="total" sort={sort} onToggle={toggle} align="right" /></th>
+                <th className={TH}>Tally Voucher No</th>
                 <th className={TH}><SortHeader label="Posted On" sortKey="posted" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}>Remark</th>
               </tr>
             </thead>
             <tbody>
               {sorted.length === 0 ? (
-                <tr><td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
+                <tr><td colSpan={12} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
               ) : sorted.map((r) => {
                 const isOpen = open.includes(r.m.id);
                 return (
@@ -183,11 +186,12 @@ export function MrrTallyPosted() {
                       <td className={`${TD} whitespace-nowrap`}>{r.m.invoiceNo || "-"}{r.m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.invDate))}</div> : null}</td>
                       <td className={`${TD} whitespace-nowrap text-right`}>{money(Number((r.m as any).roundOff || 0))}</td>
                       <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.total)}</td>
+                      <td className={`${TD} whitespace-nowrap font-black`}>{r.m.tallyVoucherNo || "-"}{r.m.tallyVoucherDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.tallyVoucherDate))}</div> : null}</td>
                       <td className={`${TD} whitespace-nowrap font-bold text-green-800`}>{fmtStamp(r.posted) || "-"}</td>
                       <td className={`${TD} max-w-[260px] break-words`}>{r.m.tallySyncRemark || "-"}</td>
                     </tr>
                     {isOpen && (
-                      <tr><td colSpan={11} className="border border-black bg-slate-50 p-2">
+                      <tr><td colSpan={12} className="border border-black bg-slate-50 p-2">
                         <table className="w-full max-w-[860px] border-collapse bg-white text-xs">
                           <thead><tr className="bg-slate-200">{["#", "Item", "Qty", "UOM", "Rate", "Value"].map((h) => <th key={h} className="border border-slate-400 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
                           <tbody>{r.lines.map((l: any, i) => (
