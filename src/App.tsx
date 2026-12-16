@@ -193,6 +193,7 @@ const PendingPhpLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLo
 const PendingPlateLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPlateLoadingTallyPosting })));
 const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage").then((module) => ({ default: module.PendingLoadingWastage })));
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
+const MfjTallyPosted = lazy(() => import("./pages/MfjTallyPosted").then((module) => ({ default: module.MfjTallyPosted })));
 const MrrTallyPosted = lazy(() => import("./pages/MrrTallyPosted").then((module) => ({ default: module.MrrTallyPosted })));
 const BillingPendingEInvoice = lazy(() => import("./pages/BillingPendingEInvoice").then((module) => ({ default: module.BillingPendingEInvoice })));
 const BillingPendingTally = lazy(() => import("./pages/BillingPendingTally").then((module) => ({ default: module.BillingPendingTally })));
@@ -488,6 +489,7 @@ export default function App() {
           <Route path="production-processing/form" element={<ProductionProcessingForm />} />
           <Route path="production-processing/master" element={<ProductionProcessingMaster />} />
           <Route path="production-processing/manufacturing-journal" element={<ManufacturingJournal />} />
+          <Route path="production-processing/tally-posted" element={<MfjTallyPosted />} />
           <Route path="production/least-cost" element={<ItemwiseLeastCost />} />
           <Route path="production/canceled" element={<CanceledProductions />} />
 
