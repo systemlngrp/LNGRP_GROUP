@@ -1,7 +1,7 @@
 import { displayJobNo } from "../lib/jobNumber";
 import { useDeferredValue, useMemo, useState, useEffect, useRef } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
-import { Camera, Plus, Trash2, X } from "lucide-react";
+import { Camera, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { getDataAuthHeaders, useData } from "../hooks/useData";
 import {
   Material,
@@ -408,6 +408,101 @@ export function MaterialIssueForm() {
     const material =
       typeof materialIdOrOption === "string" ? getMaterial(materialIdOrOption) : materialIdOrOption;
     return material?.isNpdConsumableItem === true;
+  };
+
+  // Owner, 16-Dec-2026: AI read of issue slip photos / PDFs (reels skipped -> QR Reel Issue).
+  const [aiFiles, setAiFiles] = useState<Array<{ id: string; name: string; mimeType: string; base64: string }>>([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiPending, setAiPending] = useState<Array<{ id: string; text: string; qty: number; materialId: string }>>([]);
+  const [aiReels, setAiReels] = useState<string[]>([]);
+  const aiNorm = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const aiReadFiles = (files?: FileList | null) => {
+    Array.from(files || []).slice(0, Math.max(0, 8 - aiFiles.length)).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => setAiFiles((prev) => [...prev, { id: crypto.randomUUID(), name: file.name, mimeType: file.type || "application/octet-stream", base64: String(reader.result || "") }].slice(0, 8));
+      reader.readAsDataURL(file);
+    });
+  };
+  const aiMatch = (name: string, erp: string) => {
+    const allowed = new Set(materialOptions.map((o: any) => String(o.value)));
+    const pool = materials.filter((m) => allowed.has(String(m.id)) && m.type !== "Reel");
+    if (erp) { const byErp = pool.find((m) => aiNorm(m.erpCode) === aiNorm(erp)); if (byErp) return byErp; }
+    const n = aiNorm(name);
+    if (!n) return undefined;
+    const exact = pool.find((m) => aiNorm(m.name) === n);
+    if (exact) return exact;
+    const contains = pool.filter((m) => { const mn = aiNorm(m.name); return mn && (mn.includes(n) || n.includes(mn)); });
+    if (contains.length === 1) return contains[0];
+    const words = String(name).toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w.length > 1);
+    let best: any; let bestScore = 0;
+    pool.forEach((m) => { const mw = String(m.name).toUpperCase(); const score = words.filter((w) => mw.includes(w)).length / Math.max(words.length, 1); if (score > bestScore) { bestScore = score; best = m; } });
+    return bestScore >= 0.75 ? best : undefined;
+  };
+  /** Adds (or adds to) a non-reel line with the same checks as the Add button. Returns an error text or "". */
+  const addMaterialQty = (materialId: string, qty: number): string => {
+    const material = getMaterial(materialId);
+    if (!material || material.type === "Reel" || !(qty > 0)) return "not added";
+    const existing = lines.find((l) => l.materialId === materialId && !l.isReel);
+    const totalQty = round2(qty + Number(existing?.qty || 0));
+    if (issueType === "Job" && !material.isNpdConsumableItem) {
+      const availableQty = availableAfterLoading(materialId);
+      if (totalQty > availableQty) return `only ${availableQty} available`;
+    }
+    const baseValuation = resolveMaterialIssueRate(materialId, materials, firmMaterialIn, totalQty, { useLatestRateAsOpeningRate: isWithoutJobIssue(issueType), firmId: issueFirmId, firmOpenings: materialFirmOpenings });
+    const npdRate = material.isNpdConsumableItem ? round2(Number(material.rate || 0)) : 0;
+    const valuation = baseValuation.rate > 0 || npdRate <= 0 ? baseValuation : { ...baseValuation, rate: npdRate, amount: calculateMaterialIssueAmount(totalQty, npdRate) };
+    setLines((prev) => existing
+      ? prev.map((l) => (l.id === existing.id ? { ...l, qty: totalQty, ...valuation } : l))
+      : [...prev, { id: crypto.randomUUID(), materialId, qty: totalQty, uom: material.uom || "", isReel: false, ...valuation }]);
+    return "";
+  };
+  const runAiRead = async () => {
+    if (!aiFiles.length) { alert("Upload at least one photo or PDF."); return; }
+    setAiBusy(true);
+    try {
+      const response = await fetch("/api/daily-consumption/ai-fetch", {
+        method: "POST",
+        headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
+        body: JSON.stringify({ photos: aiFiles.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 })) }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(body?.error || "AI read failed."));
+      const draft = body.draft || {};
+      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date)) && !lockDate) setDate(String(draft.date));
+      if (issueType === "Job" && draft.jobNo && !productionId) {
+        const want = aiNorm(String(draft.jobNo).split("/").pop());
+        const job = productions.find((p) => p.status !== "Cancelled" && aiNorm(String(p.transactionNo || "").split("/").pop()) === want);
+        if (job) setProductionId(job.id);
+      }
+      if (!remarks.trim()) setRemarks(`AI read: ${aiFiles.map((f) => f.name).join(", ")}`.slice(0, 250));
+      const pending: typeof aiPending = [];
+      const reels: string[] = [];
+      const problems: string[] = [];
+      let added = 0;
+      const byMaterial = new Map<string, { qty: number; text: string; name: string }>();
+      (Array.isArray(draft.lines) ? draft.lines : []).forEach((row: any) => {
+        const qty = Number(row?.qty || 0);
+        const text = `${String(row?.itemName || "").trim()}${row?.uom ? ` (${row.uom})` : ""}`;
+        if (row?.isReel) { reels.push(text); return; }
+        if (!(qty > 0)) return;
+        const m = aiMatch(String(row?.itemName || ""), String(row?.erpCode || ""));
+        if (!m) { pending.push({ id: crypto.randomUUID(), text, qty, materialId: "" }); return; }
+        if (issueType === "Job" && !productionId) { pending.push({ id: crypto.randomUUID(), text, qty, materialId: m.id }); return; }
+        const cur = byMaterial.get(m.id);
+        byMaterial.set(m.id, { qty: (cur?.qty || 0) + qty, text: cur ? `${cur.text}; ${text}` : text, name: m.name });
+      });
+      byMaterial.forEach((v, materialId) => {
+        const err = addMaterialQty(materialId, v.qty);
+        if (err) { problems.push(`${v.name}: ${err}`); pending.push({ id: crypto.randomUUID(), text: v.text, qty: v.qty, materialId }); } else added += 1;
+      });
+      setAiPending((prev) => [...prev, ...pending]);
+      setAiReels(reels);
+      alert(`AI read done. Added: ${added}.${pending.length ? ` Need your check: ${pending.length} (yellow box).` : ""}${reels.length ? ` Reels skipped: ${reels.length} (issue via QR Reel Issue).` : ""}${problems.length ? `\n${problems.join("\n")}` : ""}`);
+    } catch (error) {
+      alert((error as Error).message);
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   const handleAddLine = () => {
@@ -1043,6 +1138,34 @@ export function MaterialIssueForm() {
         <div className="border-t border-black pt-4 space-y-4">
           <h3 className="hidden text-lg font-bold uppercase md:block">Items</h3>
           {issueType === "Job" ? <h3 className="text-base font-black uppercase md:hidden">Scanned Reels</h3> : null}
+          {/* Owner, 16-Dec-2026: AI read of issue slip photos / PDFs. */}
+          <div className="flex flex-wrap items-center gap-2 rounded border border-black bg-violet-50 p-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase hover:bg-slate-50">
+              <Upload size={14} /> Upload PDF / Photo
+              <input type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={(e) => { aiReadFiles(e.target.files); e.target.value = ""; }} />
+            </label>
+            {aiFiles.map((f) => (
+              <span key={f.id} className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-xs font-bold">{f.name}<button type="button" onClick={() => setAiFiles((prev) => prev.filter((x) => x.id !== f.id))} className="text-red-600">×</button></span>
+            ))}
+            <button type="button" onClick={() => void runAiRead()} disabled={aiBusy || !aiFiles.length} className="inline-flex items-center gap-2 rounded border-2 border-black bg-violet-700 px-3 py-2 text-xs font-black uppercase text-white hover:bg-violet-800 disabled:opacity-50">
+              <Sparkles size={14} /> {aiBusy ? "Reading…" : "Read with AI"}
+            </button>
+          </div>
+          {aiPending.length ? (
+            <div className="space-y-2 rounded border-2 border-amber-500 bg-yellow-50 p-3">
+              <div className="text-xs font-black uppercase text-amber-900">AI items to check – pick the material and Add</div>
+              {aiPending.map((p) => (
+                <div key={p.id} className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-[180px] text-xs font-bold">AI read: "{p.text}" – qty {p.qty}</span>
+                  <div className="w-72"><Select options={materialOptions} value={p.materialId} onChange={(v) => setAiPending((prev) => prev.map((x) => (x.id === p.id ? { ...x, materialId: v } : x)))} placeholder="Select Material..." /></div>
+                  <button type="button" onClick={() => { if (issueType === "Job" && !productionId) { alert("Please select a job first."); return; } if (!p.materialId) { alert("Pick the material."); return; } const err = addMaterialQty(p.materialId, p.qty); if (err) { alert(err); return; } setAiPending((prev) => prev.filter((x) => x.id !== p.id)); }} className="rounded bg-black px-3 py-1.5 text-xs font-black uppercase text-white">Add</button>
+                  <button type="button" onClick={() => setAiPending((prev) => prev.filter((x) => x.id !== p.id))} className="text-xs font-bold text-red-600">Skip</button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {aiReels.length ? <div className="rounded border border-slate-400 bg-slate-50 p-2 text-xs font-bold text-slate-700">Reels on the slip (not added – issue through QR Reel Issue): {aiReels.join(", ")}</div> : null}
+
           <div className={`${issueType === "Job" ? "hidden md:flex" : "flex"} flex-wrap gap-4 items-end bg-slate-50 p-4 rounded border border-black`}>
             <div className="w-full md:w-80 space-y-1">
               <label className="text-sm font-bold">Material</label>

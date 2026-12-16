@@ -190,7 +190,7 @@ export function DailyConsumptionIssueForm() {
         let unmatched = 0;
         aiLines.forEach((row) => {
           const qty = Number(row?.qty || 0);
-          if (!(qty > 0)) return;
+          if (!(qty > 0) || row?.isReel) return;
           const m = matchMaterial(String(row?.itemName || ""), String(row?.erpCode || ""));
           if (m) {
             const same = next.find((l) => l.materialId === m.id && (l.firmId || "") === aiFirm);
