@@ -94,6 +94,14 @@ export function MrrTallyPosted() {
       case "party": return r.party;
       case "total": return r.total;
       case "posted": return r.posted;
+      case "mrrType": return String(r.m.mrrType || "");
+      case "invoice": return String(r.m.invoiceNo || "");
+      case "taxable": return r.taxable;
+      case "gst": return r.gst;
+      case "roundOff": return Number((r.m as any).roundOff || 0);
+      case "vchNo": { const n = Number(String(r.m.tallyVoucherNo || "").replace(/[^0-9.]/g, "")); return r.m.tallyVoucherNo ? (Number.isFinite(n) && n ? n : String(r.m.tallyVoucherNo)) : ""; }
+      case "vchDate": return day(r.m.tallyVoucherDate);
+      case "remark": return String(r.m.tallySyncRemark || "");
       default: return "";
     }
   }, [], { key: "posted", direction: "desc" });
@@ -184,22 +192,23 @@ export function MrrTallyPosted() {
                 <th className={TH}><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="MRR No" sortKey="mrrNo" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="MRR Date" sortKey="mrrDate" sort={sort} onToggle={toggle} /></th>
-                <th className={TH}>MRR Type</th>
+                <th className={TH}><SortHeader label="MRR Type" sortKey="mrrType" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggle} /></th>
-                <th className={TH}>Invoice No / Date</th>
-                <th className={TH}>Taxable Value</th>
-                <th className={TH}>GST</th>
-                <th className={TH}>Round Off</th>
+                <th className={TH}><SortHeader label="Invoice No / Date" sortKey="invoice" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}><SortHeader label="Taxable Value" sortKey="taxable" sort={sort} onToggle={toggle} align="right" /></th>
+                <th className={TH}><SortHeader label="GST" sortKey="gst" sort={sort} onToggle={toggle} align="right" /></th>
+                <th className={TH}><SortHeader label="Round Off" sortKey="roundOff" sort={sort} onToggle={toggle} align="right" /></th>
                 <th className={TH}><SortHeader label="Total After GST" sortKey="total" sort={sort} onToggle={toggle} align="right" /></th>
-                <th className={TH}>Tally Voucher No</th>
+                <th className={TH}><SortHeader label="Tally Voucher No" sortKey="vchNo" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}><SortHeader label="Voucher Date" sortKey="vchDate" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="Posted On" sortKey="posted" sort={sort} onToggle={toggle} /></th>
-                <th className={TH}>Remark</th>
+                <th className={TH}><SortHeader label="Remark" sortKey="remark" sort={sort} onToggle={toggle} /></th>
                 {isSystemAdmin ? <th className={TH}>Action</th> : null}
               </tr>
             </thead>
             <tbody>
               {sorted.length === 0 ? (
-                <tr><td colSpan={isSystemAdmin ? 15 : 14} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
+                <tr><td colSpan={isSystemAdmin ? 16 : 15} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
               ) : sorted.map((r) => {
                 const isOpen = open.includes(r.m.id);
                 return (
@@ -216,7 +225,8 @@ export function MrrTallyPosted() {
                       <td className={`${TD} whitespace-nowrap text-right`}>{money(r.gst)}</td>
                       <td className={`${TD} whitespace-nowrap text-right`}>{money(Number((r.m as any).roundOff || 0))}</td>
                       <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.total)}</td>
-                      <td className={`${TD} whitespace-nowrap font-black`}>{r.m.tallyVoucherNo || "-"}{r.m.tallyVoucherDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.tallyVoucherDate))}</div> : null}</td>
+                      <td className={`${TD} whitespace-nowrap text-center font-black`}>{r.m.tallyVoucherNo || "-"}</td>
+                      <td className={`${TD} whitespace-nowrap`}>{r.m.tallyVoucherDate ? formatDate(day(r.m.tallyVoucherDate)) : "-"}</td>
                       <td className={`${TD} whitespace-nowrap font-bold text-green-800`}>{fmtStamp(r.posted) || "-"}</td>
                       <td className={`${TD} max-w-[260px] break-words`}>{r.m.tallySyncRemark || "-"}</td>
                       {isSystemAdmin ? (
@@ -229,7 +239,7 @@ export function MrrTallyPosted() {
                       ) : null}
                     </tr>
                     {isOpen && (
-                      <tr><td colSpan={isSystemAdmin ? 15 : 14} className="border border-black bg-slate-50 p-2">
+                      <tr><td colSpan={isSystemAdmin ? 16 : 15} className="border border-black bg-slate-50 p-2">
                         <table className="w-full max-w-[860px] border-collapse bg-white text-xs">
                           <thead><tr className="bg-slate-200">{["#", "Item", "Qty", "UOM", "Rate", "Value"].map((h) => <th key={h} className="border border-slate-400 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
                           <tbody>{r.lines.map((l: any, i) => (
