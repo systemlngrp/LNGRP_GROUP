@@ -8,7 +8,8 @@ import { Spinner } from "../components/Spinner";
 import { MaterialReceiptFilters } from "../components/MaterialReceiptFilters";
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
-import { CheckCircle, ChevronDown, ChevronRight } from "lucide-react";
+import { CheckCircle, ChevronDown, ChevronRight, Pencil } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { useNpdItemNames } from "../hooks/useNpdItems";
 import { useAuth } from "../auth/AuthContext";
 import { useConfirm } from "../components/ConfirmDialog";
@@ -19,6 +20,8 @@ import { mrrTypeLabel } from "../lib/materialInSubTypes";
 export function PendingTallyEntry() {
   const confirm = useConfirm();
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const isSystemAdmin = user?.role === "Admin" && [user?.userId, user?.email].some((v) => String(v || "").trim().toLowerCase() === "system.lngrp.in");
   const [firmFilter, setFirmFilter] = useState('');
   const [itemFilter, setItemFilter] = useState('');
   const [supplierFilter, setSupplierFilter] = useState('');
@@ -306,7 +309,7 @@ export function PendingTallyEntry() {
                           <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={() => toggleSelect(m.id)} className="h-4 w-4 accent-indigo-600" aria-label={`Select ${m.transactionNo}`} />
                         </td>
                       ) : null}
-                      <td className={`${td} font-bold`}>{m.transactionNo}</td>
+                      <td className={`${td} font-bold`}><div className="flex items-center gap-1.5">{m.transactionNo}{isSystemAdmin ? <button type="button" onClick={() => navigate(`/material-in/form?edit=${m.id}`)} title="Edit MRR" className="rounded border border-black p-1 hover:bg-slate-100"><Pencil size={12} /></button> : null}</div></td>
                       <td className={`${td} font-semibold`}>{getFirmName(m)}</td>
                       <td className={td}>{mrrTypeLabel(m.mrrType) || "-"}</td>
                       <td className={td}>{formatDate(m.date)}</td>

@@ -1,7 +1,8 @@
 import React, { Fragment, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
-import { ChevronDown, ChevronRight, Download, Search } from "lucide-react";
-import { useData } from "../hooks/useData";
+import { ChevronDown, ChevronRight, Download, Pencil, Search, Undo2 } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { useNpdItemNames } from "../hooks/useNpdItems";
 import { Spinner } from "../components/Spinner";
 import { FirmTabs, countByFirm } from "../components/FirmTabs";
@@ -24,6 +25,13 @@ const fmtStamp = (v?: string) => {
 };
 
 export function MrrTallyPosted() {
+  const { user } = useAuth();
+  const isSystemAdmin = user?.role === "Admin" && [user?.userId, user?.email].some((v) => String(v || "").trim().toLowerCase() === "system.lngrp.in");
+  const [undoRow, setUndoRow] = useState<any>(null);
+  const [undoReason, setUndoReason] = useState("");
+  const [undoDeleted, setUndoDeleted] = useState(false);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [hidden, setHidden] = useState<string[]>([]);
   const [materialIn, , loading] = useData<MaterialIn>("material-in", [], {
     firmScope: "all",
     endpointOverride: "/api/material-in?status=Completed",
@@ -55,14 +63,14 @@ export function MrrTallyPosted() {
   }, [firms]);
 
   const rows = useMemo(() => materialIn
-    .filter((m) => m.status === "Completed")
+    .filter((m) => m.status === "Completed" && !hidden.includes(m.id))
     .map((m) => {
       const lines = m.lines || [];
       const total = (Number((m as any).totalInvoiceValueAfterGst) || Number((m as any).totalInvoiceValue) || lines.reduce((s, l) => s + lineValue(l), 0)) + Number((m as any).roundOff || 0);
       const taxable = Number((m as any).totalInvoiceValue) || lines.reduce((s2, l) => s2 + lineValue(l), 0);
       const gst = Number((m as any).totalCgst || 0) + Number((m as any).totalSgst || 0) + Number((m as any).totalIgst || 0);
       return { m, lines, total, taxable, gst, party: supplierName(m.supplierId), firm: firmName(m), posted: m.tallyTimestamp || "" };
-    }), [materialIn, supplierName, firmName]);
+    }), [materialIn, supplierName, firmName, hidden]);
 
   const firmCounts = useMemo(() => countByFirm(rows, (r) => r.m.firmId), [rows]);
   const filtered = useMemo(() => {
@@ -128,6 +136,19 @@ export function MrrTallyPosted() {
     XLSX.writeFile(book, `Tally_Posted_MRR_${today}.xlsx`);
   };
 
+  const doUndo = async () => {
+    if (!undoRow) return;
+    setUndoBusy(true);
+    try {
+      const res = await fetch(`/api/material-in/${undoRow.m.id}/undo-tally`, { method: "POST", headers: { "Content-Type": "application/json", ...getDataAuthHeaders() }, body: JSON.stringify({ reason: undoReason.trim(), deletedInTally: undoDeleted }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Undo failed.");
+      setHidden((p) => [...p, undoRow.m.id]);
+      setUndoRow(null);
+      alert(`${undoRow.m.transactionNo} is back in Pending MRR Tally Posting.`);
+    } catch (e) { alert((e as Error).message); } finally { setUndoBusy(false); }
+  };
+
   const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase text-white";
   const TD = "border border-black px-2 py-2 text-xs text-black";
   const LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
@@ -173,11 +194,12 @@ export function MrrTallyPosted() {
                 <th className={TH}>Tally Voucher No</th>
                 <th className={TH}><SortHeader label="Posted On" sortKey="posted" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}>Remark</th>
+                {isSystemAdmin ? <th className={TH}>Action</th> : null}
               </tr>
             </thead>
             <tbody>
               {sorted.length === 0 ? (
-                <tr><td colSpan={14} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
+                <tr><td colSpan={isSystemAdmin ? 15 : 14} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
               ) : sorted.map((r) => {
                 const isOpen = open.includes(r.m.id);
                 return (
@@ -197,9 +219,17 @@ export function MrrTallyPosted() {
                       <td className={`${TD} whitespace-nowrap font-black`}>{r.m.tallyVoucherNo || "-"}{r.m.tallyVoucherDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.tallyVoucherDate))}</div> : null}</td>
                       <td className={`${TD} whitespace-nowrap font-bold text-green-800`}>{fmtStamp(r.posted) || "-"}</td>
                       <td className={`${TD} max-w-[260px] break-words`}>{r.m.tallySyncRemark || "-"}</td>
+                      {isSystemAdmin ? (
+                        <td className={`${TD} whitespace-nowrap text-center`}>
+                          <div className="flex items-center justify-center gap-1">
+                            <button type="button" disabled title="Undo Tally posting first, then edit from Pending MRR Tally Posting" className="cursor-not-allowed rounded border border-slate-300 p-1.5 text-slate-300"><Pencil size={14} /></button>
+                            <button type="button" onClick={() => { setUndoRow(r); setUndoReason(""); setUndoDeleted(false); }} title="Undo Tally posting" className="rounded border-2 border-red-700 bg-red-600 p-1.5 text-white hover:bg-red-700"><Undo2 size={14} /></button>
+                          </div>
+                        </td>
+                      ) : null}
                     </tr>
                     {isOpen && (
-                      <tr><td colSpan={14} className="border border-black bg-slate-50 p-2">
+                      <tr><td colSpan={isSystemAdmin ? 15 : 14} className="border border-black bg-slate-50 p-2">
                         <table className="w-full max-w-[860px] border-collapse bg-white text-xs">
                           <thead><tr className="bg-slate-200">{["#", "Item", "Qty", "UOM", "Rate", "Value"].map((h) => <th key={h} className="border border-slate-400 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
                           <tbody>{r.lines.map((l: any, i) => (
@@ -222,6 +252,27 @@ export function MrrTallyPosted() {
           </table>
         </div>
       )}
+
+      {undoRow ? (
+        <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded border-2 border-black bg-white p-4 shadow-xl">
+            <h3 className="mb-3 text-lg font-black uppercase text-red-700">Undo Tally Posting</h3>
+            <div className="mb-3 grid grid-cols-2 gap-1 rounded border border-black bg-slate-50 p-2 text-xs">
+              <span className="font-black">MRR No</span><span>{undoRow.m.transactionNo}</span>
+              <span className="font-black">Party</span><span>{undoRow.party}</span>
+              <span className="font-black">Total</span><span>{money(undoRow.total)}</span>
+              <span className="font-black">Tally Voucher No</span><span>{undoRow.m.tallyVoucherNo || "-"}</span>
+            </div>
+            <label className="mb-1 block text-[11px] font-black uppercase">Reason *</label>
+            <textarea value={undoReason} onChange={(e) => setUndoReason(e.target.value)} rows={3} className="mb-3 w-full rounded border-2 border-black p-2 text-sm" />
+            <label className="mb-4 flex items-start gap-2 text-sm font-bold"><input type="checkbox" checked={undoDeleted} onChange={(e) => setUndoDeleted(e.target.checked)} className="mt-1 h-4 w-4 accent-red-600" /> I have deleted this Purchase voucher in Tally.</label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setUndoRow(null)} className="rounded border-2 border-black bg-white px-4 py-2 text-sm font-black uppercase">Cancel</button>
+              <button type="button" disabled={undoBusy || !undoReason.trim() || !undoDeleted} onClick={doUndo} className="rounded border-2 border-black bg-red-600 px-4 py-2 text-sm font-black uppercase text-white disabled:opacity-40">{undoBusy ? "Undoing…" : "Undo Posting"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
