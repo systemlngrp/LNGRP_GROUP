@@ -4766,6 +4766,18 @@ async function ensureInterFirmSchema(db, database) {
         await ensureColumnExists(db, database, "material_in", "tallyUndoLog", "TEXT NULL");
     }
     catch { }
+    try {
+        await ensureColumnExists(db, database, "material_in", "debitNoteRemark", "VARCHAR(1000) NULL");
+    }
+    catch { }
+    try {
+        await ensureColumnExists(db, database, "material_in", "debitNoteBy", "VARCHAR(255) NULL");
+    }
+    catch { }
+    try {
+        await ensureColumnExists(db, database, "material_in", "debitNoteAt", "VARCHAR(50) NULL");
+    }
+    catch { }
     // Tally read-back columns (filled by a separate Tally fetch code; shown in Billing Master).
     try {
         await ensureColumnExists(db, database, "invoices", "tallyInvoiceValue", "DECIMAL(16,2) NULL");
@@ -15633,6 +15645,31 @@ const createHandlers = (tableName) => {
                     const stockError = await mrrItemChangeStockError(db, data);
                     if (stockError)
                         return res.status(409).json({ error: stockError });
+                }
+                // Owner, 16-Dec-2026: Accounts cannot pass an MRR short by more than 40
+                // (invoice qty − received qty) to Pending MD without a Debit Note.
+                if (tableName === "material_in" && data) {
+                    const moving = (Array.isArray(data) ? data : [data]).filter((row) => row && String(row.status || "") === "Pending MD" && String(row.id || "").trim());
+                    if (moving.length) {
+                        const [storedRows] = await db.query("SELECT id, status FROM `material_in` WHERE id IN (" + moving.map(() => "?").join(",") + ")", moving.map((row) => String(row.id)));
+                        const wasAccounts = new Set(storedRows.filter((row) => String(row.status || "") === "Pending Accounts").map((row) => String(row.id)));
+                        for (const row of moving) {
+                            if (!wasAccounts.has(String(row.id)))
+                                continue;
+                            let lines = [];
+                            try {
+                                lines = Array.isArray(row.lines) ? row.lines : JSON.parse(String(row.lines || "[]"));
+                            }
+                            catch {
+                                lines = [];
+                            }
+                            const inv = lines.reduce((sum, l) => sum + (Number(l?.invoiceQty || 0) || 0), 0);
+                            const rec = lines.reduce((sum, l) => sum + (Number(l?.actualQty ?? l?.qty ?? 0) || 0), 0);
+                            if (inv - rec > 40 && !String(row.debitNote || "").trim()) {
+                                return res.status(409).json({ error: `${row.transactionNo || "MRR"}: shortage ${Math.round((inv - rec) * 1000) / 1000} is more than 40. Debit Note required before Accounts approval.` });
+                            }
+                        }
+                    }
                 }
                 if ((tableName === "material_in" || tableName === "gate_entries") && data && !Array.isArray(data)) {
                     const partyError = await partyMismatchError(db, tableName, data);
