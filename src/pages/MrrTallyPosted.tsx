@@ -58,7 +58,7 @@ export function MrrTallyPosted() {
     .filter((m) => m.status === "Completed")
     .map((m) => {
       const lines = m.lines || [];
-      const total = Number((m as any).totalInvoiceValueAfterGst) || Number((m as any).totalInvoiceValue) || lines.reduce((s, l) => s + lineValue(l), 0);
+      const total = (Number((m as any).totalInvoiceValueAfterGst) || Number((m as any).totalInvoiceValue) || lines.reduce((s, l) => s + lineValue(l), 0)) + Number((m as any).roundOff || 0);
       const taxable = Number((m as any).totalInvoiceValue) || lines.reduce((s2, l) => s2 + lineValue(l), 0);
       const gst = Number((m as any).totalCgst || 0) + Number((m as any).totalSgst || 0) + Number((m as any).totalIgst || 0);
       return { m, lines, total, taxable, gst, party: supplierName(m.supplierId), firm: firmName(m), posted: m.tallyTimestamp || "" };
