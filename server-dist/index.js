@@ -19668,6 +19668,62 @@ app.post("/api/invoices/:id/manual-tally", async (req, res) => {
 const isSystemAdminUser = (user) => Boolean(user) && user.role === "Admin" && [user.userId, user.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
 // Owner, 16-Dec-2026: Tally Posted MRR › Undo Tally Posting (System Admin only).
 // The voucher must already be deleted in Tally; the MRR goes back to Pending Tally.
+// Owner, 16-Dec-2026: Tally Posted MFJ › Undo (System Admin). One Tally voucher can hold many
+// jobs (daily MFJ), so the undo covers every processing entry of that voucher.
+app.post("/api/production-processing/undo-tally", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!isSystemAdminUser(user))
+        return res.status(403).json({ error: "Only System Admin can undo a Tally posting." });
+    const id = String(req.body?.id || "").trim();
+    const reason = String(req.body?.reason || "").trim();
+    if (!reason)
+        return res.status(400).json({ error: "Enter the reason for undoing the Tally posting." });
+    if (req.body?.deletedInTally !== true)
+        return res.status(400).json({ error: "First delete the voucher in Tally, then tick the confirmation." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        try {
+            await db.query("ALTER TABLE `production_processing` ADD COLUMN `tallyUndoLog` TEXT NULL");
+        }
+        catch { }
+        const [rows] = await db.query("SELECT * FROM `production_processing` WHERE id = ? LIMIT 1", [id]);
+        const entry = rows[0];
+        if (!entry)
+            return res.status(404).json({ error: "Entry not found." });
+        if (!["posted", "completed"].includes(String(entry.tallyPostingStatus || "").trim().toLowerCase()))
+            return res.status(409).json({ error: "This entry is not posted to Tally." });
+        const voucher = String(entry.tallyVoucherNo || "").trim();
+        const [groupRows] = voucher
+            ? await db.query("SELECT * FROM `production_processing` WHERE tallyVoucherNo = ? AND COALESCE(tallyVoucherDate, '') = ? AND LOWER(TRIM(COALESCE(tallyPostingStatus, ''))) IN ('posted', 'completed')", [voucher, String(entry.tallyVoucherDate || "")])
+            : [[entry]];
+        const who = String(user.name || user.userId || "System Admin");
+        const now = new Date().toISOString();
+        const remark = `Tally posting undone by ${who} on ${now.slice(0, 10)} (was ${voucher || "-"}): ${reason}`;
+        for (const row of groupRows) {
+            let log = [];
+            try {
+                const parsed = JSON.parse(String(row.tallyUndoLog || "[]"));
+                if (Array.isArray(parsed))
+                    log = parsed;
+            }
+            catch {
+                log = [];
+            }
+            log.push({ at: now, by: who, reason, tallyPostingStatus: row.tallyPostingStatus || "", tallyTimestamp: row.tallyTimestamp || "", tallyVoucherNo: row.tallyVoucherNo || "", tallyVoucherDate: row.tallyVoucherDate || "", tallyPostingRemark: row.tallyPostingRemark || "" });
+            await db.query("UPDATE `production_processing` SET `tallyPostingStatus` = 'Pending', `tallyTimestamp` = NULL, `tallyVoucherNo` = NULL, `tallyVoucherDate` = NULL, `tallyPostingError` = NULL, `tallyPostingRemark` = ?, `tallyUndoLog` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [remark, JSON.stringify(log), who, now, row.id]);
+        }
+        publishRealtimeDataChange(["production_processing"]);
+        return res.json({ ok: true, voucher, count: groupRows.length });
+    }
+    catch (error) {
+        console.error("[mfj undo-tally] failed", error.message);
+        return res.status(500).json({ error: "Unable to undo the Tally posting." });
+    }
+});
 app.post("/api/material-in/:id/undo-tally", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
