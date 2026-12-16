@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from "react";
 import * as XLSX from "xlsx";
-import { Download, Search } from "lucide-react";
-import { useData } from "../hooks/useData";
+import { Download, Pencil, Search, Undo2 } from "lucide-react";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
+import { useAuth } from "../auth/AuthContext";
 import { Spinner } from "../components/Spinner";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { formatDate } from "../lib/serial";
@@ -20,6 +21,13 @@ const stageOf = (m?: string) => (/print/i.test(String(m || "")) ? "Printing" : "
 export function MfjTallyPosted() {
   const [processing, , loading] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "manufacturing-journal-processing" });
   const [productions] = useData<Production>("productions", [], { firmScope: "all", storageKey: "manufacturing-journal-productions" });
+  const { user } = useAuth();
+  const isSystemAdmin = user?.role === "Admin" && [user?.userId, user?.email].some((v) => String(v || "").trim().toLowerCase() === "system.lngrp.in");
+  const [undoRow, setUndoRow] = useState<any>(null);
+  const [undoReason, setUndoReason] = useState("");
+  const [undoDeleted, setUndoDeleted] = useState(false);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const [hidden, setHidden] = useState<string[]>([]);
   const [tab, setTab] = useState("");
   const [search, setSearch] = useState("");
   const [dateBy, setDateBy] = useState<"posted" | "job" | "voucher">("posted");
@@ -27,11 +35,11 @@ export function MfjTallyPosted() {
   const [toDate, setToDate] = useState("");
 
   const jobById = useMemo(() => new Map(productions.map((p) => [p.id, p])), [productions]);
-  const rows = useMemo(() => processing.filter((r: any) => posted(r.tallyPostingStatus)).map((r: any) => {
+  const rows = useMemo(() => processing.filter((r: any) => posted(r.tallyPostingStatus) && !hidden.includes(r.id)).map((r: any) => {
     const stage = stageOf(r.machineName);
     const job: any = jobById.get(r.productionId) || {};
     return { r, stage, unit: stage === "Printing" ? "Unit-2" : "Unit-1", item: r.itemName || job.remarks || "-", erp: String(r.erp || job.erpCode || "-") };
-  }), [processing, jobById]);
+  }), [processing, jobById, hidden]);
 
   const counts = useMemo(() => ({ "": rows.length, "Corrugation Liner": rows.filter((x) => x.stage === "Corrugation Liner").length, Printing: rows.filter((x) => x.stage === "Printing").length }), [rows]);
   const filtered = useMemo(() => {
@@ -80,6 +88,20 @@ export function MfjTallyPosted() {
     XLSX.writeFile(book, `Tally_Posted_MFJ_${today}.xlsx`);
   };
 
+  const undoGroup = undoRow ? rows.filter((x) => undoRow.r.tallyVoucherNo ? x.r.tallyVoucherNo === undoRow.r.tallyVoucherNo && day(x.r.tallyVoucherDate) === day(undoRow.r.tallyVoucherDate) : x.r.id === undoRow.r.id) : [];
+  const doUndo = async () => {
+    if (!undoRow) return;
+    setUndoBusy(true);
+    try {
+      const res = await fetch("/api/production-processing/undo-tally", { method: "POST", headers: { "Content-Type": "application/json", ...getDataAuthHeaders() }, body: JSON.stringify({ id: undoRow.r.id, reason: undoReason.trim(), deletedInTally: undoDeleted }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Undo failed.");
+      setHidden((p) => [...p, ...undoGroup.map((x) => x.r.id)]);
+      setUndoRow(null);
+      alert(`Voucher ${body.voucher || "-"} undone: ${body.count} job(s) are back to Pending on Manufacturing Journal.`);
+    } catch (e) { alert((e as Error).message); } finally { setUndoBusy(false); }
+  };
+
   const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase text-white";
   const TD = "border border-black px-2 py-2 text-xs text-black";
   const LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
@@ -117,10 +139,10 @@ export function MfjTallyPosted() {
         <div className="overflow-auto rounded border-2 border-black bg-white">
           <table className="min-w-[1200px] w-full border-collapse">
             <thead className="sticky top-0 bg-green-700"><tr>
-              {H("Date", "date")}{H("Job No", "jobNo")}{H("Unit", "unit")}{H("Item Name", "item")}{H("ERP", "erp")}{H("Stage", "stage")}{H("Quantity", "qty", "right")}{H("Posted On", "posted")}{H("Tally Voucher No", "vchNo")}{H("Voucher Date", "vchDate")}{H("Remark", "remark")}
+              {H("Date", "date")}{H("Job No", "jobNo")}{H("Unit", "unit")}{H("Item Name", "item")}{H("ERP", "erp")}{H("Stage", "stage")}{H("Quantity", "qty", "right")}{H("Posted On", "posted")}{H("Tally Voucher No", "vchNo")}{H("Voucher Date", "vchDate")}{H("Remark", "remark")}{isSystemAdmin ? <th className={TH}>Action</th> : null}
             </tr></thead>
             <tbody>
-              {sorted.length === 0 ? <tr><td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted Manufacturing Journal found.</td></tr> : sorted.map((x) => (
+              {sorted.length === 0 ? <tr><td colSpan={isSystemAdmin ? 12 : 11} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted Manufacturing Journal found.</td></tr> : sorted.map((x) => (
                 <tr key={x.r.id} className="hover:bg-slate-50">
                   <td className={`${TD} whitespace-nowrap`}>{formatDate(day(x.r.date))}</td>
                   <td className={`${TD} whitespace-nowrap font-black text-blue-800`}>{x.r.jobNo}</td>
@@ -133,12 +155,35 @@ export function MfjTallyPosted() {
                   <td className={`${TD} whitespace-nowrap text-center font-black`}>{x.r.tallyVoucherNo || "-"}</td>
                   <td className={`${TD} whitespace-nowrap`}>{x.r.tallyVoucherDate ? formatDate(day(x.r.tallyVoucherDate)) : "-"}</td>
                   <td className={`${TD} max-w-[260px] break-words`}>{x.r.tallyPostingRemark || "-"}</td>
+                  {isSystemAdmin ? <td className={`${TD} whitespace-nowrap text-center`}><div className="flex items-center justify-center gap-1">
+                    <button type="button" onClick={() => { setUndoRow(x); setUndoReason(""); setUndoDeleted(false); }} title="Undo Tally posting (whole voucher)" className="rounded border-2 border-red-700 bg-red-600 p-1.5 text-white hover:bg-red-700"><Undo2 size={14} /></button>
+                    <button type="button" disabled title="Undo Tally posting first, then edit from Manufacturing Journal" className="cursor-not-allowed rounded border border-slate-300 p-1.5 text-slate-300"><Pencil size={14} /></button>
+                  </div></td> : null}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+
+      {undoRow ? (
+        <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded border-2 border-black bg-white p-4 shadow-xl">
+            <h3 className="mb-1 text-lg font-black uppercase text-red-700">Undo Tally Posting</h3>
+            <p className="mb-3 text-sm font-bold">Voucher <span className="text-red-700">{undoRow.r.tallyVoucherNo || "-"}</span> · {undoRow.r.tallyVoucherDate ? formatDate(day(undoRow.r.tallyVoucherDate)) : "-"} · <span className="text-red-700">{undoGroup.length} job(s)</span> · Qty {undoGroup.reduce((s2, x) => s2 + Number(x.r.qty || 0), 0).toLocaleString("en-IN")}</p>
+            <div className="mb-3 max-h-48 overflow-auto rounded border border-black text-xs">
+              <table className="w-full border-collapse"><tbody>{undoGroup.map((x) => <tr key={x.r.id}><td className="border border-slate-300 px-2 py-1 font-bold">{x.r.jobNo}</td><td className="border border-slate-300 px-2 py-1">{x.item}</td><td className="border border-slate-300 px-2 py-1 text-right">{Number(x.r.qty || 0).toLocaleString("en-IN")}</td></tr>)}</tbody></table>
+            </div>
+            <label className="mb-1 block text-[11px] font-black uppercase">Reason *</label>
+            <textarea value={undoReason} onChange={(e) => setUndoReason(e.target.value)} rows={3} className="mb-3 w-full rounded border-2 border-black p-2 text-sm" />
+            <label className="mb-4 flex items-start gap-2 text-sm font-bold"><input type="checkbox" checked={undoDeleted} onChange={(e) => setUndoDeleted(e.target.checked)} className="mt-1 h-4 w-4 accent-red-600" /> I have deleted voucher {undoRow.r.tallyVoucherNo || ""} in Tally.</label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setUndoRow(null)} className="rounded border-2 border-black bg-white px-4 py-2 text-sm font-black uppercase">Cancel</button>
+              <button type="button" disabled={undoBusy || !undoReason.trim() || !undoDeleted} onClick={doUndo} className="rounded border-2 border-black bg-red-600 px-4 py-2 text-sm font-black uppercase text-white disabled:opacity-40">{undoBusy ? "Undoing…" : `Undo ${undoGroup.length} job(s)`}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

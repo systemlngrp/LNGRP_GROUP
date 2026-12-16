@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import * as XLSX from "xlsx";
-import { Download, RotateCcw, Search } from "lucide-react";
+import { Download, RotateCcw, Search, Pencil } from "lucide-react";
 import { useData } from "../hooks/useData";
 import { Firm, Machine, MaterialIssueReelLine, MaterialReturnReelLine, Production, ProductionProcessing } from "../types";
 import { MachineTabs } from "../components/MachineTabs";
@@ -21,6 +21,7 @@ type JournalRow = ProductionProcessing & { reels: "Settled" | "Return pending" |
 const stageNames = ["Corrugation Liner", "Printing"] as const;
 const normalize = (value: unknown) => String(value || "").trim().toLowerCase();
 
+import { useNavigate } from "react-router-dom";
 export function ManufacturingJournal() {
   const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "manufacturing-journal-processing" });
   const [productions] = useData<Production>("productions", [], { firmScope: "all", storageKey: "manufacturing-journal-productions" });
@@ -39,6 +40,9 @@ export function ManufacturingJournal() {
   const [stageFilter, setStageFilter] = useState("");
   const [tallyFilter, setTallyFilter] = useState("");
   const [reelFilter, setReelFilter] = useState("");
+  const navigate = useNavigate();
+  const { user: mjUser } = useAuth();
+  const mjSystemAdmin = mjUser?.role === "Admin" && [mjUser?.userId, mjUser?.email].some((v) => String(v || "").trim().toLowerCase() === "system.lngrp.in");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
 
@@ -129,7 +133,7 @@ export function ManufacturingJournal() {
         </div>
     </div>
     <MachineTabs tabs={stageTabs} value={stageFilter} onChange={(value) => { setStageFilter(value); setPage(1); }} allCount={allStageRows.length} />
-    <div className="overflow-x-auto rounded border border-black bg-white"><table className="min-w-full border-collapse"><thead><tr className="bg-slate-100 text-xs font-black uppercase text-black">{[["Date", "date"], ["Job No", "jobNo"], ["Unit / Firm", "unitFirm"], ["Item Name", "itemName"], ["ERP", "erp"], ["Stage", "machineName"], ["Shift", "shift"], ["Quantity", "qty"], ["Operator", "operatorName"], ["Completion", "completionStatus"], ["Reels", "reels"], ["Tally Posting", "tallyPostingStatus"]].map(([heading, key]) => <th key={heading} className="border border-black px-2 py-2"><SortHeader label={heading} sortKey={key} sort={sort} onToggle={toggleSort} align="center" /></th>)}</tr></thead><tbody>{pageRows.length === 0 ? <tr><td colSpan={12} className="h-16" aria-label="No records" /></tr> : pageRows.map((row) => <tr key={row.id} className="divide-x divide-black"><td className="border border-black px-2 py-2 text-sm whitespace-nowrap">{formatDate(row.date)}</td><td className="border border-black px-2 py-2 text-sm font-bold whitespace-nowrap">{row.jobNo}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.unit} - {row.firmName}</td><td className="border border-black px-2 py-2 text-sm">{row.itemName}</td><td className="border border-black px-2 py-2 text-sm">{row.erp}</td><td className="border border-black px-2 py-2 text-sm">{row.machineName}</td><td className="border border-black px-2 py-2 text-sm">{row.shift || "Day"}</td><td className="border border-black px-3 py-3 text-right text-sm font-bold">{Number(row.qty || 0).toLocaleString()}</td><td className="border border-black px-2 py-2 text-sm">{row.operatorName || "-"}</td><td className="border border-black px-2 py-2 text-sm">{completionStatusLabel(row.completionStatus)}</td><td className={`border border-black px-2 py-2 text-xs font-black whitespace-nowrap ${row.reels === "Settled" ? "text-emerald-700" : row.reels === "Return pending" ? "bg-amber-100 text-amber-800" : row.reels === "No reel issue" ? "bg-red-100 text-red-700" : "text-slate-400"}`}>{row.reels}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.tallyPostingStatus || "Pending"}</td></tr>)}</tbody></table></div>
+    <div className="overflow-x-auto rounded border border-black bg-white"><table className="min-w-full border-collapse"><thead><tr className="bg-slate-100 text-xs font-black uppercase text-black">{[["Date", "date"], ["Job No", "jobNo"], ["Unit / Firm", "unitFirm"], ["Item Name", "itemName"], ["ERP", "erp"], ["Stage", "machineName"], ["Shift", "shift"], ["Quantity", "qty"], ["Operator", "operatorName"], ["Completion", "completionStatus"], ["Reels", "reels"], ["Tally Posting", "tallyPostingStatus"]].map(([heading, key]) => <th key={heading} className="border border-black px-2 py-2"><SortHeader label={heading} sortKey={key} sort={sort} onToggle={toggleSort} align="center" /></th>)}</tr></thead><tbody>{pageRows.length === 0 ? <tr><td colSpan={12} className="h-16" aria-label="No records" /></tr> : pageRows.map((row) => <tr key={row.id} className="divide-x divide-black"><td className="border border-black px-2 py-2 text-sm whitespace-nowrap">{formatDate(row.date)}</td><td className="border border-black px-2 py-2 text-sm font-bold whitespace-nowrap"><div className="flex items-center gap-1.5">{row.jobNo}{mjSystemAdmin && !["posted", "completed"].includes(String(row.tallyPostingStatus || "").trim().toLowerCase()) ? <button type="button" onClick={() => navigate(`/production-processing/master?edit=${row.id}`)} title="Edit entry" className="rounded border border-black p-1 hover:bg-slate-100"><Pencil size={12} /></button> : null}</div></td><td className="border border-black px-2 py-2 text-sm font-bold">{row.unit} - {row.firmName}</td><td className="border border-black px-2 py-2 text-sm">{row.itemName}</td><td className="border border-black px-2 py-2 text-sm">{row.erp}</td><td className="border border-black px-2 py-2 text-sm">{row.machineName}</td><td className="border border-black px-2 py-2 text-sm">{row.shift || "Day"}</td><td className="border border-black px-3 py-3 text-right text-sm font-bold">{Number(row.qty || 0).toLocaleString()}</td><td className="border border-black px-2 py-2 text-sm">{row.operatorName || "-"}</td><td className="border border-black px-2 py-2 text-sm">{completionStatusLabel(row.completionStatus)}</td><td className={`border border-black px-2 py-2 text-xs font-black whitespace-nowrap ${row.reels === "Settled" ? "text-emerald-700" : row.reels === "Return pending" ? "bg-amber-100 text-amber-800" : row.reels === "No reel issue" ? "bg-red-100 text-red-700" : "text-slate-400"}`}>{row.reels}</td><td className="border border-black px-2 py-2 text-sm font-bold">{row.tallyPostingStatus || "Pending"}</td></tr>)}</tbody></table></div>
     <ClientPagination page={page} pageSize={pageSize} totalItems={totalItems} onPageChange={setPage} onPageSizeChange={setPageSize} />
   </div>;
 }

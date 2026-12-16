@@ -9,7 +9,7 @@ import { useData } from "../hooks/useData";
 import { Firm, Machine, OrderSchedule, Production, ProductionProcessing } from "../types";
 import { Pencil, Save, Search, Trash2, X } from "lucide-react";
 import { TableControls } from "../components/TableControls";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { formatDate } from "../lib/serial";
 import { normalizeMachineName } from "../lib/productionMachineNames";
 import { completionStatusLabel, usesPartFullProgress } from "../lib/productionProcessingProgress";
@@ -105,6 +105,19 @@ export function ProductionProcessingMaster() {
       printingWastage: printingWastageDraftFromEntry(item),
     });
   };
+
+  // Opened from Manufacturing Journal with ?edit=<entry id>: open that entry for editing.
+  const [routeParams] = useSearchParams();
+  const routeEditId = routeParams.get("edit") || "";
+  const [routeEditDone, setRouteEditDone] = useState(false);
+  useEffect(() => {
+    if (!routeEditId || routeEditDone) return;
+    const item = processing.find((entry) => entry.id === routeEditId);
+    if (!item) return;
+    setRouteEditDone(true);
+    setSearchTerm(String(item.jobNo || ""));
+    startEdit(item);
+  }, [routeEditId, routeEditDone, processing]);
 
   const cancelEdit = () => {
     setEditingId(null);
