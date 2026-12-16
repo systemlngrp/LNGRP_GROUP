@@ -1,0 +1,212 @@
+import React, { Fragment, useMemo, useState } from "react";
+import * as XLSX from "xlsx";
+import { ChevronDown, ChevronRight, Download, Search } from "lucide-react";
+import { useData } from "../hooks/useData";
+import { useNpdItemNames } from "../hooks/useNpdItems";
+import { Spinner } from "../components/Spinner";
+import { FirmTabs, countByFirm } from "../components/FirmTabs";
+import { SortHeader, useTableSort } from "../lib/tableSort";
+import { formatDate } from "../lib/serial";
+import type { Firm, Material, MaterialIn, Supplier } from "../types";
+
+/**
+ * Owner, 16-Dec-2026: Material Receipt › Tally Posted MRR — read-only list of
+ * MRRs successfully posted to Tally (status Completed), newest posting first.
+ */
+const money = (v: number) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const day = (v?: string) => String(v || "").slice(0, 10);
+const lineValue = (l: any) => Number(l.actualValue ?? l.value ?? Number(l.qty || 0) * Number(l.rate || 0)) || 0;
+const fmtStamp = (v?: string) => {
+  if (!v) return "";
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? v : d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+};
+
+export function MrrTallyPosted() {
+  const [materialIn, , loading] = useData<MaterialIn>("material-in", [], {
+    firmScope: "all",
+    endpointOverride: "/api/material-in?status=Completed",
+    storageKey: "material-in-tally-posted",
+  });
+  const [materials] = useData<Material>("materials", []);
+  const npdItems = useNpdItemNames();
+  const [suppliers] = useData<Supplier>("suppliers", []);
+  const [firms] = useData<Firm>("firms", []);
+  const [firmTab, setFirmTab] = useState("");
+  const [search, setSearch] = useState("");
+  const [dateBy, setDateBy] = useState<"posted" | "mrr">("posted");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [open, setOpen] = useState<string[]>([]);
+
+  const itemName = useMemo(() => {
+    const map = new Map<string, string>();
+    [...(materials as any[]), ...(npdItems as any[])].forEach((r) => { if (!map.has(r.id)) map.set(r.id, r.name); });
+    return (id: string) => map.get(id) || "Unknown";
+  }, [materials, npdItems]);
+  const supplierName = useMemo(() => {
+    const map = new Map(suppliers.map((s: any) => [s.id, s.name]));
+    return (id: string) => map.get(id) || id || "";
+  }, [suppliers]);
+  const firmName = useMemo(() => {
+    const map = new Map(firms.map((f) => [f.id, (f as any).shortName || f.firmName]));
+    return (m: MaterialIn) => map.get(String(m.firmId || "")) || m.firmName || "";
+  }, [firms]);
+
+  const rows = useMemo(() => materialIn
+    .filter((m) => m.status === "Completed")
+    .map((m) => {
+      const lines = m.lines || [];
+      const total = Number((m as any).totalInvoiceValueAfterGst) || Number((m as any).totalInvoiceValue) || lines.reduce((s, l) => s + lineValue(l), 0);
+      return { m, lines, total, party: supplierName(m.supplierId), firm: firmName(m), posted: m.tallyTimestamp || "" };
+    }), [materialIn, supplierName, firmName]);
+
+  const firmCounts = useMemo(() => countByFirm(rows, (r) => r.m.firmId), [rows]);
+  const filtered = useMemo(() => {
+    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return rows.filter((r) => {
+      if (firmTab && r.m.firmId !== firmTab) return false;
+      const d = dateBy === "posted" ? day(r.posted) : day(r.m.date);
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      if (!words.length) return true;
+      const text = [r.m.transactionNo, r.party, r.m.invoiceNo, r.firm, r.m.mrrType, r.lines.map((l) => itemName(l.itemId)).join(" ")].join(" ").toLowerCase();
+      return words.every((w) => text.includes(w));
+    });
+  }, [rows, firmTab, search, dateBy, fromDate, toDate, itemName]);
+
+  const { sorted, sort, toggle } = useTableSort(filtered, (r, key) => {
+    switch (key) {
+      case "firm": return r.firm;
+      case "mrrNo": return String(r.m.transactionNo || "");
+      case "mrrDate": return day(r.m.date);
+      case "party": return r.party;
+      case "total": return r.total;
+      case "posted": return r.posted;
+      default: return "";
+    }
+  }, [], { key: "posted", direction: "desc" });
+
+  const today = todayIso();
+  const month = today.slice(0, 7);
+  const scoped = firmTab ? rows.filter((r) => r.m.firmId === firmTab) : rows;
+  const tiles = [
+    { label: "Posted today", value: scoped.filter((r) => day(r.posted) === today).length, cls: "bg-green-700 text-white" },
+    { label: "Posted this month", value: scoped.filter((r) => day(r.posted).slice(0, 7) === month).length, cls: "bg-indigo-700 text-white" },
+    { label: "Total posted", value: scoped.length, cls: "bg-slate-800 text-white" },
+    { label: "Showing", value: filtered.length, cls: "bg-white text-black" },
+  ];
+
+  const exportExcel = () => {
+    const data = sorted.flatMap((r) => (r.lines.length ? r.lines : [null]).map((l: any) => ({
+      Firm: r.firm,
+      "MRR No": r.m.transactionNo,
+      "MRR Date": day(r.m.date),
+      "MRR Type": r.m.mrrType || "",
+      Party: r.party,
+      "Invoice No": r.m.invoiceNo || "",
+      "Invoice Date": day(r.m.invDate),
+      "MRR Total": Math.round(r.total * 100) / 100,
+      "Posted On": fmtStamp(r.posted),
+      Item: l ? itemName(l.itemId) : "",
+      Qty: l ? Number(l.qty || 0) : "",
+      UOM: l ? l.uom || "" : "",
+      Rate: l ? Number(l.rate || 0) : "",
+      Value: l ? Math.round(lineValue(l) * 100) / 100 : "",
+    })));
+    const sheet = XLSX.utils.json_to_sheet(data);
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, sheet, "Tally Posted MRR");
+    XLSX.writeFile(book, `Tally_Posted_MRR_${today}.xlsx`);
+  };
+
+  const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase text-white";
+  const TD = "border border-black px-2 py-2 text-xs text-black";
+  const LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
+        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Tally Posted MRR</h2>
+        <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50"><Download size={14} /> Export Excel</button>
+      </div>
+
+      <FirmTabs firms={firms} counts={firmCounts} value={firmTab} onChange={setFirmTab} />
+
+      <div className="space-y-3 rounded border border-black bg-white p-3">
+        <div className="relative w-full"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input type="text" placeholder="Search MRR No, party, invoice no, item" value={search} onChange={(e) => setSearch(e.target.value)} className="w-full rounded border-2 border-black bg-white py-2 pl-9 pr-3 text-sm focus:border-indigo-600 focus:outline-none" /></div>
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+          <div><span className={LABEL}>Date By</span><select value={dateBy} onChange={(e) => setDateBy(e.target.value as any)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="posted">Posted Date</option><option value="mrr">MRR Date</option></select></div>
+          <div><span className={LABEL}>From Date</span><input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></div>
+          <div><span className={LABEL}>To Date</span><input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        {tiles.map((t) => <div key={t.label} className={`rounded border-2 border-black p-3 text-center ${t.cls}`}><div className="text-[11px] font-black uppercase">{t.label}</div><div className="text-2xl font-black">{t.value}</div></div>)}
+      </div>
+
+      {loading && !rows.length ? <div className="flex justify-center py-10"><Spinner /></div> : (
+        <div className="overflow-auto rounded border-2 border-black bg-white">
+          <table className="min-w-[1150px] w-full border-collapse">
+            <thead className="sticky top-0 bg-green-700">
+              <tr>
+                <th className={TH} />
+                <th className={TH}><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}><SortHeader label="MRR No" sortKey="mrrNo" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}><SortHeader label="MRR Date" sortKey="mrrDate" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}>MRR Type</th>
+                <th className={TH}><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}>Invoice No / Date</th>
+                <th className={TH}><SortHeader label="Total Amount" sortKey="total" sort={sort} onToggle={toggle} align="right" /></th>
+                <th className={TH}><SortHeader label="Posted On" sortKey="posted" sort={sort} onToggle={toggle} /></th>
+                <th className={TH}>Remark</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.length === 0 ? (
+                <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
+              ) : sorted.map((r) => {
+                const isOpen = open.includes(r.m.id);
+                return (
+                  <Fragment key={r.m.id}>
+                    <tr className="hover:bg-slate-50">
+                      <td className={`${TD} w-8 text-center`}><button type="button" onClick={() => setOpen((p) => isOpen ? p.filter((x) => x !== r.m.id) : [...p, r.m.id])} title="Show items">{isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button></td>
+                      <td className={`${TD} whitespace-nowrap font-bold`}>{r.firm}</td>
+                      <td className={`${TD} whitespace-nowrap font-black text-blue-800`}>{r.m.transactionNo}</td>
+                      <td className={`${TD} whitespace-nowrap`}>{formatDate(day(r.m.date))}</td>
+                      <td className={`${TD} whitespace-nowrap`}>{r.m.mrrType || "-"}</td>
+                      <td className={`${TD} uppercase`}>{r.party}</td>
+                      <td className={`${TD} whitespace-nowrap`}>{r.m.invoiceNo || "-"}{r.m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.invDate))}</div> : null}</td>
+                      <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.total)}</td>
+                      <td className={`${TD} whitespace-nowrap font-bold text-green-800`}>{fmtStamp(r.posted) || "-"}</td>
+                      <td className={`${TD} max-w-[260px] break-words`}>{r.m.tallySyncRemark || "-"}</td>
+                    </tr>
+                    {isOpen && (
+                      <tr><td colSpan={10} className="border border-black bg-slate-50 p-2">
+                        <table className="w-full max-w-[860px] border-collapse bg-white text-xs">
+                          <thead><tr className="bg-slate-200">{["#", "Item", "Qty", "UOM", "Rate", "Value"].map((h) => <th key={h} className="border border-slate-400 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
+                          <tbody>{r.lines.map((l: any, i) => (
+                            <tr key={i}>
+                              <td className="border border-slate-300 px-2 py-1">{i + 1}</td>
+                              <td className="border border-slate-300 px-2 py-1 font-semibold">{itemName(l.itemId)}</td>
+                              <td className="border border-slate-300 px-2 py-1 text-right">{Number(l.qty || 0).toLocaleString("en-IN")}</td>
+                              <td className="border border-slate-300 px-2 py-1">{l.uom || "-"}</td>
+                              <td className="border border-slate-300 px-2 py-1 text-right">{Number(l.rate || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}</td>
+                              <td className="border border-slate-300 px-2 py-1 text-right">{money(lineValue(l))}</td>
+                            </tr>
+                          ))}</tbody>
+                        </table>
+                      </td></tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}

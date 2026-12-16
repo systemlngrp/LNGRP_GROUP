@@ -97,6 +97,7 @@ const materialReceiptItems: NavItem[] = [
   { name: "Material Receipt (Itemized)", href: "/material-in/item-master", icon: Database },
   { name: "Pending MRR Approvals", href: "/material-receipt/approvals", icon: CheckCircle, countKey: "/material-receipt/approvals" },
   { name: "Tally Posting", href: "/material-receipt/tally-posting", icon: FileText },
+  { name: "Tally Posted MRR", href: "/material-receipt/tally-posted", icon: CheckCircle },
 ];
 
 const materialIssueItems: NavItem[] = [

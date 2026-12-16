@@ -193,6 +193,7 @@ const PendingPhpLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLo
 const PendingPlateLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPlateLoadingTallyPosting })));
 const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage").then((module) => ({ default: module.PendingLoadingWastage })));
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
+const MrrTallyPosted = lazy(() => import("./pages/MrrTallyPosted").then((module) => ({ default: module.MrrTallyPosted })));
 const BillingPendingEInvoice = lazy(() => import("./pages/BillingPendingEInvoice").then((module) => ({ default: module.BillingPendingEInvoice })));
 const BillingPendingTally = lazy(() => import("./pages/BillingPendingTally").then((module) => ({ default: module.BillingPendingTally })));
 const InvoicesMaster = lazy(() => import("./pages/InvoicesMaster").then((module) => ({ default: module.InvoicesMaster })));
@@ -389,6 +390,7 @@ export default function App() {
           <Route path="material-receipt/pending-accounts-approval" element={<PendingAccountsApproval />} />
           <Route path="material-receipt/pending-md-approval" element={<PendingMDApproval />} />
           <Route path="material-receipt/tally-posting" element={<TallyPosting />} />
+          <Route path="material-receipt/tally-posted" element={<MrrTallyPosted />} />
           <Route path="material-receipt/pending-tally" element={<PendingTallyEntry />} />
           <Route path="material-receipt/pending-debit-note" element={<PendingDebitNote />} />
           <Route path="material-receipt/pending-credit-note" element={<PendingCreditNote />} />
