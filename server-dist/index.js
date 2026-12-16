@@ -4762,6 +4762,10 @@ async function ensureInterFirmSchema(db, database) {
         await ensureColumnExists(db, database, "material_in", "tallyVoucherDate", "VARCHAR(50) NULL");
     }
     catch { }
+    try {
+        await ensureColumnExists(db, database, "material_in", "tallyUndoLog", "TEXT NULL");
+    }
+    catch { }
     // Tally read-back columns (filled by a separate Tally fetch code; shown in Billing Master).
     try {
         await ensureColumnExists(db, database, "invoices", "tallyInvoiceValue", "DECIMAL(16,2) NULL");
@@ -19625,6 +19629,52 @@ app.post("/api/invoices/:id/manual-tally", async (req, res) => {
 // The invoice goes back to Pending Tally Posting ON HOLD, so it can be edited; the Tally
 // connector does not pick it up until it is released. The old Tally details are logged.
 const isSystemAdminUser = (user) => Boolean(user) && user.role === "Admin" && [user.userId, user.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
+// Owner, 16-Dec-2026: Tally Posted MRR › Undo Tally Posting (System Admin only).
+// The voucher must already be deleted in Tally; the MRR goes back to Pending Tally.
+app.post("/api/material-in/:id/undo-tally", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!isSystemAdminUser(user))
+        return res.status(403).json({ error: "Only System Admin can undo a Tally posting." });
+    const id = String(req.params.id || "").trim();
+    const reason = String(req.body?.reason || "").trim();
+    if (!reason)
+        return res.status(400).json({ error: "Enter the reason for undoing the Tally posting." });
+    if (req.body?.deletedInTally !== true)
+        return res.status(400).json({ error: "First delete the voucher in Tally, then tick the confirmation." });
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "DB connection not available" });
+        const [rows] = await db.query("SELECT * FROM `material_in` WHERE id = ? LIMIT 1", [id]);
+        const mrr = rows[0];
+        if (!mrr)
+            return res.status(404).json({ error: "MRR not found." });
+        if (String(mrr.status || "") !== "Completed")
+            return res.status(409).json({ error: "This MRR is not posted to Tally." });
+        const who = String(user.name || user.userId || "System Admin");
+        const now = new Date().toISOString();
+        let log = [];
+        try {
+            const parsed = JSON.parse(String(mrr.tallyUndoLog || "[]"));
+            if (Array.isArray(parsed))
+                log = parsed;
+        }
+        catch {
+            log = [];
+        }
+        log.push({ at: now, by: who, reason, tallyTimestamp: mrr.tallyTimestamp || "", tallyVoucherNo: mrr.tallyVoucherNo || "", tallyVoucherDate: mrr.tallyVoucherDate || "", tallySyncRemark: mrr.tallySyncRemark || "" });
+        const remark = `Tally posting undone by ${who} on ${now.slice(0, 10)} (was voucher ${mrr.tallyVoucherNo || "-"}): ${reason}`;
+        await db.query("UPDATE `material_in` SET `status` = 'Pending Tally', `tallyTimestamp` = NULL, `tallyVoucherNo` = NULL, `tallyVoucherDate` = NULL, `tallySyncRemark` = ?, `tallyUndoLog` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [remark, JSON.stringify(log), who, now, id]);
+        publishRealtimeDataChange(["material_in"]);
+        return res.json({ ok: true, transactionNo: mrr.transactionNo || "" });
+    }
+    catch (error) {
+        console.error("[mrr undo-tally] failed", error.message);
+        return res.status(500).json({ error: "Unable to undo the Tally posting." });
+    }
+});
 app.post("/api/invoices/:id/undo-tally", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
