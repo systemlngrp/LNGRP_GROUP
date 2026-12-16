@@ -468,7 +468,7 @@ export function MaterialIssueForm() {
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(String(body?.error || "AI read failed."));
       const draft = body.draft || {};
-      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date)) && !lockDate) setDate(String(draft.date));
+      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date)) && (() => { const diff = (Date.now() - new Date(`${String(draft.date)}T00:00:00`).getTime()) / 86400000; return diff >= -1 && diff <= 60; })() && !lockDate) setDate(String(draft.date));
       if (issueType === "Job" && draft.jobNo && !productionId) {
         const want = aiNorm(String(draft.jobNo).split("/").pop());
         const job = productions.find((p) => p.status !== "Cancelled" && aiNorm(String(p.transactionNo || "").split("/").pop()) === want);

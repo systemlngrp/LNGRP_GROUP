@@ -16,12 +16,15 @@ import {
   MaterialReturnReelLine,
   Production,
   Firm,
+  MaterialFirmOpening,
 } from "../types";
+import { getFirmDisplayName } from "../lib/firmDisplay";
+import { useAuth } from "../auth/AuthContext";
 import { generateTransactionNo } from "../lib/serial";
 import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 
-import { calculateMaterialIssueAmount, getReturnableReelLinesForJob, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
+import { calculateMaterialIssueAmount, getMaterialLoadedQtyByMaterial, getNonReelAvailableQty, getReturnableReelLinesForJob, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
 import {
   buildProductionCorrugatedSheetUsageMap,
   buildProductionMaterialUsageMap,
@@ -31,7 +34,7 @@ import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { findUnitOneFirm } from "../lib/unitOneFirm";
 
 type ReturnMaterialOption = Material & { isNpdConsumableItem?: boolean; npdSourceId?: string; rate?: number };
-type ReturnLineDraft = { id: string; materialId: string; qty: number; uom: string; isReel: boolean; lastPurchaseRate?: number; openingRate?: number; rate?: number; amount?: number };
+type ReturnLineDraft = { id: string; materialId: string; qty: number; uom: string; isReel: boolean; firmId?: string; lastPurchaseRate?: number; openingRate?: number; rate?: number; amount?: number };
 
 function isConsumableNpdItem(value: unknown) {
   if (typeof value === "boolean") return value;
@@ -42,7 +45,12 @@ function isConsumableNpdItem(value: unknown) {
 
 export function MaterialReturnForm() {
 
-  const [materials] = useData<Material>("materials", []);
+  const [materials, setMaterials] = useData<Material>("materials", []);
+  const [materialGroups] = useData<any>("material-groups", []);
+  const [units] = useData<any>("units", []);
+  const [settingsRows] = useData<any>("settings", []);
+  const { canOpenPage } = useAuth();
+  const canAddMaterial = canOpenPage("/masters/materials");
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   // Read-only: receipt lines, firm and date (reel rate, latest purchase rate).
   const [materialIn] = useData<MaterialIn>("material-in", [], { fields: ["lines", "firmId", "timestamp", "date"] });
@@ -63,7 +71,9 @@ export function MaterialReturnForm() {
   const [currentMaterialId, setCurrentMaterialId] = useState("");
   const [currentQty, setCurrentQty] = useState<number | "">("");
   // Owner, 16-Dec-2026: editable rows like the Daily Consumption Form.
-  const blankLine = (): ReturnLineDraft => ({ id: crypto.randomUUID(), materialId: "", qty: 0, uom: "", isReel: false });
+  const blankLine = (firmId = ""): ReturnLineDraft => ({ id: crypto.randomUUID(), materialId: "", qty: 0, uom: "", isReel: false, firmId });
+  const [materialFirmOpenings] = useData<MaterialFirmOpening>("material-firm-openings", [], { endpointOverride: "/api/material-firm-openings?firmId=all", firmScope: "all", cacheToLocalStorage: false });
+  const [loadingSlipsForStock] = useData<any>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
   const [lines, setLines] = useState<ReturnLineDraft[]>(() => [blankLine()]);
   const [returnQtyDrafts, setReturnQtyDrafts] = useState<Record<string, Record<string, string>>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -249,13 +259,58 @@ export function MaterialReturnForm() {
     });
   };
 
-  const addRow = () => setLines((prev) => [...prev, blankLine()]);
+  const addRow = () => setLines((prev) => [...prev, blankLine(prev[prev.length - 1]?.firmId || "")]);
+  // Current stock of a material in a firm (opening + receipts - issues + returns - loaded).
+  const stockFor = (materialId: string, firmId: string) => {
+    if (!materialId || !firmId) return null;
+    const fIn = materialIn.filter((e) => String(e.firmId || "").trim() === firmId);
+    const issueIds = new Set(materialIssues.filter((i) => String(i.firmId || "").trim() === firmId).map((i) => i.id));
+    const retIds = new Set(materialReturns.filter((r) => String(r.firmId || "").trim() === firmId).map((r) => r.id));
+    const opening = materialFirmOpenings.find((o) => o.materialId === materialId && String(o.firmId || "").trim() === firmId)?.openingQty;
+    const loaded = getMaterialLoadedQtyByMaterial(loadingSlipsForStock, { firmId }).get(String(materialId))?.get(firmId) || 0;
+    return round2(Math.max(0, getNonReelAvailableQty(materialId, fIn, materialIssueLines.filter((l) => issueIds.has(l.materialIssueId)), materialReturnLines.filter((l) => retIds.has(l.materialReturnId)), opening) - loaded));
+  };
+  // Owner, 15-Dec-2026: "+" next to Material creates a new (Other) material in Material Master and selects it.
+  const [newMat, setNewMat] = useState<null | { lineId: string; name: string; groupId: string; uom: string; hsn: string; saving: boolean }>(null);
+  const nextOtherErp = () => {
+    const start = Math.max(1, Number(settingsRows[0]?.otherMaterialErpStartNumber) || 1);
+    const highest = materials.filter((m) => m.type !== "Reel").reduce((max, m) => (/^\d{8}$/.test(String(m.erpCode || "").trim()) ? Math.max(max, Number(m.erpCode)) : max), 0);
+    return String(Math.max(start, highest + 1)).padStart(8, "0");
+  };
+  const openNewMaterial = (lineId: string) => {
+    const note = aiNote[lineId] || "";
+    const fromAi = note.match(/AI read: "([^"]*)"/)?.[1] || "";
+    setNewMat({ lineId, name: fromAi, groupId: "", uom: "", hsn: "", saving: false });
+  };
+  const saveNewMaterial = async () => {
+    if (!newMat) return;
+    const name = newMat.name.trim();
+    if (!name) { alert("Item Name is required."); return; }
+    if (!newMat.groupId) { alert("Item Group is required."); return; }
+    if (!newMat.uom) { alert("UOM is required."); return; }
+    const key = name.toUpperCase().replace(/\s+/g, " ");
+    const dup = materials.find((m) => String(m.name || "").toUpperCase().replace(/\s+/g, " ") === key);
+    if (dup) { alert(`"${dup.name}" already exists (ERP ${dup.erpCode || "-"}). Pick it from the list.`); return; }
+    const erpCode = nextOtherErp();
+    if (materials.some((m) => String(m.erpCode || "") === erpCode)) { alert("Could not make a new ERP code. Try again."); return; }
+    setNewMat({ ...newMat, saving: true });
+    const id = crypto.randomUUID();
+    const material = { id, type: "Other", erpCode, name, uom: newMat.uom, materialGroupId: newMat.groupId, hsnCode: newMat.hsn.trim() || null, active: "Yes", updatedBy: "System User", updateTimestamp: new Date().toISOString() } as unknown as Material;
+    try {
+      await setMaterials([material, ...materials]);
+      setLines((prev) => prev.map((l) => (l.id === newMat.lineId ? { ...l, materialId: id, uom: newMat.uom, isReel: false } : l)));
+      setNewMat(null);
+    } catch (error) {
+      alert(`Could not save the material: ${(error as Error).message}`);
+      setNewMat((cur) => (cur ? { ...cur, saving: false } : cur));
+    }
+  };
   const pickRowMaterial = (lineId: string, materialId: string) => {
     const material = getMaterial(materialId);
     if (material?.type === "Reel") {
       if (returnType !== "Job") { alert("Reels can only be returned against a job."); return; }
       if (!productionId) { alert("Please select a job first."); return; }
-      setLines((prev) => prev.map((l) => (l.id === lineId ? { ...l, materialId, qty: 0, uom: "KG", isReel: true } : l)));
+      setLines((prev) => prev.map((l) => (l.id === lineId ? { ...l, materialId, qty: 0, uom: "KG", isReel: true, firmId: unitOneFirm?.id || l.firmId } : l)));
       return;
     }
     setLines((prev) => prev.map((l) => (l.id === lineId ? { ...l, materialId, uom: material?.uom || "", isReel: false } : l)));
@@ -267,6 +322,7 @@ export function MaterialReturnForm() {
   const [aiFiles, setAiFiles] = useState<Array<{ id: string; name: string; mimeType: string; base64: string }>>([]);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiNote, setAiNote] = useState<Record<string, string>>({});
+  const aiDateOk = (d: unknown) => { const v = String(d || ""); if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false; const diff = (Date.now() - new Date(`${v}T00:00:00`).getTime()) / 86400000; return diff >= -1 && diff <= 60; };
   const aiNorm = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
   const aiReadFiles = (files?: FileList | null) => {
     Array.from(files || []).slice(0, Math.max(0, 8 - aiFiles.length)).forEach((file) => {
@@ -302,7 +358,7 @@ export function MaterialReturnForm() {
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(String(body?.error || "AI read failed."));
       const draft = body.draft || {};
-      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date))) setDate(String(draft.date));
+      if (aiDateOk(draft.date)) setDate(String(draft.date));
       if (returnType === "Job" && draft.jobNo && !productionId) {
         const want = aiNorm(String(draft.jobNo).split("/").pop());
         const job = productions.find((p) => aiNorm(String(p.transactionNo || "").split("/").pop()) === want);
@@ -313,6 +369,7 @@ export function MaterialReturnForm() {
       let added = 0; let unmatched = 0; let reels = 0;
       setLines((prev) => {
         const next = prev.filter((l) => l.materialId || Number(l.qty || 0) > 0).map((l) => ({ ...l }));
+        const aiFirm = prev[prev.length - 1]?.firmId || "";
         (Array.isArray(draft.lines) ? draft.lines : []).forEach((row: any) => {
           const qty = Number(row?.qty || 0);
           if (row?.isReel) { reels += 1; return; }
@@ -320,12 +377,12 @@ export function MaterialReturnForm() {
           const m = aiMatch(String(row?.itemName || ""), String(row?.erpCode || ""));
           if (m) {
             const same = next.find((l) => l.materialId === m.id && !l.isReel);
-            if (same) same.qty = round2(Number(same.qty || 0) + qty); else next.push({ id: crypto.randomUUID(), materialId: m.id, qty, uom: m.uom || "", isReel: false });
+            if (same) same.qty = round2(Number(same.qty || 0) + qty); else next.push({ id: crypto.randomUUID(), materialId: m.id, qty, uom: m.uom || "", isReel: false, firmId: aiFirm });
             added += 1;
           } else {
             const id = crypto.randomUUID();
             notes[id] = `AI read: "${String(row?.itemName || "").trim()}"${row?.uom ? ` (${row.uom})` : ""} – pick the material`;
-            next.push({ id, materialId: "", qty, uom: "", isReel: false });
+            next.push({ id, materialId: "", qty, uom: "", isReel: false, firmId: aiFirm });
             unmatched += 1;
           }
         });
@@ -345,10 +402,11 @@ export function MaterialReturnForm() {
     const half = lines.filter((l) => !l.isReel && ((l.materialId && !(Number(l.qty || 0) > 0)) || (!l.materialId && Number(l.qty || 0) > 0)));
     if (half.length) { alert("Every row needs both Material and Qty (or remove the row)."); return; }
     const filled = lines.filter((l) => l.materialId && (l.isReel || Number(l.qty || 0) > 0));
-    const ids = filled.map((l) => l.materialId);
+    const ids = filled.map((l) => `${l.isReel ? "reel" : l.firmId}|${l.materialId}`);
     const dupAt = ids.findIndex((id, i) => ids.indexOf(id) !== i);
-    if (dupAt >= 0) { alert(`${getMaterial(ids[dupAt])?.name || "A material"} is added twice. Put it in one row.`); return; }
+    if (dupAt >= 0) { alert(`${getMaterial(filled[dupAt].materialId)?.name || "A material"} is added twice for the same firm. Put it in one row.`); return; }
     if (!filled.length) { alert("Add at least one item."); return; }
+    if (filled.some((l) => !l.isReel && !l.firmId)) { alert("Pick the Firm in every row."); return; }
     // value non-reel rows now (qty may have been typed in the row)
     const lines_ = filled.map((l) => (l.isReel ? l : { ...l, uom: l.uom || getMaterial(l.materialId)?.uom || "", ...resolveReturnLineValuation(l.materialId, Number(l.qty || 0)) }));
     return submitLines(lines_);
@@ -388,31 +446,31 @@ export function MaterialReturnForm() {
         return;
       }
       const timestamp = new Date().toISOString();
-      const returnId = crypto.randomUUID();
-      const returnNo = generateTransactionNo(
-        "MRT",
-        materialReturns.map((row) => ({ transactionNo: row.returnNo, date: row.date })),
-        date
-      );
-
-      const entry: MaterialReturn = {
-        id: returnId,
-        firmId: lines.some((line) => line.isReel) ? unitOneFirm?.id : undefined,
-        firmName: undefined,
-        returnNo,
-        date,
-        returnType,
-        productionId: returnType === "Job" ? productionId : undefined,
-        jobNo: returnType === "Job" ? (selectedProduction?.transactionNo || "") : undefined,
-        remarks: remarks.trim() || undefined,
-        updatedBy: "System User",
-        updateTimestamp: timestamp,
-      };
+      // Owner, 16-Dec-2026: one return per firm (reels always Unit-I).
+      const firmOf = (line: ReturnLineDraft) => (line.isReel ? String(unitOneFirm?.id || "") : String(line.firmId || ""));
+      const firmGroups = [...new Set(lines.map(firmOf))];
+      const knownNos = materialReturns.map((row) => ({ transactionNo: row.returnNo, date: row.date }));
+      const entries: MaterialReturn[] = [];
+      const entryIdByFirm = new Map<string, string>();
+      firmGroups.forEach((fid) => {
+        const returnNo = generateTransactionNo("MRT", knownNos, date);
+        knownNos.push({ transactionNo: returnNo, date });
+        const id = crypto.randomUUID();
+        entryIdByFirm.set(fid, id);
+        entries.push({
+          id, firmId: fid || undefined, firmName: undefined, returnNo, date, returnType,
+          productionId: returnType === "Job" ? productionId : undefined,
+          jobNo: returnType === "Job" ? (selectedProduction?.transactionNo || "") : undefined,
+          remarks: remarks.trim() || undefined, updatedBy: "System User", updateTimestamp: timestamp,
+        });
+      });
+      const entry = entries[0];
 
       const nextLines: MaterialReturnLine[] = [];
       const nextReelLines: MaterialReturnReelLine[] = [];
 
       lines.forEach((line) => {
+        const returnId = entryIdByFirm.get(firmOf(line)) || entry.id;
         const returnLineId = crypto.randomUUID();
         const savedQty = round2(Number(line.qty || 0));
         let savedRate = round2(Number(line.rate || 0));
@@ -470,13 +528,13 @@ export function MaterialReturnForm() {
         }
       });
 
-      await setMaterialReturns([entry, ...materialReturns]);
+      await setMaterialReturns([...entries, ...materialReturns]);
       await setMaterialReturnLines([...materialReturnLines, ...nextLines]);
       if (nextReelLines.length > 0) {
         await setMaterialReturnReelLines([...materialReturnReelLines, ...nextReelLines]);
       }
       if (returnType === "Job" && productionId) {
-        const nextMaterialReturns = [entry, ...materialReturns];
+        const nextMaterialReturns = [...entries, ...materialReturns];
         const nextReturnLines = [...materialReturnLines, ...nextLines];
         const usageMap = buildProductionMaterialUsageMap(
           materialIssues,
@@ -512,7 +570,7 @@ export function MaterialReturnForm() {
       setAiNote({});
       setLines([]);
       setReturnQtyDrafts({});
-      alert("Material Return saved.");
+      alert(`Material Return saved: ${entries.map((e) => `${e.returnNo} (${firms.find((f) => f.id === e.firmId)?.firmName || "-"})`).join(", ")}`);
     } catch (error) {
       console.error("Failed to save material return:", error);
       alert("Failed to save material return.");
@@ -573,12 +631,15 @@ export function MaterialReturnForm() {
             <table className="w-full table-fixed border-collapse text-sm">
               <thead className="bg-slate-100">
                 <tr>
-                  <th className="w-[6%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
-                  <th className="w-[50%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
-                  <th className="w-[13%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
-                  <th className="w-[14%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
-                  <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
-                  <th className="w-[8%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Delete</th>
+                  <th className="w-[4%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
+                  <th className="w-[11%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
+                  <th className="w-[35%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
+                  <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
+                  <th className="w-[9%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Stock</th>
+                  <th className="w-[11%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
+                  <th className="w-[6%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
+                  <th className="w-[10%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Rate</th>
+                  <th className="w-[5%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Del</th>
                 </tr>
               </thead>
               <tbody>
@@ -588,16 +649,26 @@ export function MaterialReturnForm() {
                     <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
                       <td className="border border-black px-2 py-1">{index + 1}</td>
                       <td className="border border-black px-1 py-1">
-                        <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(v) => pickRowMaterial(line.id, v)} placeholder="Select Material..." /></div>
+                        {line.isReel ? <span className="text-xs font-bold">{unitOneFirm ? getFirmDisplayName(unitOneFirm) : "Unit-I"}</span> : (
+                          <select value={line.firmId || ""} onChange={(e) => setLines((prev) => prev.map((l) => (l.id === line.id ? { ...l, firmId: e.target.value } : l)))} className={`w-full rounded border-2 p-[6px] text-xs font-bold ${line.firmId ? "border-black bg-white" : "border-red-600 bg-red-50"}`}>
+                            <option value="">Firm…</option>
+                            {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
+                          </select>
+                        )}
+                      </td>
+                      <td className="border border-black px-1 py-1">
+                        <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(v) => pickRowMaterial(line.id, v)} placeholder="Select Material..." onAdd={canAddMaterial ? () => openNewMaterial(line.id) : undefined} /></div>
                         {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
                       </td>
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
+                      <td className="border border-black px-2 py-1 text-right font-bold">{(() => { if (line.isReel || !line.materialId || !line.firmId) return "-"; const st = stockFor(line.materialId, line.firmId); return st == null ? "-" : st.toLocaleString("en-IN"); })()}</td>
                       <td className="border border-black px-1 py-1">
                         {line.isReel ? <span className="block text-right text-xs font-bold text-slate-600">{line.qty.toFixed(2)} KG (reels below)</span> : (
                           <input type="number" min={0} step="any" value={line.qty ? line.qty : ""} onChange={(e) => setRowQty(line.id, e.target.value === "" ? 0 : parseFloat(e.target.value))} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (index === lines.length - 1) addRow(); } }} className="w-full rounded border-2 border-black p-[6px] text-right" />
                         )}
                       </td>
                       <td className="border border-black px-2 py-1">{line.isReel ? "KG" : (material?.uom || "-")}</td>
+                      <td className="border border-black px-2 py-1 text-right">{(() => { if (line.isReel || !line.materialId) return "-"; const v = resolveReturnLineValuation(line.materialId, Number(line.qty || 0) || 1); const amt = round2(Number(line.qty || 0) * Number(v.rate || 0)); return <><div className="font-bold">{Number(v.rate || 0).toFixed(2)}</div>{line.qty ? <div className="text-[10px] text-slate-500">₹{amt.toLocaleString("en-IN")}</div> : null}</>; })()}</td>
                       <td className="border border-black px-2 py-1 text-center">
                         <button type="button" onClick={() => removeRow(line.id)} className="text-red-600 hover:text-red-800" title="Remove row"><Trash2 size={16} /></button>
                       </td>
@@ -681,6 +752,28 @@ export function MaterialReturnForm() {
             {isSubmitting ? <Spinner size={22} className="text-white" /> : "Save"}
           </button>
         </div>
+      {newMat ? (
+        <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded border-2 border-black bg-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
+            <div className="border-b-2 border-black bg-indigo-700 px-4 py-3 text-lg font-black uppercase text-white">New Material</div>
+            <div className="space-y-3 p-4">
+              <label className="block space-y-1"><span className="text-xs font-black uppercase">Item Name *</span>
+                <input value={newMat.name} onChange={(e) => setNewMat({ ...newMat, name: e.target.value })} className="w-full rounded border-2 border-black p-2 uppercase" autoFocus /></label>
+              <div className="space-y-1"><span className="text-xs font-black uppercase">Item Group *</span>
+                <Select options={materialGroups.filter((g: any) => String(g.name || "").toLowerCase() !== "reel").map((g: any) => ({ value: g.id, label: g.name })).sort((a: any, b: any) => a.label.localeCompare(b.label))} value={newMat.groupId} onChange={(v) => setNewMat({ ...newMat, groupId: v })} placeholder="Select group" /></div>
+              <div className="space-y-1"><span className="text-xs font-black uppercase">UOM *</span>
+                <Select options={units.filter((u: any) => u.active !== "No").map((u: any) => ({ value: u.name, label: u.name })).sort((a: any, b: any) => a.label.localeCompare(b.label))} value={newMat.uom} onChange={(v) => setNewMat({ ...newMat, uom: v })} placeholder="Select UOM" /></div>
+              <label className="block space-y-1"><span className="text-xs font-black uppercase">HSN Code</span>
+                <input value={newMat.hsn} onChange={(e) => setNewMat({ ...newMat, hsn: e.target.value })} className="w-full rounded border-2 border-black p-2" /></label>
+              <div className="text-xs font-bold text-slate-600">ERP Code (auto): {nextOtherErp()} · Type: Others</div>
+            </div>
+            <div className="flex justify-end gap-2 border-t-2 border-black p-3">
+              <button type="button" onClick={() => setNewMat(null)} className="rounded border-2 border-black bg-white px-4 py-2 text-sm font-black uppercase">Cancel</button>
+              <button type="button" disabled={newMat.saving} onClick={() => void saveNewMaterial()} className="rounded border-2 border-black bg-indigo-700 px-4 py-2 text-sm font-black uppercase text-white disabled:opacity-50">{newMat.saving ? "Saving…" : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       </form>
     </div>
     </>

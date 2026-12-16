@@ -207,7 +207,7 @@ export function DailyConsumptionIssueForm() {
         return next.length ? next : [blankLine()];
       });
       setAiNote((prev) => ({ ...prev, ...notes }));
-      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date)) && !requestedDate) setDate(String(draft.date));
+      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date)) && (() => { const diff = (Date.now() - new Date(`${String(draft.date)}T00:00:00`).getTime()) / 86400000; return diff >= -1 && diff <= 60; })() && !requestedDate) setDate(String(draft.date));
       if (!remarks.trim()) setRemarks(`AI read: ${aiFiles.map((f) => f.name).join(", ")}`.slice(0, 250));
     } catch (error) {
       alert((error as Error).message);
