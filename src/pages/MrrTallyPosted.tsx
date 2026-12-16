@@ -107,6 +107,7 @@ export function MrrTallyPosted() {
       Party: r.party,
       "Invoice No": r.m.invoiceNo || "",
       "Invoice Date": day(r.m.invDate),
+      "Round Off": Number((r.m as any).roundOff || 0),
       "MRR Total": Math.round(r.total * 100) / 100,
       "Posted On": fmtStamp(r.posted),
       Item: l ? itemName(l.itemId) : "",
@@ -159,6 +160,7 @@ export function MrrTallyPosted() {
                 <th className={TH}>MRR Type</th>
                 <th className={TH}><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}>Invoice No / Date</th>
+                <th className={TH}>Round Off</th>
                 <th className={TH}><SortHeader label="Total Amount" sortKey="total" sort={sort} onToggle={toggle} align="right" /></th>
                 <th className={TH}><SortHeader label="Posted On" sortKey="posted" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}>Remark</th>
@@ -166,7 +168,7 @@ export function MrrTallyPosted() {
             </thead>
             <tbody>
               {sorted.length === 0 ? (
-                <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
+                <tr><td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
               ) : sorted.map((r) => {
                 const isOpen = open.includes(r.m.id);
                 return (
@@ -179,12 +181,13 @@ export function MrrTallyPosted() {
                       <td className={`${TD} whitespace-nowrap`}>{r.m.mrrType || "-"}</td>
                       <td className={`${TD} uppercase`}>{r.party}</td>
                       <td className={`${TD} whitespace-nowrap`}>{r.m.invoiceNo || "-"}{r.m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.invDate))}</div> : null}</td>
+                      <td className={`${TD} whitespace-nowrap text-right`}>{money(Number((r.m as any).roundOff || 0))}</td>
                       <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.total)}</td>
                       <td className={`${TD} whitespace-nowrap font-bold text-green-800`}>{fmtStamp(r.posted) || "-"}</td>
                       <td className={`${TD} max-w-[260px] break-words`}>{r.m.tallySyncRemark || "-"}</td>
                     </tr>
                     {isOpen && (
-                      <tr><td colSpan={10} className="border border-black bg-slate-50 p-2">
+                      <tr><td colSpan={11} className="border border-black bg-slate-50 p-2">
                         <table className="w-full max-w-[860px] border-collapse bg-white text-xs">
                           <thead><tr className="bg-slate-200">{["#", "Item", "Qty", "UOM", "Rate", "Value"].map((h) => <th key={h} className="border border-slate-400 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
                           <tbody>{r.lines.map((l: any, i) => (
