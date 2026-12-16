@@ -168,6 +168,7 @@ const productionProcessingItems: NavItem[] = [
   { name: "Pending Production Processing", href: "/production/pending-machine-processing", icon: Hammer, countKey: "/production/pending-machine-processing" },
   { name: "Production Processing Master", href: "/production-processing/master", icon: Database },
   { name: "Manufacturing Journal", href: "/production-processing/manufacturing-journal", icon: BookOpenText },
+  { name: "Pending Tally Posting", href: "/production-processing/pending-tally", icon: FileText },
   { name: "Tally Posted MFJ", href: "/production-processing/tally-posted", icon: CheckCircle },
 ];
 

@@ -489,6 +489,7 @@ export default function App() {
           <Route path="production-processing/form" element={<ProductionProcessingForm />} />
           <Route path="production-processing/master" element={<ProductionProcessingMaster />} />
           <Route path="production-processing/manufacturing-journal" element={<ManufacturingJournal />} />
+          <Route path="production-processing/pending-tally" element={<ManufacturingJournal pendingOnly />} />
           <Route path="production-processing/tally-posted" element={<MfjTallyPosted />} />
           <Route path="production/least-cost" element={<ItemwiseLeastCost />} />
           <Route path="production/canceled" element={<CanceledProductions />} />

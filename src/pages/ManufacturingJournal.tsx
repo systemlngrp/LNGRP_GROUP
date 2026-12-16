@@ -22,7 +22,7 @@ const stageNames = ["Corrugation Liner", "Printing"] as const;
 const normalize = (value: unknown) => String(value || "").trim().toLowerCase();
 
 import { useNavigate } from "react-router-dom";
-export function ManufacturingJournal() {
+export function ManufacturingJournal({ pendingOnly = false }: { pendingOnly?: boolean } = {}) {
   const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "manufacturing-journal-processing" });
   const [productions] = useData<Production>("productions", [], { firmScope: "all", storageKey: "manufacturing-journal-productions" });
   const [phpJobs] = useData<Production>("php_job_master", [], { firmScope: "all", storageKey: "manufacturing-journal-php" });
@@ -76,9 +76,11 @@ export function ManufacturingJournal() {
     .filter((row) => {
       if (reelFilter && row.reels !== reelFilter) return false;
       const tally = String(row.tallyPostingStatus || "Pending").trim() || "Pending";
+      // Pending Tally Posting page (owner, 16-Dec-2026): everything not yet posted.
+      if (pendingOnly && ["posted", "completed"].includes(tally.toLowerCase())) return false;
       return matchesTableSearch([row.date, row.jobNo, `${row.unit} - ${row.firmName}`, row.itemName, row.erp, row.machineName, row.shift || "Day", Number(row.qty || 0), row.operatorName, completionStatusLabel(row.completionStatus), row.tallyPostingStatus || "Pending"], words) && (!firmFilter || row.firmId === firmFilter) && (!tallyFilter || tally === tallyFilter) && (!fromDate || row.date >= fromDate) && (!toDate || row.date <= toDate);
     })
-    .sort((a, b) => String(b.date).localeCompare(String(a.date))), [firmFilter, firms, fromDate, jobById, processing, tallyFilter, toDate, unit1, unit2, unitOneReelsComplete, issuedKeys, reelFilter, visibleStages, words]);
+    .sort((a, b) => String(b.date).localeCompare(String(a.date))), [firmFilter, firms, fromDate, jobById, processing, tallyFilter, toDate, unit1, unit2, unitOneReelsComplete, issuedKeys, reelFilter, pendingOnly, visibleStages, words]);
   const rows = useMemo(() => stageFilter ? allStageRows.filter((row) => row.machineName === stageFilter) : allStageRows, [allStageRows, stageFilter]);
   const stageTabs = useMemo(() => visibleStages.map((stage) => ({ value: stage, label: stage, count: allStageRows.filter((row) => row.machineName === stage).length })), [allStageRows, visibleStages]);
 
@@ -102,7 +104,7 @@ export function ManufacturingJournal() {
 
   return <div className="space-y-5">
     <div className="flex items-center justify-between gap-3 border-b border-black pb-3">
-      <h2 className="text-xl font-bold uppercase tracking-tight text-black">Manufacturing Journal</h2>
+      <h2 className="text-xl font-bold uppercase tracking-tight text-black">{pendingOnly ? "Pending MFJ Tally Posting" : "Manufacturing Journal"}</h2>
       <button type="button" onClick={exportExcel} title="Download Excel" className="rounded border border-emerald-700 px-3 py-1.5 text-sm font-bold text-emerald-700">Excel</button>
     </div>
     <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
