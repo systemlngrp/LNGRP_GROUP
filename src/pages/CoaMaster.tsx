@@ -6,7 +6,8 @@ import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
-import { coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
+import { coaMissingFields, coaMissingMessage, coaPrintBlockers, printCoaRecord } from "../lib/coaPrint";
+import { mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import type { CoaRecord, Firm, PreDispatchInspection, Production, Setting } from "../types";
 import { pdiStatusByProduction } from "../lib/coaPdiGate";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
@@ -27,6 +28,8 @@ export function CoaMaster() {
   const canManage = canManageMasterRecords(user?.role);
   const [records, , loading, api] = useData<CoaRecord>("coa-records", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
+  const [coaParameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
+  const coaParameters = useMemo(() => mergeCoaParameters(coaParameterRecords), [coaParameterRecords]);
   const [settings] = useData<Setting>("settings", []);
   const [inspections, , inspectionsLoading] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all", storageKey: "coa-master-pdis", fields: ["productionId", "jobNo", "result", "updateTimestamp", "inspectionDate"] });
   // COAs of jobs whose latest PDI is FAIL or missing are hidden (a saved COA already passed the PDI check,
@@ -119,9 +122,9 @@ export function CoaMaster() {
               <td className="border border-black p-2">{record.updatedBy || record.createdBy || "-"}</td>
               <td className="border border-black p-2"><div className="flex flex-wrap justify-center gap-2">
                 <button type="button" title="Preview / print" onClick={() => {
-                  // Finalized COAs made before 4-Dec-2026 still print as they are; others must be complete.
-                  const missing = record.status === "Final" ? { ids: [], labels: [] } : coaMissingFields(record);
-                  if (missing.labels.length) { setMessage(`${record.coaNo}: ${coaMissingMessage("downloading the COA PDF", missing)} Open the COA, fill them and save.`); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+                  // Owner, 16-Dec-2026: blank or out-of-standard observations block print for every COA (Final too).
+                  const blockers = coaPrintBlockers(record, coaParameters);
+                  if (blockers.labels.length) { setMessage(`${record.coaNo}: cannot print / download – ${blockers.labels.slice(0, 6).join(" · ")}${blockers.labels.length > 6 ? ` and ${blockers.labels.length - 6} more` : ""}. Open the COA and correct it.`); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
                   printCoaRecord(record, issuer(record));
                 }} className="inline-flex items-center gap-1 rounded bg-slate-700 px-2 py-1 font-bold text-white"><Eye size={14} /> Print</button>
                 {editable ? <button type="button" title="Edit COA" onClick={() => navigate(`/quality/coa/form/${record.id}`)} className="inline-flex items-center gap-1 rounded bg-indigo-700 px-2 py-1 font-bold text-white"><Pencil size={14} /> Edit</button> : <span className="inline-flex items-center gap-1 rounded bg-slate-200 px-2 py-1 font-bold text-slate-700"><LockKeyhole size={14} /> Read only</span>}

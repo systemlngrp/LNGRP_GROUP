@@ -1,5 +1,6 @@
 import type { CoaRecord, CoaTemplateCell, CoaTemplateRow } from "../types";
-import { coaNotNeededObservationIds, coaParameterRowParts } from "./coa";
+import { coaNotNeededObservationIds, coaParameterRowParts, coaRowCheck } from "./coa";
+import { COA_PARAMETERS, coaParameterForLabel, type CoaParameter } from "./coaParameters";
 
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char] || char));
 const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
@@ -53,6 +54,36 @@ export function coaMissingFields(record: CoaRecord): { ids: string[]; labels: st
   });
   checkPlainRows(layout.footerRows || [], "Bottom box");
   return { ids, labels: [...new Set(labels)] };
+}
+
+/**
+ * Observations outside their standard (owner, 16-Dec-2026): COA Parameter Master pass rule
+ * (minimum / maximum / range). Any FAIL blocks print and download for everyone, old COAs too.
+ */
+export function coaFailedObservations(record: CoaRecord, parameters: CoaParameter[] = COA_PARAMETERS): { ids: string[]; labels: string[] } {
+  const ids: string[] = [];
+  const labels: string[] = [];
+  const layout = record.templateSnapshot;
+  if (!layout) return { ids, labels };
+  coaParameterRowParts(layout).forEach((part) => {
+    const parameter = coaParameterForLabel(part.label, parameters);
+    if (!parameter) return;
+    const value = (cell: CoaTemplateCell) => String(cellValue(record, cell) ?? "").trim();
+    const std = part.std.map(value);
+    const obs = part.obs.map(value);
+    if (!std.some(Boolean) || !obs.some(Boolean)) return;
+    if (coaRowCheck(parameter.code, parameter, std, obs) !== "FAIL") return;
+    part.obs.forEach((cell) => { if (value(cell)) ids.push(cell.id); });
+    labels.push(`${part.label} (${obs.filter(Boolean).join(", ")} vs ${std.filter(Boolean).join(" X ")})`);
+  });
+  return { ids, labels };
+}
+
+/** Everything that stops a COA from printing / downloading: blank boxes and out-of-standard observations. */
+export function coaPrintBlockers(record: CoaRecord, parameters?: CoaParameter[]): { ids: string[]; labels: string[] } {
+  const missing = coaMissingFields(record);
+  const failed = coaFailedObservations(record, parameters);
+  return { ids: [...missing.ids, ...failed.ids], labels: [...missing.labels.map((label) => `Blank – ${label}`), ...failed.labels.map((label) => `Out of standard – ${label}`)] };
 }
 
 export function coaMissingMessage(action: string, missing: { labels: string[] }) {
