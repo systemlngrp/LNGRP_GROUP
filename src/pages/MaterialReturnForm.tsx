@@ -1,6 +1,7 @@
 import { displayJobNo } from "../lib/jobNumber";
 import { useMemo, useState, useEffect } from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Sparkles, Trash2, Upload } from "lucide-react";
+import { getDataAuthHeaders } from "../hooks/useData";
 import { useData } from "../hooks/useData";
 import {
   Item,
@@ -61,7 +62,9 @@ export function MaterialReturnForm() {
   const [remarks, setRemarks] = useState("");
   const [currentMaterialId, setCurrentMaterialId] = useState("");
   const [currentQty, setCurrentQty] = useState<number | "">("");
-  const [lines, setLines] = useState<ReturnLineDraft[]>([]);
+  // Owner, 16-Dec-2026: editable rows like the Daily Consumption Form.
+  const blankLine = (): ReturnLineDraft => ({ id: crypto.randomUUID(), materialId: "", qty: 0, uom: "", isReel: false });
+  const [lines, setLines] = useState<ReturnLineDraft[]>(() => [blankLine()]);
   const [returnQtyDrafts, setReturnQtyDrafts] = useState<Record<string, Record<string, string>>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const unitOneFirm = useMemo(() => findUnitOneFirm(firms), [firms]);
@@ -246,8 +249,111 @@ export function MaterialReturnForm() {
     });
   };
 
+  const addRow = () => setLines((prev) => [...prev, blankLine()]);
+  const pickRowMaterial = (lineId: string, materialId: string) => {
+    const material = getMaterial(materialId);
+    if (material?.type === "Reel") {
+      if (returnType !== "Job") { alert("Reels can only be returned against a job."); return; }
+      if (!productionId) { alert("Please select a job first."); return; }
+      setLines((prev) => prev.map((l) => (l.id === lineId ? { ...l, materialId, qty: 0, uom: "KG", isReel: true } : l)));
+      return;
+    }
+    setLines((prev) => prev.map((l) => (l.id === lineId ? { ...l, materialId, uom: material?.uom || "", isReel: false } : l)));
+  };
+  const setRowQty = (lineId: string, qty: number) => setLines((prev) => prev.map((l) => (l.id === lineId ? { ...l, qty } : l)));
+  const removeRow = (lineId: string) => setLines((prev) => { const next = prev.filter((l) => l.id !== lineId); return next.length ? next : [blankLine()]; });
+
+  // AI read of return slip photos / PDFs (reels skipped).
+  const [aiFiles, setAiFiles] = useState<Array<{ id: string; name: string; mimeType: string; base64: string }>>([]);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiNote, setAiNote] = useState<Record<string, string>>({});
+  const aiNorm = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const aiReadFiles = (files?: FileList | null) => {
+    Array.from(files || []).slice(0, Math.max(0, 8 - aiFiles.length)).forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => setAiFiles((prev) => [...prev, { id: crypto.randomUUID(), name: file.name, mimeType: file.type || "application/octet-stream", base64: String(reader.result || "") }].slice(0, 8));
+      reader.readAsDataURL(file);
+    });
+  };
+  const aiMatch = (name: string, erp: string) => {
+    const allowed = new Set(materialOptions.map((o: any) => String(o.value)));
+    const pool = materials.filter((m) => allowed.has(String(m.id)) && m.type !== "Reel");
+    if (erp) { const byErp = pool.find((m) => aiNorm(m.erpCode) === aiNorm(erp)); if (byErp) return byErp; }
+    const n = aiNorm(name);
+    if (!n) return undefined;
+    const exact = pool.find((m) => aiNorm(m.name) === n);
+    if (exact) return exact;
+    const contains = pool.filter((m) => { const mn = aiNorm(m.name); return mn && (mn.includes(n) || n.includes(mn)); });
+    if (contains.length === 1) return contains[0];
+    const words = String(name).toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w.length > 1);
+    let best: Material | undefined; let bestScore = 0;
+    pool.forEach((m) => { const mw = String(m.name).toUpperCase(); const score = words.filter((w) => mw.includes(w)).length / Math.max(words.length, 1); if (score > bestScore) { bestScore = score; best = m; } });
+    return bestScore >= 0.75 ? best : undefined;
+  };
+  const runAiRead = async () => {
+    if (!aiFiles.length) { alert("Upload at least one photo or PDF."); return; }
+    setAiBusy(true);
+    try {
+      const response = await fetch("/api/daily-consumption/ai-fetch", {
+        method: "POST",
+        headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
+        body: JSON.stringify({ photos: aiFiles.map(({ name, mimeType, base64 }) => ({ name, mimeType, base64 })) }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(String(body?.error || "AI read failed."));
+      const draft = body.draft || {};
+      if (draft.date && /^\d{4}-\d{2}-\d{2}$/.test(String(draft.date))) setDate(String(draft.date));
+      if (returnType === "Job" && draft.jobNo && !productionId) {
+        const want = aiNorm(String(draft.jobNo).split("/").pop());
+        const job = productions.find((p) => aiNorm(String(p.transactionNo || "").split("/").pop()) === want);
+        if (job) setProductionId(job.id);
+      }
+      if (!remarks.trim()) setRemarks(`AI read: ${aiFiles.map((f) => f.name).join(", ")}`.slice(0, 250));
+      const notes: Record<string, string> = {};
+      let added = 0; let unmatched = 0; let reels = 0;
+      setLines((prev) => {
+        const next = prev.filter((l) => l.materialId || Number(l.qty || 0) > 0).map((l) => ({ ...l }));
+        (Array.isArray(draft.lines) ? draft.lines : []).forEach((row: any) => {
+          const qty = Number(row?.qty || 0);
+          if (row?.isReel) { reels += 1; return; }
+          if (!(qty > 0)) return;
+          const m = aiMatch(String(row?.itemName || ""), String(row?.erpCode || ""));
+          if (m) {
+            const same = next.find((l) => l.materialId === m.id && !l.isReel);
+            if (same) same.qty = round2(Number(same.qty || 0) + qty); else next.push({ id: crypto.randomUUID(), materialId: m.id, qty, uom: m.uom || "", isReel: false });
+            added += 1;
+          } else {
+            const id = crypto.randomUUID();
+            notes[id] = `AI read: "${String(row?.itemName || "").trim()}"${row?.uom ? ` (${row.uom})` : ""} – pick the material`;
+            next.push({ id, materialId: "", qty, uom: "", isReel: false });
+            unmatched += 1;
+          }
+        });
+        return next.length ? next : [blankLine()];
+      });
+      setAiNote((prev) => ({ ...prev, ...notes }));
+      window.setTimeout(() => alert(`AI read done. Added: ${added}.${unmatched ? ` ${unmatched} need a material picked (yellow rows).` : ""}${reels ? ` Reels skipped: ${reels} (return reels by picking the reel material against the job).` : ""}`), 0);
+    } catch (error) {
+      alert((error as Error).message);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
+    const half = lines.filter((l) => !l.isReel && ((l.materialId && !(Number(l.qty || 0) > 0)) || (!l.materialId && Number(l.qty || 0) > 0)));
+    if (half.length) { alert("Every row needs both Material and Qty (or remove the row)."); return; }
+    const filled = lines.filter((l) => l.materialId && (l.isReel || Number(l.qty || 0) > 0));
+    const ids = filled.map((l) => l.materialId);
+    const dupAt = ids.findIndex((id, i) => ids.indexOf(id) !== i);
+    if (dupAt >= 0) { alert(`${getMaterial(ids[dupAt])?.name || "A material"} is added twice. Put it in one row.`); return; }
+    if (!filled.length) { alert("Add at least one item."); return; }
+    // value non-reel rows now (qty may have been typed in the row)
+    const lines_ = filled.map((l) => (l.isReel ? l : { ...l, uom: l.uom || getMaterial(l.materialId)?.uom || "", ...resolveReturnLineValuation(l.materialId, Number(l.qty || 0)) }));
+    return submitLines(lines_);
+  };
+  const submitLines = async (lines: ReturnLineDraft[]) => {
     if (!date || lines.length === 0) return;
     if (returnType === "Job" && !productionId) return;
 
@@ -402,8 +508,8 @@ export function MaterialReturnForm() {
       setReturnType("General");
       setProductionId("");
       setRemarks("");
-      setCurrentMaterialId("");
-      setCurrentQty("");
+      setLines([blankLine()]);
+      setAiNote({});
       setLines([]);
       setReturnQtyDrafts({});
       alert("Material Return saved.");
@@ -421,7 +527,7 @@ export function MaterialReturnForm() {
       <div className="bg-white p-4 md:p-6 rounded shadow-sm border border-black text-black">
       <div className="mb-4 border-b border-black pb-2"><h2 className="text-xl font-bold uppercase tracking-tight text-black">Material Return Form</h2></div>
       <form onSubmit={handleSubmit} className="space-y-5">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-[200px_auto_minmax(0,1fr)_minmax(0,1fr)]">
           <Field label="Date" required>
             <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required className="w-full border-2 border-black rounded p-2" />
           </Field>
@@ -444,34 +550,70 @@ export function MaterialReturnForm() {
               <Select options={jobOptions} value={productionId} onChange={setProductionId} required placeholder="Select Job..." />
             </Field>
           ) : null}
-          <Field label="Remarks" className="md:col-span-2">
+          <Field label="Remarks">
             <input value={remarks} onChange={(e) => setRemarks(e.target.value)} className="w-full border-2 border-black rounded p-2" />
           </Field>
         </div>
 
         <div className="border-t border-black pt-4 space-y-4">
           <h3 className="text-lg font-bold uppercase">Items</h3>
-          <div className="flex flex-wrap gap-4 items-end bg-slate-50 p-4 rounded border border-black">
-            <div className="w-full md:w-80 space-y-1">
-              <label className="text-sm font-bold">Material</label>
-              <Select options={materialOptions} value={currentMaterialId} onChange={setCurrentMaterialId} placeholder="Select Material..." />
-            </div>
-            {currentMaterialId && getMaterial(currentMaterialId)?.type !== "Reel" ? (
-              <div className="w-full md:w-24 space-y-1">
-                <label className="text-sm font-bold">Qty</label>
-                <input type="number" value={currentQty} onChange={(e) => setCurrentQty(e.target.value === "" ? "" : parseFloat(e.target.value))} className="w-full border-2 border-black rounded p-[6px]" />
-              </div>
-            ) : null}
-            <div className="flex w-full justify-center md:w-auto">
-              <button type="button" onClick={handleAddLine} title="Add line" aria-label="Add line" className="indent-line-action rounded bg-black p-[10px] text-white transition hover:bg-slate-800">
-                <Plus size={20} />
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center gap-2 rounded border border-black bg-violet-50 p-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase hover:bg-slate-50">
+              <Upload size={14} /> Upload PDF / Photo
+              <input type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={(e) => { aiReadFiles(e.target.files); e.target.value = ""; }} />
+            </label>
+            {aiFiles.map((f) => (
+              <span key={f.id} className="inline-flex items-center gap-1 rounded bg-white px-2 py-1 text-xs font-bold">{f.name}<button type="button" onClick={() => setAiFiles((prev) => prev.filter((x) => x.id !== f.id))} className="text-red-600">×</button></span>
+            ))}
+            <button type="button" onClick={() => void runAiRead()} disabled={aiBusy || !aiFiles.length} className="inline-flex items-center gap-2 rounded border-2 border-black bg-violet-700 px-3 py-2 text-xs font-black uppercase text-white hover:bg-violet-800 disabled:opacity-50">
+              <Sparkles size={14} /> {aiBusy ? "Reading…" : "Read with AI"}
+            </button>
+          </div>
+          <div className="rounded border-2 border-black">
+            <table className="w-full table-fixed border-collapse text-sm">
+              <thead className="bg-slate-100">
+                <tr>
+                  <th className="w-[6%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
+                  <th className="w-[50%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
+                  <th className="w-[13%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
+                  <th className="w-[14%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
+                  <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
+                  <th className="w-[8%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Delete</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lines.map((line, index) => {
+                  const material = getMaterial(line.materialId);
+                  return (
+                    <tr key={line.id} className={!line.materialId && aiNote[line.id] ? "bg-yellow-100" : ""}>
+                      <td className="border border-black px-2 py-1">{index + 1}</td>
+                      <td className="border border-black px-1 py-1">
+                        <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(v) => pickRowMaterial(line.id, v)} placeholder="Select Material..." /></div>
+                        {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
+                      </td>
+                      <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
+                      <td className="border border-black px-1 py-1">
+                        {line.isReel ? <span className="block text-right text-xs font-bold text-slate-600">{line.qty.toFixed(2)} KG (reels below)</span> : (
+                          <input type="number" min={0} step="any" value={line.qty ? line.qty : ""} onChange={(e) => setRowQty(line.id, e.target.value === "" ? 0 : parseFloat(e.target.value))} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (index === lines.length - 1) addRow(); } }} className="w-full rounded border-2 border-black p-[6px] text-right" />
+                        )}
+                      </td>
+                      <td className="border border-black px-2 py-1">{line.isReel ? "KG" : (material?.uom || "-")}</td>
+                      <td className="border border-black px-2 py-1 text-center">
+                        <button type="button" onClick={() => removeRow(line.id)} className="text-red-600 hover:text-red-800" title="Remove row"><Trash2 size={16} /></button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex justify-end">
+            <button type="button" onClick={addRow} className="inline-flex items-center gap-2 rounded bg-black px-4 py-2 text-sm font-bold uppercase text-white hover:bg-slate-800"><Plus size={18} /> Add Row</button>
           </div>
 
-          {lines.length === 0 ? null : (
+          {lines.filter((l) => l.isReel && l.materialId).length === 0 ? null : (
             <div className="space-y-4">
-              {lines.map((line) => {
+              {lines.filter((l) => l.isReel && l.materialId).map((line) => {
                 const material = getMaterial(line.materialId);
                 const returnableReels = line.isReel ? getReturnableReels(line.materialId) : [];
                 const draftQtys = returnQtyDrafts[line.id] || {};
@@ -535,7 +677,7 @@ export function MaterialReturnForm() {
         </div>
 
         <div className="flex justify-end">
-          <button type="submit" disabled={isSubmitting || lines.length === 0} className="w-full bg-black text-white px-6 py-3 rounded font-black uppercase tracking-widest text-sm hover:bg-slate-800 disabled:opacity-30 md:w-auto md:min-w-[150px]">
+          <button type="submit" disabled={isSubmitting} className="w-full bg-black text-white px-6 py-3 rounded font-black uppercase tracking-widest text-sm hover:bg-slate-800 disabled:opacity-30 md:w-auto md:min-w-[150px]">
             {isSubmitting ? <Spinner size={22} className="text-white" /> : "Save"}
           </button>
         </div>
