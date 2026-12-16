@@ -19,6 +19,9 @@ import { useConfirm } from "../components/ConfirmDialog";
 import { Select as FirmSelect } from "../components/Select";
 import { getFirmDisplayName, getFirmDisplayNameById } from "../lib/firmDisplay";
 import { mrrTypeLabel } from "../lib/materialInSubTypes";
+import { mrrDebitNoteMissing, mrrNeedsDebitNote, mrrShortage } from "../lib/mrrDebitNote";
+import { MrrDebitNoteDialog } from "../components/MrrDebitNoteDialog";
+import { useAuth } from "../auth/AuthContext";
 
 type Stage = "All Approval" | "Pending PH" | "Pending Accounts" | "Pending MD";
 type SortField = "timestamp" | "gateEntryNo" | "transactionNo" | "date" | "value" | "firm" | "party" | "type" | "status" | "mrrQty" | "invQty";
@@ -43,6 +46,9 @@ export function MrrApprovals() {
   const [settings] = useData<Setting>("settings", []);
   
   const [activeStage, setActiveStage] = useState<Stage>("All Approval");
+  const { user } = useAuth();
+  const [dnMrr, setDnMrr] = useState<MaterialIn | null>(null);
+  const dnItemName = (id: string) => materials.find((m) => m.id === id)?.name || npdItems.find((i) => i.id === id)?.name || "Unknown";
   const [searchTerm, setSearchTerm] = useState("");
   const [firmFilter, setFirmFilter] = useState("");
   const [supplierFilter, setSupplierFilter] = useState("");
@@ -246,18 +252,10 @@ export function MrrApprovals() {
         patch.accEmailId = email;
         patch.accounts_remark = remark;
 
-        // Auto Debit Note Logic
-        const totalMrrWeight = mrr.lines.reduce((s, l) => s + (l.actualQty || l.qty || 0), 0);
-        const totalInvWeight = mrr.lines.reduce((s, l) => s + (l.invoiceQty || 0), 0);
-        
-        if (Math.abs(totalMrrWeight - totalInvWeight) > 0.01) {
-           patch.debitNote = `DN-${mrr.transactionNo.split('-').pop()}`;
-           patch.debitNoteDate = timestamp.split('T')[0];
-           const weightDiff = totalInvWeight - totalMrrWeight;
-           if (weightDiff > 0) {
-             const avgRate = mrr.lines.reduce((s, l) => s + (l.invoiceRate || 0), 0) / mrr.lines.length;
-             patch.debitNoteAmount = Number((weightDiff * avgRate).toFixed(2));
-           }
+        // Owner, 16-Dec-2026: shortage above 40 needs a Debit Note made by Accounts first (no auto DN).
+        if (mrrDebitNoteMissing(mrr)) {
+          alert(`${mrr.transactionNo}: shortage ${mrrShortage(mrr)} is more than 40. Create the Debit Note first.`);
+          return;
         }
       }
       else if (currentStage === "Pending MD") {
@@ -301,8 +299,12 @@ export function MrrApprovals() {
       alert("No selected MRR is available for approval.");
       return;
     }
-    if (!await confirm(`Are you sure you want to approve ${actionableIds.length} MRRs?`)) return;
-    for (const id of actionableIds) {
+    const needDn = actionableIds.filter((id) => { const m = materialIn.find((x) => x.id === id); return m && m.status === "Pending Accounts" && mrrDebitNoteMissing(m); });
+    const toApprove = actionableIds.filter((id) => !needDn.includes(id));
+    if (needDn.length) alert(`${needDn.length} MRR(s) skipped – Debit Note required (shortage more than 40).`);
+    if (!toApprove.length) return;
+    if (!await confirm(`Are you sure you want to approve ${toApprove.length} MRRs?`)) return;
+    for (const id of toApprove) {
       await handleAction(id, "Approve");
     }
   };
@@ -493,7 +495,18 @@ export function MrrApprovals() {
             >
               <X size={icon} />
             </button>
-            <button
+            {m.status === "Pending Accounts" && mrrNeedsDebitNote(m) ? (
+              <button
+                type="button"
+                disabled={!!isSubmitting}
+                onClick={() => setDnMrr(m)}
+                className={cn(button, "inline-flex w-auto items-center justify-center whitespace-nowrap rounded-md border-2 px-2 text-[11px] font-black", m.debitNote ? "border-emerald-700 bg-white text-emerald-800" : "border-red-700 bg-red-600 text-white hover:bg-red-700")}
+                title={`Shortage ${mrrShortage(m)} – ${m.debitNote ? "edit Debit Note" : "Debit Note required"}`}
+              >
+                {m.debitNote ? `${m.debitNote} · ₹${Number(m.debitNoteAmount || 0).toLocaleString("en-IN")}` : `Create Debit Note (short ${mrrShortage(m)})`}
+              </button>
+            ) : null}
+            {m.status === "Pending Accounts" && mrrDebitNoteMissing(m) ? null : <button
               type="button"
               disabled={!!isSubmitting}
               onClick={() => handleAction(m.id, "Approve")}
@@ -502,7 +515,7 @@ export function MrrApprovals() {
               aria-label="Approve"
             >
               {isSubmitting === m.id ? <Spinner size={12} className="text-white" /> : <Check size={icon} />}
-            </button>
+            </button>}
           </>
         ) : (
           <span className="rounded-md bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-500">No action</span>
@@ -610,6 +623,7 @@ export function MrrApprovals() {
   return (
     <div className="space-y-4">
       <div className="border-b border-black pb-3">
+      {dnMrr ? <MrrDebitNoteDialog mrr={dnMrr} itemName={dnItemName} userName={String(user?.name || user?.email || "Accounts")} onClose={() => setDnMrr(null)} onSave={async (patch) => { await setMaterialIn((prev) => prev.map((x) => (x.id === dnMrr.id ? { ...x, ...patch, updateTimestamp: new Date().toISOString() } : x))); }} /> : null}
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Approvals</h2>
       </div>
 

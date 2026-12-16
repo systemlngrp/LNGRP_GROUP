@@ -884,6 +884,9 @@ export interface MaterialIn {
   debitNote?: string;
   debitNoteDate?: string;
   debitNoteAmount?: number;
+  debitNoteRemark?: string;
+  debitNoteBy?: string;
+  debitNoteAt?: string;
   debitTallySync?: string;
   debitTallyTimestamp?: string;
   debitRemarkTally?: string;

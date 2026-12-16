@@ -2,6 +2,9 @@ import { useData } from "../hooks/useData";
 import { isExportGstRateMaster } from "../lib/gstExport";
 import { Company, Firm, GstRateMaster, Material, MaterialIn, Item, Supplier } from "../types";
 import { useState, useMemo } from "react";
+import { mrrDebitNoteMissing, mrrNeedsDebitNote, mrrShortage } from "../lib/mrrDebitNote";
+import { MrrDebitNoteDialog } from "../components/MrrDebitNoteDialog";
+import { useAuth } from "../auth/AuthContext";
 import { Spinner } from "../components/Spinner";
 
 import { formatDate } from "../lib/serial";
@@ -37,6 +40,8 @@ export function PendingAccountsApproval() {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState<MaterialIn | null>(null);
+  const { user } = useAuth();
+  const [dnMrr, setDnMrr] = useState<MaterialIn | null>(null);
 
   // Selection state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -114,13 +119,16 @@ export function PendingAccountsApproval() {
 
   const handleBulkApprove = async () => {
     if (selectedIds.size === 0) return;
+    const needDn = materialIn.filter((m) => selectedIds.has(m.id) && mrrDebitNoteMissing(m)).map((m) => m.id);
+    if (needDn.length) alert(`${needDn.length} MRR(s) skipped – Debit Note required (shortage more than 40).`);
+    if (needDn.length === selectedIds.size) return;
     setIsBulkApproving(true);
     const timestamp = new Date().toISOString();
     const email = "accounts@lngrp.in";
 
     try {
       await setMaterialIn(prev => prev.map(m => 
-        selectedIds.has(m.id) ? { ...m, status: "Pending MD", accTimestamp: timestamp, accEmailId: email, updateTimestamp: timestamp } : m
+        selectedIds.has(m.id) && !needDn.includes(m.id) ? { ...m, status: "Pending MD", accTimestamp: timestamp, accEmailId: email, updateTimestamp: timestamp } : m
       ));
       setSelectedIds(new Set());
     } catch (err) {
@@ -131,6 +139,8 @@ export function PendingAccountsApproval() {
   };
 
   const handleApprove = async (id: string) => {
+    const target = materialIn.find((m) => m.id === id);
+    if (target && mrrDebitNoteMissing(target)) { alert(`${target.transactionNo}: shortage ${mrrShortage(target)} is more than 40. Create the Debit Note first.`); return; }
     if (confirmId !== id) {
       setConfirmId(id);
       setTimeout(() => setConfirmId(null), 3000);
@@ -225,6 +235,7 @@ export function PendingAccountsApproval() {
 
   return (
     <div className="space-y-6">
+      {dnMrr ? <MrrDebitNoteDialog mrr={dnMrr} itemName={(id) => materials.find((x) => x.id === id)?.name || npdItems.find((x: any) => x.id === id)?.name || "Unknown"} userName={String(user?.name || user?.email || "Accounts")} onClose={() => setDnMrr(null)} onSave={async (patch) => { await setMaterialIn((prev) => prev.map((x) => (x.id === dnMrr.id ? { ...x, ...patch, updateTimestamp: new Date().toISOString() } : x))); }} /> : null}
       <h2 className={cn("text-xl font-bold text-black border-b border-black pb-4 uppercase transition-opacity", (isBulkApproving || submittingId) && "opacity-50 pointer-events-none")}>Pending Accounts Approval</h2>
       <div className={cn("bg-white rounded shadow-sm overflow-hidden border border-black transition-opacity", (isBulkApproving || submittingId) && "opacity-50 pointer-events-none")}>
         {selectedIds.size > 0 && (
@@ -374,7 +385,12 @@ export function PendingAccountsApproval() {
                             >
                               <Edit2 size={16} />
                             </button>
-                            <button
+                            {mrrNeedsDebitNote(m) ? (
+                              <button type="button" onClick={() => setDnMrr(m)} title={`Shortage ${mrrShortage(m)}`} className={cn("whitespace-nowrap rounded border-2 px-3 py-2 text-[11px] font-black uppercase", m.debitNote ? "border-emerald-700 bg-white text-emerald-800" : "border-red-700 bg-red-600 text-white hover:bg-red-700")}>
+                                {m.debitNote ? `${m.debitNote} · ₹${Number(m.debitNoteAmount || 0).toLocaleString("en-IN")}` : `Create Debit Note (short ${mrrShortage(m)})`}
+                              </button>
+                            ) : null}
+                            {mrrDebitNoteMissing(m) ? null : <button
                               onClick={() => handleApprove(m.id)}
                               disabled={submittingId === m.id}
                               className={cn(
@@ -392,7 +408,7 @@ export function PendingAccountsApproval() {
                                   {confirmId === m.id ? "Confirm?" : "Approve"}
                                 </>
                               )}
-                            </button>
+                            </button>}
                           </>
                         )}
                       </div>
