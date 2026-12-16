@@ -2783,8 +2783,8 @@ app.post("/api/daily-consumption/ai-fetch", async (req, res) => {
     const parts = [{
             text: `These are photos/PDFs of a factory's daily store consumption (material issue) register or slip.
 Return only valid JSON with this exact shape:
-{ "date": "YYYY-MM-DD or blank", "lines": [ { "itemName": "", "erpCode": "", "qty": 0, "uom": "", "confidence": 0 } ] }
-One line per material consumed/issued. itemName exactly as written (expand obvious short forms only if clear). erpCode only when a material/ERP code is written next to the item, else blank. qty numeric (total for that item on the page; add up repeated rows of the same item). uom as written (KG, PCS, LTR, NOS, ROLL...). Skip totals, signatures, headings and paper reels/rolls (reel numbers). Dates ISO. If unsure, lower confidence (0-1).`,
+{ "date": "YYYY-MM-DD or blank", "jobNo": "job / job card number if written, else blank", "lines": [ { "itemName": "", "erpCode": "", "qty": 0, "uom": "", "isReel": false, "confidence": 0 } ] }
+One line per material consumed/issued. itemName exactly as written (expand obvious short forms only if clear). erpCode only when a material/ERP code is written next to the item, else blank. qty numeric (total for that item on the page; add up repeated rows of the same item). uom as written (KG, PCS, LTR, NOS, ROLL...). Skip totals, signatures and headings. Paper reels (lines with reel numbers / kraft reel sizes) go in with isReel true. Dates ISO. If unsure, lower confidence (0-1).`,
         }];
     for (const photo of photos) {
         const data = String(photo?.base64 || "").replace(/^data:.*;base64,/, "").trim();
