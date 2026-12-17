@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
-import { Download, Filter, RefreshCw, Search, X } from "lucide-react";
+import { ChevronDown, Download, Filter, RefreshCw, Search, X } from "lucide-react";
 import { ClientPagination } from "../components/ClientPagination";
 import { MasterHeader } from "../components/MasterHeader";
 import { MultiSelect } from "../components/MultiSelect";
@@ -121,7 +121,7 @@ export function SalesAnalysis() {
   const clear = () => { setFilters({ ...startFilters() }); setSearchText(""); setPage(1); };
   const tags: { text: string; remove: () => void }[] = [
     ...(filters.from || filters.to ? [{ text: period || `${filters.from ? formatDate(filters.from) : "Start"} to ${filters.to ? formatDate(filters.to) : "today"}`, remove: () => change({ from: "", to: "" }) }] : []),
-    ...(["firm", "party", "item", "group", "state"] as const).flatMap((key) => filters[key].map((value) => ({ text: value, remove: () => change({ [key]: filters[key].filter((entry) => entry !== value) }) }))),
+    ...(["firm", "party", "item", "group", "state"] as const).flatMap((key) => (key === "firm" && filters.firm.length === FIRMS.length ? [] : filters[key]).map((value) => ({ text: value, remove: () => change({ [key]: filters[key].filter((entry) => entry !== value) }) }))),
     ...(filters.own ? [{ text: OWN.find(([key]) => key === filters.own)![1], remove: () => change({ own: "" }) }] : []),
     ...(filters.search ? [{ text: `Search: ${filters.search}`, remove: () => { setSearchText(""); change({ search: "" }); } }] : []),
   ];
@@ -188,8 +188,7 @@ export function SalesAnalysis() {
             </button>
           ))}
             <span className="mx-1 hidden h-6 border-l-2 border-black sm:block" />
-            <button type="button" onClick={() => change({ firm: [] })} className={pill(!filters.firm.length)}>All Firms</button>
-            {FIRMS.map((firm) => <button key={firm} type="button" aria-pressed={filters.firm.includes(firm)} onClick={() => change({ firm: filters.firm.includes(firm) ? filters.firm.filter((entry) => entry !== firm) : [...filters.firm, firm] })} className={pill(filters.firm.includes(firm))}>{firm}</button>)}
+            <FirmPicker value={filters.firm} onChange={(firm) => change({ firm })} />
           <button type="button" onClick={() => setShowFilters((open) => !open)} aria-expanded={showFilters} className={`${pill(showFilters)} inline-flex items-center gap-1.5 md:!hidden`}><Filter size={14} /> Filters ({tags.length})</button>
           <div className="ml-auto flex items-center gap-1.5">
           {lastChecked ? <button type="button" onClick={() => setShowSync((open) => !open)} aria-expanded={showSync} className={`h-8 whitespace-nowrap rounded-md border-2 px-2.5 text-xs font-bold ${syncProblem ? "border-red-700 bg-red-600 text-white" : "border-green-700 bg-green-50 text-black"}`}>{syncProblem ? "Sync problem" : "Updated"} {stamp(lastChecked)}</button> : null}
@@ -277,6 +276,36 @@ export function SalesAnalysis() {
       )}
       <ClientPagination page={page} pageSize={pageSize} totalItems={current.vouchers} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1); }} />
       {openVoucher ? <VoucherPopup voucher={openVoucher} onClose={() => setOpenVoucher(null)} /> : null}
+    </div>
+  );
+}
+
+/** Firm dropdown with checkboxes; nothing ticked or everything ticked = all firms. Each tick applies at once. */
+function FirmPicker({ value, onChange }: { value: string[]; onChange: (firms: string[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
+  const all = value.length === FIRMS.length;
+  const row = "flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-bold text-black hover:bg-indigo-50";
+  const tick = "h-4 w-4 shrink-0 accent-indigo-700";
+  return (
+    <div ref={box} className="relative">
+      <button type="button" onClick={() => setOpen((now) => !now)} aria-expanded={open} aria-label="Firm" className="inline-flex h-8 min-w-[150px] items-center justify-between gap-2 whitespace-nowrap rounded-md border-2 border-black bg-white px-2.5 text-xs font-bold text-black hover:bg-slate-100">
+        <span>{!value.length || all ? "All Firms" : value.join(", ")}</span><ChevronDown size={14} className={open ? "rotate-180" : ""} />
+      </button>
+      {open ? (
+        <div role="group" aria-label="Choose firms" className="absolute left-0 top-9 z-50 w-48 rounded border-2 border-black bg-white shadow-lg">
+          <label className={`${row} border-b-2 border-black`}><input type="checkbox" className={tick} checked={all} ref={(el) => { if (el) el.indeterminate = value.length > 0 && !all; }} onChange={() => onChange(all ? [] : [...FIRMS])} />All Firms</label>
+          {FIRMS.map((firm) => <label key={firm} className={row}><input type="checkbox" className={tick} checked={value.includes(firm)} onChange={() => onChange(FIRMS.filter((entry) => (entry === firm ? !value.includes(firm) : value.includes(entry))))} />{firm}</label>)}
+        </div>
+      ) : null}
     </div>
   );
 }
