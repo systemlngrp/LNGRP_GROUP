@@ -9,7 +9,7 @@ import { monthLabel, monthList, moveMonth, num, periodText, rupees, stampText, T
 const NUMBERS = Array.from({ length: 24 }, (_, index) => index + 1);
 const sentence = (settings: TargetSettingsValue) => {
   const period = (value: Period) => (value.mode === "fixed" ? `${monthLabel(value.from)} to ${monthLabel(value.to)}` : `last ${value.months} month${value.months === 1 ? "" : "s"}`);
-  return `Avg Sales ${period(settings.avg)}; Automated ${period(settings.auto)}${num(settings.increase) ? ` ${settings.increase > 0 ? "+" : ""}${settings.increase}%` : ""}; ${settings.withGst ? "with GST" : "before GST"}; credit notes ${settings.creditNotes ? "subtracted" : "ignored"}; empty months ${settings.zeroMonths === "skip" ? "left out" : "count as zero"}; ${settings.roundTo ? `rounded to ₹${settings.roundTo.toLocaleString("en-IN")}` : "no round off"}; blank manual target ${settings.whenEmpty === "auto" ? "uses Automated" : "stays zero"}`;
+  return `Avg Sales ${period(settings.avg)}; Automated ${period(settings.auto)}${num(settings.increase) ? ` ${settings.increase > 0 ? "+" : ""}${settings.increase}%` : ""}; ${settings.withGst ? "with GST" : "before GST"}; credit notes ${settings.creditNotes ? "subtracted" : "ignored"}; empty months ${settings.zeroMonths === "skip" ? "left out" : "count as zero"}; ${settings.roundTo ? `rounded to ₹${settings.roundTo.toLocaleString("en-IN")}` : "no round off"}; blank manual target ${settings.whenEmpty === "auto" ? "uses Automated" : "stays zero"}; new month starts ${settings.carry === false ? "blank" : "with the last month's targets"}`;
 };
 
 export function TargetSettings() {
@@ -85,6 +85,7 @@ export function TargetSettings() {
             <div><span className={LABEL}>Increase on Automated Target (%)</span><input type="number" step="0.5" aria-label="Increase on Automated Target" value={Number.isNaN(form.increase) ? "" : form.increase} onChange={(e) => change({ increase: e.target.value === "" ? NaN : Number(e.target.value) })} className={INPUT} /></div>
             {choice("Round off Automated Target to", String(form.roundTo), [["0", "No round off"], ["1000", "₹1,000"], ["5000", "₹5,000"], ["10000", "₹10,000"]], (value) => change({ roundTo: Number(value) }))}
             {choice("If Manual Target is blank", form.whenEmpty, [["auto", "Use Automated Target"], ["zero", "Keep it zero"]], (value) => change({ whenEmpty: value as "auto" | "zero" }))}
+            {choice("New month starts", form.carry ? "yes" : "no", [["yes", "With last month's targets"], ["no", "Blank"]], (value) => change({ carry: value === "yes" }))}
             {choice("Sales amount", form.withGst ? "gst" : "basic", [["gst", "With GST"], ["basic", "Before GST"]], (value) => change({ withGst: value === "gst" }))}
             {choice("Credit notes", form.creditNotes ? "yes" : "no", [["yes", "Subtract"], ["no", "Ignore"]], (value) => change({ creditNotes: value === "yes" }))}
             {choice("Months with no sales", form.zeroMonths, [["zero", "Count as zero"], ["skip", "Leave out of the average"]], (value) => change({ zeroMonths: value as "zero" | "skip" }))}

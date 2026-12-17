@@ -3,7 +3,7 @@ import { getDataAuthHeaders } from "../hooks/useData";
 // Shared by the Targets and Target Settings pages (owner, 17-Dec-2026). Server: server/companyTargets.ts.
 export const TARGET_GROUPS = [["LNKI-LNCB", "LNKI-LNCB", "Unit-I, Unit-II and LNKI"], ["LNPI", "LNPI", "LNPI"]] as const;
 export type Period = { mode: "last" | "fixed"; months: number; from: string; to: string };
-export type TargetSettingsValue = { avg: Period; auto: Period; increase: number; withGst: boolean; creditNotes: boolean; zeroMonths: "zero" | "skip"; roundTo: number; whenEmpty: "auto" | "zero" };
+export type TargetSettingsValue = { avg: Period; auto: Period; increase: number; withGst: boolean; creditNotes: boolean; zeroMonths: "zero" | "skip"; roundTo: number; whenEmpty: "auto" | "zero"; carry: boolean };
 export type PeriodResult = { months: string[]; asked: number };
 
 export const num = (value: unknown) => Number(value || 0);

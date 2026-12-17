@@ -9,7 +9,7 @@ import { monthLabel, moveMonth, nameKey, num, periodText, rupees, stampText, TAR
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
 // Targets (owner, 17-Dec-2026): one target per company per month. Only the Manual Target is typed.
-const SHOW = [["", "With sales or target"], ["all", "All companies"], ["target", "With target"], ["auto", "Auto target (not set by anyone)"], ["nosales", "Target, but no recent sales"], ["notarget", "Regular sales, but no target"]] as const;
+const SHOW = [["", "With sales or target"], ["all", "All companies"], ["target", "With target"], ["carried", "Carried forward, not changed this month"], ["auto", "Auto target (not set by anyone)"], ["nosales", "Target, but no recent sales"], ["notarget", "Regular sales, but no target"]] as const;
 const personOf = (row: any) => String(row.person || "").trim().toUpperCase() || "NO PERSON";
 const percent = (value: number, of: number) => (of > 0 ? `${((value / of) * 100).toFixed(1)}%` : "-");
 /** "" = blank; undefined = not a number. */
@@ -65,7 +65,7 @@ export function CompanyTargets() {
     if (draft === undefined) return { ...row, text: row.manual === null ? "" : num(row.manual).toLocaleString("en-IN"), bad: false, changed: false };
     const value = typed(draft);
     const manual = value === undefined ? row.manual : value;
-    return { ...row, text: draft, manual, bad: value === undefined, changed: true, target: manual !== null ? manual : data.settings.whenEmpty === "auto" ? row.automated : 0 };
+    return { ...row, text: draft, manual, carriedFrom: "", bad: value === undefined, changed: true, target: manual !== null ? manual : data.settings.whenEmpty === "auto" ? row.automated : 0 };
   }), [data, drafts]);
   const locked = Boolean(data?.locked);
   const setDraft = useCallback((key: string, text: string) => setDrafts((current) => {
@@ -81,7 +81,7 @@ export function CompanyTargets() {
   const listed = rows.filter((row) =>
     (!search.trim() || nameKey(row.company).includes(nameKey(search)) || personOf(row).includes(search.trim().toUpperCase())) &&
     (!person || personOf(row) === person) &&
-    (show === "all" || (show === "" ? !idle(row) || Boolean(search.trim()) : show === "target" ? row.target > 0 : show === "auto" ? row.manual === null && row.target > 0 : show === "nosales" ? row.noRecentSales && row.target > 0 : row.noTarget && !row.target)));
+    (show === "all" || (show === "" ? !idle(row) || Boolean(search.trim()) : show === "target" ? row.target > 0 : show === "carried" ? Boolean(row.carriedFrom) : show === "auto" ? row.manual === null && row.target > 0 : show === "nosales" ? row.noRecentSales && row.target > 0 : row.noTarget && !row.target)));
   const { sorted, sort, toggle } = useTableSort(listed, (row: any, key) => (key === "person" ? personOf(row) : key === "achieved" ? (row.target > 0 ? row.sales / row.target : -1) : key === "balance" ? row.target - row.sales : row[key]), [], { key: "sales", direction: "desc" });
   const totals = (list: any[]) => list.reduce((sum, row) => ({ lastMonth: sum.lastMonth + num(row.lastMonth), avgSales: sum.avgSales + num(row.avgSales), automated: sum.automated + num(row.automated), target: sum.target + num(row.target), sales: sum.sales + num(row.sales), toYesterday: sum.toYesterday + num(row.salesToYesterday) }), { lastMonth: 0, avgSales: 0, automated: 0, target: 0, sales: 0, toYesterday: 0 });
   const total = totals(listed);
@@ -112,12 +112,6 @@ export function CompanyTargets() {
     } finally {
       setSaving(false);
     }
-  };
-
-  const copyLast = () => {
-    const list = rows.filter((row) => row.manual === null && !row.bad && row.previousManual !== null);
-    setDrafts((current) => ({ ...current, ...Object.fromEntries(list.map((row) => [row.key, String(row.previousManual)])) }));
-    setMessage(list.length ? `${list.length} target(s) copied from ${monthLabel(moveMonth(data.month, -1))}. Check them and press Save.` : `Nothing to copy: ${monthLabel(moveMonth(data.month, -1))} has no manual targets, or they are already filled here.`);
   };
 
   // Excel with a Company (or Company Name) and a Target column; fills the list, saves nothing.
@@ -160,7 +154,7 @@ export function CompanyTargets() {
   const exportExcel = () => {
     const sheet = XLSX.utils.json_to_sheet(sorted.map((row: any) => ({
       Company: row.company, "Dealing Person": personOf(row), "Last Month Sales": num(row.lastMonth), "Avg Sales": num(row.avgSales), "Automated Target": num(row.automated), "Manual Target": row.manual ?? "", Target: num(row.target),
-      "Target Type": row.manual !== null ? "Manual" : row.target ? "Auto" : "", "Sales So Far": num(row.sales), "Achieved %": row.target > 0 ? Math.round((row.sales / row.target) * 1000) / 10 : "", Balance: Math.round((row.target - row.sales) * 100) / 100,
+      "Target Type": row.manual !== null ? (row.carriedFrom ? `From ${monthLabel(row.carriedFrom)}` : "Manual") : row.target ? "Auto" : "", "Sales So Far": num(row.sales), "Achieved %": row.target > 0 ? Math.round((row.sales / row.target) * 1000) / 10 : "", Balance: Math.round((row.target - row.sales) * 100) / 100,
     })));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, "Targets");
@@ -189,7 +183,6 @@ export function CompanyTargets() {
             <button type="button" aria-label="Next month" disabled={!data || current >= data.maxMonth} onClick={() => leave(() => setMonth(moveMonth(current, 1)))} className={pill(false)}><ChevronRight size={14} /></button>
           </div>
           {locked ? <span className="inline-flex h-8 items-center gap-1 rounded-md border-2 border-black bg-slate-100 px-2 text-xs font-bold text-black"><Lock size={13} /> Month over, targets locked</span> : <>
-            <button type="button" onClick={copyLast} disabled={!data} className={pill(false)}>Copy last month</button>
             <button type="button" onClick={() => fileRef.current?.click()} disabled={!data} className={`${pill(false)} inline-flex items-center gap-1.5`}><Upload size={14} /> Fill from Excel</button>
             <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" aria-label="Targets Excel file" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void importFile(file); }} />
           </>}
@@ -246,7 +239,7 @@ export function CompanyTargets() {
                 <td className={TD}>{row.person ? personOf(row) : "-"}</td>
                 <td className={NUM}>{rupees(row.lastMonth)}</td><td className={NUM}>{rupees(row.avgSales)}</td><td className={NUM}>{rupees(row.automated)}</td>
                 <td className={`${TD} text-right`}>{locked ? <span className="tabular-nums">{row.manual === null ? "-" : num(row.manual).toLocaleString("en-IN")}</span> : <input type="text" inputMode="decimal" aria-label={`Manual target of ${row.company}`} title={row.updatedAt ? `${row.updatedBy}, ${stampText(row.updatedAt)}` : "Not set"} value={row.text} onFocus={(e) => e.target.select()} onChange={(e) => setDraft(row.key, e.target.value)} className={`h-7 w-24 rounded border-2 bg-white px-1.5 text-right !text-xs font-bold tabular-nums text-black ${row.bad ? "border-red-700 !bg-red-100" : row.changed ? "border-indigo-700" : "border-black"}`} />}</td>
-                <td className={`${NUM} font-black`}>{row.manual === null && row.target > 0 ? <span className="mr-1 rounded border border-black bg-sky-100 px-1 text-[10px] font-black">Auto</span> : null}{rupees(row.target)}</td>
+                <td className={`${NUM} font-black`}>{row.manual === null && row.target > 0 ? <span className="mr-1 rounded border border-black bg-sky-100 px-1 text-[10px] font-black">Auto</span> : null}{row.carriedFrom && row.target > 0 ? <span title="Carried forward, not changed this month" className="mr-1 rounded border border-black bg-yellow-100 px-1 text-[10px] font-black">From {monthLabel(row.carriedFrom).slice(0, 3)}</span> : null}{rupees(row.target)}</td>
                 <td className={`${NUM} font-bold`}>{rupees(row.sales)}</td><td className={NUM}>{percent(row.sales, row.target)}</td>
                 <td className={NUM}>{row.target > 0 ? (row.target > row.sales ? rupees(row.target - row.sales) : "Done") : "-"}</td>
               </tr>
