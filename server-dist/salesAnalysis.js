@@ -1,5 +1,5 @@
 /** For now only the System Admin login (same rule as the menu, src/auth/AuthContext.tsx). */
-const canView = (user) => user?.status === "Active" && user?.role === "Admin" && [user?.userId, user?.email].some((value) => s(value).toLowerCase() === "system.lngrp.in");
+export const canView = (user) => user?.status === "Active" && user?.role === "Admin" && [user?.userId, user?.email].some((value) => s(value).toLowerCase() === "system.lngrp.in");
 export const SALES_ANALYSIS_FIRMS = ["Unit-I", "Unit-II", "LNKI", "LNPI"];
 const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
 const TEXT = {
