@@ -184,6 +184,22 @@ const npdOdSizes = (full: any, plyFallback: unknown) => {
     length: pick([full?.lOd, full?.lengthOd], [full?.lengthId, full?.lId]),
   };
 };
+// Required B.GSM (owner, 17-Dec-2026): NPD Standard B GSM; if blank or 0, NPD Calculated B GSM.
+// Never the job's GSM. Blank when NPD has neither (then no B.GSM warning).
+export const npdRequiredBoardGsm = (...sources: any[]): number | "" => {
+  const positive = (value: unknown) => { const n = Number(value); return value !== null && value !== undefined && String(value).trim() !== "" && Number.isFinite(n) && n > 0 ? n : undefined; };
+  for (const key of ["standardBGsm", "calculatedBGsm"]) {
+    for (const source of sources) {
+      const value = positive(source?.[key]) ?? positive(source?.raw?.[key]);
+      if (value !== undefined) return value;
+    }
+  }
+  return "";
+};
+const withNpdBoardGsm = <T extends Record<string, any>>(prev: T, full: any): T => {
+  const boardGsm = npdRequiredBoardGsm(full);
+  return boardGsm === "" ? prev : ({ ...prev, boardGsm } as T);
+};
 const withNpdOd = <T extends Record<string, any>>(prev: T, full: any): T => {
   const sizes = npdOdSizes(full, prev.ply);
   const next: any = { ...prev };
@@ -368,10 +384,11 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
   // "<QC person> - Cutting Size Higher by 7 mm (Required 1200 - Actual 1207)".
   const highLow = (value: number, target: number) => (value > target ? "High" : "Low");
   // B.GSM Achieved (owner, 8-Dec-2026): the board sample's measured GSM against the required
-  // B.GSM ± the B.GSM tolerance in Settings (default 3%).
+  // B.GSM ± the B.GSM tolerance in Settings (default 5%, owner 17-Dec-2026). Required B.GSM is
+  // NPD Standard B GSM, else NPD Calculated B GSM (npdRequiredBoardGsm).
   const boardGsmRequired = toFiniteNumber(form.boardGsm);
   const bgsmAchieved = toFiniteNumber(form.bgsmAchieved);
-  const bgsmTolerancePercent = Number.isFinite(Number(settings?.qcBgsmTolerancePercent)) && Number(settings?.qcBgsmTolerancePercent) >= 0 ? Number(settings?.qcBgsmTolerancePercent) : 3;
+  const bgsmTolerancePercent = Number.isFinite(Number(settings?.qcBgsmTolerancePercent)) && Number(settings?.qcBgsmTolerancePercent) >= 0 ? Number(settings?.qcBgsmTolerancePercent) : 5;
   const bgsmOutside = isNumber(boardGsmRequired) && boardGsmRequired > 0 && isNumber(bgsmAchieved) && bgsmAchieved > 0 && qcPerson !== ""
     && Math.abs(bgsmAchieved - boardGsmRequired) > boardGsmRequired * bgsmTolerancePercent / 100 + 1e-9;
   const mm = (value: number) => Number(Math.abs(value).toFixed(2)).toString();
@@ -652,7 +669,7 @@ export function BoardLineQcForm() {
     const width = odOr(toOptionalNumber(rawItem.wOd, rawItem.widthOd), widthId, toOptionalNumber(production.breadth));
     const length = odOr(toOptionalNumber(rawItem.lOd, rawItem.lengthOd), lengthId, toOptionalNumber(production.length));
     const part = firstText(rawItem.part, rawItem.noOfParts, production.noOfParts);
-    const boardGsm = toOptionalNumber(production.boardGsmReq, production.gsm, rawItem.boardGsmReq, rawItem.gsm, rawItem.calculatedBGsm, rawItem.standardBGsm);
+    const boardGsm = npdRequiredBoardGsm(rawItem);
 
     setForm((prev) => {
       const next = {
@@ -679,7 +696,7 @@ export function BoardLineQcForm() {
     setEditedChunkFields(new Set());
     loadNpdFullRecord(erp).then((full) => {
       if (!full) return;
-      setForm((prev) => (normalizeProductionJobNumber(prev.jobNo) === jobNo ? calculateBoardLineForm(withNpdOd(prev, full), settings[0]) : prev));
+      setForm((prev) => (normalizeProductionJobNumber(prev.jobNo) === jobNo ? calculateBoardLineForm(withNpdBoardGsm(withNpdOd(prev, full), full), settings[0]) : prev));
     });
   };
 
@@ -1059,7 +1076,7 @@ export function BoardLineQcMaster() {
     const width = odOr(toOptionalNumber(rawItem.wOd, rawItem.widthOd), widthId, toOptionalNumber(production.breadth));
     const length = odOr(toOptionalNumber(rawItem.lOd, rawItem.lengthOd), lengthId, toOptionalNumber(production.length));
     const part = firstText(rawItem.part, rawItem.noOfParts, production.noOfParts);
-    const boardGsm = toOptionalNumber(production.boardGsmReq, production.gsm, rawItem.boardGsmReq, rawItem.gsm, rawItem.calculatedBGsm, rawItem.standardBGsm);
+    const boardGsm = npdRequiredBoardGsm(rawItem);
     setEditForm((prev) => calculateBoardLineForm({ ...prev, jobNo, partyName, itemName, erp, heightOd: height, width, length, ply, part, typeOfFlute: firstText(production.flute, production.fluteType, rawItem.flute), boardGsm, sheetWeightGrams: toOptionalNumber(production.sheetWeight, rawItem.sheetWeightGrams, rawItem.calculatedWeightPerBox), planQty: toOptionalNumber(production.plannedQty, production.qty, rawItem.planQty, rawItem.orderQuantity), printingArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, prev.printingArtwork) }, settings[0]));
     loadNpdFullRecord(erp).then((full) => {
       if (!full) return;

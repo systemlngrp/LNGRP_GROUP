@@ -285,8 +285,15 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "item.verticalPlate": [npd("verticalPlateLength", "verticalPlateL"), npd("verticalPlateWidth", "verticalPlateW")].filter(Boolean).join(" X ") || npd("verticalPlate", "verticalPlateSize"),
     "item.verticalPlateQty": npd("verticalPlateQty", "verticalPlateQuantityPerCfb", "verticalPlateQuantity"),
     "item.weightPack": text(item?.weightPackDetails || item?.weightAndPackDetails || item?.materialWeightInsideInOneBox),
-    // Composite (board) GSM of the item in NPD; the job's GSM is used only when NPD has none.
-    "item.compositeGsm": wholeNumber(item?.gsmLeastCost || item?.raw?.gsmLeastCost || job.gsm),
+    // Composite (board) GSM standard (owner, 17-Dec-2026): NPD Standard B GSM; if blank or 0,
+    // NPD Calculated B GSM. Never the job's GSM; blank when NPD has neither.
+    "item.compositeGsm": (() => {
+      for (const key of ["standardBGsm", "calculatedBGsm"]) {
+        const value = Number(item?.[key] ?? item?.raw?.[key]);
+        if (Number.isFinite(value) && value > 0) return wholeNumber(value);
+      }
+      return "";
+    })(),
     "standard.boardThickness": boardThicknessStandard(flute),
     "item.boxWeight": (() => {
       const standard = Number(item?.standardWeightGms);

@@ -379,7 +379,7 @@ export function SettingsPage() {
   const currentSetting = settings[0];
 
   useEffect(() => { setSamplingPlanQtyDraft({ divisor: String(currentSetting?.samplingPlanQtyDivisor || 2000), minimum: String(currentSetting?.samplingPlanQtyMin || 2), maximum: String(currentSetting?.samplingPlanQtyMax || 4) }); }, [currentSetting?.samplingPlanQtyDivisor, currentSetting?.samplingPlanQtyMin, currentSetting?.samplingPlanQtyMax]);
-  useEffect(() => { setQcBgsmToleranceDraft(String(currentSetting?.qcBgsmTolerancePercent ?? 3)); }, [currentSetting?.qcBgsmTolerancePercent]);
+  useEffect(() => { setQcBgsmToleranceDraft(String(currentSetting?.qcBgsmTolerancePercent ?? 5)); }, [currentSetting?.qcBgsmTolerancePercent]);
   useEffect(() => { setPdiCsMarginDraft(String(parsePdiCsMarginPercent(currentSetting))); }, [currentSetting?.pdiCsMarginPercent]);
   useEffect(() => {
     const raw = currentSetting?.minPrintedPercentOfCorrugated;
@@ -802,7 +802,7 @@ export function SettingsPage() {
         samplingPlanQtyDivisor: Number(currentSetting?.samplingPlanQtyDivisor || 2000),
         samplingPlanQtyMin: Number(currentSetting?.samplingPlanQtyMin || 2),
         samplingPlanQtyMax: Number(currentSetting?.samplingPlanQtyMax || 4),
-        qcBgsmTolerancePercent: Number(currentSetting?.qcBgsmTolerancePercent ?? 3),
+        qcBgsmTolerancePercent: Number(currentSetting?.qcBgsmTolerancePercent ?? 5),
         pdiCsMarginPercent: parsePdiCsMarginPercent(currentSetting),
         organizationLogo: currentSetting?.organizationLogo || "",
         updatedBy: "System User",
