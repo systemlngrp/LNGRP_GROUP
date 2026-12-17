@@ -23642,6 +23642,24 @@ app.get("/api/material-issues/pending-daily", requireAuth, async (req, res) => {
       }
     }
     rows.sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(a.firmName).localeCompare(String(b.firmName)));
+    // Owner, 17-Dec-2026: ?combined=1 = one row per date (not firm-wise). A date is done once
+    // any firm has a daily consumables issue (or NA) on it; it starts from the earliest job date.
+    if (String(req.query.combined || "") === "1") {
+      const doneDates = new Set((issueRows as any[]).map((row) => String(row.issueDate).slice(0, 10)));
+      const starts = [...firstJobByFirm.entries()].filter(([id]) => (firmRows as any[]).some((f) => String(f.id) === id)).sort((a, b) => a[1].localeCompare(b[1]));
+      rows.length = 0;
+      const anchor = starts[0];
+      if (anchor) {
+        const anchorFirm = (firmRows as any[]).find((f) => String(f.id) === anchor[0]) || {};
+        for (let cursor = anchor[1]; cursor <= today; ) {
+          if (!doneDates.has(cursor)) rows.push({ id: cursor, firmId: anchor[0], firmName: anchorFirm.firmName || anchor[0], date: cursor });
+          const next = new Date(`${cursor}T00:00:00Z`);
+          next.setUTCDate(next.getUTCDate() + 1);
+          cursor = next.toISOString().slice(0, 10);
+        }
+      }
+      rows.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    }
     const filteredRows = rows.filter((row) => {
       if (firmFilter && String(row.firmId) !== firmFilter) return false;
       if (!search) return true;

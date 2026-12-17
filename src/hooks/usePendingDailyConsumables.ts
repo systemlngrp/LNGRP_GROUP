@@ -31,6 +31,7 @@ export function usePendingDailyConsumables({ page, pageSize, search, firmId, sor
     const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
     if (search.trim()) params.set("search", search.trim());
     if (firmId) params.set("firmId", firmId);
+    params.set("combined", "1");
     applySortParams(params, sort);
     try {
       const response = await fetch(`/api/material-issues/pending-daily?${params.toString()}`, {

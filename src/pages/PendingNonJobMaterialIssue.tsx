@@ -41,14 +41,13 @@ export function PendingNonJobMaterialIssue() {
     return Array.from(groups.values()).sort((a, b) => a.firmName.localeCompare(b.firmName));
   }, [filtered]);
 
-  const openForm = (firmId: string, date: string) => {
+  // One row per date (17-Dec-2026): the form opens on that date; the firm is chosen per row.
+  const openForm = (_firmId: string, date: string) => {
     const params = new URLSearchParams({
       date,
       issueType: "Without Job",
       lockDate: "1",
       lockIssueType: "1",
-      firmId,
-      lockFirm: "1",
     });
     navigate(`/material-movement/daily-consumption?${params.toString()}`);
   };
@@ -113,7 +112,7 @@ export function PendingNonJobMaterialIssue() {
   const firmById = useMemo(() => new Map(firms.map((firm) => [firm.id, firm])), [firms]);
   const firmCode = (firmId: string, fallback: string) => getFirmDisplayName(firmById.get(firmId) || { firmName: fallback });
   // With a column sort the server's order is kept; otherwise rows are grouped by firm as before.
-  const rows = useMemo(() => (sort ? filtered : groupedByFirm.flatMap((group) => group.rows)), [sort, filtered, groupedByFirm]);
+  const rows = filtered;
   const todayKey = new Date().toISOString().slice(0, 10);
   const daysPending = (date: string) => {
     const ms = new Date(`${todayKey}T00:00:00`).getTime() - new Date(`${String(date).slice(0, 10)}T00:00:00`).getTime();
@@ -178,15 +177,7 @@ export function PendingNonJobMaterialIssue() {
             className="w-full rounded border-2 border-black py-2 pl-9 pr-3 text-sm focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600"
           />
         </div>
-        <select
-          value={firmFilter}
-          onChange={(e) => { setFirmFilter(e.target.value); setPage(1); }}
-          aria-label="Firm"
-          className="w-full rounded border-2 border-black bg-white px-3 py-2 text-sm font-semibold"
-        >
-          <option value="">Firms</option>
-          {firms.map((firm) => <option key={firm.id} value={firm.id}>{getFirmDisplayName(firm)}</option>)}
-        </select>
+        <button type="button" onClick={() => navigate(`/material-movement/daily-consumption?${new URLSearchParams({ issueType: "Without Job", lockIssueType: "1" }).toString()}`)} className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-indigo-700 px-3 py-2 text-sm font-black uppercase text-white hover:bg-indigo-800">+ New Entry</button>
       </div>
 
       {statusMessage ? (
@@ -198,7 +189,6 @@ export function PendingNonJobMaterialIssue() {
         <table className="min-w-full border-collapse text-sm">
           <thead className="bg-slate-100 text-xs font-bold uppercase text-black">
             <tr>
-              <th className="border border-black px-3 py-3 text-left"><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="border border-black px-3 py-3 text-left"><SortHeader label="Date" sortKey="date" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="border border-black px-3 py-3 text-left"><SortHeader label="Day" sortKey="day" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="border border-black px-3 py-3 text-right"><SortHeader label="Days Pending" sortKey="daysPending" sort={sort} onToggle={toggleSort} align="right" /></th>
@@ -207,10 +197,9 @@ export function PendingNonJobMaterialIssue() {
           </thead>
           <tbody>
             {rows.length === 0 ? (
-              <tr><td colSpan={5} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={4} className="h-16" aria-label="No records" /></tr>
             ) : rows.map((row) => (
               <tr key={`${row.firmId}:${row.date}`} className="hover:bg-slate-50">
-                <td className="border border-black px-3 py-2 font-bold">{firmCode(row.firmId, row.firmName)}</td>
                 <td className="border border-black px-3 py-2 font-semibold">{formatDate(row.date) || row.date}</td>
                 <td className="border border-black px-3 py-2">{weekday(row.date)}</td>
                 <td className="border border-black px-3 py-2 text-right tabular-nums">{daysPending(row.date)}</td>
@@ -229,7 +218,7 @@ export function PendingNonJobMaterialIssue() {
               <div className="mb-2 flex items-start justify-between gap-2">
                 <div>
                   <div className="text-base font-black">{formatDate(row.date) || row.date}</div>
-                  <div className="text-xs font-semibold text-slate-600">{weekday(row.date)} · {firmCode(row.firmId, row.firmName)}</div>
+                  <div className="text-xs font-semibold text-slate-600">{weekday(row.date)}</div>
                 </div>
                 <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-900">
                   {daysPending(row.date)} day{daysPending(row.date) === 1 ? "" : "s"}
@@ -257,7 +246,7 @@ export function PendingNonJobMaterialIssue() {
           <div className="w-full max-w-md rounded-t-xl border-2 border-black bg-white p-5 shadow-2xl sm:rounded-xl">
             <div className="mb-4 border-b border-black pb-3">
               <h3 className="text-lg font-black uppercase tracking-tight text-black">NA (Not Applicable)</h3>
-              <p className="mt-1 text-sm font-bold text-slate-600">{(() => { const [firmId, date] = notApplicableDate.split(":"); return `${firmCode(firmId, firmId)} — ${formatDate(date) || date}`; })()}</p>
+              <p className="mt-1 text-sm font-bold text-slate-600">{(() => { const [firmId, date] = notApplicableDate.split(":"); void firmId; return `All firms — ${formatDate(date) || date}`; })()}</p>
             </div>
 
             <label className="mb-2 block text-xs font-black uppercase text-black">Remarks <span className="text-red-500">*</span></label>
