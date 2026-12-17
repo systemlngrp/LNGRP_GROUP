@@ -107,6 +107,7 @@ const materialIssueItems: NavItem[] = [
   { name: "Pending Daily Consumables Entry", href: "/material-movement/pending-non-job-issue", icon: FileText, countKey: "/material-movement/pending-non-job-issue" },
   { name: "Pending Daily Consumables Tally Posting", href: "/material-movement/pending-consumption-tally", icon: FileText, countKey: "/material-movement/pending-consumption-tally" },
   { name: "Daily Consumables Master", href: "/material-movement/non-job-issue-master", icon: Database },
+  { name: "Daily Consumables (Itemized)", href: "/material-movement/daily-consumables-itemized", icon: Database },
 ];
 
 const materialReturnItems: NavItem[] = [

@@ -194,6 +194,7 @@ const PendingPhpLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLo
 const PendingPlateLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPlateLoadingTallyPosting })));
 const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage").then((module) => ({ default: module.PendingLoadingWastage })));
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
+const DailyConsumablesItemized = lazy(() => import("./pages/DailyConsumablesItemized").then((module) => ({ default: module.DailyConsumablesItemized })));
 const MfjTallyPosted = lazy(() => import("./pages/MfjTallyPosted").then((module) => ({ default: module.MfjTallyPosted })));
 const MrrTallyPosted = lazy(() => import("./pages/MrrTallyPosted").then((module) => ({ default: module.MrrTallyPosted })));
 const BillingPendingEInvoice = lazy(() => import("./pages/BillingPendingEInvoice").then((module) => ({ default: module.BillingPendingEInvoice })));
@@ -409,6 +410,7 @@ export default function App() {
           <Route path="material-movement/pending-non-job-issue" element={<PendingNonJobMaterialIssue />} />
           <Route path="material-movement/pending-consumption-tally" element={<PendingConsumptionTallyPosting />} />
           <Route path="material-movement/non-job-issue-master" element={<NonJobIssueMaster />} />
+          <Route path="material-movement/daily-consumables-itemized" element={<DailyConsumablesItemized />} />
           <Route path="material-movement/return" element={<MaterialReturnForm />} />
           <Route path="material-movement/reel-return" element={<ReelReturnForm />} />
           <Route path="material-movement/reel-return/qr" element={<ReelReturnForm mode="qr" />} />
