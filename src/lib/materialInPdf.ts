@@ -4,6 +4,23 @@ import { formatDate } from "./serial";
 import { MaterialIn, Material, Item, Service, Supplier, Setting, Company, Firm, MaterialInPackingSlip } from "../types";
 import { renderOrganizationHeader } from "./pdfOrganizationHeader";
 
+// Owner, 17-Dec-2026: MRR PDF shows the Truck No. (from the MRR, else its Gate Entry).
+async function lookupTruckNo(mrr: any): Promise<string> {
+  const own = String(mrr?.truckNo || mrr?.vehicleNo || "").trim();
+  if (own) return own;
+  const id = String(mrr?.gateEntryId || mrr?.linkedGateEntryId || "").trim();
+  const no = String(mrr?.gateEntryNo || "").trim();
+  if (!id && !no) return "";
+  try {
+    const token = window.localStorage.getItem("authToken") || "";
+    const res = await fetch("/api/gate-entries", { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const body = await res.json().catch(() => []);
+    const rows: any[] = Array.isArray(body) ? body : body?.rows || body?.data || [];
+    const hit = rows.find((g) => (id && String(g.id) === id) || (no && String(g.transactionNo || g.gateEntryNo || "") === no));
+    return String(hit?.truckNo || hit?.vehicleNo || "").trim();
+  } catch { return ""; }
+}
+
 function formatMoney(value: number) {
   return `Rs ${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -87,17 +104,15 @@ export async function buildMaterialInPdf({
   const hasIgst = Number(mrr.totalIgst || 0) > 0;
   const hasCgstOrSgst = Number(mrr.totalCgst || 0) > 0 || Number(mrr.totalSgst || 0) > 0;
 
+  const truckNo = await lookupTruckNo(mrr);
   const metadataRows: Array<[string, string, string, string]> = [
     ["Party", supplierLabel, "Invoice No.", mrr.invoiceNo || "-"],
     ["Invoice Date", formatDisplayDate(mrr.invDate), "MRR No.", mrr.transactionNo],
     ["MRR Date", formatDisplayDate(mrr.date), "Gate Entry No.", mrr.gateEntryNo || "-"],
-    ["Currency", mrr.invoiceCurrency || "INR", "Status", mrr.status || "-"],
+    ["Truck No.", truckNo || "-", "Status", mrr.status || "-"],
+    ["Currency", mrr.invoiceCurrency || "INR", "MRR Type", mrr.mrrType || "Others"],
   ];
-  if (mrr.invoiceCurrency === "USD") {
-    metadataRows.push(["Exchange Rate", Number(mrr.exchangeRate || 0).toFixed(4), "MRR Type", mrr.mrrType || "Others"]);
-  } else {
-    metadataRows.push(["MRR Type", mrr.mrrType || "Others", "", ""]);
-  }
+  if (mrr.invoiceCurrency === "USD") metadataRows.push(["Exchange Rate", Number(mrr.exchangeRate || 0).toFixed(4), "", ""]);
 
   autoTable(doc, {
     startY: currentY,
