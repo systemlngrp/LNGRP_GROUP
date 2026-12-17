@@ -10,13 +10,14 @@ async function lookupTruckNo(mrr: any): Promise<string> {
   if (own) return own;
   const id = String(mrr?.gateEntryId || mrr?.linkedGateEntryId || "").trim();
   const no = String(mrr?.gateEntryNo || "").trim();
-  if (!id && !no) return "";
   try {
     const token = window.localStorage.getItem("authToken") || "";
     const res = await fetch("/api/gate-entries", { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     const body = await res.json().catch(() => []);
     const rows: any[] = Array.isArray(body) ? body : body?.rows || body?.data || [];
-    const hit = rows.find((g) => (id && String(g.id) === id) || (no && String(g.transactionNo || g.gateEntryNo || "") === no));
+    const mrrNo = String(mrr?.transactionNo || "").trim();
+    const hit = rows.find((g) => (id && String(g.id) === id) || (no && String(g.gateEntryNo || g.transactionNo || "") === no))
+      || rows.find((g) => (mrrNo && String(g.mrrNo || "") === mrrNo) || (mrr?.id && String(g.mrrId || "") === String(mrr.id)));
     return String(hit?.truckNo || hit?.vehicleNo || "").trim();
   } catch { return ""; }
 }
