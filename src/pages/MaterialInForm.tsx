@@ -235,6 +235,9 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const [expenseSGST, setExpenseSGST] = useState<number | "">("");
   const [expenseIGST, setExpenseIGST] = useState<number | "">("");
   const [roundOff, setRoundOff] = useState<number | "">("");
+  // Owner, 17-Dec-2026: required Wastage Weight (blank until typed; 0 allowed). Above 0 →
+  // wastage Debit Note = wastage × highest invoice rate of this MRR's lines.
+  const [wastageKg, setWastageKg] = useState<string>("");
   const [tdsAmount, setTdsAmount] = useState<number | "">("");
 
   const [lines, setLines] = useState<MaterialLine[]>([]);
@@ -612,6 +615,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     setExpenseSGST(editingEntry.expenseSGST ?? "");
     setExpenseIGST(editingEntry.expenseIGST ?? "");
     setRoundOff(editingEntry.roundOff ?? "");
+    setWastageKg((editingEntry as any).wastageKg === null || (editingEntry as any).wastageKg === undefined || (editingEntry as any).wastageKg === "" ? "" : String(Number((editingEntry as any).wastageKg)));
     setTdsAmount(editingEntry.tdsAmount ?? "");
     setLines((editingEntry.lines || []).map((line) => recalculateMaterialLine({ ...line }, { invoiceCurrency: loadedCurrency, exchangeRate: loadedCurrency === "USD" ? Number(editingEntry.exchangeRate || line.exchangeRate || 0) : undefined })));
 
@@ -2698,6 +2702,14 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       alert("Please select a valid Firm.");
       return;
     }
+    if (!isDirectService && String(wastageKg).trim() === "") {
+      alert("Enter Wastage Weight (kg). Type 0 if there is no wastage.");
+      return;
+    }
+    if (!isDirectService && (!Number.isFinite(Number(wastageKg)) || Number(wastageKg) < 0)) {
+      alert("Wastage Weight must be 0 or more.");
+      return;
+    }
     if (linkedGateEntry && firmId !== linkedGateEntry.firmId) {
       alert("Linked MRR must use the Gate Entry firm.");
       return;
@@ -2907,6 +2919,14 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           expenseSGST: submitSummary.expenseSGSTValue,
           expenseIGST: submitSummary.expenseIGSTValue,
           roundOff: submitSummary.roundOffValue,
+          ...(() => {
+            if (isDirectService) return {};
+            const kg = Math.round(Number(wastageKg || 0) * 1000) / 1000;
+            const rate = Math.max(0, ...submitSummary.lines.map((line: any) => Number(line.invoiceRate ?? line.rate ?? 0) || 0));
+            const value = Math.round(kg * rate * 100) / 100;
+            const keepPosted = Boolean((editingEntry as any)?.wastageDebitTallySync);
+            return { wastageKg: kg, wastageRate: kg > 0 ? rate : 0, wastageValue: kg > 0 ? value : 0, wastageDebitNote: kg > 0 ? "DN-W" : "", ...(keepPosted ? {} : { wastageDebitTallySync: "" }) };
+          })(),
           tdsAmount: isDirectService ? normalizedTdsAmount : undefined,
           netSupplierPayable: isDirectService ? netSupplierPayable : undefined,
           totalAmount: submitSummary.totalAmount,
@@ -3011,6 +3031,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
       setExpenseSGST("");
       setExpenseIGST("");
       setRoundOff("");
+      setWastageKg("");
       setTdsAmount("");
       setLines([]);
       setPackingSlipDrafts({});
@@ -3519,6 +3540,16 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           <h3 className="text-lg font-bold text-black mb-4 uppercase">
             {isDirectService ? "Add Expense" : isJobWorkReturn ? "Job Work Return (job worker's bill)" : isServiceReturn ? "Service Return Lines" : isFgType ? "FG Items" : (mrrType === "Reel" ? "Reel Items" : "Line Items")}
           </h3>
+          {!isDirectService ? (() => {
+            const kg = Number(wastageKg || 0);
+            const rate = Math.max(0, ...lines.map((line: any) => Number(line.invoiceRate ?? line.rate ?? 0) || 0));
+            return <div className="mb-3 flex flex-wrap items-end gap-3 rounded border-2 border-amber-500 bg-amber-50 p-3">
+              <label className="flex flex-col text-sm font-bold text-black">Wastage Weight (kg) <span className="text-[10px] font-semibold text-slate-600">Required – type 0 if none</span>
+                <input type="number" min={0} step="any" required value={wastageKg} onChange={(e) => setWastageKg(e.target.value)} placeholder="Enter wastage" className={`mt-1 w-40 rounded border-2 p-2 text-right font-bold ${String(wastageKg).trim() === "" ? "border-red-500 bg-white" : "border-black bg-white"}`} />
+              </label>
+              {kg > 0 ? <div className="pb-2 text-sm font-bold text-red-700">Debit Note: {kg.toLocaleString("en-IN")} kg × ₹{rate.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (highest invoice rate) = ₹{(kg * rate).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div> : String(wastageKg).trim() !== "" ? <div className="pb-2 text-sm font-semibold text-green-700">No wastage – no Debit Note.</div> : null}
+            </div>;
+          })() : null}
           <div className="flex flex-wrap gap-4 items-end mb-4 bg-slate-50 p-4 rounded border border-black">
             {mrrType === "FG Purchase" && !isServiceReturn && !isDirectService ? (
               <div className="flex flex-col space-y-1 w-full md:w-auto">

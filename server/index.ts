@@ -4838,6 +4838,11 @@ async function ensureInterFirmSchema(db: mysql.Pool, database: string) {
   try { await ensureColumnExists(db, database, "material_in", "debitNoteRemark", "VARCHAR(1000) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "material_in", "debitNoteBy", "VARCHAR(255) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "material_in", "debitNoteAt", "VARCHAR(50) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "material_in", "wastageKg", "DECIMAL(14,3) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "material_in", "wastageRate", "DECIMAL(14,4) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "material_in", "wastageValue", "DECIMAL(14,2) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "material_in", "wastageDebitNote", "VARCHAR(100) NULL"); } catch {}
+  try { await ensureColumnExists(db, database, "material_in", "wastageDebitTallySync", "VARCHAR(100) NULL"); } catch {}
   // Tally read-back columns (filled by a separate Tally fetch code; shown in Billing Master).
   try { await ensureColumnExists(db, database, "invoices", "tallyInvoiceValue", "DECIMAL(16,2) NULL"); } catch {}
   try { await ensureColumnExists(db, database, "invoices", "tallyEInvoiceNo", "VARCHAR(255) NULL"); } catch {}

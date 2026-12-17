@@ -21,6 +21,11 @@ export function PendingDebitNote() {
     endpointOverride: "/api/material-in?notBlank=debitNote&blank=debitTallySync",
     storageKey: "material-in-pending-debit-note",
   });
+  // Owner, 17-Dec-2026: MRR wastage Debit Notes (wastage kg × highest invoice rate).
+  const [wastageMrrs, setWastageMrrs] = useData<MaterialIn>("material-in", [], {
+    endpointOverride: "/api/material-in?notBlank=wastageDebitNote&blank=wastageDebitTallySync",
+    storageKey: "material-in-pending-wastage-debit-note",
+  });
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [firms] = useData<Firm>("firms", [], { cacheToLocalStorage: false });
   const [materials] = useData<Material>("materials", []);
@@ -34,7 +39,7 @@ export function PendingDebitNote() {
   const [processingId, setProcessingId] = useState<string | null>(null);
   const currentUserEmail = String(user?.email || "").trim().toLowerCase();
   const canPostDebitNote = currentUserEmail === "pankaj@bizskilledu.com";
-  const columnCount = canPostDebitNote ? 7 : 6;
+  const columnCount = canPostDebitNote ? 8 : 7;
 
   function getSupplierName(id: string) {
     return suppliers.find(s => s.id === id)?.name || id;
@@ -46,36 +51,46 @@ export function PendingDebitNote() {
     return mrr.lines.map((line) => materials.find((item) => item.id === line.itemId)?.name || npdItems.find((item) => item.id === line.itemId)?.name || "Unknown").join(" ");
   }
 
+  type DnRow = { key: string; m: MaterialIn; kind: "Shortage" | "Wastage"; dnNo: string; date: string; amount: number; remark: string };
   const debitNoteList = useMemo(() => {
     const words = searchWords(searchTerm);
-    return materialIn
-      .filter(m => m.debitNote && !m.debitTallySync)
-      .filter(m => {
+    const rows: DnRow[] = [
+      ...materialIn.filter((m) => m.debitNote && !m.debitTallySync).map((m) => ({ key: `s-${m.id}`, m, kind: "Shortage" as const, dnNo: String(m.debitNote || ""), date: String(m.debitNoteDate || ""), amount: Number(m.debitNoteAmount || 0), remark: String(m.debitRemarkTally || "") })),
+      ...wastageMrrs.filter((m: any) => m.wastageDebitNote && !m.wastageDebitTallySync && Number(m.wastageKg || 0) > 0).map((m: any) => ({ key: `w-${m.id}`, m, kind: "Wastage" as const, dnNo: `DN-W-${String(m.transactionNo || "").split("/").pop()}`, date: String(m.date || ""), amount: Number(m.wastageValue || 0), remark: `Wastage ${Number(m.wastageKg).toLocaleString("en-IN")} kg × ₹${Number(m.wastageRate || 0).toLocaleString("en-IN")}` })),
+    ];
+    return rows
+      .filter(({ m, dnNo }) => {
         const supplierName = getSupplierName(m.supplierId);
-        const searchStr = `${m.transactionNo} ${m.debitNote} ${supplierName} ${m.invoiceNo}`.toLowerCase();
+        const searchStr = `${m.transactionNo} ${dnNo} ${supplierName} ${m.invoiceNo}`.toLowerCase();
         return (!firmFilter || getFirmName(m) === firmFilter) && (!itemFilter || getItemNames(m).toLowerCase().includes(itemFilter.trim().toLowerCase())) && (!supplierFilter || supplierName === supplierFilter) && (!mrrFilter || searchStr.includes(mrrFilter.trim().toLowerCase()));
       })
-      .filter((m) => {
-        // Search box: the table columns (MRR Details, Firm, Party, Date, Amount, Sync Remark).
-        if (!words.length) return true;
-        return matchesTableSearch([m.transactionNo, m.invoiceNo ? `INV: ${m.invoiceNo}` : "INV:", m.invoiceNo, getFirmName(m), getSupplierName(m.supplierId), m.debitNoteDate || "-", Number(m.debitNoteAmount || 0).toFixed(2), m.debitRemarkTally || "-"], words);
-      })
-      .sort((a, b) => new Date(b.updateTimestamp || b.timestamp).getTime() - new Date(a.updateTimestamp || a.timestamp).getTime());
-  }, [firmFilter, itemFilter, materialIn, mrrFilter, searchTerm, supplierFilter, suppliers]);
+      .filter((r) => !words.length || matchesTableSearch([r.m.transactionNo, r.dnNo, r.kind, r.m.invoiceNo ? `INV: ${r.m.invoiceNo}` : "INV:", r.m.invoiceNo, getFirmName(r.m), getSupplierName(r.m.supplierId), r.date || "-", r.amount.toFixed(2), r.remark || "-"], words))
+      .sort((a, b) => new Date(b.m.updateTimestamp || b.m.timestamp).getTime() - new Date(a.m.updateTimestamp || a.m.timestamp).getTime());
+  }, [firmFilter, itemFilter, materialIn, wastageMrrs, mrrFilter, searchTerm, supplierFilter, suppliers]);
 
-  const { sorted: sortedDebitNotes, sort, toggle: toggleSort } = useTableSort(debitNoteList, (m: MaterialIn, key) => {
+  const { sorted: sortedDebitNotes, sort, toggle: toggleSort } = useTableSort(debitNoteList, (r: DnRow, key) => {
     switch (key) {
-      case "mrr": return m.transactionNo;
-      case "firm": return getFirmName(m);
-      case "party": return getSupplierName(m.supplierId);
-      case "date": return m.debitNoteDate || "";
-      case "amount": return Number(m.debitNoteAmount || 0);
-      case "remark": return m.debitRemarkTally || "";
+      case "mrr": return r.m.transactionNo;
+      case "type": return r.kind;
+      case "firm": return getFirmName(r.m);
+      case "party": return getSupplierName(r.m.supplierId);
+      case "date": return r.date;
+      case "amount": return r.amount;
+      case "remark": return r.remark;
       default: return "";
     }
   }, [firms, suppliers]);
 
-  const handleMarkPosted = async (mrrId: string) => {
+  const handleMarkPosted = async (mrrId: string, kind: "Shortage" | "Wastage" = "Shortage") => {
+    if (kind === "Wastage") {
+      if (!await confirm("Mark this Wastage Debit Note as Posted/Cleared?")) return;
+      setProcessingId(`w-${mrrId}`);
+      try {
+        const timestamp = new Date().toISOString();
+        await setWastageMrrs((prev) => prev.map((m) => (m.id === mrrId ? ({ ...m, wastageDebitTallySync: timestamp, updatedBy: "System User", updateTimestamp: timestamp } as any) : m)));
+      } catch { alert("Failed to update status."); } finally { setProcessingId(null); }
+      return;
+    }
     if (!await confirm("Are you sure you want to mark this Debit Note as Posted/Cleared?")) return;
     
     setProcessingId(mrrId);
@@ -95,8 +110,8 @@ export function PendingDebitNote() {
     }
   };
 
-  const firmOptions = Array.from(new Set(materialIn.filter((m) => m.debitNote && !m.debitTallySync).map(getFirmName))).sort();
-  const supplierOptions = Array.from(new Set(materialIn.filter((m) => m.debitNote && !m.debitTallySync).map((m) => getSupplierName(m.supplierId)))).sort();
+  const firmOptions = Array.from(new Set(debitNoteList.map((r) => getFirmName(r.m)))).sort();
+  const supplierOptions = Array.from(new Set(debitNoteList.map((r) => getSupplierName(r.m.supplierId)))).sort();
 
   return (
     <div className="space-y-6">
@@ -112,6 +127,7 @@ export function PendingDebitNote() {
             <thead className="sticky top-0 z-30 bg-slate-100">
               <tr className="divide-x divide-black">
                 <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase"><SortHeader label="MRR Details" sortKey="mrr" sort={sort} onToggle={toggleSort} align="left" /></th>
+                <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase"><SortHeader label="Type / DN No" sortKey="type" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase"><SortHeader label="Firm" sortKey="firm" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase"><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase"><SortHeader label="Date" sortKey="date" sort={sort} onToggle={toggleSort} align="left" /></th>
@@ -130,25 +146,26 @@ export function PendingDebitNote() {
                   </td>
                 </tr>
               ) : (
-                sortedDebitNotes.map((m) => (
-                  <tr key={m.id} className="divide-x divide-black hover:bg-slate-50 transition-colors text-sm text-black">
+                sortedDebitNotes.map(({ key, m, kind, dnNo, date, amount, remark }) => (
+                  <tr key={key} className="divide-x divide-black hover:bg-slate-50 transition-colors text-sm text-black">
                     <td className="px-4 py-4">
                       <div className="font-bold">{m.transactionNo}</div>
                       <div className="text-[10px] text-slate-500">INV: {m.invoiceNo}</div>
                     </td>
+                    <td className="px-4 py-4 whitespace-nowrap"><span className={`rounded-full border px-2 py-0.5 text-[10px] font-black uppercase ${kind === "Wastage" ? "border-amber-400 bg-amber-50 text-amber-800" : "border-indigo-300 bg-indigo-50 text-indigo-800"}`}>{kind}</span><div className="mt-1 text-xs font-bold">{dnNo}</div></td>
                     <td className="px-4 py-4 max-w-[130px] break-words">{getFirmName(m)}</td>
                     <td className="px-4 py-4">{getSupplierName(m.supplierId)}</td>
-                    <td className="px-4 py-4">{m.debitNoteDate ? formatDate(m.debitNoteDate) : "-"}</td>
-                    <td className="px-4 py-4 text-right font-black text-indigo-700">{Number(m.debitNoteAmount || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                    <td className="px-4 py-4">{m.debitRemarkTally || "-"}</td>
+                    <td className="px-4 py-4">{date ? formatDate(date) : "-"}</td>
+                    <td className="px-4 py-4 text-right font-black text-indigo-700">{amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    <td className="px-4 py-4">{remark || "-"}</td>
                     {canPostDebitNote ? (
                       <td className="px-4 py-4 text-center">
                         <button 
                           disabled={!!processingId}
-                          onClick={() => handleMarkPosted(m.id)}
+                          onClick={() => handleMarkPosted(m.id, kind)}
                           className="bg-emerald-600 text-white px-4 py-1.5 rounded text-xs font-black uppercase hover:bg-emerald-700 flex items-center gap-2 mx-auto"
                         >
-                          {processingId === m.id ? <Spinner size={12} /> : <><CheckCircle size={14} /> Post</>}
+                          {processingId === (kind === "Wastage" ? `w-${m.id}` : m.id) ? <Spinner size={12} /> : <><CheckCircle size={14} /> Post</>}
                         </button>
                       </td>
                     ) : null}
