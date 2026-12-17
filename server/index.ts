@@ -25670,7 +25670,7 @@ registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 registerSalesAudit(app, { getPool: getPool as any, requireAuth, tallySyncSecretGuard, getRequestUser, canView: (user) => hasPermission(user, "/audit-dashboard"), canApplyRoundOff: (user) => user?.role === "Admin", publishRealtimeDataChange });
-registerSalesAnalysis(app, { getPool: getPool as any, tallySyncSecretGuard });
+registerSalesAnalysis(app, { getPool: getPool as any, tallySyncSecretGuard, requireAuth, getRequestUser });
 
 async function startServer() {
   // Resolves once database setup has succeeded. A failed attempt (database
