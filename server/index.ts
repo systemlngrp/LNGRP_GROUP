@@ -5719,6 +5719,11 @@ async function getJobLoadedAndInvoicedQty(db: mysql.Pool | mysql.PoolConnection,
       if (String(row?.jobId || "").trim() === key) wastage += Number(row?.qty) || 0;
     }
   }
+  // Summary Sheet "Update Wastage" (17-Dec-2026) counts as loading wastage too.
+  try {
+    const [jobRows] = await db.query("SELECT summaryWastage FROM `productions` WHERE id = ? LIMIT 1", [key]);
+    wastage += Number((jobRows as any[])[0]?.summaryWastage) || 0;
+  } catch { /* column not created yet */ }
   return { loaded, invoiced, wastage };
 }
 
@@ -23860,6 +23865,38 @@ app.get("/api/daily-consumptions/:id/lines", requireAuth, async (req, res) => {
 });
 
 // Summary Sheet: Admin edits a job's Remarks; everyone sees it (live job list).
+// Owner, 17-Dec-2026: Summary Sheet › Update Wastage (Admin). Job-level loading wastage,
+// counted wherever loading-slip wastage is counted (FG LEFT, live stock, printing check).
+app.patch("/api/productions/:id/summary-wastage", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user || user.role !== "Admin") return res.status(403).json({ error: "Only Admin can update wastage." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  const id = String(req.params.id || "").trim();
+  const qty = Math.round((Number(req.body?.qty) || 0) * 100) / 100;
+  const reason = String(req.body?.reason || "").trim().slice(0, 500);
+  if (!Number.isFinite(qty) || qty < 0) return res.status(400).json({ error: "Wastage must be 0 or more." });
+  if (!reason) return res.status(400).json({ error: "Enter the reason." });
+  try {
+    for (const [col, def] of [["summaryWastage", "DECIMAL(14,2) NULL"], ["summaryWastageAt", "VARCHAR(50) NULL"], ["summaryWastageBy", "VARCHAR(255) NULL"], ["summaryWastageLog", "TEXT NULL"]]) {
+      try { await db.query(`ALTER TABLE \`productions\` ADD COLUMN \`${col}\` ${def}`); } catch { /* exists */ }
+    }
+    const [rows] = await db.query("SELECT id, transactionNo, summaryWastage, summaryWastageLog FROM `productions` WHERE id = ? LIMIT 1", [id]);
+    const job = (rows as any[])[0];
+    if (!job) return res.status(404).json({ error: "Job not found." });
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin").trim() || "Admin";
+    let log: any[] = [];
+    try { const parsed = JSON.parse(String(job.summaryWastageLog || "[]")); if (Array.isArray(parsed)) log = parsed; } catch { log = []; }
+    log.push({ at: now, by: who, from: Number(job.summaryWastage) || 0, to: qty, reason });
+    await db.query("UPDATE `productions` SET summaryWastage = ?, summaryWastageAt = ?, summaryWastageBy = ?, summaryWastageLog = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [qty, now, who, JSON.stringify(log), who, now, id]);
+    publishRealtimeDataChange(["productions"]);
+    return res.json({ ok: true, summaryWastage: qty, summaryWastageAt: now, summaryWastageBy: who });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message || "Unable to save wastage." });
+  }
+});
+
 app.patch("/api/productions/:id/remarks", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (!user || user.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit Remarks." });

@@ -273,6 +273,15 @@ export async function buildLiveStock(db: mysql.Pool) {
       movements.push({ entity: "loading_slips", id: s(row.id), date: s(row.date), itemType: "FG", erp: job?.erp || info?.erp || "", itemName: info?.name, kind: "loadingWastage", qty: n(w.qty), ref: `${s(row.slipNo)} (${s(w.jobNo)})`, always: isApp, bucket: job ? job.no : "Opening" });
     }
   }
+  // Owner, 17-Dec-2026: wastage entered on the Summary Sheet (Update Wastage) counts as loading wastage.
+  try {
+    const [sheetRows] = await db.query("SELECT id, transactionNo, summaryWastage, summaryWastageAt, date FROM `productions` WHERE COALESCE(summaryWastage, 0) > 0");
+    for (const row of sheetRows as any[]) {
+      const job = countedJob(row.id);
+      if (!job) continue;
+      movements.push({ entity: "productions", id: s(row.id), date: s(row.summaryWastageAt).slice(0, 10) || s(row.date).slice(0, 10), itemType: "FG", erp: job.erp, itemName: job.name, kind: "loadingWastage", qty: n(row.summaryWastage), ref: `Summary Sheet wastage (${job.ref})`, always: true, bucket: job.no });
+    }
+  } catch { /* column not created yet */ }
   for (const [table, type] of [["php_loading_slips", "PHP"], ["plate_loading_slips", "PLATE"]] as const) {
     const [rows] = await db.query(`SELECT * FROM \`${table}\` WHERE date >= ? AND COALESCE(status, '') <> 'Cancelled'`, [from]);
     for (const row of rows as any[]) movements.push(...slipMovements(table, row, erpFor, jobErp));

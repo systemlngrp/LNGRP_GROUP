@@ -39,7 +39,7 @@ const COLUMNS = [
   "Total Dispatch", "Dispatch Qty 1", "Dispatch Date 1", "Dispatch Qty 2", "Dispatch Date 2", "Dispatch Qty 3", "Dispatch Date 3", "Dispatch Qty 4", "Dispatch Date 4", "Dispatch Qty 5", "Dispatch Date 5", "Dispatch Qty 6", "Dispatch Date 6",
   "Total Loading", "Loading No 1", "Loading Date 1", "Loading Qty 1", "Vehicle 1", "Loading No 2", "Loading Date 2", "Loading Qty 2", "Vehicle 2", "Loading No 3", "Loading Date 3", "Loading Qty 3", "Vehicle 3", "Loading No 4", "Loading Date 4", "Loading Qty 4", "Vehicle 4", "Loading No 5", "Loading Date 5", "Loading Qty 5", "Vehicle 5", "Loading No 6", "Loading Date 6", "Loading Qty 6", "Vehicle 6",
   "Total Invoice Value", "Invoice No. 1", "Invoice Value 1", "Invoice No. 2", "Invoice Value 2", "Invoice No. 3", "Invoice Value 3", "Invoice No. 4", "Invoice Value 4", "Invoice No. 5", "Invoice Value 5", "Invoice No. 6", "Invoice Value 6",
-  "FG Stock", "FG LEFT", "Status", "Temporary Close", "Close Date", "Job Closed", "Remarks",
+  "FG Stock", "FG LEFT", "Update Wastage", "Status", "Temporary Close", "Close Date", "Job Closed", "Remarks",
   "Board QC", "Print QC", "PDI REPORT", "COA",
   "Rate", "Sale Value", "wip value",
   "Customer Complaint", "Timestamp",
@@ -94,7 +94,7 @@ const TOTAL_COLUMNS = new Set([
   "Total Dispatch", "Dispatch Qty 1", "Dispatch Qty 2", "Dispatch Qty 3", "Dispatch Qty 4", "Dispatch Qty 5", "Dispatch Qty 6",
   "Total Loading", "Loading Qty 1", "Loading Qty 2", "Loading Qty 3", "Loading Qty 4", "Loading Qty 5", "Loading Qty 6",
   "Total Invoice Value", "Invoice Value 1", "Invoice Value 2", "Invoice Value 3", "Invoice Value 4", "Invoice Value 5", "Invoice Value 6",
-  "FG Stock", "FG LEFT", "Sale Value", "wip value",
+  "FG Stock", "FG LEFT", "Update Wastage", "Sale Value", "wip value",
 ]);
 const columnAlignment = (column: string) => NUMERIC_COLUMNS.has(column) ? "text-right" : CENTER_COLUMNS.has(column) ? "text-center" : "text-left";
 const displayDate = (value: unknown) => {
@@ -125,6 +125,42 @@ const isZeroDisplay = (value: unknown) => {
 
 // Admin: click a Remarks cell to type; it saves when you click away (like Google Sheets).
 // Enter also saves, Alt+Enter adds a new line, Esc undoes the edit.
+// Owner, 17-Dec-2026: Summary Sheet › Update Wastage – past slip wastage + job wastage typed in the cell (Admin).
+function WastageCell({ row, isAdmin, onSaved }: { row: any; isAdmin: boolean; onSaved: (id: string, qty: number) => void }) {
+  const id = s(row.__productionId);
+  const sheet = n(row.__sheetWastage);
+  const slip = n(row.__slipWastage);
+  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const save = async () => {
+    const qty = draft.trim() === "" ? 0 : Number(draft);
+    setEditing(false);
+    if (!Number.isFinite(qty) || qty < 0) { setError("Enter 0 or more"); return; }
+    if (qty === sheet) return;
+    const left = n(row["FG LEFT"]);
+    if (qty - sheet > left + 0.0001) { setError(`Only ${left.toLocaleString("en-IN")} FG left`); return; }
+    const reason = window.prompt(`Reason for wastage ${qty.toLocaleString("en-IN")} on job ${s(row["Job No."])}:`, "");
+    if (!reason || !reason.trim()) { setError("Reason needed – not saved"); return; }
+    setBusy(true); setError("");
+    try {
+      const res = await fetch(`/api/productions/${encodeURIComponent(id)}/summary-wastage`, { method: "PATCH", headers: { "Content-Type": "application/json", ...getDataAuthHeaders(true) }, body: JSON.stringify({ qty, reason: reason.trim() }) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Not saved");
+      onSaved(id, qty);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  return <div className="min-w-[150px] space-y-1 whitespace-normal text-left">
+    <div className="text-[10px] font-semibold text-slate-600" title={s(row.__slipWastageRefs)}>Slip wastage: <b>{slip.toLocaleString("en-IN")}</b>{s(row.__slipWastageRefs) ? <span className="block break-words font-normal">{s(row.__slipWastageRefs)}</span> : null}</div>
+    {isAdmin && id ? (editing ? <input autoFocus type="number" min={0} step="any" value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={() => void save()} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } else if (e.key === "Escape") { setEditing(false); } }} className="w-24 rounded border-2 border-indigo-600 px-1 py-0.5 text-right text-xs font-bold" placeholder="Wastage" />
+      : <button type="button" onClick={() => { setDraft(sheet ? String(sheet) : ""); setError(""); setEditing(true); }} className="w-full rounded border border-dashed border-indigo-500 px-1 py-0.5 text-left text-[11px] font-bold text-indigo-800 hover:bg-indigo-50" title="Click to enter wastage (counts as loading wastage)">{busy ? "Saving…" : `Sheet wastage: ${sheet.toLocaleString("en-IN")} ✎`}</button>)
+      : <div className="text-[10px] font-semibold text-slate-600">Sheet wastage: <b>{sheet.toLocaleString("en-IN")}</b></div>}
+    <div className="text-[11px] font-black">Total: {(slip + sheet).toLocaleString("en-IN")}</div>
+    {error ? <div className="text-[10px] font-bold text-red-700">{error}</div> : null}
+  </div>;
+}
+
 function RemarksCell({ productionId, value, onSaved }: { productionId: string; value: string; onSaved: (id: string, text: string) => void }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -459,7 +495,8 @@ export function SummarySheetReport() {
   // Rows with the live status / closure applied (before the filters).
   // FG Stock / FG LEFT follow Live Stock (same as Job-wise FG Stock): FG Stock = the item's
   // live stock (Opening + all its jobs); FG LEFT = this job's printed − loaded − loading wastage.
-  const [liveFg, setLiveFg] = useState<{ item: Map<string, number>; job: Map<string, number> } | null>(null);
+  const [liveFg, setLiveFg] = useState<{ item: Map<string, number>; job: Map<string, number>; slipWaste: Map<string, { qty: number; refs: string[] }> } | null>(null);
+  const [wastageOverrides, setWastageOverrides] = useState<Record<string, number>>({});
   useEffect(() => {
     let alive = true;
     fetch("/api/live-stock", { headers: getDataAuthHeaders(false) as HeadersInit })
@@ -468,16 +505,23 @@ export function SummarySheetReport() {
         if (!alive || !body?.rows) return;
         const item = new Map<string, number>();
         const job = new Map<string, number>();
+        const slipWaste = new Map<string, { qty: number; refs: string[] }>();
         for (const row of body.rows as any[]) {
           if (row.itemType !== "FG") continue;
           item.set(s(row.erp), n(row.live));
           for (const m of row.movements || []) {
             if (!m.bucket || m.bucket === "Opening") continue;
             const sign = m.kind === "dispatched" || m.kind === "loadingWastage" ? -1 : 1;
+            if (m.kind === "loadingWastage" && m.entity !== "productions") {
+              const w = slipWaste.get(s(m.bucket)) || { qty: 0, refs: [] };
+              w.qty += n(m.qty);
+              w.refs.push(`${s(m.ref).replace(/\s*\(.*\)$/, "").split("/").slice(-1)[0]}: ${n(m.qty).toLocaleString("en-IN")}`);
+              slipWaste.set(s(m.bucket), w);
+            }
             job.set(s(m.bucket), (job.get(s(m.bucket)) || 0) + sign * n(m.qty));
           }
         }
-        setLiveFg({ item, job });
+        setLiveFg({ item, job, slipWaste });
       })
       .catch(() => undefined);
     return () => { alive = false; };
@@ -505,10 +549,16 @@ export function SummarySheetReport() {
         ...(liveFg ? (() => {
           const itemStock = Math.round((liveFg.item.get(s(baseRow.ERP)) || 0) * 100) / 100;
           const jobLeft = Math.round((liveFg.job.get(s(baseRow["Job No."]).split("/").pop() || "") || 0) * 100) / 100;
-          return { "FG Stock": itemStock, "App Stock": itemStock, "FG LEFT": jobLeft, "FINAL FG LEFT": jobLeft };
+          const jobKey = s(baseRow["Job No."]).split("/").pop() || "";
+          const slip = liveFg.slipWaste.get(jobKey);
+          const savedSheet = n((production as any).summaryWastage);
+          const sheet = wastageOverrides[production.id] ?? savedSheet;
+          // A just-saved change shows at once (live stock refreshes after).
+          const left = Math.round((jobLeft - (sheet - savedSheet)) * 100) / 100;
+          return { "FG Stock": itemStock, "App Stock": itemStock, "FG LEFT": left, "FINAL FG LEFT": left, "Update Wastage": Math.round(((slip?.qty || 0) + sheet) * 100) / 100, __slipWastage: slip?.qty || 0, __slipWastageRefs: (slip?.refs || []).join(" · "), __sheetWastage: sheet };
         })() : {}),
       };
-    }), [baseRows, productionById, remarksOverrides, liveFg, qcByJob]);
+    }), [baseRows, productionById, remarksOverrides, liveFg, qcByJob, wastageOverrides]);
   // Every filter but Status (the status tiles count over these rows).
   const rowsBeforeStatus = useMemo<SummaryRow[]>(() => liveRows.filter((row) => {
       const production = productionById.get(s(row.__productionId));
@@ -971,7 +1021,7 @@ export function SummarySheetReport() {
   <div className="max-h-[66vh] overflow-y-auto"><table className="w-full border-collapse text-xs"><tbody>{selectedColumns.filter((columnIndex) => columnIndex > 0 && COLUMNS[columnIndex] !== "Job Closed").map((columnIndex) => { const column = COLUMNS[columnIndex]; const value = s(valueForColumn(detailRow, columnIndex, 0)); return <tr key={column}><th className="w-[45%] border border-slate-300 bg-slate-50 px-2 py-1 text-left text-[10px] font-black uppercase text-slate-600">{columnTitle(column)}</th><td className={`border border-slate-300 px-2 py-1 font-semibold ${summarySheetCellClass(column, detailRow)}`}>{DOCUMENT_COLUMNS.has(column) && s(detailRow.__productionId) ? documentLink(column, detailRow) : value || "—"}</td></tr>; })}</tbody></table></div>
   {production && isAdmin ? <div className="flex justify-end gap-2 border-t-2 border-black px-3 py-2">{closed ? <button type="button" onClick={() => { uncloseJob(production.id); setDetailRow(null); }} className="rounded bg-amber-600 px-3 py-1.5 text-xs font-bold text-white">Unclose Job</button> : <button type="button" onClick={() => { closeJob(production.id); setDetailRow(null); }} className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">Close Job</button>}</div> : null}
 </div></div>; })() : null}
-{showCards ? null : <div ref={tableWrapRef} className="overflow-auto rounded border-2 border-black bg-white" {...(showAllRows ? { "data-disable-table-pagination": "true" } : {})}><table data-summary-resizable="true" className="min-w-[1200px] table-fixed border-collapse text-[11px]"><thead><tr>{selectedSections.flatMap((section) => { const segments: number[][] = []; section.columns.forEach((columnIndex) => { if (!segments.length || separatorByColumn.has(columnIndex)) segments.push([columnIndex]); else segments[segments.length - 1].push(columnIndex); }); const widest = segments.reduce((best, segment, at) => (segment.length > segments[best].length ? at : best), 0); return segments.map((segment, at) => <th key={`${section.label}-${segment[0]}`} colSpan={segment.length} style={separatorStyle(segment[0])} className="whitespace-nowrap border border-black bg-[#24165f] px-2 py-2 text-center font-black text-white">{at === widest ? section.label : ""}</th>); })}</tr><tr className="bg-[#0b4773] text-white">{selectedColumns.map((columnIndex) => <th key={`${COLUMNS[columnIndex]}-${columnIndex}`} style={separatorStyle(columnIndex)} className={`whitespace-nowrap border border-black px-2 py-2 font-black ${columnAlignment(COLUMNS[columnIndex])}`}>{columnIndex === 0 ? COLUMNS[columnIndex] : <SortHeader label={columnTitle(COLUMNS[columnIndex])} sortKey={COLUMNS[columnIndex]} sort={sort} onToggle={toggleSort} align={NUMERIC_COLUMNS.has(COLUMNS[columnIndex]) ? "right" : CENTER_COLUMNS.has(COLUMNS[columnIndex]) ? "center" : "left"} />}</th>)}</tr></thead><tbody>{pagedRows.length ? pagedRows.map((row, index) => { const target = findRealizationTargetForDate(realizationTargets, row.Date)?.value; return <tr key={s(row.__productionId) || `${row["Job No."]}-${index}`}>{selectedColumns.map((columnIndex) => { const column = COLUMNS[columnIndex]; const rowColorClass = column === "Realization / kg" ? realizationCellClass(row[column], target) : summarySheetCellClass(column, row); return <td key={`${column}-${columnIndex}`} style={separatorStyle(columnIndex)} className={`${column === "Remarks" ? "min-w-[180px] max-w-[280px] whitespace-normal break-words" : "whitespace-nowrap"} border border-black px-2 py-2 ${columnAlignment(column)} ${rowColorClass}`}>{column === "Remarks" && isAdmin && s(row.__productionId) ? <RemarksCell productionId={s(row.__productionId)} value={s(row.Remarks)} onSaved={(id, text) => setRemarksOverrides((current) => ({ ...current, [id]: text }))} /> : column === "Job No." && isAdmin && s(row.__productionId) ? <span className="inline-flex items-center gap-1">{valueForColumn(row, columnIndex, rowOffset + index)}<button type="button" onClick={() => setCorrectJob(row)} title="Correct this job (Corrugation, Printing, Loading, Loading Wastage)" aria-label="Correct this job" className="inline-flex text-slate-500 hover:text-indigo-700"><Pencil size={12} /></button></span> : column === "Temporary Close" ? (isAdmin && s(row.__productionId) ? <label className="inline-flex cursor-pointer items-center justify-center" title="Temporary Close: hide this job from the Summary Sheet (the job stays open)"><input type="checkbox" className="h-5 w-5 cursor-pointer accent-purple-700" checked={s(row["Temporary Close"]) === "Yes"} onChange={(event) => void setTemporaryClose(s(row.__productionId), event.target.checked)} /></label> : "") : column === "Job Closed" && !isAdmin ? (s(row["Job Closed"]) === "Yes" ? `Yes${s(row["Close Date"]) ? ` (${displayDate(row["Close Date"])})` : ""}` : "") : column === "Job Closed" ? s(row["Job Closed"]) === "Yes" ? <div><button type="button" onClick={() => { const production = productions.find((p) => s(p.transactionNo || p.jobCardNo) === s(row["Job No."])); if (production) uncloseJob(production.id); }} className="rounded bg-amber-600 px-2 py-1 font-bold text-white">Unclose Job</button></div> : <button type="button" onClick={() => { const production = productions.find((p) => s(p.transactionNo || p.jobCardNo) === s(row["Job No."])); if (production) closeJob(production.id); }} className="rounded bg-emerald-600 px-2 py-1 font-bold text-white">Close Job</button> : DOCUMENT_COLUMNS.has(column) && s(row.__productionId) ? documentLink(column, row) : column === "Total Dispatch" && s(valueForColumn(row, columnIndex, rowOffset + index)) ? <a href={`#/quality/pdi-report?job=${encodeURIComponent(s(row["Job No."]))}`} target="_blank" rel="noopener noreferrer" title="Open PDI report for this job" className="font-bold underline decoration-dotted underline-offset-2">{valueForColumn(row, columnIndex, rowOffset + index)}</a> : clickableSummaryValue(valueForColumn(row, columnIndex, rowOffset + index))}</td>; })}</tr>; }) : <tr><td colSpan={selectedColumns.length || 1} className="bg-[#eaf2f8] p-8 text-center">No summary rows found.</td></tr>}</tbody></table></div>}
+{showCards ? null : <div ref={tableWrapRef} className="overflow-auto rounded border-2 border-black bg-white" {...(showAllRows ? { "data-disable-table-pagination": "true" } : {})}><table data-summary-resizable="true" className="min-w-[1200px] table-fixed border-collapse text-[11px]"><thead><tr>{selectedSections.flatMap((section) => { const segments: number[][] = []; section.columns.forEach((columnIndex) => { if (!segments.length || separatorByColumn.has(columnIndex)) segments.push([columnIndex]); else segments[segments.length - 1].push(columnIndex); }); const widest = segments.reduce((best, segment, at) => (segment.length > segments[best].length ? at : best), 0); return segments.map((segment, at) => <th key={`${section.label}-${segment[0]}`} colSpan={segment.length} style={separatorStyle(segment[0])} className="whitespace-nowrap border border-black bg-[#24165f] px-2 py-2 text-center font-black text-white">{at === widest ? section.label : ""}</th>); })}</tr><tr className="bg-[#0b4773] text-white">{selectedColumns.map((columnIndex) => <th key={`${COLUMNS[columnIndex]}-${columnIndex}`} style={separatorStyle(columnIndex)} className={`whitespace-nowrap border border-black px-2 py-2 font-black ${columnAlignment(COLUMNS[columnIndex])}`}>{columnIndex === 0 ? COLUMNS[columnIndex] : <SortHeader label={columnTitle(COLUMNS[columnIndex])} sortKey={COLUMNS[columnIndex]} sort={sort} onToggle={toggleSort} align={NUMERIC_COLUMNS.has(COLUMNS[columnIndex]) ? "right" : CENTER_COLUMNS.has(COLUMNS[columnIndex]) ? "center" : "left"} />}</th>)}</tr></thead><tbody>{pagedRows.length ? pagedRows.map((row, index) => { const target = findRealizationTargetForDate(realizationTargets, row.Date)?.value; return <tr key={s(row.__productionId) || `${row["Job No."]}-${index}`}>{selectedColumns.map((columnIndex) => { const column = COLUMNS[columnIndex]; const rowColorClass = column === "Realization / kg" ? realizationCellClass(row[column], target) : summarySheetCellClass(column, row); return <td key={`${column}-${columnIndex}`} style={separatorStyle(columnIndex)} className={`${column === "Remarks" ? "min-w-[180px] max-w-[280px] whitespace-normal break-words" : "whitespace-nowrap"} border border-black px-2 py-2 ${columnAlignment(column)} ${rowColorClass}`}>{column === "Update Wastage" ? <WastageCell row={row} isAdmin={isAdmin} onSaved={(id, qty) => setWastageOverrides((current) => ({ ...current, [id]: qty }))} /> : column === "Remarks" && isAdmin && s(row.__productionId) ? <RemarksCell productionId={s(row.__productionId)} value={s(row.Remarks)} onSaved={(id, text) => setRemarksOverrides((current) => ({ ...current, [id]: text }))} /> : column === "Job No." && isAdmin && s(row.__productionId) ? <span className="inline-flex items-center gap-1">{valueForColumn(row, columnIndex, rowOffset + index)}<button type="button" onClick={() => setCorrectJob(row)} title="Correct this job (Corrugation, Printing, Loading, Loading Wastage)" aria-label="Correct this job" className="inline-flex text-slate-500 hover:text-indigo-700"><Pencil size={12} /></button></span> : column === "Temporary Close" ? (isAdmin && s(row.__productionId) ? <label className="inline-flex cursor-pointer items-center justify-center" title="Temporary Close: hide this job from the Summary Sheet (the job stays open)"><input type="checkbox" className="h-5 w-5 cursor-pointer accent-purple-700" checked={s(row["Temporary Close"]) === "Yes"} onChange={(event) => void setTemporaryClose(s(row.__productionId), event.target.checked)} /></label> : "") : column === "Job Closed" && !isAdmin ? (s(row["Job Closed"]) === "Yes" ? `Yes${s(row["Close Date"]) ? ` (${displayDate(row["Close Date"])})` : ""}` : "") : column === "Job Closed" ? s(row["Job Closed"]) === "Yes" ? <div><button type="button" onClick={() => { const production = productions.find((p) => s(p.transactionNo || p.jobCardNo) === s(row["Job No."])); if (production) uncloseJob(production.id); }} className="rounded bg-amber-600 px-2 py-1 font-bold text-white">Unclose Job</button></div> : <button type="button" onClick={() => { const production = productions.find((p) => s(p.transactionNo || p.jobCardNo) === s(row["Job No."])); if (production) closeJob(production.id); }} className="rounded bg-emerald-600 px-2 py-1 font-bold text-white">Close Job</button> : DOCUMENT_COLUMNS.has(column) && s(row.__productionId) ? documentLink(column, row) : column === "Total Dispatch" && s(valueForColumn(row, columnIndex, rowOffset + index)) ? <a href={`#/quality/pdi-report?job=${encodeURIComponent(s(row["Job No."]))}`} target="_blank" rel="noopener noreferrer" title="Open PDI report for this job" className="font-bold underline decoration-dotted underline-offset-2">{valueForColumn(row, columnIndex, rowOffset + index)}</a> : clickableSummaryValue(valueForColumn(row, columnIndex, rowOffset + index))}</td>; })}</tr>; }) : <tr><td colSpan={selectedColumns.length || 1} className="bg-[#eaf2f8] p-8 text-center">No summary rows found.</td></tr>}</tbody></table></div>}
 {showAllRows && sortedRows.length ? <div ref={moreSentinel} className="flex items-center justify-center gap-3 py-2 text-xs font-bold text-slate-600"><span>Showing {Math.min(visibleCount, sortedRows.length).toLocaleString("en-IN")} of {sortedRows.length.toLocaleString("en-IN")} jobs</span>{hasMoreRows ? <button type="button" onClick={() => setVisibleCount((count) => count + 500)} className="rounded border-2 border-black bg-white px-3 py-1 text-xs font-bold text-black hover:bg-slate-100">Show more</button> : null}</div> : null}{showAllRows ? null : <ClientPagination page={page} pageSize={pageSize} totalItems={rows.length} onPageChange={setPage} onPageSizeChange={setPageSize} />}
   </div>;
 }
