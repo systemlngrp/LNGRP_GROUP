@@ -93,7 +93,10 @@ export function ensureSalesAnalysisTable(db) {
         INDEX \`idx_salesanalysis_firm_year\` (\`firm\`, \`financialYear\`, \`entryType\`),
         INDEX \`idx_salesanalysis_date\` (\`voucherDate\`)
       ) DEFAULT CHARSET=utf8mb4
-    `).then(() => undefined).catch((error) => {
+    `).then(() => db.query(
+        // 17-Dec-2026: three 1-April LNPI invoices were once synced a day early, into the year before. The right
+        // copies (1-Apr-2026) exist; an upload replaces only its own year, so the wrong ones are removed here.
+        "DELETE FROM `salesanalysis` WHERE firm = 'LNPI' AND financialYear = '2025-2026' AND voucherDate = '2026-03-31' AND voucherNo IN ('LNIP/26-27/00001', 'LNIP/26-27/00002', 'LNIP/26-27/00003')")).then(() => undefined).catch((error) => {
             tableReady = null;
             throw error;
         });
