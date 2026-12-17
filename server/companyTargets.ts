@@ -13,8 +13,6 @@ type Deps = { getPool: () => Promise<mysql.Pool | null>; requireAuth: RequestHan
 export const TARGET_GROUPS: Record<string, string[]> = { "LNKI-LNCB": ["Unit-I", "Unit-II", "LNKI"], LNPI: ["LNPI"] };
 /** Targets are kept from this month on. */
 export const FIRST_TARGET_MONTH = "2026-12";
-/** A company selling this much a month (last 3 full months) without a target is pointed out. */
-const REGULAR_SALES = 50_000;
 
 const s = (value: unknown) => String(value ?? "").trim();
 const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
@@ -167,7 +165,7 @@ function partiesOf(base: Base, settings: TargetSettings) {
     }
     return party;
   };
-  for (const company of base.companies) if (company.active !== "No") of(company.name);
+  for (const company of base.companies) of(company.name); // every company, active or not (owner)
   for (const row of base.raw) {
     const credit = row.type === "Credit Note";
     if (credit && !settings.creditNotes) continue;
@@ -208,7 +206,6 @@ function buildMonth(base: Base, stored: any[], settings: TargetSettings, month: 
   }
   const avgPeriod = periodMonths(settings.avg, month, currentMonth, base.dataStart);
   const autoPeriod = periodMonths(settings.auto, month, currentMonth, base.dataStart);
-  const recent = periodMonths({ mode: "last", months: 3, from: "", to: "" }, month, currentMonth, base.dataStart).months;
   const lastMonth = addMonths(month, -1);
   const rows = Array.from(parties.values()).map((party) => {
     const row = manual.get(party.rowKey);
@@ -216,13 +213,11 @@ function buildMonth(base: Base, stored: any[], settings: TargetSettings, month: 
     const automated = automatedTarget(party.sales, autoPeriod.months, settings);
     const target = finalTarget(manualTarget, automated, settings);
     const sales = round2(party.sales.get(month) || 0);
-    const recentAvg = average(party.sales, recent, "zero");
     return {
       key: party.rowKey, companyId: party.companyId, company: party.name, person: party.person, inMaster: party.inMaster,
       lastMonth: round2(party.sales.get(lastMonth) || 0), avgSales: average(party.sales, avgPeriod.months, settings.zeroMonths), automated, manual: manualTarget, target,
       carriedFrom: manualTarget !== null && row.month !== month ? s(row.month) : "",
       sales, salesToYesterday: round2(party.toYesterday.get(month) || 0), updatedBy: s(row?.updatedBy), updatedAt: s(row?.updatedAt),
-      noRecentSales: target > 0 && recentAvg <= 0 && sales <= 0, noTarget: target <= 0 && recentAvg >= REGULAR_SALES,
     };
   });
   return { rows, avgPeriod, autoPeriod };
@@ -294,8 +289,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       const kept = new Map(stored.filter((row) => row.month === month).map((row) => [s(row.rowKey), row]));
       rows = rows.map((row) => {
         const old = kept.get(row.key);
-        const target = Number(old?.target || 0);
-        return { ...row, person: old ? s(old.dealingPerson) : row.person, avgSales: Number(old?.avgSales || 0), automated: Number(old?.automatedTarget || 0), target, noRecentSales: target > 0 && row.sales <= 0, noTarget: target <= 0 && row.sales >= REGULAR_SALES };
+        return { ...row, person: old ? s(old.dealingPerson) : row.person, avgSales: Number(old?.avgSales || 0), automated: Number(old?.automatedTarget || 0), target: Number(old?.target || 0) };
       });
     }
     return {

@@ -123,12 +123,15 @@ export function SortHeader({
   sort,
   onToggle,
   align = "left",
+  title,
 }: {
   label: ReactNode;
   sortKey: string;
   sort: SortState;
   onToggle: (key: string) => void;
   align?: "left" | "center" | "right";
+  /** Replaces the "Click to sort" hint; "" = no hint (the page shows its own note). */
+  title?: string;
 }) {
   const active = sort?.key === sortKey ? sort.direction : null;
   const justify = align === "right" ? "justify-end" : align === "center" ? "justify-center" : "justify-start";
@@ -137,7 +140,7 @@ export function SortHeader({
       type="button"
       onClick={() => onToggle(sortKey)}
       className={`app-sort-header inline-flex w-full items-center gap-1 ${justify} uppercase text-inherit`}
-      title={active === "asc" ? "Sorted ascending — click for descending" : active === "desc" ? "Sorted descending — click to clear" : "Click to sort"}
+      title={title ?? (active === "asc" ? "Sorted ascending — click for descending" : active === "desc" ? "Sorted descending — click to clear" : "Click to sort")}
       aria-sort={active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"}
     >
       <span>{label}</span>

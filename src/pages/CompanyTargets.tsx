@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import * as XLSX from "xlsx";
-import { ChevronLeft, ChevronRight, Download, History, Lock, RefreshCw, Upload, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, History, Lock, RefreshCw, X } from "lucide-react";
 import { MasterHeader } from "../components/MasterHeader";
 import { Spinner } from "../components/Spinner";
 import { exportsAllowed } from "../lib/exportPolicy";
@@ -9,7 +10,6 @@ import { monthLabel, moveMonth, nameKey, num, periodText, rupees, stampText, TAR
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
 // Targets (owner, 17-Dec-2026): one target per company per month. Only the Manual Target is typed.
-const SHOW = [["", "With sales or target"], ["all", "All companies"], ["target", "With target"], ["carried", "Carried forward, not changed this month"], ["auto", "Auto target (not set by anyone)"], ["nosales", "Target, but no recent sales"], ["notarget", "Regular sales, but no target"]] as const;
 const personOf = (row: any) => String(row.person || "").trim().toUpperCase() || "NO PERSON";
 const percent = (value: number, of: number) => (of > 0 ? `${((value / of) * 100).toFixed(1)}%` : "-");
 /** "" = blank; undefined = not a number. */
@@ -30,11 +30,8 @@ export function CompanyTargets() {
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState("");
   const [person, setPerson] = useState("");
-  const [show, setShow] = useState("");
   const [reload, setReload] = useState(0);
-  const [notFound, setNotFound] = useState<string[]>([]);
   const [history, setHistory] = useState<any[] | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -55,7 +52,7 @@ export function CompanyTargets() {
 
   const leave = (next: () => void) => {
     if (draftCount && !window.confirm(`${draftCount} target(s) are not saved. Leave without saving?`)) return;
-    setDrafts({}); setNotFound([]); setMessage(""); setHistory(null);
+    setDrafts({}); setMessage(""); setHistory(null);
     next();
   };
 
@@ -76,19 +73,16 @@ export function CompanyTargets() {
     return next;
   }), [data]);
 
-  const idle = (row: any) => !row.target && !row.sales && !row.lastMonth && !row.avgSales && !row.automated && row.manual === null && !row.changed;
-  const persons = useMemo(() => Array.from(new Set<string>(rows.filter((row) => !idle(row)).map(personOf))).sort(), [rows]);
+  const persons = useMemo(() => Array.from(new Set<string>(rows.map(personOf))).sort(), [rows]);
   const listed = rows.filter((row) =>
     (!search.trim() || nameKey(row.company).includes(nameKey(search)) || personOf(row).includes(search.trim().toUpperCase())) &&
-    (!person || personOf(row) === person) &&
-    (show === "all" || (show === "" ? !idle(row) || Boolean(search.trim()) : show === "target" ? row.target > 0 : show === "carried" ? Boolean(row.carriedFrom) : show === "auto" ? row.manual === null && row.target > 0 : show === "nosales" ? row.noRecentSales && row.target > 0 : row.noTarget && !row.target)));
-  const { sorted, sort, toggle } = useTableSort(listed, (row: any, key) => (key === "person" ? personOf(row) : key === "achieved" ? (row.target > 0 ? row.sales / row.target : -1) : key === "balance" ? row.target - row.sales : row[key]), [], { key: "sales", direction: "desc" });
+    (!person || personOf(row) === person));
+  // Rows that are equal in the sorted column: bigger target first, then last month's sales, then the name.
+  const ordered = [...listed].sort((a, b) => b.target - a.target || b.lastMonth - a.lastMonth || a.company.localeCompare(b.company));
+  const { sorted, sort, toggle } = useTableSort(ordered, (row: any, key) => (key === "person" ? personOf(row) : key === "achieved" ? (row.target > 0 ? row.sales / row.target : -1) : key === "balance" ? row.target - row.sales : row[key]), [], { key: "sales", direction: "desc" });
   const totals = (list: any[]) => list.reduce((sum, row) => ({ lastMonth: sum.lastMonth + num(row.lastMonth), avgSales: sum.avgSales + num(row.avgSales), automated: sum.automated + num(row.automated), target: sum.target + num(row.target), sales: sum.sales + num(row.sales), toYesterday: sum.toYesterday + num(row.salesToYesterday) }), { lastMonth: 0, avgSales: 0, automated: 0, target: 0, sales: 0, toYesterday: 0 });
   const total = totals(listed);
   const days = data?.days || { total: 0, passed: 0, left: 0 };
-  const noSales = rows.filter((row) => row.noRecentSales && row.target > 0).length;
-  const noTarget = rows.filter((row) => row.noTarget && !row.target).length;
-
   const summary = useMemo(() => {
     const line = (name: string, list: any[]) => {
       const sum = totals(list);
@@ -104,50 +98,13 @@ export function CompanyTargets() {
     setSaving(true);
     try {
       const body = await targetApi("/api/company-targets", { group, month: data.month, rows: Object.entries(drafts).map(([key, text]) => ({ key, manual: typed(text as string) })) });
-      setDrafts({}); setNotFound([]); setHistory(null); setError("");
+      setDrafts({}); setHistory(null); setError("");
       setMessage(`${body.saved} target(s) saved for ${monthLabel(data.month)}.`);
       setReload((count) => count + 1);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setSaving(false);
-    }
-  };
-
-  // Excel with a Company (or Company Name) and a Target column; fills the list, saves nothing.
-  const importFile = async (file: File) => {
-    try {
-      const book = XLSX.read(await file.arrayBuffer());
-      const sheet = book.Sheets[book.SheetNames.find((name) => /^target/i.test(name.trim())) || book.SheetNames[0]];
-      const grid = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, raw: true, defval: "" });
-      const head = (cell: unknown) => String(cell).trim().toUpperCase();
-      const at = grid.findIndex((line) => line.some((cell) => ["COMPANY", "COMPANY NAME"].includes(head(cell))) && line.some((cell) => ["TARGET", "MANUAL TARGET"].includes(head(cell))));
-      if (at < 0) throw new Error("The file needs a Company column and a Target column.");
-      const heads = grid[at].map(head);
-      const nameAt = heads.findIndex((cell) => cell === "COMPANY" || cell === "COMPANY NAME");
-      const targetAt = heads.includes("TARGET") ? heads.indexOf("TARGET") : heads.indexOf("MANUAL TARGET");
-      const byName = new Map(rows.map((row) => [nameKey(row.company), row]));
-      const next: Record<string, string> = {};
-      const missing: string[] = [];
-      let read = 0;
-      for (const line of grid.slice(at + 1)) {
-        const name = String(line[nameAt] ?? "").trim();
-        const text = String(line[targetAt] ?? "").trim();
-        if (!name || !text || name.toUpperCase() === "TOTAL") continue;
-        const value = typed(text);
-        if (value === undefined || value === null) { missing.push(`${name}: "${text}" is not an amount`); continue; }
-        const row = byName.get(nameKey(name));
-        if (!row) { if (value > 0) missing.push(`${name}: ${value.toLocaleString("en-IN")}`); continue; }
-        read += 1;
-        const saved = data.rows.find((entry: any) => entry.key === row.key)?.manual ?? null;
-        if (saved !== value) next[row.key] = String(value);
-      }
-      setDrafts((current) => ({ ...current, ...next }));
-      setNotFound(missing);
-      setError("");
-      setMessage(`${read} companies read, ${Object.keys(next).length} changed. Nothing is saved until you press Save.`);
-    } catch (e) {
-      setError((e as Error).message);
     }
   };
 
@@ -164,8 +121,35 @@ export function CompanyTargets() {
   const { label: LABEL, input: INPUT, pill, th: TH, td: TD } = targetStyles;
   const NUM = `${TD} whitespace-nowrap text-right tabular-nums`;
   const FOOT = "sticky bottom-0 z-20 border-r border-t border-black bg-yellow-100 px-1.5 py-1.5 text-xs font-black text-black";
-  const H = (label: string, key: string, align?: "right", cls = "", title = "") => <th title={title} className={`${TH} ${cls}`}><SortHeader label={label} sortKey={key} sort={sort} onToggle={toggle} align={align} /></th>;
   const current = data?.month || month;
+
+  // How every column is worked out, shown when the mouse is on its heading (owner, 17-Dec-2026).
+  const basis = data ? `Sales are ${data.settings.withGst ? "with" : "before"} GST${data.settings.creditNotes ? ", minus credit notes" : ""}.` : "";
+  const averaged = (period: any) => (locked ? "Locked when the month ended." : `Sales of ${periodText(period)}, added up and divided by ${data?.settings.zeroMonths === "skip" ? "the months that had sales" : `${period?.months.length || 0} months (a month without sales counts as zero)`}.`);
+  const all = summary[summary.length - 1];
+  const R = (value: number) => Math.round(value).toLocaleString("en-IN");
+  const inMonth = `${days.total} working days in ${monthLabel(current)} (Sundays left out)`;
+  const NOTES: Record<string, string[]> = {
+    sPerson: ["Sales Person of the company in Companies Master. NO PERSON = blank there, or the party is not in the master."],
+    sTarget: ["Targets of all companies of this person, added up."],
+    sSales: [`Sales of ${monthLabel(current)} up to now, all companies of this person.`, basis],
+    sAchieved: ["Sales so far ÷ Target × 100", `Total: ${R(all.sales)} ÷ ${R(all.target)} = ${percent(all.sales, all.target)}`],
+    sPerDay: ["Target ÷ working days of the month", `${inMonth}.`, `Total: ${R(all.target)} ÷ ${days.total} = ${R(all.perDay)}`],
+    sAchievedDay: ["Sales till yesterday ÷ working days done", days.passed ? `Total: ${R(all.achievedPerDay * days.passed)} ÷ ${days.passed} = ${R(all.achievedPerDay)}` : "No working day is over yet."],
+    sGap: ["Sales till yesterday − (Target / day × working days done)", "Minus = short, plus = ahead. Today is left out because it is not over.", days.passed ? `Total: ${R(all.achievedPerDay * days.passed)} − (${R(all.perDay)} × ${days.passed}) = ${R(all.gap)}` : "No working day is over yet."],
+    sNeeded: ["(Target − Sales till yesterday) ÷ working days left, today included", days.left ? `Total: (${R(all.target)} − ${R(all.achievedPerDay * days.passed)}) ÷ ${days.left} = ${R(all.revised)}` : "The month is over."],
+    company: ["Every company of Companies Master, and parties that are only in Tally. The group's own firms are left out."],
+    person: ["Sales Person of the company in Companies Master."],
+    lastMonth: [`Sales of ${current ? monthLabel(moveMonth(current, -1)) : ""}.`, basis],
+    avgSales: [averaged(data?.avgPeriod), basis, "The months can be changed in Target Settings."],
+    automated: [averaged(data?.autoPeriod), ...(!locked && num(data?.settings.increase) ? [`Then ${num(data.settings.increase) > 0 ? "+" : ""}${data.settings.increase}%.`] : []), ...(!locked && data?.settings.roundTo ? [`Rounded to ₹${R(data.settings.roundTo)}.`] : []), basis, "The rule can be changed in Target Settings."],
+    manual: ["Typed by you.", data?.settings.carry ? "A new month starts with the last month's figure." : "A new month starts blank.", "0 = no target. Blank = the rule of Target Settings decides."],
+    target: [`Manual Target if filled, otherwise ${data?.settings.whenEmpty === "auto" ? "the Automated Target (marked Auto)" : "zero"}.`, "\"From Dec\" = carried forward from that month, not changed since."],
+    sales: [`Sales of ${monthLabel(current)} up to now.`, basis],
+    achieved: ["Sales so far ÷ Target × 100"],
+    balance: ["Target − Sales so far", "Done = the target is reached."],
+  };
+  const H = (label: string, key: string, align?: "right") => <HeadNote className={TH} lines={NOTES[key]}><SortHeader label={label} sortKey={key} sort={sort} onToggle={toggle} align={align} title="" /></HeadNote>;
 
   return (
     <div className="space-y-2.5">
@@ -182,26 +166,21 @@ export function CompanyTargets() {
             <span className="min-w-[84px] text-center text-sm font-black text-black">{monthLabel(current) || "…"}</span>
             <button type="button" aria-label="Next month" disabled={!data || current >= data.maxMonth} onClick={() => leave(() => setMonth(moveMonth(current, 1)))} className={pill(false)}><ChevronRight size={14} /></button>
           </div>
-          {locked ? <span className="inline-flex h-8 items-center gap-1 rounded-md border-2 border-black bg-slate-100 px-2 text-xs font-bold text-black"><Lock size={13} /> Month over, targets locked</span> : <>
-            <button type="button" onClick={() => fileRef.current?.click()} disabled={!data} className={`${pill(false)} inline-flex items-center gap-1.5`}><Upload size={14} /> Fill from Excel</button>
-            <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" aria-label="Targets Excel file" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void importFile(file); }} />
-          </>}
+          {locked ? <span className="inline-flex h-8 items-center gap-1 rounded-md border-2 border-black bg-slate-100 px-2 text-xs font-bold text-black"><Lock size={13} /> Month over, targets locked</span> : null}
           <div className="ml-auto flex items-center gap-1.5">
             <button type="button" disabled={!data} onClick={() => { if (history) return setHistory(null); targetApi(`/api/company-targets/log?${new URLSearchParams({ group, month: current })}`).then((body) => setHistory(body.rows)).catch((e) => setError((e as Error).message)); }} aria-expanded={Boolean(history)} className={`${pill(Boolean(history))} inline-flex items-center gap-1.5`}><History size={14} /> Changes</button>
             <button type="button" onClick={() => setReload((count) => count + 1)} title="Refresh" aria-label="Refresh" className="flex h-8 w-8 items-center justify-center rounded-md border-2 border-black bg-white text-black hover:bg-slate-100"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div><span className={LABEL}>Search</span><input type="text" aria-label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Company or person" className={INPUT} /></div>
           <div><span className={LABEL}>Dealing person</span><select aria-label="Dealing person" value={person} onChange={(e) => setPerson(e.target.value)} className={INPUT}><option value="">All</option>{persons.map((name) => <option key={name} value={name}>{name}</option>)}</select></div>
-          <div><span className={LABEL}>Show</span><select aria-label="Show" value={show} onChange={(e) => setShow(e.target.value)} className={INPUT}>{SHOW.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div>
         </div>
         {data ? <div className="mt-2 text-xs font-bold text-black">Avg Sales: {locked ? "as locked" : periodText(data.avgPeriod)}. Automated Target: {locked ? "as locked" : periodText(data.autoPeriod)}{!locked && num(data.settings.increase) ? `, ${num(data.settings.increase) > 0 ? "+" : ""}${data.settings.increase}%` : ""}. Sales are {data.settings.withGst ? "with" : "before"} GST{data.settings.creditNotes ? ", minus credit notes" : ""}. <Link to="/sales-analysis/target-settings" className="text-blue-800 underline">Change settings</Link></div> : null}
       </div>
 
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
       {message ? <div className="flex items-center justify-between gap-2 rounded border-2 border-green-700 bg-green-50 p-2.5 text-sm font-bold text-black"><span>{message}</span><button type="button" aria-label="Close message" onClick={() => setMessage("")}><X size={15} /></button></div> : null}
-      {notFound.length ? <div className="rounded border-2 border-black bg-yellow-50 p-2.5 text-xs text-black"><div className="mb-1 flex items-center justify-between font-black"><span>{notFound.length} line(s) of the file were not used (company not found in this group's list, or not an amount)</span><button type="button" aria-label="Close list" onClick={() => setNotFound([])}><X size={15} /></button></div>{notFound.map((line) => <div key={line}>{line}</div>)}</div> : null}
       {history ? (
         <div data-plain-table className="max-h-64 overflow-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[620px] border-separate border-spacing-0"><thead><tr>{["When", "By", "Company", "Old target", "New target"].map((head) => <th key={head} className={`${TH} sticky top-0`}>{head}</th>)}</tr></thead>
@@ -212,7 +191,7 @@ export function CompanyTargets() {
       {!data ? (loading ? <div className="flex justify-center py-10"><Spinner /></div> : null) : <>
         <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[820px] border-separate border-spacing-0">
-            <thead><tr>{["Dealing person", "Target", "Sales so far", "Achieved", "Target / day", "Achieved / day", "Ahead / short till yesterday", "Needed / day from today"].map((head, index) => <th key={head} className={`${TH} !bg-indigo-700 ${index ? "text-right" : "text-left"}`}>{head}</th>)}</tr></thead>
+            <thead><tr>{[["Dealing person", "sPerson"], ["Target", "sTarget"], ["Sales so far", "sSales"], ["Achieved", "sAchieved"], ["Target / day", "sPerDay"], ["Achieved / day", "sAchievedDay"], ["Ahead / short till yesterday", "sGap"], ["Needed / day from today", "sNeeded"]].map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-indigo-700 ${index ? "text-right" : "text-left"}`} lines={NOTES[key]}>{head}</HeadNote>)}</tr></thead>
             <tbody>{summary.map((line) => {
               const last = line.name === "TOTAL";
               return <tr key={line.name} className={last ? "bg-yellow-100 font-black" : ""}>
@@ -222,16 +201,10 @@ export function CompanyTargets() {
             })}</tbody>
           </table>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-black">
-          <span>Working days (Sundays left out): {days.total}, done {days.passed}, left {days.left} including today.</span>
-          {noSales ? <button type="button" onClick={() => { setShow("nosales"); setPerson(""); setSearch(""); }} className="rounded-full border-2 border-red-700 bg-red-50 px-2.5 py-0.5 font-black text-black hover:bg-red-100">{noSales} with a target but no recent sales</button> : null}
-          {noTarget ? <button type="button" onClick={() => { setShow("notarget"); setPerson(""); setSearch(""); }} className="rounded-full border-2 border-black bg-yellow-100 px-2.5 py-0.5 font-black text-black hover:bg-yellow-200">{noTarget} with regular sales but no target</button> : null}
-        </div>
-
         <div data-plain-table className={`max-h-[calc(100vh-150px)] overflow-auto rounded border-2 border-black bg-white ${loading ? "opacity-60" : ""}`}>
           <table className="w-full min-w-[980px] border-separate border-spacing-0">
             <thead className="sticky top-0 z-30 bg-green-700"><tr>
-              {H("Company", "company")}{H("Person", "person")}{H("Last month", "lastMonth", "right")}{H("Avg Sales", "avgSales", "right", "", periodText(data.avgPeriod))}{H("Automated", "automated", "right", "", periodText(data.autoPeriod))}{H("Manual target", "manual", "right")}{H("Target", "target", "right")}{H("Sales so far", "sales", "right")}{H("Achieved", "achieved", "right")}{H("Balance", "balance", "right")}
+              {H("Company", "company")}{H("Person", "person")}{H("Last month", "lastMonth", "right")}{H("Avg Sales", "avgSales", "right")}{H("Automated", "automated", "right")}{H("Manual target", "manual", "right")}{H("Target", "target", "right")}{H("Sales so far", "sales", "right")}{H("Achieved", "achieved", "right")}{H("Balance", "balance", "right")}
             </tr></thead>
             <tbody>{!sorted.length ? <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-black">No companies found.</td></tr> : sorted.map((row: any, index: number) => (
               <tr key={row.key} className={row.changed ? "bg-yellow-50" : index % 2 ? "bg-slate-100" : "bg-white"}>
@@ -252,9 +225,31 @@ export function CompanyTargets() {
       {draftCount ? (
         <div className="sticky bottom-2 z-40 flex flex-wrap items-center justify-between gap-2 rounded border-2 border-black bg-yellow-100 p-2.5 shadow-lg">
           <span className="text-sm font-black text-black">{draftCount} target(s) not saved for {monthLabel(current)}</span>
-          <div className="flex gap-1.5"><button type="button" disabled={saving} onClick={() => { setDrafts({}); setNotFound([]); setMessage(""); }} className={pill(false)}>Undo all</button><button type="button" disabled={saving} onClick={() => void save()} className={pill(true)}>{saving ? "Saving…" : "Save"}</button></div>
+          <div className="flex gap-1.5"><button type="button" disabled={saving} onClick={() => { setDrafts({}); setMessage(""); }} className={pill(false)}>Undo all</button><button type="button" disabled={saving} onClick={() => void save()} className={pill(true)}>{saving ? "Saving…" : "Save"}</button></div>
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Table heading with a note on how the column is worked out: on mouse over, keyboard focus or tap. */
+function HeadNote({ lines, className, children }: { lines: string[]; className: string; children: ReactNode }) {
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const hide = () => setAt(null);
+  useEffect(() => {
+    if (!at) return;
+    window.addEventListener("scroll", hide, true);
+    return () => window.removeEventListener("scroll", hide, true);
+  }, [at]);
+  const show = (element: HTMLElement) => {
+    const box = element.getBoundingClientRect();
+    const width = Math.min(320, window.innerWidth - 16);
+    setAt({ left: Math.max(8, Math.min(box.left, window.innerWidth - width - 8)), top: box.bottom + 4 });
+  };
+  return (
+    <th className={`${className} cursor-help`} onMouseEnter={(e) => show(e.currentTarget)} onMouseLeave={hide} onFocus={(e) => show(e.currentTarget)} onBlur={hide}>
+      {children}
+      {at ? createPortal(<div role="tooltip" style={{ left: at.left, top: at.top, width: Math.min(320, window.innerWidth - 16) }} className="pointer-events-none fixed z-[950] space-y-1 rounded border-2 border-black bg-white p-2.5 text-left text-xs font-medium normal-case text-black shadow-lg">{lines.filter(Boolean).map((line, index) => <div key={index} className={index === 0 ? "font-black" : ""}>{line}</div>)}</div>, document.body) : null}
+    </th>
   );
 }
