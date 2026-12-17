@@ -1,0 +1,1 @@
+import{j as e}from"./index-DKPS5zTE.js";import{M as s}from"./MasterHeader-DZLCl3vT.js";function a(){return e.jsxs("div",{className:"space-y-3",children:[e.jsx(s,{title:"Sales Analysis"}),e.jsx("div",{className:"rounded border-2 border-black bg-white p-6 text-center text-sm font-bold text-black",children:"No reports added yet."})]})}export{a as SalesAnalysis};
