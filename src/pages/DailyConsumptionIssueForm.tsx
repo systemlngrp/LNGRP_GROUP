@@ -320,7 +320,7 @@ export function DailyConsumptionIssueForm() {
   };
 
   return (
-    <div className="bg-white p-6 rounded shadow-sm border border-black text-black">
+    <div className="w-full min-w-0 max-w-full overflow-hidden bg-white p-6 rounded shadow-sm border border-black text-black">
       <h2 className="text-xl font-bold text-black mb-6 uppercase tracking-tight border-b border-black pb-2">Daily Consumption Form{editInfo ? <span className="ml-2 rounded bg-amber-300 px-2 py-0.5 text-sm">Editing {editInfo.issueNo} · {editInfo.consumptionNo}</span> : null}</h2>
 
       <form onSubmit={handleSubmit} className="space-y-5">
@@ -352,11 +352,11 @@ export function DailyConsumptionIssueForm() {
               <Sparkles size={14} /> {aiBusy ? "Reading…" : "Read with AI"}
             </button>
           </div>
-          <div className="rounded border-2 border-black">
-            <table className="w-full table-fixed border-collapse text-sm">
+          <div className="w-full min-w-0 max-w-full overflow-x-auto rounded border-2 border-black">
+            <table className="w-full min-w-[860px] table-fixed border-collapse text-sm">
               <thead className="bg-slate-100">
                 <tr>
-                  <th className="w-[5%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
+                  <th className="w-[4%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
                   <th className="w-[10%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
                   <th className="w-[33%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
                   <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
@@ -381,7 +381,7 @@ export function DailyConsumptionIssueForm() {
                         </select>
                       </td>
                       <td className="border border-black px-1 py-1">
-                        <div className="w-full min-w-0 text-left [&_*]:!text-left"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." onAdd={canAddMaterial ? () => openNewMaterial(line.id) : undefined} /></div>
+                        <div className="w-full min-w-0 max-w-full overflow-hidden break-all text-left [&_*]:!text-left [&_*]:break-all"><Select wrapLabels options={materialOptions} value={line.materialId} onChange={(value) => updateLine(line.id, { materialId: value })} placeholder="Select Material..." onAdd={canAddMaterial ? () => openNewMaterial(line.id) : undefined} /></div>
                         {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
                       </td>
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
