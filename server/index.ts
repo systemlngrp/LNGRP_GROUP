@@ -35,6 +35,7 @@ import { editUninvoicedOrder, ensureOrderEditLogTable, OrderEditError, orderLoad
 import { LIVE_STOCK_SLIP_ENTITIES, buildLiveStock, checkSlipsAgainstLiveStock, liveStockErrorMessage, registerLiveStock } from "./liveStock.js";
 import { ensurePerformanceIndexes } from "./performanceIndexes.js";
 import { registerSalesAudit } from "./salesAudit.js";
+import { ensureSalesAnalysisTable, registerSalesAnalysis } from "./salesAnalysis.js";
 import { getChangesSince, getTrackedChanges, instrumentPool, onSchemaChange, recordChangeVersion, runWithChangeTracking } from "./realtimeChanges.js";
 import { DEFAULT_NEW_ORDER_MESSAGE, WHATSAPP_NEW_ORDER_MENU, DEFAULT_UNLINKED_SCHEDULE_MESSAGE, WHATSAPP_UNLINKED_SCHEDULE_MENU, fillQcTemplate, DEFAULT_BOARDLINE_QC_MESSAGE, DEFAULT_LOADING_SLIP_MESSAGE, DEFAULT_MRR_MESSAGE, DEFAULT_PRINTING_QC_MESSAGE, DEFAULT_QC_COMPLAINT_MESSAGE, DEFAULT_REEL_RETURN_MESSAGE, WHATSAPP_BOARDLINE_MENU, WHATSAPP_COMPLAINT_MENU, WHATSAPP_LOADING_MENU, WHATSAPP_MRR_MENU, WHATSAPP_PRINTING_MENU, WHATSAPP_REEL_RETURN_MENU, resolveWhatsappTemplate, resolveWhatsappBoardlineTemplate, resolveWhatsappLoadingSlipTemplate, resolveWhatsappMrrTemplate, resolveWhatsappPrintingTemplate, resolveWhatsappReelReturnTemplate, sendWhatsappComplaintStage, sendWhatsappBoardlineMessage, sendWhatsappLoadingSlipMessage, sendWhatsappMrrMessage, sendWhatsappPrintingMessage, sendWhatsappReelReturnMessage, sendWhatsappReportMessage, sendWhatsappTextMessage, sendWhatsappGateEntryMessage, resolveWhatsappGateEntryTemplate, DEFAULT_GATE_ENTRY_MESSAGE, WHATSAPP_GATE_ENTRY_MENU, type WhatsappSendStage } from "./whatsappSender.js";
 import { DEFAULT_PRINTING_SHIFT_MESSAGE, PREVIOUS_PRINTING_SHIFT_MESSAGE, PREVIOUS_MACHINE_PRINTING_SHIFT_MESSAGE, PRINTING_SHIFT_MENU, todaysDuePrintingShifts, latestFinishedPrintingShift, duePrintingShifts, indiaNowParts, renderPrintingShiftMessage, shiftDueAt, shiftEndAt, type PrintingShift } from "./printingShiftReport.js";
@@ -25669,6 +25670,7 @@ registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 registerSalesAudit(app, { getPool: getPool as any, requireAuth, tallySyncSecretGuard, getRequestUser, canView: (user) => hasPermission(user, "/audit-dashboard"), canApplyRoundOff: (user) => user?.role === "Admin", publishRealtimeDataChange });
+registerSalesAnalysis(app, { getPool: getPool as any, tallySyncSecretGuard });
 
 async function startServer() {
   // Resolves once database setup has succeeded. A failed attempt (database
@@ -25750,6 +25752,7 @@ async function startServer() {
       void runQcScoreWhatsappSchedules();
     }, 60_000);
     void retryPrintingShiftReports();
+    void getPool().then((db) => (db ? ensureSalesAnalysisTable(db as any) : undefined)).catch((error) => console.warn("[SALES ANALYSIS] Creating the table failed:", (error as Error).message));
     void getPool().then((db) => (db ? markOldOrdersVerbalOnce(db) : undefined)).catch((error) => console.warn("[ORDERS] Marking old orders Verbal failed:", (error as Error).message));
     // Unlinked Schedules whose PO now has its one order are linked by themselves (owner, 11-Dec-2026).
     const runAutoLink = () => void getPool().then((db) => (db ? autoLinkUnlinkedSchedules(db) : 0)).catch((error) => console.warn("[unlinked-schedules] auto link failed:", (error as Error).message));
