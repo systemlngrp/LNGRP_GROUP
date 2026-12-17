@@ -1,0 +1,406 @@
+import type { Express, Request, RequestHandler } from "express";
+import type mysql from "mysql2/promise";
+import { ensureSalesAnalysisTable } from "./salesAnalysis.js";
+
+// Company targets (owner, 17-Dec-2026): table `companytargets` = one row per group, month and
+// company (child of `companies`), and `companytargetsettings` = how Avg Sales and the Automated
+// Target are worked out, each version valid from a month. Only the Manual Target is typed; the
+// other figures come from `salesanalysis`. They stay live during their month and are stored for
+// good ("locked") when the month is over, so later settings or entries never move an old target.
+
+type Deps = { getPool: () => Promise<mysql.Pool | null>; requireAuth: RequestHandler; getRequestUser: (req: Request) => Promise<any>; canView: (user: any) => boolean };
+
+export const TARGET_GROUPS: Record<string, string[]> = { "LNKI-LNCB": ["Unit-I", "Unit-II", "LNKI"], LNPI: ["LNPI"] };
+/** Targets are kept from this month on. */
+export const FIRST_TARGET_MONTH = "2026-12";
+/** A company selling this much a month (last 3 full months) without a target is pointed out. */
+const REGULAR_SALES = 50_000;
+
+const s = (value: unknown) => String(value ?? "").trim();
+const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+export const isMonth = (value: string) => /^20\d{2}-(0[1-9]|1[0-2])$/.test(value);
+export const addMonths = (month: string, count: number) => {
+  const at = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 + count;
+  return `${Math.floor(at / 12)}-${String((at % 12) + 1).padStart(2, "0")}`;
+};
+const monthsBetween = (from: string, to: string) => {
+  const out: string[] = [];
+  for (let month = from; month <= to && out.length < 240; month = addMonths(month, 1)) out.push(month);
+  return out;
+};
+const indiaToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+/** Names are matched on letters and digits only (a comma or space makes no difference). */
+export const nameKey = (value: unknown) => s(value).toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+// The group's own firms are not customers with a target.
+const OWN_FIRMS = ["laxminarayancorrugatedboards", "laxminarayankraftindustries", "laxminarayanpackagingindustries"];
+
+export type Period = { mode: "last" | "fixed"; months: number; from: string; to: string };
+export type TargetSettings = {
+  avg: Period; auto: Period; increase: number; withGst: boolean; creditNotes: boolean; zeroMonths: "zero" | "skip"; roundTo: number; whenEmpty: "auto" | "zero";
+};
+export const DEFAULT_SETTINGS: TargetSettings = {
+  avg: { mode: "last", months: 3, from: "", to: "" }, auto: { mode: "last", months: 12, from: "", to: "" },
+  increase: 0, withGst: true, creditNotes: true, zeroMonths: "zero", roundTo: 0, whenEmpty: "auto",
+};
+
+/** Checks the settings form; throws a readable message. */
+export function parseTargetSettings(body: any): TargetSettings {
+  const period = (value: any, label: string): Period => {
+    if (value?.mode === "fixed") {
+      const from = s(value.from); const to = s(value.to);
+      if (!isMonth(from) || !isMonth(to)) throw new Error(`${label}: choose the From and To month.`);
+      if (from > to) throw new Error(`${label}: From month is after To month.`);
+      if (monthsBetween(from, to).length > 24) throw new Error(`${label}: choose up to 24 months.`);
+      return { mode: "fixed", months: 0, from, to };
+    }
+    const months = Number(value?.months);
+    if (!Number.isInteger(months) || months < 1 || months > 24) throw new Error(`${label}: months must be 1 to 24.`);
+    return { mode: "last", months, from: "", to: "" };
+  };
+  const increase = Number(body?.increase ?? 0);
+  if (!Number.isFinite(increase) || increase < -100 || increase > 500) throw new Error("Increase must be between -100 and 500 %.");
+  const roundTo = Number(body?.roundTo ?? 0);
+  if (![0, 1000, 5000, 10000].includes(roundTo)) throw new Error("Round off is not valid.");
+  return {
+    avg: period(body?.avg, "Avg Sales"), auto: period(body?.auto, "Automated Target"), increase: round2(increase), roundTo,
+    withGst: body?.withGst !== false, creditNotes: body?.creditNotes !== false,
+    zeroMonths: body?.zeroMonths === "skip" ? "skip" : "zero", whenEmpty: body?.whenEmpty === "zero" ? "zero" : "auto",
+  };
+}
+
+/**
+ * Months a period covers for a target month. The running month is never averaged, and months before
+ * the first sales data are left out (not counted as zero).
+ */
+export function periodMonths(period: Period, month: string, currentMonth: string, dataStart: string) {
+  const lastFull = addMonths(currentMonth, -1);
+  const before = addMonths(month, -1);
+  const end = [period.mode === "fixed" ? period.to : before, lastFull].sort()[0];
+  const start = period.mode === "fixed" ? period.from : addMonths(end, 1 - period.months);
+  const asked = period.mode === "fixed" ? monthsBetween(period.from, period.to).length : period.months;
+  const months = dataStart ? monthsBetween(start > dataStart ? start : dataStart, end) : [];
+  return { months, asked };
+}
+
+const average = (sales: Map<string, number>, months: string[], zeroMonths: "zero" | "skip") => {
+  const values = months.map((month) => sales.get(month) || 0);
+  const count = zeroMonths === "skip" ? values.filter((value) => Math.abs(value) > 0.004).length : values.length;
+  // More returns than sales in the whole period: no negative average.
+  return count ? Math.max(0, round2(values.reduce((sum, value) => sum + value, 0) / count)) : 0;
+};
+
+export function automatedTarget(sales: Map<string, number>, months: string[], settings: TargetSettings) {
+  const value = average(sales, months, settings.zeroMonths) * (1 + settings.increase / 100);
+  return settings.roundTo ? Math.round(value / settings.roundTo) * settings.roundTo : round2(value);
+}
+
+export const finalTarget = (manual: number | null, automated: number, settings: TargetSettings) => (manual !== null ? manual : settings.whenEmpty === "auto" ? automated : 0);
+
+/** Monday to Saturday days of a month; passed = those before today. */
+export function workingDays(month: string, today: string) {
+  const days = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+  let total = 0; let passed = 0;
+  for (let day = 1; day <= days; day += 1) {
+    const date = `${month}-${String(day).padStart(2, "0")}`;
+    if (new Date(`${date}T00:00:00Z`).getUTCDay() === 0) continue;
+    total += 1;
+    if (date < today) passed += 1;
+  }
+  return { total, passed, left: total - passed };
+}
+
+let tablesReady: Promise<void> | null = null;
+export function ensureCompanyTargetTables(db: mysql.Pool) {
+  if (!tablesReady) {
+    tablesReady = (async () => {
+      // rowKey = "c:<companies.id>", or "p:<name key>" for a Tally party that is not in Companies Master.
+      await db.query(`CREATE TABLE IF NOT EXISTS \`companytargets\` (
+        \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY, \`grp\` VARCHAR(20) NOT NULL, \`month\` CHAR(7) NOT NULL, \`rowKey\` VARCHAR(191) NOT NULL,
+        \`companyId\` VARCHAR(36) NULL, \`companyName\` VARCHAR(255) NOT NULL, \`dealingPerson\` VARCHAR(255) NULL,
+        \`manualTarget\` DECIMAL(15,2) NULL, \`avgSales\` DECIMAL(15,2) NULL, \`automatedTarget\` DECIMAL(15,2) NULL, \`target\` DECIMAL(15,2) NULL,
+        \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
+        UNIQUE KEY \`uq_companytargets\` (\`grp\`, \`month\`, \`rowKey\`), KEY \`idx_companytargets_company\` (\`companyId\`)
+      ) DEFAULT CHARSET=utf8mb4`);
+      await db.query("CREATE TABLE IF NOT EXISTS `companytargetmonths` (`grp` VARCHAR(20) NOT NULL, `month` CHAR(7) NOT NULL, `lockedAt` VARCHAR(40) NOT NULL, PRIMARY KEY (`grp`, `month`)) DEFAULT CHARSET=utf8mb4");
+      await db.query("CREATE TABLE IF NOT EXISTS `companytargetsettings` (`grp` VARCHAR(20) NOT NULL, `effectiveFrom` CHAR(7) NOT NULL, `settings` TEXT NOT NULL, `updatedBy` VARCHAR(255) NULL, `updatedAt` VARCHAR(40) NULL, PRIMARY KEY (`grp`, `effectiveFrom`)) DEFAULT CHARSET=utf8mb4");
+      await db.query("CREATE TABLE IF NOT EXISTS `companytargetlog` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `at` VARCHAR(40) NOT NULL, `byUser` VARCHAR(255) NULL, `grp` VARCHAR(20) NOT NULL, `month` CHAR(7) NOT NULL, `kind` VARCHAR(10) NOT NULL, `companyName` VARCHAR(255) NULL, `oldValue` TEXT NULL, `newValue` TEXT NULL, KEY `idx_companytargetlog` (`grp`, `kind`, `id`)) DEFAULT CHARSET=utf8mb4");
+    })().catch((error) => { tablesReady = null; throw error; });
+  }
+  return tablesReady;
+}
+
+type Party = { rowKey: string; companyId: string | null; name: string; person: string; inMaster: boolean; sales: Map<string, number>; toYesterday: Map<string, number> };
+type Raw = { type: string; month: string; party: string; gst: number; basic: number; gstY: number; basicY: number };
+
+/** Everything of one group that does not depend on the settings. */
+async function loadBase(db: mysql.Pool, group: string, today: string) {
+  const [raw] = await db.query(
+    `SELECT entryType AS type, DATE_FORMAT(voucherDate, '%Y-%m') AS month, party, SUM(voucherTotal) AS gst, SUM(itemValue) AS basic,
+      SUM(IF(voucherDate < ?, voucherTotal, 0)) AS gstY, SUM(IF(voucherDate < ?, itemValue, 0)) AS basicY
+     FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL GROUP BY type, month, party`, [today, today, TARGET_GROUPS[group]]);
+  const [companies] = await db.query("SELECT id, name, salesPerson, active FROM `companies`");
+  const byName = new Map<string, any>();
+  for (const company of companies as any[]) {
+    const key = nameKey(company.name);
+    const other = byName.get(key);
+    if (key && (!other || (other.active === "No" && company.active !== "No"))) byName.set(key, company);
+  }
+  const rows = raw as any as Raw[];
+  return { raw: rows, companies: companies as any[], byName, dataStart: rows.map((row) => row.month).sort()[0] || "" };
+}
+type Base = Awaited<ReturnType<typeof loadBase>>;
+
+function partiesOf(base: Base, settings: TargetSettings) {
+  const parties = new Map<string, Party>();
+  const own = (key: string) => OWN_FIRMS.some((firm) => key.startsWith(firm));
+  const of = (name: string): Party | null => {
+    const key = nameKey(name);
+    if (!key || own(key)) return null;
+    const company = base.byName.get(key);
+    const rowKey = company ? `c:${company.id}` : `p:${key}`.slice(0, 191);
+    let party = parties.get(rowKey);
+    if (!party) {
+      party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), inMaster: Boolean(company), sales: new Map(), toYesterday: new Map() };
+      parties.set(rowKey, party);
+    }
+    return party;
+  };
+  for (const company of base.companies) if (company.active !== "No") of(company.name);
+  for (const row of base.raw) {
+    const credit = row.type === "Credit Note";
+    if (credit && !settings.creditNotes) continue;
+    const party = of(row.party);
+    if (!party) continue;
+    const sign = credit ? -1 : 1;
+    party.sales.set(row.month, (party.sales.get(row.month) || 0) + sign * Number(settings.withGst ? row.gst : row.basic));
+    party.toYesterday.set(row.month, (party.toYesterday.get(row.month) || 0) + sign * Number(settings.withGst ? row.gstY : row.basicY));
+  }
+  return { parties, of };
+}
+
+async function loadSettings(db: mysql.Pool, group: string) {
+  const [rows] = await db.query("SELECT effectiveFrom, settings, updatedBy, updatedAt FROM `companytargetsettings` WHERE grp = ? ORDER BY effectiveFrom", [group]);
+  return (rows as any[]).map((row) => ({ effectiveFrom: s(row.effectiveFrom), settings: { ...DEFAULT_SETTINGS, ...JSON.parse(row.settings) } as TargetSettings, updatedBy: s(row.updatedBy), updatedAt: s(row.updatedAt) }));
+}
+const settingsFor = (versions: Awaited<ReturnType<typeof loadSettings>>, month: string) => [...versions].reverse().find((version) => version.effectiveFrom <= month)?.settings || DEFAULT_SETTINGS;
+
+/** Live figures of one month for every company of the group. */
+function buildMonth(base: Base, stored: any[], settings: TargetSettings, month: string, today: string) {
+  const currentMonth = today.slice(0, 7);
+  const { parties, of } = partiesOf(base, settings);
+  const manual = new Map<string, any>();
+  for (const row of stored) {
+    // A party typed before it was in Companies Master follows its name into the master.
+    let party = parties.get(row.rowKey) || (row.companyId ? null : of(row.companyName));
+    if (!party) {
+      party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(base.companies.find((company) => String(company.id) === row.companyId)?.salesPerson || row.dealingPerson), inMaster: Boolean(row.companyId), sales: new Map(), toYesterday: new Map() };
+      parties.set(party.rowKey, party);
+    }
+    if (!manual.has(party.rowKey) || row.rowKey === party.rowKey) manual.set(party.rowKey, row);
+  }
+  const avgPeriod = periodMonths(settings.avg, month, currentMonth, base.dataStart);
+  const autoPeriod = periodMonths(settings.auto, month, currentMonth, base.dataStart);
+  const recent = periodMonths({ mode: "last", months: 3, from: "", to: "" }, month, currentMonth, base.dataStart).months;
+  const lastMonth = addMonths(month, -1);
+  const rows = Array.from(parties.values()).map((party) => {
+    const row = manual.get(party.rowKey);
+    const manualTarget = row && row.manualTarget !== null ? Number(row.manualTarget) : null;
+    const automated = automatedTarget(party.sales, autoPeriod.months, settings);
+    const target = finalTarget(manualTarget, automated, settings);
+    const sales = round2(party.sales.get(month) || 0);
+    const recentAvg = average(party.sales, recent, "zero");
+    return {
+      key: party.rowKey, companyId: party.companyId, company: party.name, person: party.person, inMaster: party.inMaster,
+      lastMonth: round2(party.sales.get(lastMonth) || 0), avgSales: average(party.sales, avgPeriod.months, settings.zeroMonths), automated, manual: manualTarget, target,
+      sales, salesToYesterday: round2(party.toYesterday.get(month) || 0), updatedBy: s(row?.updatedBy), updatedAt: s(row?.updatedAt),
+      noRecentSales: target > 0 && recentAvg <= 0 && sales <= 0, noTarget: target <= 0 && recentAvg >= REGULAR_SALES,
+    };
+  });
+  return { rows, avgPeriod, autoPeriod };
+}
+
+const storedMonth = async (db: mysql.Pool, group: string, month: string) => (await db.query("SELECT * FROM `companytargets` WHERE grp = ? AND month = ?", [group, month]))[0] as any[];
+
+/** Stores the figures of every finished month that is not locked yet. */
+async function lockFinishedMonths(db: mysql.Pool, group: string, today: string, base: Base, versions: Awaited<ReturnType<typeof loadSettings>>) {
+  const finished = monthsBetween(FIRST_TARGET_MONTH, addMonths(today.slice(0, 7), -1));
+  if (!finished.length) return;
+  const [locked] = await db.query("SELECT month FROM `companytargetmonths` WHERE grp = ?", [group]);
+  const done = new Set((locked as any[]).map((row) => s(row.month)));
+  for (const month of finished.filter((entry) => !done.has(entry))) {
+    const { rows } = buildMonth(base, await storedMonth(db, group, month), settingsFor(versions, month), month, today);
+    const keep = rows.filter((row) => row.manual !== null || row.target || row.avgSales || row.automated);
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [mine] = await conn.query("INSERT IGNORE INTO `companytargetmonths` (grp, month, lockedAt) VALUES (?, ?, ?)", [group, month, new Date().toISOString()]);
+      if ((mine as any).affectedRows && keep.length) {
+        await conn.query(
+          "INSERT INTO `companytargets` (grp, month, rowKey, companyId, companyName, dealingPerson, manualTarget, avgSales, automatedTarget, target, updatedBy, updatedAt) VALUES ? ON DUPLICATE KEY UPDATE dealingPerson = VALUES(dealingPerson), avgSales = VALUES(avgSales), automatedTarget = VALUES(automatedTarget), target = VALUES(target)",
+          [keep.map((row) => [group, month, row.key, row.companyId, row.company.slice(0, 255), row.person || null, row.manual, row.avgSales, row.automated, row.target, row.updatedBy || null, row.updatedAt || null])]);
+      }
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      conn.release();
+    }
+  }
+}
+
+export function registerCompanyTargets(app: Express, deps: Deps) {
+  class BadRequest extends Error {}
+  const handle = (run: (db: mysql.Pool, req: Request, user: any) => Promise<unknown>): RequestHandler => async (req, res) => {
+    try {
+      const user = await deps.getRequestUser(req);
+      if (!deps.canView(user)) return res.status(403).json({ error: "Not allowed." });
+      const db = await deps.getPool();
+      if (!db) return res.status(500).json({ error: "DB connection not available" });
+      await ensureSalesAnalysisTable(db);
+      await ensureCompanyTargetTables(db);
+      return res.json(await run(db, req, user));
+    } catch (error) {
+      return res.status(error instanceof BadRequest ? 400 : 500).json({ error: (error as Error).message });
+    }
+  };
+  const groupOf = (value: unknown) => { const group = s(value); if (!TARGET_GROUPS[group]) throw new BadRequest("Group is not valid."); return group; };
+  const byName = (user: any) => s(user?.name || user?.userId || user?.email).slice(0, 255);
+
+  app.get("/api/company-targets", deps.requireAuth, handle(async (db, req) => {
+    const group = groupOf(req.query.group);
+    const today = indiaToday();
+    const currentMonth = today.slice(0, 7);
+    const month = s(req.query.month) || currentMonth;
+    const maxMonth = addMonths(currentMonth, 12);
+    if (!isMonth(month) || month < FIRST_TARGET_MONTH || month > maxMonth) throw new BadRequest(`Choose a month from ${FIRST_TARGET_MONTH} to ${maxMonth}.`);
+    const [base, versions] = await Promise.all([loadBase(db, group, today), loadSettings(db, group)]);
+    await lockFinishedMonths(db, group, today, base, versions);
+    const settings = settingsFor(versions, month);
+    const stored = await storedMonth(db, group, month);
+    const built = buildMonth(base, stored, settings, month, today);
+    const locked = month < currentMonth;
+    let rows = built.rows;
+    if (locked) {
+      const kept = new Map(stored.map((row) => [s(row.rowKey), row]));
+      rows = rows.map((row) => {
+        const old = kept.get(row.key);
+        const target = Number(old?.target || 0);
+        return { ...row, person: old ? s(old.dealingPerson) : row.person, avgSales: Number(old?.avgSales || 0), automated: Number(old?.automatedTarget || 0), target, noRecentSales: target > 0 && row.sales <= 0, noTarget: target <= 0 && row.sales >= REGULAR_SALES };
+      });
+    }
+    const previous = addMonths(month, -1);
+    const previousManual = new Map((previous >= FIRST_TARGET_MONTH ? await storedMonth(db, group, previous) : []).filter((row) => row.manualTarget !== null).map((row) => [s(row.rowKey), Number(row.manualTarget)]));
+    return {
+      group, month, currentMonth, firstMonth: FIRST_TARGET_MONTH, maxMonth, locked, settings, dataStart: base.dataStart, avgPeriod: built.avgPeriod, autoPeriod: built.autoPeriod,
+      days: workingDays(month, today), rows: rows.map((row) => ({ ...row, previousManual: previousManual.get(row.key) ?? null })),
+    };
+  }));
+
+  // Manual targets. null = blank (the settings decide), 0 = no target.
+  app.post("/api/company-targets", deps.requireAuth, handle(async (db, req, user) => {
+    const group = groupOf(req.body?.group);
+    const month = s(req.body?.month);
+    const currentMonth = indiaToday().slice(0, 7);
+    if (!isMonth(month) || month > addMonths(currentMonth, 12)) throw new BadRequest("Month is not valid.");
+    if (month < currentMonth || month < FIRST_TARGET_MONTH) throw new BadRequest("This month is over, so its targets are locked.");
+    const sent: any[] = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    if (!sent.length || sent.length > 5000) throw new BadRequest("No targets received.");
+    const today = indiaToday();
+    const [base, versions] = await Promise.all([loadBase(db, group, today), loadSettings(db, group)]);
+    const known = new Map(buildMonth(base, await storedMonth(db, group, month), settingsFor(versions, month), month, today).rows.map((row) => [row.key, row]));
+    const changes = new Map<string, { row: any; value: number | null }>();
+    for (const entry of sent) {
+      const row = known.get(s(entry?.key));
+      if (!row) throw new BadRequest("A company in the list was not found. Refresh and try again.");
+      const value = entry.manual === null || entry.manual === "" || entry.manual === undefined ? null : Number(entry.manual);
+      if (value !== null && (!Number.isFinite(value) || value < 0 || value > 1e12)) throw new BadRequest(`${row.company}: target is not a valid amount.`);
+      const next = value === null ? null : round2(value);
+      if (next !== row.manual) changes.set(row.key, { row, value: next });
+    }
+    if (!changes.size) return { ok: true, saved: 0 };
+    const at = new Date().toISOString();
+    const by = byName(user);
+    const list = Array.from(changes.values());
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query(
+        "INSERT INTO `companytargets` (grp, month, rowKey, companyId, companyName, dealingPerson, manualTarget, updatedBy, updatedAt) VALUES ? ON DUPLICATE KEY UPDATE companyName = VALUES(companyName), dealingPerson = VALUES(dealingPerson), manualTarget = VALUES(manualTarget), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)",
+        [list.map(({ row, value }) => [group, month, row.key, row.companyId, row.company.slice(0, 255), row.person || null, value, by, at])]);
+      await conn.query("INSERT INTO `companytargetlog` (at, byUser, grp, month, kind, companyName, oldValue, newValue) VALUES ?",
+        [list.map(({ row, value }) => [at, by, group, month, "target", row.company.slice(0, 255), row.manual === null ? null : String(row.manual), value === null ? null : String(value)])]);
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      conn.release();
+    }
+    return { ok: true, saved: changes.size };
+  }));
+
+  app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
+    const group = groupOf(req.query.group);
+    const kind = s(req.query.kind) === "settings" ? "settings" : "target";
+    const month = s(req.query.month);
+    const [rows] = await db.query(`SELECT id, at, byUser, month, companyName, oldValue, newValue FROM \`companytargetlog\` WHERE grp = ? AND kind = ? ${isMonth(month) ? "AND month = ?" : ""} ORDER BY id DESC LIMIT 300`, isMonth(month) ? [group, kind, month] : [group, kind]);
+    return { rows };
+  }));
+
+  app.get("/api/company-target-settings", deps.requireAuth, handle(async (db, req) => {
+    const group = groupOf(req.query.group);
+    const today = indiaToday();
+    const month = [today.slice(0, 7), FIRST_TARGET_MONTH].sort()[1];
+    const versions = await loadSettings(db, group);
+    const [first] = await db.query("SELECT DATE_FORMAT(MIN(voucherDate), '%Y-%m') AS month FROM `salesanalysis` WHERE firm IN (?)", [TARGET_GROUPS[group]]);
+    return { group, month, maxMonth: addMonths(month, 12), settings: settingsFor(versions, month), versions, defaults: DEFAULT_SETTINGS, dataStart: s((first as any[])[0]?.month) };
+  }));
+
+  const readSettings = (body: any) => {
+    const group = groupOf(body?.group);
+    const effectiveFrom = s(body?.effectiveFrom);
+    const first = [indiaToday().slice(0, 7), FIRST_TARGET_MONTH].sort()[1];
+    if (!isMonth(effectiveFrom) || effectiveFrom < first || effectiveFrom > addMonths(first, 12)) throw new BadRequest("Apply from: choose this month or a later one. Finished months are locked.");
+    try { return { group, effectiveFrom, settings: parseTargetSettings(body?.settings) }; } catch (error) { throw new BadRequest((error as Error).message); }
+  };
+
+  // Old and new figures side by side; saves nothing.
+  app.post("/api/company-target-settings/preview", deps.requireAuth, handle(async (db, req) => {
+    const { group, effectiveFrom, settings } = readSettings(req.body);
+    const today = indiaToday();
+    const [base, versions, stored] = await Promise.all([loadBase(db, group, today), loadSettings(db, group), storedMonth(db, group, effectiveFrom)]);
+    const before = buildMonth(base, stored, settingsFor(versions, effectiveFrom), effectiveFrom, today);
+    const after = buildMonth(base, stored, settings, effectiveFrom, today);
+    const old = new Map(before.rows.map((row) => [row.key, row]));
+    const sum = (rows: typeof after.rows, key: "avgSales" | "automated" | "target") => round2(rows.reduce((total, row) => total + row[key], 0));
+    const rows = after.rows
+      .map((row) => ({ key: row.key, company: row.company, person: row.person, manual: row.manual, oldAvg: old.get(row.key)?.avgSales || 0, newAvg: row.avgSales, oldAuto: old.get(row.key)?.automated || 0, newAuto: row.automated, oldTarget: old.get(row.key)?.target || 0, newTarget: row.target }))
+      .filter((row) => row.oldAvg !== row.newAvg || row.oldAuto !== row.newAuto || row.oldTarget !== row.newTarget)
+      .sort((a, b) => Math.abs(b.newTarget - b.oldTarget) - Math.abs(a.newTarget - a.oldTarget) || Math.abs(b.newAuto - b.oldAuto) - Math.abs(a.newAuto - a.oldAuto));
+    return {
+      avgPeriod: after.avgPeriod, autoPeriod: after.autoPeriod, changed: rows.length, targetChanged: rows.filter((row) => row.oldTarget !== row.newTarget).length, rows: rows.slice(0, 50),
+      totals: { oldAvg: sum(before.rows, "avgSales"), newAvg: sum(after.rows, "avgSales"), oldAuto: sum(before.rows, "automated"), newAuto: sum(after.rows, "automated"), oldTarget: sum(before.rows, "target"), newTarget: sum(after.rows, "target") },
+    };
+  }));
+
+  app.post("/api/company-target-settings", deps.requireAuth, handle(async (db, req, user) => {
+    const { group, effectiveFrom, settings } = readSettings(req.body);
+    const versions = await loadSettings(db, group);
+    const at = new Date().toISOString();
+    const by = byName(user);
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query("INSERT INTO `companytargetsettings` (grp, effectiveFrom, settings, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE settings = VALUES(settings), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)", [group, effectiveFrom, JSON.stringify(settings), by, at]);
+      await conn.query("INSERT INTO `companytargetlog` (at, byUser, grp, month, kind, oldValue, newValue) VALUES (?, ?, ?, ?, 'settings', ?, ?)", [at, by, group, effectiveFrom, JSON.stringify(settingsFor(versions, effectiveFrom)), JSON.stringify(settings)]);
+      await conn.commit();
+    } catch (error) {
+      await conn.rollback().catch(() => undefined);
+      throw error;
+    } finally {
+      conn.release();
+    }
+    return { ok: true };
+  }));
+}

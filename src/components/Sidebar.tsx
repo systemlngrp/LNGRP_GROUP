@@ -28,6 +28,8 @@ import {
   ,ArrowLeftRight,
   CalendarPlus,
   Link2,
+  SlidersHorizontal,
+  Target,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -474,6 +476,8 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-violet-700",
     items: [
       { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
+      { name: "Targets", href: "/sales-analysis/targets", icon: Target },
+      { name: "Target Settings", href: "/sales-analysis/target-settings", icon: SlidersHorizontal },
     ],
   },
   {

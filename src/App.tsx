@@ -64,6 +64,8 @@ const DailyConsumptionMaster = lazy(() => import("./pages/DailyConsumptionMaster
 const Suppliers = lazy(() => import("./pages/Suppliers").then((module) => ({ default: module.Suppliers })));
 const AiKnowledgeBase = lazy(() => import("./pages/AiKnowledgeBase").then((module) => ({ default: module.AiKnowledgeBase })));
 const PasswordMaster = lazy(() => import("./pages/PasswordMaster").then((module) => ({ default: module.PasswordMaster })));
+const CompanyTargets = lazy(() => import("./pages/CompanyTargets").then((module) => ({ default: module.CompanyTargets })));
+const TargetSettings = lazy(() => import("./pages/TargetSettings").then((module) => ({ default: module.TargetSettings })));
 const SalesAnalysis = lazy(() => import("./pages/SalesAnalysis").then((module) => ({ default: module.SalesAnalysis })));
 const TaskTagsMaster = lazy(() => import("./pages/TaskTagsMaster").then((module) => ({ default: module.TaskTagsMaster })));
 const TasksDashboard = lazy(() => import("./pages/TasksDashboard").then((module) => ({ default: module.TasksDashboard })));
@@ -339,6 +341,8 @@ export default function App() {
           <Route path="tasks/ai-knowledge" element={<AiKnowledgeBase />} />
           <Route path="tasks/password-master" element={<PasswordMaster />} />
           <Route path="sales-analysis" element={<SalesAnalysis />} />
+          <Route path="sales-analysis/targets" element={<CompanyTargets />} />
+          <Route path="sales-analysis/target-settings" element={<TargetSettings />} />
           <Route path="vendors/rate-list" element={<VendorRateList />} />
           <Route path="vendors/approval-history" element={<ApprovalHistory />} />
           <Route path="masters/states" element={<States />} />
