@@ -1,3 +1,5 @@
+/** For now only the System Admin login (same rule as the menu, src/auth/AuthContext.tsx). */
+const canView = (user) => user?.status === "Active" && user?.role === "Admin" && [user?.userId, user?.email].some((value) => s(value).toLowerCase() === "system.lngrp.in");
 export const SALES_ANALYSIS_FIRMS = ["Unit-I", "Unit-II", "LNKI", "LNPI"];
 const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
 const TEXT = {
@@ -98,7 +100,72 @@ export function ensureSalesAnalysisTable(db) {
     }
     return tableReady;
 }
+const SORTS = {
+    date: "voucherDate", firm: "firm", voucherNo: "LENGTH(voucherNo) {d}, voucherNo", party: "party", item: "itemName", qty: "billedQty", unit: "unit", rate: "rate",
+    itemValue: "itemValue", cgst: "cgst", sgst: "sgst", igst: "igst", other: "(tcs + roundOff + otherCharges)", total: "voucherTotal",
+    originalNo: "originalInvoiceNo", originalDate: "originalInvoiceDate",
+};
+/** Filters of the page. A search shows the whole voucher of every matching line, so GST and totals stay complete. */
+export function salesAnalysisWhere(query) {
+    const where = ["1 = 1"];
+    const args = [];
+    const list = (value) => (Array.isArray(value) ? value : value === undefined ? [] : [value]).map(s).filter(Boolean);
+    const firms = list(query.firm);
+    if (firms.length) {
+        where.push("firm IN (?)");
+        args.push(firms);
+    }
+    if (isDate(s(query.from))) {
+        where.push("voucherDate >= ?");
+        args.push(s(query.from));
+    }
+    if (isDate(s(query.to))) {
+        where.push("voucherDate <= ?");
+        args.push(s(query.to));
+    }
+    const parties = list(query.party);
+    if (parties.length) {
+        where.push("party IN (?)");
+        args.push(parties);
+    }
+    const words = s(query.search).split(/\s+/).filter(Boolean).slice(0, 8);
+    if (words.length) {
+        const hit = words.map(() => "CONCAT_WS(' ', voucherNo, party, itemName, gstin, hsn, originalInvoiceNo, narration) LIKE ?").join(" AND ");
+        where.push(`(firm, entryType, financialYear, voucherNo) IN (SELECT firm, entryType, financialYear, voucherNo FROM \`salesanalysis\` WHERE ${hit})`);
+        args.push(...words.map((word) => `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`));
+    }
+    return { sql: where.join(" AND "), args };
+}
 export function registerSalesAnalysis(app, deps) {
+    // Page: one tab (Sale / Credit Note) of lines, totals of both types for the same filters, filter lists.
+    app.get("/api/sales-analysis", deps.requireAuth, async (req, res) => {
+        try {
+            if (!canView(await deps.getRequestUser(req)))
+                return res.status(403).json({ error: "Not allowed." });
+            const db = await deps.getPool();
+            if (!db)
+                return res.status(500).json({ error: "DB connection not available" });
+            await ensureSalesAnalysisTable(db);
+            const entryType = s(req.query.type) === "Credit Note" ? "Credit Note" : "Sale";
+            const { sql, args } = salesAnalysisWhere(req.query);
+            const dir = s(req.query.sortDir) === "asc" ? "ASC" : "DESC";
+            const sort = SORTS[s(req.query.sortKey)];
+            const order = `${sort ? `${sort.replace("{d}", dir)} ${dir}, ` : ""}voucherDate DESC, firm, LENGTH(voucherNo) DESC, voucherNo DESC, lineNo`;
+            const all = s(req.query.all) === "1";
+            const pageSize = Math.min(250, Math.max(1, Number(req.query.pageSize) || 50));
+            const page = Math.max(1, Number(req.query.page) || 1);
+            const [rows] = await db.query(`SELECT *, DATE_FORMAT(voucherDate, '%Y-%m-%d') AS voucherDate, DATE_FORMAT(originalInvoiceDate, '%Y-%m-%d') AS originalInvoiceDate FROM \`salesanalysis\` WHERE entryType = ? AND ${sql} ORDER BY ${order}${all ? "" : " LIMIT ? OFFSET ?"}`, [entryType, ...args, ...(all ? [] : [pageSize, (page - 1) * pageSize])]);
+            if (all)
+                return res.json({ rows });
+            const [totals] = await db.query(`SELECT entryType, COUNT(*) AS \`lines\`, COUNT(DISTINCT firm, financialYear, voucherNo) AS vouchers, SUM(itemValue) AS itemValue, SUM(cgst + sgst + igst) AS gst, SUM(voucherTotal) AS total FROM \`salesanalysis\` WHERE ${sql} GROUP BY entryType`, args);
+            const [synced] = await db.query("SELECT firm, MAX(syncedAt) AS syncedAt, COUNT(*) AS `lines` FROM `salesanalysis` GROUP BY firm");
+            const [parties] = await db.query("SELECT DISTINCT party FROM `salesanalysis` WHERE party IS NOT NULL ORDER BY party");
+            return res.json({ rows, totals, synced, parties: parties.map((row) => row.party) });
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
     app.post("/api/tally-sync/sales-analysis", deps.tallySyncSecretGuard, async (req, res) => {
         let prepared;
         try {

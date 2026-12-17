@@ -25574,7 +25574,7 @@ registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
 registerSalesAudit(app, { getPool: getPool, requireAuth, tallySyncSecretGuard, getRequestUser, canView: (user) => hasPermission(user, "/audit-dashboard"), canApplyRoundOff: (user) => user?.role === "Admin", publishRealtimeDataChange });
-registerSalesAnalysis(app, { getPool: getPool, tallySyncSecretGuard });
+registerSalesAnalysis(app, { getPool: getPool, tallySyncSecretGuard, requireAuth, getRequestUser });
 async function startServer() {
     // Resolves once database setup has succeeded. A failed attempt (database
     // busy during a restart) is retried with growing gaps instead of leaving the
