@@ -125,39 +125,60 @@ const isZeroDisplay = (value: unknown) => {
 
 // Admin: click a Remarks cell to type; it saves when you click away (like Google Sheets).
 // Enter also saves, Alt+Enter adds a new line, Esc undoes the edit.
-// Owner, 17-Dec-2026: Summary Sheet › Update Wastage – past slip wastage + job wastage typed in the cell (Admin).
+// Owner, 17-Dec-2026: Summary Sheet › Update Wastage. Total on top, past slip wastage, then a
+// spreadsheet-style box (Admin): type, Enter / Tab / click away saves; Enter jumps to the next row.
 function WastageCell({ row, isAdmin, onSaved }: { row: any; isAdmin: boolean; onSaved: (id: string, qty: number) => void }) {
   const id = s(row.__productionId);
   const sheet = n(row.__sheetWastage);
   const slip = n(row.__slipWastage);
-  const [draft, setDraft] = useState("");
-  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(sheet ? String(sheet) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { setDraft(sheet ? String(sheet) : ""); }, [sheet]);
   const save = async () => {
     const qty = draft.trim() === "" ? 0 : Number(draft);
-    setEditing(false);
-    if (!Number.isFinite(qty) || qty < 0) { setError("Enter 0 or more"); return; }
-    if (qty === sheet) return;
+    if (!Number.isFinite(qty) || qty < 0) { setError("0 or more"); return; }
+    if (Math.abs(qty - sheet) < 0.0001) { setError(""); return; }
     const left = n(row["FG LEFT"]);
-    if (qty - sheet > left + 0.0001) { setError(`Only ${left.toLocaleString("en-IN")} FG left`); return; }
-    const reason = window.prompt(`Reason for wastage ${qty.toLocaleString("en-IN")} on job ${s(row["Job No."])}:`, "");
-    if (!reason || !reason.trim()) { setError("Reason needed – not saved"); return; }
+    if (qty - sheet > left + 0.0001) { setError(`Only ${left.toLocaleString("en-IN")} FG left`); setDraft(sheet ? String(sheet) : ""); return; }
     setBusy(true); setError("");
     try {
-      const res = await fetch(`/api/productions/${encodeURIComponent(id)}/summary-wastage`, { method: "PATCH", headers: { "Content-Type": "application/json", ...getDataAuthHeaders(true) }, body: JSON.stringify({ qty, reason: reason.trim() }) });
+      const res = await fetch(`/api/productions/${encodeURIComponent(id)}/summary-wastage`, { method: "PATCH", headers: { "Content-Type": "application/json", ...getDataAuthHeaders(true) }, body: JSON.stringify({ qty, reason: "Entered on Summary Sheet" }) });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "Not saved");
       onSaved(id, qty);
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+      setSaved(true); window.setTimeout(() => setSaved(false), 1500);
+    } catch (e) { setError((e as Error).message); setDraft(sheet ? String(sheet) : ""); } finally { setBusy(false); }
   };
-  return <div className="min-w-[150px] space-y-1 whitespace-normal text-left">
-    <div className="text-[10px] font-semibold text-slate-600" title={s(row.__slipWastageRefs)}>Slip wastage: <b>{slip.toLocaleString("en-IN")}</b>{s(row.__slipWastageRefs) ? <span className="block break-words font-normal">{s(row.__slipWastageRefs)}</span> : null}</div>
-    {isAdmin && id ? (editing ? <input autoFocus type="number" min={0} step="any" value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={() => void save()} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } else if (e.key === "Escape") { setEditing(false); } }} className="w-24 rounded border-2 border-indigo-600 px-1 py-0.5 text-right text-xs font-bold" placeholder="Wastage" />
-      : <button type="button" onClick={() => { setDraft(sheet ? String(sheet) : ""); setError(""); setEditing(true); }} className="w-full rounded border border-dashed border-indigo-500 px-1 py-0.5 text-left text-[11px] font-bold text-indigo-800 hover:bg-indigo-50" title="Click to enter wastage (counts as loading wastage)">{busy ? "Saving…" : `Sheet wastage: ${sheet.toLocaleString("en-IN")} ✎`}</button>)
-      : <div className="text-[10px] font-semibold text-slate-600">Sheet wastage: <b>{sheet.toLocaleString("en-IN")}</b></div>}
-    <div className="text-[11px] font-black">Total: {(slip + sheet).toLocaleString("en-IN")}</div>
-    {error ? <div className="text-[10px] font-bold text-red-700">{error}</div> : null}
+  const nextBox = (el: HTMLInputElement, step: number) => {
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("input[data-wastage-box]"));
+    const at = boxes.indexOf(el);
+    const target = boxes[at + step];
+    if (target) { target.focus(); target.select(); } else el.blur();
+  };
+  return <div className="min-w-[140px] space-y-1 whitespace-normal text-left">
+    <div className="text-sm font-black">Total: {(slip + sheet).toLocaleString("en-IN")}</div>
+    <div className="text-[10px] text-slate-600" title={s(row.__slipWastageRefs)}>Slip: <b>{slip.toLocaleString("en-IN")}</b>{s(row.__slipWastageRefs) ? <span className="ml-1">({s(row.__slipWastageRefs)})</span> : null}</div>
+    {isAdmin && id ? <input
+      data-wastage-box
+      type="number"
+      min={0}
+      step="any"
+      value={draft}
+      placeholder="0"
+      onChange={(e) => { setDraft(e.target.value); setError(""); }}
+      onFocus={(e) => e.target.select()}
+      onBlur={() => void save()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === "ArrowDown") { e.preventDefault(); nextBox(e.currentTarget, 1); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); nextBox(e.currentTarget, -1); }
+        else if (e.key === "Escape") { setDraft(sheet ? String(sheet) : ""); e.currentTarget.blur(); }
+      }}
+      title="Wastage for this job (counts as loading wastage). Enter = save and go to next row."
+      className={`w-full rounded-none border px-1.5 py-1 text-right text-xs font-bold outline-none focus:border-2 focus:border-blue-600 ${error ? "border-red-600 bg-red-50" : saved ? "border-green-600 bg-green-50" : "border-slate-400 bg-white"}`}
+    /> : <div className="text-[10px] text-slate-600">Sheet: <b>{sheet.toLocaleString("en-IN")}</b></div>}
+    {busy ? <div className="text-[10px] font-bold text-slate-500">Saving…</div> : error ? <div className="text-[10px] font-bold text-red-700">{error}</div> : null}
   </div>;
 }
 
