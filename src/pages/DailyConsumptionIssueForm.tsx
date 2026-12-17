@@ -352,8 +352,8 @@ export function DailyConsumptionIssueForm() {
               <Sparkles size={14} /> {aiBusy ? "Reading…" : "Read with AI"}
             </button>
           </div>
-          <div className="w-full min-w-0 max-w-full overflow-x-auto rounded border-2 border-black">
-            <table className="w-full min-w-[860px] table-fixed border-collapse text-sm">
+          <div data-plain-table className="w-full min-w-0 max-w-full overflow-x-auto rounded border-2 border-black">
+            <table className="w-full min-w-[860px] table-fixed border-collapse text-sm [&_td_*]:!min-w-0">
               <colgroup>{[4, 10, 33, 9, 9, 10, 6, 7, 8, 4].map((w, k) => <col key={k} style={{ width: `${w}%` }} />)}</colgroup>
               <thead className="bg-slate-100">
                 <tr>
