@@ -100,21 +100,30 @@ export function ensureSalesAnalysisTable(db) {
     }
     return tableReady;
 }
+// The group's own firms as they are named in the registers' Party column.
+const OWN_FIRMS = "(party LIKE 'LAXMI NARAYAN CORRUGATED BOARDS%' OR party LIKE 'LAXMI NARAYAN KRAFT INDUSTRIES%' OR party LIKE 'LAXMI NARAYAN PACKAGING INDUSTRIES%')";
+const VOUCHER = "firm, entryType, financialYear, voucherNo";
+const DATES = "DATE_FORMAT(voucherDate, '%Y-%m-%d') AS voucherDate, DATE_FORMAT(originalInvoiceDate, '%Y-%m-%d') AS originalInvoiceDate";
+/** Sort columns of the page; one row = one voucher. */
 const SORTS = {
-    date: "voucherDate", firm: "firm", voucherNo: "LENGTH(voucherNo) {d}, voucherNo", party: "party", item: "itemName", qty: "billedQty", unit: "unit", rate: "rate",
-    itemValue: "itemValue", cgst: "cgst", sgst: "sgst", igst: "igst", other: "(tcs + roundOff + otherCharges)", total: "voucherTotal",
-    originalNo: "originalInvoiceNo", originalDate: "originalInvoiceDate",
+    date: "vDate {d}", firm: "firm {d}", voucherNo: "LENGTH(voucherNo) {d}, voucherNo {d}", party: "vParty {d}",
+    itemValue: "vValue {d}", gst: "vGst {d}", total: "vTotal {d}", originalNo: "vOriginalNo {d}", originalDate: "vOriginalDate {d}",
 };
-/** Filters of the page. A search shows the whole voucher of every matching line, so GST and totals stay complete. */
+// Long repeated query values can arrive as an object instead of an array.
+const list = (value) => (Array.isArray(value) ? value : value && typeof value === "object" ? Object.values(value) : value === undefined ? [] : [value]).map(s).filter(Boolean);
+/**
+ * Filters of the page. Firm, date, party, state, own firm and search pick whole vouchers. Item and
+ * Stock Group pick single lines (byLine): item value is then exact, but GST and voucher total are
+ * known only for the whole voucher, so the page does not add them up.
+ */
 export function salesAnalysisWhere(query) {
     const where = ["1 = 1"];
     const args = [];
-    const list = (value) => (Array.isArray(value) ? value : value === undefined ? [] : [value]).map(s).filter(Boolean);
-    const firms = list(query.firm);
-    if (firms.length) {
-        where.push("firm IN (?)");
-        args.push(firms);
-    }
+    const pick = (column, values) => { if (values.length) {
+        where.push(`${column} IN (?)`);
+        args.push(values);
+    } };
+    pick("firm", list(query.firm));
     if (isDate(s(query.from))) {
         where.push("voucherDate >= ?");
         args.push(s(query.from));
@@ -123,22 +132,45 @@ export function salesAnalysisWhere(query) {
         where.push("voucherDate <= ?");
         args.push(s(query.to));
     }
-    const parties = list(query.party);
-    if (parties.length) {
-        where.push("party IN (?)");
-        args.push(parties);
-    }
+    pick("party", list(query.party));
+    pick("placeOfSupply", list(query.state));
+    if (s(query.own) === "outside")
+        where.push(`(party IS NULL OR NOT ${OWN_FIRMS})`);
+    if (s(query.own) === "own")
+        where.push(OWN_FIRMS);
     const words = s(query.search).split(/\s+/).filter(Boolean).slice(0, 8);
     if (words.length) {
         const hit = words.map(() => "CONCAT_WS(' ', voucherNo, party, itemName, gstin, hsn, originalInvoiceNo, narration) LIKE ?").join(" AND ");
-        where.push(`(firm, entryType, financialYear, voucherNo) IN (SELECT firm, entryType, financialYear, voucherNo FROM \`salesanalysis\` WHERE ${hit})`);
+        where.push(`(${VOUCHER}) IN (SELECT ${VOUCHER} FROM \`salesanalysis\` WHERE ${hit})`);
         args.push(...words.map((word) => `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`));
     }
-    return { sql: where.join(" AND "), args };
+    const items = list(query.item);
+    const groups = list(query.group);
+    pick("itemName", items);
+    pick("stockGroup", groups);
+    return { sql: where.join(" AND "), args, byLine: items.length > 0 || groups.length > 0 };
+}
+let syncTableReady = null;
+/** Last hourly check of each firm, also when nothing had changed. */
+function ensureSyncTable(db) {
+    if (!syncTableReady) {
+        syncTableReady = db.query(`
+      CREATE TABLE IF NOT EXISTS \`salesanalysis_sync\` (
+        \`firm\` VARCHAR(20) PRIMARY KEY,
+        \`checkedAt\` VARCHAR(40) NOT NULL,
+        \`ok\` TINYINT NOT NULL,
+        \`message\` VARCHAR(1000) NULL,
+        \`tallySync\` VARCHAR(40) NULL
+      ) DEFAULT CHARSET=utf8mb4
+    `).then(() => undefined).catch((error) => {
+            syncTableReady = null;
+            throw error;
+        });
+    }
+    return syncTableReady;
 }
 export function registerSalesAnalysis(app, deps) {
-    // Page: one tab (Sale / Credit Note) of lines, totals of both types for the same filters, filter lists.
-    app.get("/api/sales-analysis", deps.requireAuth, async (req, res) => {
+    const page = (run) => async (req, res) => {
         try {
             if (!canView(await deps.getRequestUser(req)))
                 return res.status(403).json({ error: "Not allowed." });
@@ -146,26 +178,64 @@ export function registerSalesAnalysis(app, deps) {
             if (!db)
                 return res.status(500).json({ error: "DB connection not available" });
             await ensureSalesAnalysisTable(db);
-            const entryType = s(req.query.type) === "Credit Note" ? "Credit Note" : "Sale";
-            const { sql, args } = salesAnalysisWhere(req.query);
-            const dir = s(req.query.sortDir) === "asc" ? "ASC" : "DESC";
-            const sort = SORTS[s(req.query.sortKey)];
-            const order = `${sort ? `${sort.replace("{d}", dir)} ${dir}, ` : ""}voucherDate DESC, firm, LENGTH(voucherNo) DESC, voucherNo DESC, lineNo`;
-            const all = s(req.query.all) === "1";
-            const pageSize = Math.min(250, Math.max(1, Number(req.query.pageSize) || 50));
-            const page = Math.max(1, Number(req.query.page) || 1);
-            const [rows] = await db.query(`SELECT *, DATE_FORMAT(voucherDate, '%Y-%m-%d') AS voucherDate, DATE_FORMAT(originalInvoiceDate, '%Y-%m-%d') AS originalInvoiceDate FROM \`salesanalysis\` WHERE entryType = ? AND ${sql} ORDER BY ${order}${all ? "" : " LIMIT ? OFFSET ?"}`, [entryType, ...args, ...(all ? [] : [pageSize, (page - 1) * pageSize])]);
-            if (all)
-                return res.json({ rows });
-            const [totals] = await db.query(`SELECT entryType, COUNT(*) AS \`lines\`, COUNT(DISTINCT firm, financialYear, voucherNo) AS vouchers, SUM(itemValue) AS itemValue, SUM(cgst + sgst + igst) AS gst, SUM(voucherTotal) AS total FROM \`salesanalysis\` WHERE ${sql} GROUP BY entryType`, args);
-            const [synced] = await db.query("SELECT firm, MAX(syncedAt) AS syncedAt, COUNT(*) AS `lines` FROM `salesanalysis` GROUP BY firm");
-            const [parties] = await db.query("SELECT DISTINCT party FROM `salesanalysis` WHERE party IS NOT NULL ORDER BY party");
-            return res.json({ rows, totals, synced, parties: parties.map((row) => row.party) });
+            return res.json(await run(db, req));
         }
         catch (error) {
             return res.status(500).json({ error: error.message });
         }
-    });
+    };
+    // Filter lists and the last sync of each firm.
+    app.get("/api/sales-analysis/options", deps.requireAuth, page(async (db) => {
+        await ensureSyncTable(db);
+        const distinct = async (column) => (await db.query(`SELECT DISTINCT ${column} AS v FROM \`salesanalysis\` WHERE ${column} IS NOT NULL ORDER BY v`))[0].map((row) => row.v);
+        const [updated] = await db.query("SELECT firm, MAX(syncedAt) AS syncedAt FROM `salesanalysis` GROUP BY firm");
+        const [checks] = await db.query("SELECT firm, checkedAt, ok, message, tallySync FROM `salesanalysis_sync`");
+        return { parties: await distinct("party"), items: await distinct("itemName"), groups: await distinct("stockGroup"), states: await distinct("placeOfSupply"), updated, checks };
+    }));
+    // Full voucher for the popup.
+    app.get("/api/sales-analysis/voucher", deps.requireAuth, page(async (db, req) => {
+        const [rows] = await db.query(`SELECT *, ${DATES} FROM \`salesanalysis\` WHERE firm = ? AND entryType = ? AND financialYear = ? AND voucherNo = ? ORDER BY lineNo`, [s(req.query.firm), s(req.query.type), s(req.query.year), s(req.query.no)]);
+        return { rows };
+    }));
+    // One tab (Sale / Credit Note), a page of vouchers with their lines, and the totals of both types for the same filters.
+    app.get("/api/sales-analysis", deps.requireAuth, page(async (db, req) => {
+        const entryType = s(req.query.type) === "Credit Note" ? "Credit Note" : "Sale";
+        const { sql, args, byLine } = salesAnalysisWhere(req.query);
+        const dir = s(req.query.sortDir) === "asc" ? "ASC" : "DESC";
+        const sort = SORTS[s(req.query.sortKey)];
+        const order = `${sort ? `${sort.replaceAll("{d}", dir)}, ` : ""}vDate DESC, firm, LENGTH(voucherNo) DESC, voucherNo DESC`;
+        const grouped = `SELECT ${VOUCHER}, MAX(voucherDate) AS vDate, MAX(party) AS vParty, SUM(itemValue) AS vValue, SUM(cgst + sgst + igst) AS vGst, SUM(voucherTotal) AS vTotal,
+      MAX(originalInvoiceNo) AS vOriginalNo, MAX(originalInvoiceDate) AS vOriginalDate FROM \`salesanalysis\` WHERE entryType = ? AND ${sql} GROUP BY ${VOUCHER} ORDER BY ${order}`;
+        const all = s(req.query.all) === "1";
+        if (all) {
+            const [rows] = await db.query(`SELECT *, ${DATES} FROM \`salesanalysis\` WHERE entryType = ? AND ${sql} ORDER BY voucherDate, firm, LENGTH(voucherNo), voucherNo, lineNo`, [entryType, ...args]);
+            return { rows, byLine };
+        }
+        const pageSize = Math.min(250, Math.max(1, Number(req.query.pageSize) || 50));
+        const pageNo = Math.max(1, Number(req.query.page) || 1);
+        const [vouchers] = await db.query(`${grouped} LIMIT ? OFFSET ?`, [entryType, ...args, pageSize, (pageNo - 1) * pageSize]);
+        const keys = vouchers.map((row) => [row.firm, row.entryType, row.financialYear, row.voucherNo]);
+        const keyOf = (row) => [row.firm, row.entryType, row.financialYear, row.voucherNo].join("|");
+        const byKey = new Map(keys.map((key) => [key.join("|"), null]));
+        if (keys.length) {
+            const [whole] = await db.query(`SELECT ${VOUCHER}, COUNT(*) AS allLines, SUM(cgst) AS cgst, SUM(sgst) AS sgst, SUM(igst) AS igst, SUM(tcs) AS tcs, SUM(roundOff) AS roundOff, SUM(otherCharges) AS otherCharges, SUM(voucherTotal) AS total
+         FROM \`salesanalysis\` WHERE (${VOUCHER}) IN (?) GROUP BY ${VOUCHER}`, [keys]);
+            for (const row of whole)
+                byKey.set(keyOf(row), { ...row, lines: [] });
+            const [lines] = await db.query(`SELECT id, ${VOUCHER}, ${DATES}, originalInvoiceNo, party, itemName, billedQty, unit, rate, itemValue FROM \`salesanalysis\` WHERE (${VOUCHER}) IN (?) AND ${sql} ORDER BY lineNo`, [keys, ...args]);
+            for (const line of lines) {
+                const voucher = byKey.get(keyOf(line));
+                if (!voucher)
+                    continue;
+                if (!voucher.lines.length)
+                    Object.assign(voucher, { voucherDate: line.voucherDate, party: line.party, originalInvoiceNo: line.originalInvoiceNo, originalInvoiceDate: line.originalInvoiceDate });
+                voucher.lines.push({ id: line.id, itemName: line.itemName, billedQty: line.billedQty, unit: line.unit, rate: line.rate, itemValue: line.itemValue });
+            }
+        }
+        const [totals] = await db.query(`SELECT entryType, COUNT(*) AS \`lines\`, COUNT(DISTINCT firm, financialYear, voucherNo) AS vouchers, SUM(itemValue) AS itemValue, SUM(cgst + sgst + igst) AS gst, SUM(tcs + roundOff + otherCharges) AS other, SUM(voucherTotal) AS total
+       FROM \`salesanalysis\` WHERE ${sql} GROUP BY entryType`, args);
+        return { vouchers: Array.from(byKey.values()).filter((voucher) => voucher?.lines.length), totals, byLine };
+    }));
     // Google Apps Script upload: signed in as the System Admin login (Project Settings of the script), or the Tally sync secret.
     const uploadGuard = (req, res, next) => {
         if (req.header("x-tally-sync-secret"))
@@ -176,6 +246,25 @@ export function registerSalesAnalysis(app, deps) {
                 .catch((error) => res.status(500).json({ error: error.message }));
         });
     };
+    // Result of every run, also when no firm had a change: shows on the page that the hourly sync is alive.
+    app.post("/api/tally-sync/sales-analysis/status", uploadGuard, async (req, res) => {
+        try {
+            const rows = (Array.isArray(req.body?.firms) ? req.body.firms : [])
+                .filter((row) => SALES_ANALYSIS_FIRMS.includes(s(row?.firm)))
+                .map((row) => [s(row.firm), new Date().toISOString(), row.ok ? 1 : 0, s(row.message).slice(0, 1000), s(row.tallySync).slice(0, 40) || null]);
+            if (!rows.length)
+                return res.status(400).json({ error: "No firms received." });
+            const db = await deps.getPool();
+            if (!db)
+                return res.status(500).json({ error: "DB connection not available" });
+            await ensureSyncTable(db);
+            await db.query("INSERT INTO `salesanalysis_sync` (firm, checkedAt, ok, message, tallySync) VALUES ? ON DUPLICATE KEY UPDATE checkedAt = VALUES(checkedAt), ok = VALUES(ok), message = VALUES(message), tallySync = COALESCE(VALUES(tallySync), tallySync)", [rows]);
+            return res.json({ ok: true });
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
     app.post("/api/tally-sync/sales-analysis", uploadGuard, async (req, res) => {
         let prepared;
         try {
