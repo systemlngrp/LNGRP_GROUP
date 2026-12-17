@@ -88,7 +88,7 @@ export function MfjTallyPosted() {
     XLSX.writeFile(book, `Tally_Posted_MFJ_${today}.xlsx`);
   };
 
-  const undoGroup = undoRow ? rows.filter((x) => undoRow.r.tallyVoucherNo ? x.r.tallyVoucherNo === undoRow.r.tallyVoucherNo && day(x.r.tallyVoucherDate) === day(undoRow.r.tallyVoucherDate) : x.r.id === undoRow.r.id) : [];
+  const undoGroup = undoRow ? rows.filter((x) => undoRow.r.tallyVoucherNo ? x.r.tallyVoucherNo === undoRow.r.tallyVoucherNo && day(x.r.tallyVoucherDate) === day(undoRow.r.tallyVoucherDate) && x.stage === undoRow.stage : x.r.id === undoRow.r.id) : [];
   const doUndo = async () => {
     if (!undoRow) return;
     setUndoBusy(true);

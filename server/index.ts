@@ -20079,7 +20079,9 @@ app.post("/api/production-processing/undo-tally", async (req, res) => {
     if (!["posted", "completed"].includes(String(entry.tallyPostingStatus || "").trim().toLowerCase())) return res.status(409).json({ error: "This entry is not posted to Tally." });
     const voucher = String(entry.tallyVoucherNo || "").trim();
     const [groupRows] = voucher
-      ? await db.query("SELECT * FROM `production_processing` WHERE tallyVoucherNo = ? AND COALESCE(tallyVoucherDate, '') = ? AND LOWER(TRIM(COALESCE(tallyPostingStatus, ''))) IN ('posted', 'completed')", [voucher, String(entry.tallyVoucherDate || "")])
+      // Unit-1 (Corrugation Liner) and Unit-2 (Printing) are separate Tally companies that reuse
+      // voucher numbers, so the voucher group is matched within the same stage only.
+      ? await db.query("SELECT * FROM `production_processing` WHERE tallyVoucherNo = ? AND COALESCE(tallyVoucherDate, '') = ? AND COALESCE(machineName, '') = ? AND LOWER(TRIM(COALESCE(tallyPostingStatus, ''))) IN ('posted', 'completed')", [voucher, String(entry.tallyVoucherDate || ""), String(entry.machineName || "")])
       : [[entry]];
     const who = String(user.name || user.userId || "System Admin");
     const now = new Date().toISOString();
