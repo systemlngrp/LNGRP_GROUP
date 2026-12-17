@@ -23823,7 +23823,7 @@ app.get("/api/daily-consumptions/items", requireAuth, async (req, res) => {
           CASE WHEN COALESCE(dci.amount, 0) > 0 THEN dci.amount ELSE COALESCE(dci.qty, 0) * COALESCE(dci.rate, 0) END AS amount,
           COALESCE(m.name, '') AS materialName, COALESCE(m.erpCode, '') AS erp,
           dc.issueNo, dc.consumptionTransactionNo, LEFT(dc.date, 10) AS date, dc.firmId, dc.remarks,
-          dc.tallyPostingStatus, dc.tallyTimestamp, dc.status
+          dc.tallyPostingStatus, dc.tallyTimestamp, dc.tallyPostingError
        FROM daily_consumption_items dci
        JOIN daily_consumptions dc ON dc.id = dci.dailyConsumptionId
        LEFT JOIN materials m ON m.id = dci.materialId

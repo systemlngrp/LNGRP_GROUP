@@ -9,9 +9,17 @@ import { getFirmDisplayName } from "../lib/firmDisplay";
 import type { Firm } from "../types";
 
 /** Owner, 17-Dec-2026: Daily Consumables Master, item-wise (one row per item line). */
-type Line = { id: string; dailyConsumptionId: string; materialId: string; materialName: string; erp: string; qty: number; uom: string; rate: number; amount: number; issueNo: string; consumptionTransactionNo: string; date: string; firmId: string; remarks: string; tallyPostingStatus: string; status: string };
+type Line = { id: string; dailyConsumptionId: string; materialId: string; materialName: string; erp: string; qty: number; uom: string; rate: number; amount: number; issueNo: string; consumptionTransactionNo: string; date: string; firmId: string; remarks: string; tallyPostingStatus: string; tallyTimestamp?: string; tallyPostingError?: string };
 const money = (v: number) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const tallyOf = (l: Line) => (String(l.status || "").toLowerCase() === "cancelled" ? "Cancelled" : String(l.tallyPostingStatus || "Pending").trim() || "Pending");
+// Same rule as the server's Tally status filter: posted = has a Tally timestamp.
+const tallyOf = (l: Line) => {
+  const st = String(l.tallyPostingStatus || "").trim().toLowerCase();
+  if (st === "cancelled") return "Cancelled";
+  if (st === "not applicable") return "NA";
+  if (String(l.tallyTimestamp || "").trim()) return "Posted";
+  if (String(l.tallyPostingError || "").trim() || st.includes("fail")) return "Failed";
+  return "Pending";
+};
 
 export function DailyConsumablesItemized() {
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
