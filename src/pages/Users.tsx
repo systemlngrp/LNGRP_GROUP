@@ -93,7 +93,7 @@ export function Users() {
     return [...configuredRoleOptions, currentRole].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   }, [configuredRoleOptions, editingId, users]);
   const allMenuItems = useMemo<MenuAccessGroup[]>(() => {
-    return NAVIGATION.map((group) => {
+    return NAVIGATION.filter((group) => group.section !== "Sales Analysis").map((group) => { // Sales Analysis: System Admin only, no tick
       const parents: MenuAccessParent[] = [];
       let directParent: MenuAccessParent | null = null;
 

@@ -289,7 +289,7 @@ export function WhatsappMaster() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [sendingConfigId, setSendingConfigId] = useState<string | null>(null);
   const [sendResult, setSendResult] = useState<SendResult | null>(null);
-  const menuOptions = useMemo(() => collectMenuOptions(NAVIGATION), []);
+  const menuOptions = useMemo(() => collectMenuOptions(NAVIGATION.filter((group) => group.section !== "Sales Analysis")), []);
 
   const filteredConfigs = useMemo(() => {
     const words = searchWords(searchTerm);

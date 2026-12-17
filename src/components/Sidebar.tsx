@@ -468,6 +468,14 @@ export const NAVIGATION: NavGroup[] = [
     ],
   },
   {
+    // Sales Analysis (owner, 17-Dec-2026): only the System Admin login sees it for now (see AuthContext).
+    section: "Sales Analysis",
+    color: "bg-violet-700",
+    items: [
+      { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
+    ],
+  },
+  {
     // Receipts (owner, 11-Dec-2026): money received from customers, read by AI from payment advices.
     section: "Receipts",
     color: "bg-emerald-700",

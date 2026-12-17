@@ -113,9 +113,13 @@ function isSuperAdmin(user: AuthUser) {
   return user.role === "Admin" && [user.userId, (user as any).email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
 }
 
+// Sales Analysis (owner, 17-Dec-2026): for now only the System Admin login, not other Admins.
+export const SALES_ANALYSIS_PATH = "/sales-analysis";
+
 function isDirectlyAllowed(user: AuthUser | null, href: string) {
   if (!user) return false;
   if (href === "/") return true;
+  if (href === SALES_ANALYSIS_PATH || href.startsWith(`${SALES_ANALYSIS_PATH}/`)) return user.status === "Active" && isSuperAdmin(user);
   if (href === PASSWORD_MASTER_PATH) return isSuperAdmin(user) || (user.status === "Active" && normalizeMenuAccess(user.menuAccess).includes(PASSWORD_MASTER_PATH));
   if (user.role === "Admin") return true;
   if (user.status !== "Active") return false;
