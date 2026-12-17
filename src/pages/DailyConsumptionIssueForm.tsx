@@ -354,18 +354,19 @@ export function DailyConsumptionIssueForm() {
           </div>
           <div className="w-full min-w-0 max-w-full overflow-x-auto rounded border-2 border-black">
             <table className="w-full min-w-[860px] table-fixed border-collapse text-sm">
+              <colgroup>{[4, 10, 33, 9, 9, 10, 6, 7, 8, 4].map((w, k) => <col key={k} style={{ width: `${w}%` }} />)}</colgroup>
               <thead className="bg-slate-100">
                 <tr>
-                  <th className="w-[4%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
-                  <th className="w-[10%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
-                  <th className="w-[33%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
-                  <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
-                  <th className="w-[9%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Stock</th>
-                  <th className="w-[10%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
-                  <th className="w-[6%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
-                  <th className="w-[7%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Rate</th>
-                  <th className="w-[8%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Value</th>
-                  <th className="w-[4%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Del</th>
+                  <th className="border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
+                  <th className="border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
+                  <th className="border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
+                  <th className="border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
+                  <th className="border border-black px-2 py-2 text-right text-xs font-black uppercase">Stock</th>
+                  <th className="border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
+                  <th className="border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
+                  <th className="border border-black px-2 py-2 text-right text-xs font-black uppercase">Rate</th>
+                  <th className="border border-black px-2 py-2 text-right text-xs font-black uppercase">Value</th>
+                  <th className="border border-black px-2 py-2 text-center text-xs font-black uppercase">Del</th>
                 </tr>
               </thead>
               <tbody>
