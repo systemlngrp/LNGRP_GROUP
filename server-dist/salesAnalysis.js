@@ -166,7 +166,17 @@ export function registerSalesAnalysis(app, deps) {
             return res.status(500).json({ error: error.message });
         }
     });
-    app.post("/api/tally-sync/sales-analysis", deps.tallySyncSecretGuard, async (req, res) => {
+    // Google Apps Script upload: signed in as the System Admin login (Project Settings of the script), or the Tally sync secret.
+    const uploadGuard = (req, res, next) => {
+        if (req.header("x-tally-sync-secret"))
+            return deps.tallySyncSecretGuard(req, res, next);
+        return deps.requireAuth(req, res, () => {
+            deps.getRequestUser(req)
+                .then((user) => (canView(user) ? next() : res.status(403).json({ error: "This login is not allowed to update Sales Analysis." })))
+                .catch((error) => res.status(500).json({ error: error.message }));
+        });
+    };
+    app.post("/api/tally-sync/sales-analysis", uploadGuard, async (req, res) => {
         let prepared;
         try {
             prepared = prepareSalesAnalysisRows(req.body, new Date().toISOString());
