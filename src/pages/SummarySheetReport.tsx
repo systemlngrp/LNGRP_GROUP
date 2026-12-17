@@ -157,7 +157,7 @@ function WastageCell({ row, isAdmin, onSaved }: { row: any; isAdmin: boolean; on
     const target = boxes[at + step];
     if (target) { target.focus(); target.select(); } else el.blur();
   };
-  return <div className="min-w-[140px] space-y-1 whitespace-normal text-left">
+  return <div className="min-w-[110px] space-y-0.5 whitespace-normal text-left">
     <div className="text-sm font-black">Total: {(slip + sheet).toLocaleString("en-IN")}</div>
     <div className="text-[10px] text-slate-600" title={s(row.__slipWastageRefs)}>Slip: <b>{slip.toLocaleString("en-IN")}</b>{s(row.__slipWastageRefs) ? <span className="ml-1">({s(row.__slipWastageRefs)})</span> : null}</div>
     {isAdmin && id ? <input
@@ -176,7 +176,7 @@ function WastageCell({ row, isAdmin, onSaved }: { row: any; isAdmin: boolean; on
         else if (e.key === "Escape") { setDraft(sheet ? String(sheet) : ""); e.currentTarget.blur(); }
       }}
       title="Wastage for this job (counts as loading wastage). Enter = save and go to next row."
-      className={`w-full rounded-none border px-1.5 py-1 text-right text-xs font-bold outline-none focus:border-2 focus:border-blue-600 ${error ? "border-red-600 bg-red-50" : saved ? "border-green-600 bg-green-50" : "border-slate-400 bg-white"}`}
+      className={`w-[60%] rounded-none border px-1 py-0.5 text-right text-xs font-bold outline-none focus:border-2 focus:border-blue-600 ${error ? "border-red-600 bg-red-50" : saved ? "border-green-600 bg-green-50" : "border-slate-400 bg-white"}`}
     /> : <div className="text-[10px] text-slate-600">Sheet: <b>{sheet.toLocaleString("en-IN")}</b></div>}
     {busy ? <div className="text-[10px] font-bold text-slate-500">Saving…</div> : error ? <div className="text-[10px] font-bold text-red-700">{error}</div> : null}
   </div>;
