@@ -6,6 +6,8 @@ import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { Firm, Material } from "../types";
+import type { MaterialFirmOpening, MaterialIn, MaterialIssue, MaterialIssueLine, MaterialReturn, MaterialReturnLine } from "../types";
+import { getMaterialLoadedQtyByMaterial, getNonReelAvailableQty, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
 import { useAuth } from "../auth/AuthContext";
 
 type ConsumptionLine = {
@@ -25,6 +27,27 @@ export function DailyConsumptionIssueForm() {
   const { canOpenPage } = useAuth();
   const canAddMaterial = canOpenPage("/masters/materials");
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
+  // Owner, 17-Dec-2026: Stock and Rate per row (same stock rule as Material Return; rate = last purchase rate of that firm, else opening rate).
+  const [stockMaterialIn] = useData<MaterialIn>("material-in", [], { fields: ["lines", "firmId", "timestamp", "date"] });
+  const [stockIssues] = useData<MaterialIssue>("material-issues", []);
+  const [stockIssueLines] = useData<MaterialIssueLine>("material-issue-lines", []);
+  const [stockReturns] = useData<MaterialReturn>("material-returns", []);
+  const [stockReturnLines] = useData<MaterialReturnLine>("material-return-lines", []);
+  const [stockOpenings] = useData<MaterialFirmOpening>("material-firm-openings", [], { endpointOverride: "/api/material-firm-openings?firmId=all", firmScope: "all", cacheToLocalStorage: false });
+  const [stockSlips] = useData<any>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
+  const stockFor = (materialId: string, firmId: string) => {
+    if (!materialId || !firmId) return null;
+    const fIn = stockMaterialIn.filter((e) => String(e.firmId || "").trim() === firmId);
+    const issueIds = new Set(stockIssues.filter((i) => String(i.firmId || "").trim() === firmId).map((i) => i.id));
+    const retIds = new Set(stockReturns.filter((r) => String(r.firmId || "").trim() === firmId).map((r) => r.id));
+    const opening = stockOpenings.find((o) => o.materialId === materialId && String(o.firmId || "").trim() === firmId)?.openingQty;
+    const loaded = getMaterialLoadedQtyByMaterial(stockSlips, { firmId }).get(String(materialId))?.get(firmId) || 0;
+    return round2(Math.max(0, getNonReelAvailableQty(materialId, fIn, stockIssueLines.filter((l) => issueIds.has(l.materialIssueId)), stockReturnLines.filter((l) => retIds.has(l.materialReturnId)), opening) - loaded));
+  };
+  const rateFor = (materialId: string, firmId: string) => {
+    if (!materialId || !firmId) return 0;
+    return resolveMaterialIssueRate(materialId, materials, stockMaterialIn, 1, { useLatestRateAsOpeningRate: true, firmId, firmOpenings: stockOpenings }).rate || 0;
+  };
 
   const requestedDate = String(searchParams.get("date") || "").trim();
   // Owner, 15-Dec-2026: ?edit=<id> opens an existing (Tally-pending) issue for Admin edit.
@@ -334,12 +357,15 @@ export function DailyConsumptionIssueForm() {
               <thead className="bg-slate-100">
                 <tr>
                   <th className="w-[5%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Sl</th>
-                  <th className="w-[13%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
-                  <th className="w-[44%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
-                  <th className="w-[11%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
-                  <th className="w-[12%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
-                  <th className="w-[8%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
-                  <th className="w-[7%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Delete</th>
+                  <th className="w-[10%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Firm *</th>
+                  <th className="w-[33%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Material *</th>
+                  <th className="w-[9%] border border-black px-2 py-2 text-left text-xs font-black uppercase">ERP</th>
+                  <th className="w-[9%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Stock</th>
+                  <th className="w-[10%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Qty *</th>
+                  <th className="w-[6%] border border-black px-2 py-2 text-left text-xs font-black uppercase">Unit</th>
+                  <th className="w-[7%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Rate</th>
+                  <th className="w-[8%] border border-black px-2 py-2 text-right text-xs font-black uppercase">Value</th>
+                  <th className="w-[4%] border border-black px-2 py-2 text-center text-xs font-black uppercase">Del</th>
                 </tr>
               </thead>
               <tbody>
@@ -359,6 +385,7 @@ export function DailyConsumptionIssueForm() {
                         {!line.materialId && aiNote[line.id] ? <div className="mt-1 text-[11px] font-bold text-amber-800">{aiNote[line.id]}</div> : null}
                       </td>
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
+                      <td className={`border border-black px-2 py-1 text-right font-bold whitespace-nowrap ${(() => { const st = stockFor(line.materialId, line.firmId || ""); return st != null && Number(line.qty || 0) > st ? "bg-red-100 text-red-700" : ""; })()}`} title="Current stock in this firm">{(() => { const st = stockFor(line.materialId, line.firmId || ""); return st == null ? "-" : st.toLocaleString("en-IN"); })()}</td>
                       <td className="border border-black px-1 py-1">
                         <input
                           type="number"
@@ -371,6 +398,8 @@ export function DailyConsumptionIssueForm() {
                         />
                       </td>
                       <td className="border border-black px-2 py-1">{material?.uom || "-"}</td>
+                      <td className="border border-black px-2 py-1 text-right whitespace-nowrap" title="Last purchase rate (else opening rate)">{line.materialId && line.firmId ? rateFor(line.materialId, line.firmId).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "-"}</td>
+                      <td className="border border-black px-2 py-1 text-right font-bold whitespace-nowrap">{line.materialId && line.firmId && line.qty ? (Number(line.qty) * rateFor(line.materialId, line.firmId)).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "-"}</td>
                       <td className="border border-black px-2 py-1 text-center">
                         <button type="button" onClick={() => handleRemoveLine(line.id)} className="text-red-600 hover:text-red-800" title="Remove row">
                           <Trash2 size={16} />
