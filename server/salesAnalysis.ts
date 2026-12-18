@@ -1,5 +1,6 @@
 import type { Express, Request, RequestHandler } from "express";
 import type mysql from "mysql2/promise";
+import { ensureReceiptTable, prepareReceipts, RECEIPT_COLUMNS } from "./salesReceipts.js";
 
 // Sales Analysis (owner, 17-Dec-2026): table `salesanalysis` = the item lines of the
 // four Tally registers (Google Sheets 9001-9004), sales and credit notes together.
@@ -274,6 +275,37 @@ export function registerSalesAnalysis(app: Express, deps: Deps) {
       await ensureSyncTable(db);
       await db.query("INSERT INTO `salesanalysis_sync` (firm, checkedAt, ok, message, tallySync) VALUES ? ON DUPLICATE KEY UPDATE checkedAt = VALUES(checkedAt), ok = VALUES(ok), message = VALUES(message), tallySync = COALESCE(VALUES(tallySync), tallySync)", [rows]);
       return res.json({ ok: true });
+    } catch (error) {
+      return res.status(500).json({ error: (error as Error).message });
+    }
+  });
+
+  // Receipts of one group (server/salesReceipts.ts): replaces all its rows in one transaction.
+  app.post("/api/tally-sync/sales-receipts", uploadGuard, async (req, res) => {
+    let prepared: ReturnType<typeof prepareReceipts>;
+    try {
+      prepared = prepareReceipts(req.body, new Date().toISOString());
+    } catch (error) {
+      return res.status(400).json({ error: (error as Error).message });
+    }
+    try {
+      const db = await deps.getPool();
+      if (!db) return res.status(500).json({ error: "DB connection not available" });
+      await ensureReceiptTable(db);
+      const conn = await db.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query("DELETE FROM `salesreceipts` WHERE `grp` = ?", [prepared.group]);
+        const insert = `INSERT INTO \`salesreceipts\` (${RECEIPT_COLUMNS.map((column) => `\`${column}\``).join(", ")}) VALUES ?`;
+        for (let i = 0; i < prepared.rows.length; i += 500) await conn.query(insert, [prepared.rows.slice(i, i + 500)]);
+        await conn.commit();
+      } catch (error) {
+        await conn.rollback().catch(() => undefined);
+        throw error;
+      } finally {
+        conn.release();
+      }
+      return res.json({ ok: true, group: prepared.group, receipts: prepared.rows.length, collection: prepared.total });
     } catch (error) {
       return res.status(500).json({ error: (error as Error).message });
     }

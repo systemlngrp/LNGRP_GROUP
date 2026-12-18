@@ -17,7 +17,7 @@ const dmy = (date: string) => (date ? `${date.slice(8, 10)}-${date.slice(5, 7)}-
 const indiaToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const R = (value: number) => Math.round(value).toLocaleString("en-IN");
 
-type Line = { name: string; target: number; monthSales: number; toYesterday: number; day: number; lastMonth: number; ytd: number; perDay: number; achievedPerDay: number; gap: number; needed: number };
+type Line = { name: string; target: number; monthSales: number; toYesterday: number; day: number; lastMonth: number; ytd: number; colDay: number; colMonth: number; colYtd: number; perDay: number; achievedPerDay: number; gap: number; needed: number };
 
 export function SalesReport() {
   const [date, setDate] = useState(indiaToday());
@@ -47,13 +47,13 @@ export function SalesReport() {
     const target = sum("target"); const toYesterday = sum("toYesterday");
     const perDay = days.total ? target / days.total : 0;
     return {
-      name, target, monthSales: sum("monthSales"), toYesterday, day: sum("day"), lastMonth: sum("lastMonth"), ytd: sum("ytd"), perDay,
+      name, target, monthSales: sum("monthSales"), toYesterday, day: sum("day"), lastMonth: sum("lastMonth"), ytd: sum("ytd"), colDay: sum("colDay"), colMonth: sum("colMonth"), colYtd: sum("colYtd"), perDay,
       achievedPerDay: days.passed ? toYesterday / days.passed : 0, gap: toYesterday - perDay * days.passed, needed: days.left ? Math.max(0, target - toYesterday) / days.left : 0,
     };
   };
   const persons = useMemo(() => Array.from(new Set<string>(rows.map(personOf))).sort(), [rows]);
   const summary = useMemo(() => {
-    const lines = persons.map((name) => line(name, rows.filter((row) => personOf(row) === name))).filter((entry) => entry.target || entry.monthSales || entry.lastMonth || entry.ytd).sort((a, b) => b.target - a.target || b.monthSales - a.monthSales);
+    const lines = persons.map((name) => line(name, rows.filter((row) => personOf(row) === name))).filter((entry) => entry.target || entry.monthSales || entry.lastMonth || entry.ytd || entry.colYtd).sort((a, b) => b.target - a.target || b.monthSales - a.monthSales);
     return [...lines, line("TOTAL", rows)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, persons, days.total, days.passed, days.left]);
@@ -67,6 +67,7 @@ export function SalesReport() {
   const basis = data ? `Sales are ${data.withGst ? "with" : "before"} GST${data.creditNotes ? ", minus credit notes" : ""}, of ${data.firms.length === data.allFirms.length ? "Unit-I, Unit-II and LNKI" : data.firms.join(", ")}.` : "";
   const targetNote = data ? (month < data.targetsFrom ? `Targets are kept from ${monthLabel(data.targetsFrom)}, so there is none for this month.` : "Target of the month from the Targets page, for Unit-I, Unit-II and LNKI together (also when fewer firms are ticked).") : "";
   const all = summary[summary.length - 1];
+  const colBasis = data ? `COLLECTION column of the LNKI-LNCB RECEIPT tab (old Sales Analysis sheet), all three firms together${data.receiptsUpTo ? `; receipts there go up to ${dmy(data.receiptsUpTo)}` : "; no receipts received yet"}.` : "";
   const inMonth = `${days.total} working days in ${monthLabel(month)} (Sundays left out); ${days.passed} done before ${day}, ${days.left} left with ${day}.`;
   const NOTES: Record<string, string[]> = {
     target: ["Month target", targetNote],
@@ -83,6 +84,9 @@ export function SalesReport() {
     person: ["Sales Person of the company in Companies Master. NO PERSON = blank there, or the party is not in the master."],
     ref: ["REFF. PERSON of the company in Companies Master."],
     balance: ["Target − Sales this month", "Done = the target is reached."],
+    colDay: [`Money received on ${day}.`, colBasis],
+    colMonth: [`Money received from 01-${month.slice(5, 7)}-${month.slice(0, 4)} to ${day}.`, colBasis],
+    colYtd: [`Money received from ${dmy(data?.yearStart || "")} to ${day}.`, colBasis],
   };
 
   const exportExcel = () => {
@@ -90,6 +94,7 @@ export function SalesReport() {
       Company: row.company, "Dealing Person": personOf(row), "Reference Person": row.ref || "", Target: num(row.target), "Sales This Month": num(row.monthSales),
       "Achieved %": row.target > 0 ? Math.round((row.monthSales / row.target) * 1000) / 10 : "", Balance: Math.round((row.target - row.monthSales) * 100) / 100,
       [`Sales On ${day}`]: num(row.day), "Last Month": num(row.lastMonth), "Year To Date": num(row.ytd),
+      [`Collected On ${day}`]: num(row.colDay), "Collected This Month": num(row.colMonth), "Collected Year To Date": num(row.colYtd),
     })));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, "LNKI-LNCB Report");
@@ -106,6 +111,7 @@ export function SalesReport() {
     [`Sales on ${day.slice(0, 5)}`, rupees(strip.day), "day"], ["Target / day", rupees(strip.perDay), "perDay"], ["Needed / day", days.left ? rupees(strip.needed) : "-", "needed"],
     ["Last month", rupees(strip.lastMonth), "lastMonth"], ["Year to date", rupees(strip.ytd), "ytd"],
   ];
+  const colBoxes: [string, string, string][] = [[`Collected on ${day.slice(0, 5)}`, rupees(strip.colDay), "colDay"], ["Collected this month", rupees(strip.colMonth), "colMonth"], ["Collected year to date", rupees(strip.colYtd), "colYtd"]];
 
   return (
     <div className="space-y-2.5">
@@ -134,36 +140,45 @@ export function SalesReport() {
             </div>
           ))}
         </div>
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          {colBoxes.map(([label, value, key]) => (
+            <div key={key} title={(NOTES[key] || []).filter(Boolean).join("\n")} className="cursor-help rounded border-2 border-black bg-sky-50 p-2">
+              <div className="text-[10px] font-black uppercase text-black">{label}</div>
+              <div className="text-base font-black tabular-nums text-black">{value}</div>
+            </div>
+          ))}
+          <div className="col-span-2 flex items-center rounded border-2 border-dashed border-black p-2 text-xs font-bold text-black sm:col-span-1">{data.receiptsUpTo ? `Receipts up to ${dmy(data.receiptsUpTo)}` : "No receipts received yet"}</div>
+        </div>
 
         <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-          <table className="w-full min-w-[1100px] border-separate border-spacing-0">
-            <thead><tr>{[["Dealing person", "person"], ["Target", "target"], ["Sales this month", "monthSales"], ["Achieved", "achieved"], [`Sales on ${day.slice(0, 5)}`, "day"], ["Target / day", "perDay"], ["Achieved / day", "achievedPerDay"], ["Ahead / short", "gap"], ["Needed / day", "needed"], ["Last month", "lastMonth"], ["Year to date", "ytd"]].map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-indigo-700 ${index ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
+          <table className="w-full min-w-[1400px] border-separate border-spacing-0">
+            <thead><tr>{[["Dealing person", "person"], ["Target", "target"], ["Sales this month", "monthSales"], ["Achieved", "achieved"], [`Sales on ${day.slice(0, 5)}`, "day"], ["Target / day", "perDay"], ["Achieved / day", "achievedPerDay"], ["Ahead / short", "gap"], ["Needed / day", "needed"], ["Last month", "lastMonth"], ["Year to date", "ytd"], [`Collected on ${day.slice(0, 5)}`, "colDay"], ["Collected this month", "colMonth"], ["Collected year to date", "colYtd"]].map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-indigo-700 ${index ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
             <tbody>{summary.map((entry) => (
               <tr key={entry.name} className={entry.name === "TOTAL" ? "bg-yellow-100 font-black" : ""}>
                 <td className={`${TD} font-black`}>{entry.name}</td><td className={NUM}>{rupees(entry.target)}</td><td className={`${NUM} font-bold`}>{rupees(entry.monthSales)}</td><td className={`${NUM} font-bold`}>{percent(entry.monthSales, entry.target)}</td>
                 <td className={NUM}>{rupees(entry.day)}</td><td className={NUM}>{rupees(entry.perDay)}</td><td className={NUM}>{rupees(entry.achievedPerDay)}</td>
                 <td className={`${NUM} font-bold ${entry.gap < 0 && entry.target ? "bg-red-100" : entry.gap > 0 && entry.target ? "bg-green-100" : ""}`}>{entry.target ? gapText(entry.gap) : "-"}</td>
-                <td className={NUM}>{days.left && entry.target ? rupees(entry.needed) : "-"}</td><td className={NUM}>{rupees(entry.lastMonth)}</td><td className={NUM}>{rupees(entry.ytd)}</td>
+                <td className={NUM}>{days.left && entry.target ? rupees(entry.needed) : "-"}</td><td className={NUM}>{rupees(entry.lastMonth)}</td><td className={NUM}>{rupees(entry.ytd)}</td><td className={`${NUM} bg-sky-50`}>{rupees(entry.colDay)}</td><td className={`${NUM} bg-sky-50 font-bold`}>{rupees(entry.colMonth)}</td><td className={`${NUM} bg-sky-50`}>{rupees(entry.colYtd)}</td>
               </tr>
             ))}</tbody>
           </table>
         </div>
 
         <div data-plain-table className="max-h-[calc(100vh-150px)] overflow-auto rounded border-2 border-black bg-white">
-          <table className="w-full min-w-[1080px] border-separate border-spacing-0">
+          <table className="w-full min-w-[1380px] border-separate border-spacing-0">
             <thead className="sticky top-0 z-30 bg-green-700"><tr>
-              {H("Company", "company")}{H("Person", "person")}{H("Reference", "ref")}{H("Target", "target", "right")}{H("Sales this month", "monthSales", "right")}{H("Achieved", "achieved", "right")}{H("Balance", "balance", "right")}{H(`On ${day.slice(0, 5)}`, "day", "right")}{H("Last month", "lastMonth", "right")}{H("Year to date", "ytd", "right")}
+              {H("Company", "company")}{H("Person", "person")}{H("Reference", "ref")}{H("Target", "target", "right")}{H("Sales this month", "monthSales", "right")}{H("Achieved", "achieved", "right")}{H("Balance", "balance", "right")}{H(`On ${day.slice(0, 5)}`, "day", "right")}{H("Last month", "lastMonth", "right")}{H("Year to date", "ytd", "right")}{H(`Collected ${day.slice(0, 5)}`, "colDay", "right")}{H("Collected month", "colMonth", "right")}{H("Collected YTD", "colYtd", "right")}
             </tr></thead>
-            <tbody>{!sorted.length ? <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-black">No companies found.</td></tr> : sorted.map((row: any, index: number) => (
+            <tbody>{!sorted.length ? <tr><td colSpan={13} className="px-6 py-10 text-center text-sm font-bold text-black">No companies found.</td></tr> : sorted.map((row: any, index: number) => (
               <tr key={row.key} className={index % 2 ? "bg-slate-100" : "bg-white"}>
                 <td className={`${TD} min-w-[160px] max-w-[220px] font-bold`}>{row.company}{!row.inMaster ? <div className="text-[10px] font-bold text-red-700">Not in Companies Master</div> : null}</td>
                 <td className={TD}>{row.person ? personOf(row) : "-"}</td><td className={TD}>{row.ref || "-"}</td>
                 <td className={`${NUM} font-black`}>{rupees(row.target)}</td><td className={`${NUM} font-bold`}>{rupees(row.monthSales)}</td><td className={NUM}>{percent(row.monthSales, row.target)}</td>
                 <td className={NUM}>{row.target > 0 ? (row.target > row.monthSales ? rupees(row.target - row.monthSales) : "Done") : "-"}</td>
-                <td className={NUM}>{rupees(row.day)}</td><td className={NUM}>{rupees(row.lastMonth)}</td><td className={NUM}>{rupees(row.ytd)}</td>
+                <td className={NUM}>{rupees(row.day)}</td><td className={NUM}>{rupees(row.lastMonth)}</td><td className={NUM}>{rupees(row.ytd)}</td><td className={NUM}>{rupees(row.colDay)}</td><td className={`${NUM} font-bold`}>{rupees(row.colMonth)}</td><td className={NUM}>{rupees(row.colYtd)}</td>
               </tr>
             ))}</tbody>
-            {sorted.length ? <tfoot><tr><td className={FOOT}>TOTAL ({listed.length})</td><td className={FOOT} /><td className={FOOT} />{[rupees(strip.target), rupees(strip.monthSales), percent(strip.monthSales, strip.target), strip.target > strip.monthSales ? rupees(strip.target - strip.monthSales) : strip.target ? "Done" : "-", rupees(strip.day), rupees(strip.lastMonth), rupees(strip.ytd)].map((value, index) => <td key={index} className={`${FOOT} whitespace-nowrap text-right tabular-nums`}>{value}</td>)}</tr></tfoot> : null}
+            {sorted.length ? <tfoot><tr><td className={FOOT}>TOTAL ({listed.length})</td><td className={FOOT} /><td className={FOOT} />{[rupees(strip.target), rupees(strip.monthSales), percent(strip.monthSales, strip.target), strip.target > strip.monthSales ? rupees(strip.target - strip.monthSales) : strip.target ? "Done" : "-", rupees(strip.day), rupees(strip.lastMonth), rupees(strip.ytd), rupees(strip.colDay), rupees(strip.colMonth), rupees(strip.colYtd)].map((value, index) => <td key={index} className={`${FOOT} whitespace-nowrap text-right tabular-nums`}>{value}</td>)}</tr></tfoot> : null}
           </table>
         </div>
       </div>}
