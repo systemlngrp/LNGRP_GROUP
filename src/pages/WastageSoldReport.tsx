@@ -131,24 +131,18 @@ export function WastageSoldReport() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
-        <div><h2 className="text-xl font-bold uppercase tracking-tight text-black">Wastage Sold</h2><p className="text-xs font-semibold text-slate-600">Quantity invoiced to Megha Trading (all firms)</p></div>
+        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Wastage Sold</h2>
         <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-slate-50"><Download size={14} /> Export Excel</button>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         {[
           ["Total Sold (Kg)", qtyFmt(totals.kg), "bg-indigo-50 text-indigo-900"],
           ["Sale Value", `₹${money(totals.value)}`, "bg-green-50 text-green-800"],
-          ["Avg Rate / Kg", `₹${money(totals.avg)}`, "bg-white"],
           ["Invoices", String(totals.invoices), "bg-white"],
-          ["Reel Issued (Kg)", qtyFmt(reelByMonth.issued), "bg-sky-50 text-sky-900"],
-          ["Reel Returned (Kg)", qtyFmt(reelByMonth.returned), "bg-white"],
-          ["Net Reel Used (Kg)", qtyFmt(reelByMonth.net), "bg-white"],
           ["Wastage Sold % of Net Reel", reelByMonth.net > 0 ? `${((totals.kg / reelByMonth.net) * 100).toFixed(2)}%` : "-", "bg-rose-50 text-rose-800"],
-          ["Loaded, not invoiced", `${notInvoiced.length} slip${notInvoiced.length === 1 ? "" : "s"}`, notInvoiced.length ? "bg-amber-50 text-amber-800" : "bg-white"],
-        ].map(([l, v, c]) => <div key={l} className={`rounded-lg border-2 border-black p-3 ${c}`} title={l === "Loaded, not invoiced" ? notInvoiced.map((s: any) => `${s.slipNo} (${formatDate(day(s.date))})`).join(", ") : undefined}><div className="text-[11px] font-black uppercase">{l}</div><div className="text-lg font-black tabular-nums">{v}</div></div>)}
+        ].map(([l, v, c]) => <div key={l} className={`rounded-lg border-2 border-black p-3 ${c}`}><div className="text-[11px] font-black uppercase">{l}</div><div className="text-lg font-black tabular-nums">{v}</div></div>)}
       </div>
-      {totals.byItem.length ? <div className="flex flex-wrap gap-2">{totals.byItem.map(([item, x]) => <span key={item} className="rounded-full border border-black bg-white px-3 py-1 text-xs font-bold">{item}: {qtyFmt(x.kg)} kg · ₹{money(x.value)}</span>)}</div> : null}
 
       <div className="grid grid-cols-1 gap-2 rounded border border-black bg-white p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_repeat(4,minmax(130px,1fr))]">
         <label><span className={LABEL}>Search</span><div className="relative"><Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Invoice no, vehicle, slip no" className="w-full rounded border-2 border-black py-1.5 pl-8 pr-2 text-sm" /></div></label>
