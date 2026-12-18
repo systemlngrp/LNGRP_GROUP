@@ -39,7 +39,8 @@ export function WastageSoldReport() {
   const [fromDate, setFromDate] = useState(params.get("from") || monthStart());
   const [toDate, setToDate] = useState(params.get("to") || today());
   const [firmId, setFirmId] = useState("");
-  const [itemFilter, setItemFilter] = useState(params.get("type") === "corrugated" ? "__corrugated" : "");
+  const [itemFilter, setItemFilter] = useState("");
+  const wantCorrugated = params.get("type") === "corrugated";
   const [search, setSearch] = useState("");
   const [showMonths, setShowMonths] = useState(true);
 
@@ -54,7 +55,7 @@ export function WastageSoldReport() {
       const s: any = slipById.get(l.loadingSlipId) || {};
       const fid = String(i.firmId || i.sourceFirmId || "");
       return {
-        id: l.id, invoiceNo: String(i.invoiceNo || i.tallyInvNo || "-"), date: day(i.date), firmId: fid, firm: firmName(fid),
+        id: l.id, invoiceNo: String(i.tallyInvNo || i.invoiceNo || "-"), date: day(i.tallyInvDate) || day(i.date), firmId: fid, firm: firmName(fid),
         vehicle: String(s.truckNo || s.vehicleNo || "-"), slipNo: String(s.slipNo || "-"),
         item: String(l.itemName || l.resolvedItemName || l.name || "-"),
         qty: Number(l.qty || 0), rate: Number(l.rate || 0), value: Number(l.amount || Number(l.qty || 0) * Number(l.rate || 0)),
@@ -81,13 +82,21 @@ export function WastageSoldReport() {
   }, [issues, issueReels, returns, returnReels, fromDate, toDate, firmId]);
 
   const itemOptions = useMemo(() => [...new Set(allRows.map((r) => r.item))].sort(), [allRows]);
+  // From the Summary Sheet tile: pick the corrugated wastage scrap item once the items are loaded.
+  const [typeApplied, setTypeApplied] = useState(false);
+  React.useEffect(() => {
+    if (!wantCorrugated || typeApplied || !itemOptions.length) return;
+    const hit = itemOptions.find((i) => isCorrugatedScrap(i));
+    if (hit) setItemFilter(hit);
+    setTypeApplied(true);
+  }, [wantCorrugated, typeApplied, itemOptions]);
   const filtered = useMemo(() => {
     const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return allRows.filter((r) => {
       if (fromDate && r.date < fromDate) return false;
       if (toDate && r.date > toDate) return false;
       if (firmId && r.firmId !== firmId) return false;
-      if (itemFilter === "__corrugated" ? !isCorrugatedScrap(r.item) : itemFilter && r.item !== itemFilter) return false;
+      if (itemFilter && r.item !== itemFilter) return false;
       if (!words.length) return true;
       const t = [r.invoiceNo, r.vehicle, r.slipNo, r.item, r.firm].join(" ").toLowerCase();
       return words.every((w) => t.includes(w));
@@ -106,7 +115,7 @@ export function WastageSoldReport() {
   }, [filtered]);
 
   const exportExcel = () => {
-    const data = sorted.map((r) => ({ "Invoice No": r.invoiceNo, "Invoice Date": r.date, Firm: r.firm, "Vehicle No": r.vehicle, "Loading Slip No": r.slipNo, "Wastage Type": r.item, "Quantity (Kg)": r.qty, Rate: r.rate, "Sale Value": Math.round(r.value * 100) / 100, Tally: r.tally }));
+    const data = sorted.map((r) => ({ "Tally Invoice No": r.invoiceNo, "Tally Invoice Date": r.date, Firm: r.firm, "Vehicle No": r.vehicle, "Loading Slip No": r.slipNo, "Wastage Type": r.item, "Quantity (Kg)": r.qty, Rate: r.rate, "Sale Value": Math.round(r.value * 100) / 100, Tally: r.tally }));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(data), "Wastage Sold");
     XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(totals.byMonth.map(([m, x]) => ({ Month: monthLabel(m), "Quantity (Kg)": Math.round(x.kg * 100) / 100, "Sale Value": Math.round(x.value * 100) / 100, "Avg Rate": x.kg ? Math.round((x.value / x.kg) * 100) / 100 : 0, Invoices: x.invoices.size, ...(() => { const r = reelByMonth.months.get(m) || { issued: 0, returned: 0 }; const net = r.issued - r.returned; return { "Reel Issued (Kg)": Math.round(r.issued * 100) / 100, "Reel Returned (Kg)": Math.round(r.returned * 100) / 100, "Net Reel Used (Kg)": Math.round(net * 100) / 100, "Wastage %": net > 0 ? Math.round((x.kg / net) * 10000) / 100 : "" }; })() }))), "Month-wise");
@@ -146,7 +155,7 @@ export function WastageSoldReport() {
         <label><span className={LABEL}>From</span><input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></label>
         <label><span className={LABEL}>To</span><input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></label>
         <label><span className={LABEL}>Firm</span><select value={firmId} onChange={(e) => setFirmId(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="">All</option>{firms.map((f) => <option key={f.id} value={f.id}>{getFirmDisplayName(f)}</option>)}</select></label>
-        <label><span className={LABEL}>Wastage Type</span><select value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="">All</option><option value="__corrugated">Corrugated scrap only (no core pipe)</option>{itemOptions.map((i) => <option key={i} value={i}>{i}</option>)}</select></label>
+        <label><span className={LABEL}>Wastage Type</span><select value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="">All</option>{itemOptions.map((i) => <option key={i} value={i}>{i}</option>)}</select></label>
       </div>
 
       <div className="rounded border border-black bg-white">
@@ -158,7 +167,7 @@ export function WastageSoldReport() {
       {loading ? <div className="flex justify-center py-10"><Spinner /></div> : (
         <div className="overflow-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[1050px] border-collapse">
-            <thead className="sticky top-0 bg-purple-800"><tr>{H("Invoice No", "invoiceNo")}{H("Invoice Date", "date")}{H("Firm", "firm")}{H("Vehicle No", "vehicle")}{H("Loading Slip", "slipNo")}{H("Wastage Type", "item")}{H("Quantity (Kg)", "qty", "right")}{H("Rate", "rate", "right")}{H("Sale Value", "value", "right")}{H("Tally", "tally")}</tr></thead>
+            <thead className="sticky top-0 bg-purple-800"><tr>{H("Tally Invoice No", "invoiceNo")}{H("Tally Invoice Date", "date")}{H("Firm", "firm")}{H("Vehicle No", "vehicle")}{H("Loading Slip", "slipNo")}{H("Wastage Type", "item")}{H("Quantity (Kg)", "qty", "right")}{H("Rate", "rate", "right")}{H("Sale Value", "value", "right")}{H("Tally", "tally")}</tr></thead>
             <tbody>
               {sorted.length === 0 ? <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No wastage sold in this period.</td></tr> : sorted.map((r) => (
                 <tr key={r.id} className="hover:bg-slate-50">
