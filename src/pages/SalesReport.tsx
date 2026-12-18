@@ -17,9 +17,14 @@ const dmy = (date: string) => (date ? `${date.slice(8, 10)}-${date.slice(5, 7)}-
 const indiaToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
 const R = (value: number) => Math.round(value).toLocaleString("en-IN");
 
-type Line = { name: string; target: number; monthSales: number; toYesterday: number; day: number; lastMonth: number; ytd: number; colDay: number; colMonth: number; colYtd: number; dues: number; notDue: number; overdue: number; overdue7: number; onAccount: number; perDay: number; achievedPerDay: number; gap: number; needed: number };
+type Line = { name: string; target: number; monthSales: number; toYesterday: number; day: number; lastMonth: number; ytd: number; colDay: number; colMonth: number; colYtd: number; avgSales: number; dues: number; notDue: number; overdue: number; overdue7: number; onAccount: number; perDay: number; achievedPerDay: number; gap: number; needed: number };
 
-export function SalesReport() {
+export type ReportView = "report" | "performance" | "top30";
+const TITLES: Record<ReportView, string> = { report: "Sales Report", performance: "Sales Performance", top30: "Top 30 Companies" };
+export const SalesPerformance = () => <SalesReport view="performance" />;
+export const TopCompanies = () => <SalesReport view="top30" />;
+
+export function SalesReport({ view = "report" }: { view?: ReportView }) {
   const [group, setGroup] = useState<string>(TARGET_GROUPS[0][0]);
   const [date, setDate] = useState(indiaToday());
   const [firms, setFirms] = useState<string[]>([]);
@@ -48,7 +53,7 @@ export function SalesReport() {
     const target = sum("target"); const toYesterday = sum("toYesterday");
     const perDay = days.total ? target / days.total : 0;
     return {
-      name, target, monthSales: sum("monthSales"), toYesterday, day: sum("day"), lastMonth: sum("lastMonth"), ytd: sum("ytd"), colDay: sum("colDay"), colMonth: sum("colMonth"), colYtd: sum("colYtd"), dues: sum("dues"), notDue: sum("notDue"), overdue: sum("overdue"), overdue7: sum("overdue7"), onAccount: sum("onAccount"), perDay,
+      name, target, monthSales: sum("monthSales"), toYesterday, day: sum("day"), lastMonth: sum("lastMonth"), ytd: sum("ytd"), colDay: sum("colDay"), colMonth: sum("colMonth"), colYtd: sum("colYtd"), avgSales: sum("avgSales"), dues: sum("dues"), notDue: sum("notDue"), overdue: sum("overdue"), overdue7: sum("overdue7"), onAccount: sum("onAccount"), perDay,
       achievedPerDay: days.passed ? toYesterday / days.passed : 0, gap: toYesterday - perDay * days.passed, needed: days.left ? Math.max(0, target - toYesterday) / days.left : 0,
     };
   };
@@ -91,6 +96,12 @@ export function SalesReport() {
     notDue: [`What is still open on invoices dated within the payment terms (on or after ${day} − terms)`, "Invoice − its credit notes − receipts against it (matched by invoice number and company)."],
     overdue: ["Total dues − Not due (never below 0)", "Payment terms: Opening Balances page, else Companies Master."],
     overdue7: ["What will be overdue 7 days from this date if nothing more is paid", "Total dues − what is open on invoices within (terms − 7) days."],
+    avgSales: ["Avg Sales of the company on the Targets page (Target Settings decide the months)."],
+    vsAvg: ["Sales this month ÷ (Avg Sales ÷ days in the month × day of the month) × 100", "100 = on pace with the average. As the old Run Rate tab."],
+    vsTarget: ["Sales this month ÷ (Target ÷ days in the month × day of the month) × 100", "100 = on pace for the target. As the old Run Rate tab."],
+    colVsOverdue: ["Collected this month ÷ Overdue × 100", "Above 100 = more came in this month than is overdue now."],
+    colVsUpcoming: ["Collected this month ÷ Overdue in 7 days × 100"],
+    top: [`Net sales of each month of the financial year from ${dmy(data?.yearStart || "")} to ${day}`, basis, "Top 30 companies by the year's total, of the companies listed (filters apply). Share = company total ÷ total of all listed companies."],
     onAccount: ["Receipts without an invoice number (\"-\" or ON A/C) + credit notes without an original invoice", "From the opening balance date."],
     colYtd: [`Money received from ${dmy(data?.yearStart || "")} to ${day}.`, colBasis],
   };
@@ -108,8 +119,16 @@ export function SalesReport() {
     XLSX.writeFile(book, `${data.group}_Report_${data.date}.xlsx`);
   };
 
-  const dueReady = Boolean(data?.dues?.ready);
+  const dueReady = Boolean(data?.dues?.ready) && view === "performance";
   const dueBoxes: [string, string, string, string][] = [["Total dues", rupees(strip.dues), "dues", "bg-white"], ["Not due", rupees(strip.notDue), "notDue", "bg-white"], ["Overdue", rupees(strip.overdue), "overdue", "bg-red-100"], ["Overdue in 7 days", rupees(strip.overdue7), "overdue7", "bg-orange-50"], ["On account", rupees(strip.onAccount), "onAccount", "bg-white"]];
+  const dayOfMonth = Number((data?.date || date).slice(8, 10));
+  const monthDays = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+  const pace = (value: number, of: number) => (of > 0 ? `${((value / ((of / monthDays) * dayOfMonth)) * 100).toFixed(1)}%` : "-");
+  const FY_MONTHS = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
+  const yearTotal = (row: any) => (row.months || []).reduce((sum: number, value: number) => sum + num(value), 0);
+  const allYear = listed.reduce((sum, row) => sum + yearTotal(row), 0);
+  const top30 = [...listed].map((row) => ({ row, total: yearTotal(row) })).filter((entry) => entry.total > 0).sort((a, b) => b.total - a.total).slice(0, 30);
+  const shownMonths = data ? (((Number(month.slice(5, 7)) + 8) % 12) + 1) : 12;
   const { label: LABEL, input: INPUT, pill, th: TH, td: TD } = targetStyles;
   const NUM = `${TD} whitespace-nowrap text-right tabular-nums`;
   const FOOT = "sticky bottom-0 z-20 border-r border-t border-black bg-yellow-100 px-1.5 py-1.5 text-xs font-black text-black";
@@ -124,7 +143,7 @@ export function SalesReport() {
 
   return (
     <div className="space-y-2.5">
-      <MasterHeader title="Sales Report">
+      <MasterHeader title={TITLES[view]}>
         {exportsAllowed() ? <button type="button" onClick={exportExcel} disabled={!data || !sorted.length} aria-label="Excel" className={`${pill(false)} inline-flex items-center gap-1.5`}><Download size={14} /> Excel</button> : null}
       </MasterHeader>
 
@@ -145,6 +164,7 @@ export function SalesReport() {
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
 
       {!data ? (loading ? <div className="flex justify-center py-10"><Spinner /></div> : null) : <div className={`space-y-2.5 ${loading ? "opacity-60" : ""}`}>
+        {view === "report" ? <>
         <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 xl:grid-cols-8">
           {boxes.map(([label, value, key, tone]) => (
             <div key={key} title={(NOTES[key] || []).filter(Boolean).join("\n")} className={`cursor-help rounded border-2 border-black p-2 ${tone || "bg-white"}`}>
@@ -163,16 +183,17 @@ export function SalesReport() {
           <div className="col-span-2 flex items-center rounded border-2 border-dashed border-black p-2 text-xs font-bold text-black sm:col-span-1">{data.receiptsUpTo ? `Receipts up to ${dmy(data.receiptsUpTo)}` : "No receipts received yet"}</div>
         </div>
 
-        {dueReady ? <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+        </> : null}
+        {view === "performance" ? (dueReady ? <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
           {dueBoxes.map(([label, value, key, tone]) => (
             <div key={key} title={(NOTES[key] || []).filter(Boolean).join("\n")} className={`cursor-help rounded border-2 border-black p-2 ${tone}`}>
               <div className="text-[10px] font-black uppercase text-black">{label}</div>
               <div className="text-base font-black tabular-nums text-black">{value}</div>
             </div>
           ))}
-        </div> : <div className="rounded border-2 border-dashed border-black bg-amber-50 p-2 text-xs font-bold text-black">Dues and overdues: {data.dues?.reason || "not available."}</div>}
+        </div> : <div className="rounded border-2 border-dashed border-black bg-amber-50 p-2 text-xs font-bold text-black">Dues and overdues: {data.dues?.reason || "not available."}</div>) : null}
 
-        <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
+        {view === "report" ? <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[1400px] border-separate border-spacing-0">
             <thead><tr>{[["Dealing person", "person"], ["Target", "target"], ["Sales this month", "monthSales"], ["Achieved", "achieved"], [`Sales on ${day.slice(0, 5)}`, "day"], ["Target / day", "perDay"], ["Achieved / day", "achievedPerDay"], ["Ahead / short", "gap"], ["Needed / day", "needed"], ["Last month", "lastMonth"], ["Year to date", "ytd"], [`Collected on ${day.slice(0, 5)}`, "colDay"], ["Collected this month", "colMonth"], ["Collected year to date", "colYtd"]].map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-indigo-700 ${index ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
             <tbody>{summary.map((entry) => (
@@ -184,9 +205,25 @@ export function SalesReport() {
               </tr>
             ))}</tbody>
           </table>
-        </div>
+        </div> : null}
 
-        <div data-plain-table className="max-h-[calc(100vh-150px)] overflow-auto rounded border-2 border-black bg-white">
+        {view === "performance" ? <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
+          <div className="border-b-2 border-black bg-indigo-50 px-2 py-1 text-xs font-black uppercase text-black">Dealing person: run rate{dueReady ? " and dues" : ""}</div>
+          <table className="w-full min-w-[1100px] border-separate border-spacing-0">
+            <thead><tr>{([["Dealing person", "person"], ["Avg sales", "avgSales"], ["Sales this month", "monthSales"], ["Sales vs avg", "vsAvg"], ["Sales vs target", "vsTarget"], ["Collected this month", "colMonth"],
+              ...(dueReady ? [["Total dues", "dues"], ["Not due", "notDue"], ["Overdue", "overdue"], ["Overdue in 7 days", "overdue7"], ["On account", "onAccount"], ["Collected vs overdue", "colVsOverdue"], ["Collected vs 7 days", "colVsUpcoming"]] : [])] as string[][]).map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-indigo-700 ${index ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
+            <tbody>{summary.map((entry) => (
+              <tr key={entry.name} className={entry.name === "TOTAL" ? "bg-yellow-100 font-black" : ""}>
+                <td className={`${TD} font-black`}>{entry.name}</td><td className={NUM}>{rupees(entry.avgSales)}</td><td className={`${NUM} font-bold`}>{rupees(entry.monthSales)}</td>
+                <td className={`${NUM} font-bold`}>{pace(entry.monthSales, entry.avgSales)}</td><td className={`${NUM} font-bold`}>{pace(entry.monthSales, entry.target)}</td><td className={`${NUM} bg-sky-50`}>{rupees(entry.colMonth)}</td>
+                {dueReady ? <><td className={`${NUM} font-bold`}>{rupees(entry.dues)}</td><td className={NUM}>{rupees(entry.notDue)}</td><td className={`${NUM} font-bold ${entry.overdue > 0 ? "bg-red-100" : ""}`}>{rupees(entry.overdue)}</td><td className={NUM}>{rupees(entry.overdue7)}</td><td className={NUM}>{rupees(entry.onAccount)}</td>
+                  <td className={NUM}>{percent(entry.colMonth, entry.overdue)}</td><td className={NUM}>{percent(entry.colMonth, entry.overdue7)}</td></> : null}
+              </tr>
+            ))}</tbody>
+          </table>
+        </div> : null}
+
+        {view !== "top30" ? <div data-plain-table className="max-h-[calc(100vh-150px)] overflow-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[1380px] border-separate border-spacing-0">
             <thead className="sticky top-0 z-30 bg-green-700"><tr>
               {H("Company", "company")}{H("Person", "person")}{H("Reference", "ref")}{H("Target", "target", "right")}{H("Sales this month", "monthSales", "right")}{H("Achieved", "achieved", "right")}{H("Balance", "balance", "right")}{H(`On ${day.slice(0, 5)}`, "day", "right")}{H("Last month", "lastMonth", "right")}{H("Year to date", "ytd", "right")}{H(`Collected ${day.slice(0, 5)}`, "colDay", "right")}{H("Collected month", "colMonth", "right")}{H("Collected YTD", "colYtd", "right")}{dueReady ? <>{H("Total dues", "dues", "right")}{H("Overdue", "overdue", "right")}{H("Overdue in 7 days", "overdue7", "right")}{H("On account", "onAccount", "right")}</> : null}
@@ -203,7 +240,23 @@ export function SalesReport() {
             ))}</tbody>
             {sorted.length ? <tfoot><tr><td className={FOOT}>TOTAL ({listed.length})</td><td className={FOOT} /><td className={FOOT} />{[rupees(strip.target), rupees(strip.monthSales), percent(strip.monthSales, strip.target), strip.target > strip.monthSales ? rupees(strip.target - strip.monthSales) : strip.target ? "Done" : "-", rupees(strip.day), rupees(strip.lastMonth), rupees(strip.ytd), rupees(strip.colDay), rupees(strip.colMonth), rupees(strip.colYtd), ...(dueReady ? [rupees(strip.dues), rupees(strip.overdue), rupees(strip.overdue7), rupees(strip.onAccount)] : [])].map((value, index) => <td key={index} className={`${FOOT} whitespace-nowrap text-right tabular-nums`}>{value}</td>)}</tr></tfoot> : null}
           </table>
-        </div>
+        </div> : null}
+        {view === "top30" ? <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
+          <HeadNote className="block border-b-2 border-black bg-teal-50 px-2 py-1 text-xs font-black uppercase text-black" lines={NOTES.top}>Top 30 companies: month on month, {data.yearStart.slice(0, 4)}-{Number(data.yearStart.slice(0, 4)) + 1}</HeadNote>
+          <table className="w-full min-w-[1300px] border-separate border-spacing-0">
+            <thead><tr>
+              <th className={`${TH} !bg-teal-700 text-right`}>Share</th><th className={`${TH} !bg-teal-700 text-left`}>Company</th>
+              {FY_MONTHS.slice(0, shownMonths).map((name) => <th key={name} className={`${TH} !bg-teal-700 text-right`}>{name}</th>)}<th className={`${TH} !bg-teal-700 text-right`}>Year total</th>
+            </tr></thead>
+            <tbody>{!top30.length ? <tr><td colSpan={shownMonths + 3} className="px-6 py-6 text-center text-sm font-bold text-black">No sales this year.</td></tr> : top30.map(({ row, total }, index) => (
+              <tr key={row.key} className={index % 2 ? "bg-slate-100" : "bg-white"}>
+                <td className={NUM}>{percent(total, allYear)}</td><td className={`${TD} min-w-[200px] font-bold`}>{row.company}</td>
+                {row.months.slice(0, shownMonths).map((value: number, i: number) => <td key={i} className={NUM}>{rupees(value)}</td>)}<td className={`${NUM} font-black`}>{rupees(total)}</td>
+              </tr>
+            ))}</tbody>
+            {top30.length ? <tfoot><tr><td className={FOOT} /><td className={FOOT}>TOP 30 TOTAL</td>{FY_MONTHS.slice(0, shownMonths).map((name, i) => <td key={name} className={`${FOOT} text-right tabular-nums`}>{rupees(top30.reduce((sum, e) => sum + num(e.row.months[i]), 0))}</td>)}<td className={`${FOOT} text-right tabular-nums`}>{rupees(top30.reduce((sum, e) => sum + e.total, 0))}</td></tr></tfoot> : null}
+          </table>
+        </div> : null}
       </div>}
     </div>
   );

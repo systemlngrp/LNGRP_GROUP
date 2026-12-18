@@ -383,23 +383,36 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
        FROM \`salesreceipts\` WHERE grp = ? AND receiptDate BETWEEN ? AND ? GROUP BY party`, [date, `${month}-01`, group, from, date]);
     const [[latest]] = await db.query("SELECT DATE_FORMAT(MAX(receiptDate), '%Y-%m-%d') AS last, MAX(syncedAt) AS synced FROM `salesreceipts` WHERE grp = ?", [group]) as any;
     const { of } = partiesOf(base, settings);
-    const blank = { monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, colDay: 0, colMonth: 0, colYtd: 0 };
-    const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, target: row.target, ...blank }]));
+    const blank = { monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, colDay: 0, colMonth: 0, colYtd: 0, avgSales: 0, months: new Array(12).fill(0) as number[] };
+    const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, target: row.target, ...blank, months: new Array(12).fill(0), avgSales: round2(Number(row.avgSales || 0)) }]));
     const fields = ["monthSales", "toYesterday", "day", "lastMonth", "ytd"] as const;
     for (const line of sums as any[]) {
       if (line.type === "Credit Note" && !settings.creditNotes) continue;
       const party = of(line.party);
       if (!party) continue;
       let row = byKey.get(party.rowKey);
-      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank }; byKey.set(party.rowKey, row); }
+      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
       const sign = line.type === "Credit Note" ? -1 : 1;
       for (const field of fields) row[field] = round2(row[field] + sign * Number(line[field] || 0));
+    }
+    // Month on month (owner, 18-Dec-2026, old "TOP 30 COMPANIES MONTH ON MONTH SALE"): every month of the financial year up to the date.
+    const [monthly] = await db.query(
+      `SELECT party, entryType AS type, MONTH(voucherDate) AS m, SUM(${amount}) AS total FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType, m`,
+      [firms, from, date]);
+    for (const line of monthly as any[]) {
+      if (line.type === "Credit Note" && !settings.creditNotes) continue;
+      const party = of(line.party);
+      if (!party) continue;
+      let row = byKey.get(party.rowKey);
+      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
+      const index = (Number(line.m) + 8) % 12; // April = 0
+      row.months[index] = round2(row.months[index] + (line.type === "Credit Note" ? -1 : 1) * Number(line.total || 0));
     }
     for (const line of collected as any[]) {
       const party = of(line.party);
       if (!party) continue;
       let row = byKey.get(party.rowKey);
-      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank }; byKey.set(party.rowKey, row); }
+      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
       for (const field of ["colDay", "colMonth", "colYtd"]) row[field] = round2(row[field] + Number(line[field] || 0));
     }
     // Dues (owner, 18-Dec-2026): for the whole group, from the latest opening balance on or before the date.
@@ -415,7 +428,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
         const party = of(value.name);
         if (!party) continue;
         let row = byKey.get(party.rowKey);
-        if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, ...zero }; byKey.set(party.rowKey, row); }
+        if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, ...zero, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
         for (const field of ["dues", "notDue", "overdue", "overdue7", "onAccount"] as const) row[field] = round2((row[field] || 0) + value[field]);
         row.terms = value.terms;
       }

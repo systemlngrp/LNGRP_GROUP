@@ -31,6 +31,8 @@ import {
   SlidersHorizontal,
   Target,
   Table2,
+  Gauge,
+  Trophy,
   Landmark,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -479,6 +481,8 @@ export const NAVIGATION: NavGroup[] = [
     items: [
       { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
       { name: "Sales Report", href: "/sales-analysis/report", icon: Table2 },
+      { name: "Sales Performance", href: "/sales-analysis/performance", icon: Gauge },
+      { name: "Top 30 Companies", href: "/sales-analysis/top-companies", icon: Trophy },
       { name: "Opening Balances", href: "/sales-analysis/openings", icon: Landmark },
       { name: "Targets", href: "/sales-analysis/targets", icon: Target },
       { name: "Target Settings", href: "/sales-analysis/target-settings", icon: SlidersHorizontal },
