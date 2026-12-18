@@ -29,7 +29,8 @@ export function SalesTracker() {
   const monthOf = (index: number) => `${index < 9 ? fyYear : fyYear + 1}-${String(((index + 3) % 12) + 1).padStart(2, "0")}`;
   const periodName = from === to ? monthLabel(monthOf(from)) : `${monthLabel(monthOf(from))} – ${monthLabel(monthOf(to))}`;
 
-  const rows = useMemo(() => (data?.rows || []).map((row: any) => {
+  // Customers only: related parties (group firms, Pawan Kraft, Purbanchal, Megha Trading) are left out, as the old SALES TRACKER.
+  const rows = useMemo(() => (data?.rows || []).filter((row: any) => !row.related).map((row: any) => {
     const sales = (row.months || []).slice(from, to + 1).reduce((t: number, v: number) => t + num(v), 0);
     return { ...row, sales, trend: (row.months || []).slice(0, last + 1) };
   }), [data, from, to, last]);
@@ -53,7 +54,7 @@ export function SalesTracker() {
     const pct = (row.sales / t) * 100;
     return <Chip tone={pct >= 100 ? "good" : pct >= 75 ? "ok" : "bad"}>{pct.toFixed(0)}%</Chip>;
   };
-  const basis = data ? `Sales ${data.withGst ? "with" : "before"} GST${data.creditNotes ? ", minus credit notes" : ""}; own group firms left out.` : "";
+  const basis = data ? `Sales ${data.withGst ? "with" : "before"} GST${data.creditNotes ? ", minus credit notes" : ""}; related parties (group firms, Pawan Kraft, Purbanchal, Megha Trading) left out.` : "";
 
   function exportExcel() {
     const out = sorted.map((row: any, i: number) => ({

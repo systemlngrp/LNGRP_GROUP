@@ -128,8 +128,9 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
   const pace = (value: number, of: number) => (of > 0 ? `${((value / ((of / monthDays) * dayOfMonth)) * 100).toFixed(1)}%` : "-");
   const FY_MONTHS = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
   const yearTotal = (row: any) => (row.months || []).reduce((sum: number, value: number) => sum + num(value), 0);
-  const allYear = listed.reduce((sum, row) => sum + yearTotal(row), 0);
-  const top30 = [...listed].map((row) => ({ row, total: yearTotal(row) })).filter((entry) => entry.total > 0).sort((a, b) => b.total - a.total).slice(0, 30);
+  const allYear = listed.filter((row) => !row.related).reduce((sum, row) => sum + yearTotal(row), 0);
+  // Related parties left out (old sheet: customer sales only).
+  const top30 = [...listed].filter((row) => !row.related).map((row) => ({ row, total: yearTotal(row) })).filter((entry) => entry.total > 0).sort((a, b) => b.total - a.total).slice(0, 30);
   const shownMonths = data ? (((Number(month.slice(5, 7)) + 8) % 12) + 1) : 12;
   const { label: LABEL, input: INPUT, pill, th: TH, td: TD } = targetStyles;
   const NUM = `${TD} whitespace-nowrap text-right tabular-nums`;
@@ -232,7 +233,7 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
             </tr></thead>
             <tbody>{!sorted.length ? <tr><td colSpan={dueReady ? 17 : 13} className="px-6 py-10 text-center text-sm font-bold text-black">No companies found.</td></tr> : sorted.map((row: any, index: number) => (
               <tr key={row.key} className={index % 2 ? "bg-slate-100" : "bg-white"}>
-                <td className={`${TD} min-w-[160px] max-w-[220px] font-bold`}>{row.company}{!row.inMaster ? <div className="text-[10px] font-bold text-red-700">Not in Companies Master</div> : null}</td>
+                <td className={`${TD} min-w-[160px] max-w-[220px] font-bold`}>{row.company}{row.related ? <span className="ml-1 rounded bg-slate-200 px-1 text-[10px] font-bold text-black">Related party</span> : null}{!row.inMaster ? <div className="text-[10px] font-bold text-red-700">Not in Companies Master</div> : null}</td>
                 <td className={TD}>{row.person ? personOf(row) : "-"}</td><td className={TD}>{row.ref || "-"}</td>
                 <td className={`${NUM} font-black`}>{rupees(row.target)}</td><td className={`${NUM} font-bold`}>{rupees(row.monthSales)}</td><td className={NUM}>{percent(row.monthSales, row.target)}</td>
                 <td className={NUM}>{row.target > 0 ? (row.target > row.monthSales ? rupees(row.target - row.monthSales) : "Done") : "-"}</td>
@@ -248,7 +249,7 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
             <thead className="sticky top-0 z-30"><tr>{([["Company", "company"], ["Dealing person", "person"], ["Terms", "terms"], ["Total dues", "dues"], ["Overdue", "overdue"], ["Overdue in 7 days", "overdue7"], ["Collected this month", "colMonth"], ["Contact", "contact"], ["Phone", "phone"], ["Email", "email"]] as string[][]).map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-red-700 ${index >= 2 && index <= 6 ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
             <tbody>{(() => { const list = listed.filter((row: any) => num(row.overdue) > 0 || num(row.overdue7) > 0).sort((a: any, b: any) => num(b.overdue) - num(a.overdue) || num(b.overdue7) - num(a.overdue7)); return !list.length ? <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-black">Nothing overdue.</td></tr> : list.map((row: any, index: number) => (
               <tr key={row.key} className={index % 2 ? "bg-slate-100" : "bg-white"}>
-                <td className={`${TD} min-w-[200px] font-bold`}>{row.company}</td><td className={TD}>{row.person ? personOf(row) : "-"}</td><td className={NUM}>{row.terms ?? "-"}</td>
+                <td className={`${TD} min-w-[200px] font-bold`}>{row.company}{row.related ? <span className="ml-1 rounded bg-slate-200 px-1 text-[10px] font-bold text-black">Related party</span> : null}</td><td className={TD}>{row.person ? personOf(row) : "-"}</td><td className={NUM}>{row.terms ?? "-"}</td>
                 <td className={NUM}>{rupees(row.dues)}</td><td className={`${NUM} bg-red-100 font-black`}>{rupees(row.overdue)}</td><td className={NUM}>{rupees(row.overdue7)}</td><td className={`${NUM} bg-sky-50`}>{rupees(row.colMonth)}</td>
                 <td className={TD}>{row.contact || "-"}</td><td className={`${TD} whitespace-nowrap`}>{row.phone ? <a className="font-bold text-blue-800 underline" href={`tel:${String(row.phone).split(/[\/,]/)[0].trim()}`}>{row.phone}</a> : "-"}</td><td className={`${TD} max-w-[220px] break-all`}>{row.email ? <a className="text-blue-800 underline" href={`mailto:${String(row.email).split(/[\/,;]/)[0].trim()}`}>{row.email}</a> : "-"}</td>
               </tr>)); })()}</tbody>

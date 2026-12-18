@@ -33,6 +33,15 @@ const indiaToday = () => new Date(Date.now() + 330 * 60_000).toISOString().slice
 export const nameKey = (value: unknown) => s(value).toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
 // The group's own firms are not customers with a target.
 const OWN_FIRMS = ["laxminarayancorrugatedboards", "laxminarayankraftindustries", "laxminarayanpackagingindustries"];
+/** Own firms of each group: sales between them are never counted in that group. */
+const GROUP_FIRMS: Record<string, string[]> = { "LNKI-LNCB": ["laxminarayancorrugatedboards", "laxminarayankraftindustries"], LNPI: ["laxminarayanpackagingindustries"] };
+/**
+ * Related parties (owner, 18-Dec-2026, as the old Sales Analysis sheet): group firms and the parties in its SUPPORT
+ * list (Pawan Kraft, Purbanchal, Megha Trading). The old LNKI-LNCB REPORT keeps them for dues and collections
+ * (dealing person "FIRM"); the old SALES TRACKER leaves them out of customer sales.
+ */
+const RELATED_EXTRA = ["shreepawankraftpapermills", "purbanchalpapermill", "meghatrading"];
+export const isRelated = (key: string) => OWN_FIRMS.some((firm) => key.startsWith(firm)) || RELATED_EXTRA.some((name) => key.includes(name));
 
 export type Period = { mode: "last" | "fixed"; months: number; from: string; to: string };
 export type TargetSettings = {
@@ -131,7 +140,7 @@ export function ensureCompanyTargetTables(db: mysql.Pool) {
   return tablesReady;
 }
 
-type Party = { rowKey: string; companyId: string | null; name: string; person: string; ref: string; inMaster: boolean; sales: Map<string, number>; toYesterday: Map<string, number> };
+type Party = { rowKey: string; companyId: string | null; name: string; person: string; ref: string; inMaster: boolean; related: boolean; sales: Map<string, number>; toYesterday: Map<string, number> };
 type Raw = { type: string; month: string; party: string; gst: number; basic: number; gstY: number; basicY: number };
 
 /** Everything of one group that does not depend on the settings. */
@@ -152,9 +161,10 @@ async function loadBase(db: mysql.Pool, group: string, today: string) {
 }
 type Base = Awaited<ReturnType<typeof loadBase>>;
 
-function partiesOf(base: Base, settings: TargetSettings) {
+/** `group` given: only that group's own firms are left out, so sister firms show as related parties (dues pages). */
+function partiesOf(base: Base, settings: TargetSettings, group?: string) {
   const parties = new Map<string, Party>();
-  const own = (key: string) => OWN_FIRMS.some((firm) => key.startsWith(firm));
+  const own = (key: string) => (group ? GROUP_FIRMS[group] : OWN_FIRMS).some((firm) => key.startsWith(firm));
   const of = (name: string): Party | null => {
     const key = nameKey(name);
     if (!key || own(key)) return null;
@@ -162,7 +172,7 @@ function partiesOf(base: Base, settings: TargetSettings) {
     const rowKey = company ? `c:${company.id}` : `p:${key}`.slice(0, 191);
     let party = parties.get(rowKey);
     if (!party) {
-      party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), ref: s(company?.reffPerson), inMaster: Boolean(company), sales: new Map(), toYesterday: new Map() };
+      party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), ref: s(company?.reffPerson), inMaster: Boolean(company), related: isRelated(key), sales: new Map(), toYesterday: new Map() };
       parties.set(rowKey, party);
     }
     return party;
@@ -201,7 +211,7 @@ function buildMonth(base: Base, stored: any[], settings: TargetSettings, month: 
     let party = parties.get(row.rowKey) || (row.companyId ? null : of(row.companyName));
     if (!party) {
       const master = base.companies.find((company) => String(company.id) === row.companyId);
-      party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(master?.salesPerson || row.dealingPerson), ref: s(master?.reffPerson), inMaster: Boolean(row.companyId), sales: new Map(), toYesterday: new Map() };
+      party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(master?.salesPerson || row.dealingPerson), ref: s(master?.reffPerson), inMaster: Boolean(row.companyId), related: isRelated(nameKey(row.companyName)), sales: new Map(), toYesterday: new Map() };
       parties.set(party.rowKey, party);
     }
     const other = manual.get(party.rowKey);
@@ -382,16 +392,16 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       `SELECT party, SUM(IF(receiptDate = ?, collection, 0)) AS colDay, SUM(IF(receiptDate >= ?, collection, 0)) AS colMonth, SUM(collection) AS colYtd
        FROM \`salesreceipts\` WHERE grp = ? AND receiptDate BETWEEN ? AND ? GROUP BY party`, [date, `${month}-01`, group, from, date]);
     const [[latest]] = await db.query("SELECT DATE_FORMAT(MAX(receiptDate), '%Y-%m-%d') AS last, MAX(syncedAt) AS synced FROM `salesreceipts` WHERE grp = ?", [group]) as any;
-    const { of } = partiesOf(base, settings);
+    const { of } = partiesOf(base, settings, group); // sister firms stay, as related parties (old report "FIRM" rows)
     const blank = { monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, colDay: 0, colMonth: 0, colYtd: 0, avgSales: 0, months: new Array(12).fill(0) as number[] };
-    const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, target: row.target, ...blank, months: new Array(12).fill(0), avgSales: round2(Number(row.avgSales || 0)) }]));
+    const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, related: isRelated(nameKey(row.company)), target: row.target, ...blank, months: new Array(12).fill(0), avgSales: round2(Number(row.avgSales || 0)) }]));
     const fields = ["monthSales", "toYesterday", "day", "lastMonth", "ytd"] as const;
     for (const line of sums as any[]) {
       if (line.type === "Credit Note" && !settings.creditNotes) continue;
       const party = of(line.party);
       if (!party) continue;
       let row = byKey.get(party.rowKey);
-      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
+      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, related: party.related, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
       const sign = line.type === "Credit Note" ? -1 : 1;
       for (const field of fields) row[field] = round2(row[field] + sign * Number(line[field] || 0));
     }
@@ -404,7 +414,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       const party = of(line.party);
       if (!party) continue;
       let row = byKey.get(party.rowKey);
-      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
+      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, related: party.related, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
       const index = (Number(line.m) + 8) % 12; // April = 0
       row.months[index] = round2(row.months[index] + (line.type === "Credit Note" ? -1 : 1) * Number(line.total || 0));
     }
@@ -412,11 +422,11 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       const party = of(line.party);
       if (!party) continue;
       let row = byKey.get(party.rowKey);
-      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
+      if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, related: party.related, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
       for (const field of ["colDay", "colMonth", "colYtd"]) row[field] = round2(row[field] + Number(line[field] || 0));
     }
     // Dues (owner, 18-Dec-2026): for the whole group, from the latest opening balance on or before the date.
-    const own = (key: string) => OWN_FIRMS.some((firm) => key.startsWith(firm));
+    const own = (key: string) => GROUP_FIRMS[group].some((firm) => key.startsWith(firm)); // only the group's own firms
     const [termRows] = await db.query("SELECT name, paymentTerms FROM `companies`");
     const terms = new Map<string, number>();
     for (const row of termRows as any[]) { const days = parseInt(s(row.paymentTerms), 10); if (Number.isFinite(days)) terms.set(openingKey(row.name), days); }
@@ -428,7 +438,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
         const party = of(value.name);
         if (!party) continue;
         let row = byKey.get(party.rowKey);
-        if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, ...zero, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
+        if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, related: party.related, target: 0, ...blank, ...zero, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
         for (const field of ["dues", "notDue", "overdue", "overdue7", "onAccount"] as const) row[field] = round2((row[field] || 0) + value[field]);
         row.terms = value.terms;
       }

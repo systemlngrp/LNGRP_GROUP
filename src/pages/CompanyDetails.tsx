@@ -125,7 +125,7 @@ export function CompanyDetails() {
                 </tr></thead>
                 <tbody>{!sorted.length ? <tr><td colSpan={12} className="px-6 py-12 text-center text-sm font-semibold text-slate-700">No companies found.</td></tr> : sorted.map((row: any) => (
                   <tr key={row.key} className="hover:bg-violet-50/40">
-                    <td className={`${ui.td} max-w-[280px]`}><div className="font-semibold">{row.company}</div>{row.ref ? <div className="text-xs font-medium text-slate-700">Ref: {row.ref}</div> : null}</td>
+                    <td className={`${ui.td} max-w-[280px]`}><div className="font-semibold">{row.company}{row.related ? <span className="ml-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-800">Related party</span> : null}</div>{row.ref ? <div className="text-xs font-medium text-slate-700">Ref: {row.ref}</div> : null}</td>
                     <td className={ui.td}>{row.person ? personOf(row) : "—"}</td>
                     <td className={ui.num}>{row.terms !== undefined && row.terms !== null ? `${row.terms} d` : "—"}</td>
                     <td className={ui.num}>{row.opening !== null ? inr(row.opening) : "—"}</td>

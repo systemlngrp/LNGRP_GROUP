@@ -42,6 +42,7 @@ export function useSalesReport(choice: GroupChoice, date: string, reload: number
             for (const field of SUMMED) old[field] = num(old[field]) + num(row[field]);
             old.months = old.months.map((value: number, index: number) => value + num(row.months?.[index]));
             old.groups.push(body.group);
+            old.related = Boolean(old.related || row.related);
             for (const field of ["person", "ref", "contact", "phone", "email", "priority"]) if (!old[field] && row[field]) old[field] = row[field];
           }
         }

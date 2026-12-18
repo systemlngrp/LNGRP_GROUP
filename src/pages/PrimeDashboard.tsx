@@ -33,7 +33,7 @@ export function PrimeDashboard() {
   const last = fyIndex(data?.month || date.slice(0, 7));
 
   // Company for the trend: the chosen one, else the biggest buyer of the year among the picked persons.
-  const buyers = useMemo(() => [...mine].filter((r) => Math.round(num(r.ytd))).sort((a, b) => num(b.ytd) - num(a.ytd)), [mine]);
+  const buyers = useMemo(() => [...mine].filter((r) => !r.related && Math.round(num(r.ytd))).sort((a, b) => num(b.ytd) - num(a.ytd)), [mine]);
   const current = rows.find((r) => r.key === company) || buyers[0];
   const companyChart = current ? FY_MONTHS.slice(0, last + 1).map((name, i) => ({ name, value: Math.round(num(current.months?.[i])) })) : [];
 
@@ -110,7 +110,7 @@ export function PrimeDashboard() {
                     <thead><tr>{H("Company", "company")}{H("Person", "person")}{H("Overdue", "overdue", "right")}{H("Overdue in 7 days", "overdue7", "right")}{H("Total dues", "dues", "right")}</tr></thead>
                     <tbody>{!sorted.length ? <tr><td colSpan={5} className="px-6 py-10 text-center text-sm font-semibold text-slate-700">Nothing overdue.</td></tr> : sorted.map((row: any) => (
                       <tr key={row.key} onClick={() => { setCompany(row.key); setItem(""); }} className={`cursor-pointer ${current?.key === row.key ? "bg-violet-50" : "hover:bg-slate-50"}`}>
-                        <td className={`${ui.td} max-w-[260px]`}><div className="font-semibold">{row.company}</div>{row.phone ? <a href={`tel:${row.phone}`} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs font-medium text-violet-700"><Phone size={11} />{row.contact ? `${row.contact} · ` : ""}{row.phone}</a> : null}</td>
+                        <td className={`${ui.td} max-w-[260px]`}><div className="font-semibold">{row.company}{row.related ? <span className="ml-1.5 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-800">Related party</span> : null}</div>{row.phone ? <a href={`tel:${row.phone}`} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs font-medium text-violet-700"><Phone size={11} />{row.contact ? `${row.contact} · ` : ""}{row.phone}</a> : null}</td>
                         <td className={ui.td}>{personOf(row)}</td>
                         <td className={`${ui.num} font-bold text-rose-700`}>{Math.round(num(row.overdue)) ? inr(row.overdue) : "—"}</td>
                         <td className={`${ui.num} text-amber-800`}>{Math.round(num(row.overdue7)) ? inr(row.overdue7) : "—"}</td>
