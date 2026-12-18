@@ -69,7 +69,7 @@ export function PendingTallyEntry() {
 
   const pendingList = useMemo(() => {
     return materialIn
-      .filter((m) => m.status === "Pending Tally" && String(m.mrrType || "").trim().toLowerCase() !== "rejection in")
+      .filter((m) => (m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv") && String(m.mrrType || "").trim().toLowerCase() !== "rejection in")
       .filter((m) => {
         const firmName = getFirmName(m);
         const itemNames = getItemNames(m).toLowerCase();
@@ -225,8 +225,8 @@ export function PendingTallyEntry() {
   function getItemNames(mrr: MaterialIn) {
     return mrr.lines.map((line) => itemNameFor(line.itemId) || "Unknown").join(" ");
   }
-  const firmOptions = Array.from(new Set(materialIn.filter((m) => m.status === "Pending Tally").map(getFirmName))).sort();
-  const supplierOptions = Array.from(new Set(materialIn.filter((m) => m.status === "Pending Tally").map((m) => getSupplierName(m.supplierId)))).sort();
+  const firmOptions = Array.from(new Set(materialIn.filter((m) => m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv").map(getFirmName))).sort();
+  const supplierOptions = Array.from(new Set(materialIn.filter((m) => m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv").map((m) => getSupplierName(m.supplierId)))).sort();
 
   const allSelected = selectedIds.length === pendingList.length && pendingList.length > 0;
   const th = "border border-black px-3 py-3 text-xs font-bold uppercase";

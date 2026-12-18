@@ -907,7 +907,7 @@ export interface MaterialIn {
   whatsappSentAt?: string;
   whatsappSendStartedAt?: string;
   whatsappPdfFilenames?: string[] | string;
-  status: "Pending PH" | "Pending Accounts" | "Pending MD" | "Pending Tally" | "Completed";
+  status: "Pending PH" | "Pending Accounts" | "Pending MD" | "Pending Tally" | "Waiting Unit-1 Tally Inv" | "Completed";
   updatedBy?: string;
   updateTimestamp?: string;
 }
