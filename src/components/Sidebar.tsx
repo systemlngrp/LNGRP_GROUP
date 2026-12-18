@@ -37,6 +37,9 @@ import {
   Gauge,
   Trophy,
   Landmark,
+  TrendingUp,
+  Crown,
+  BookUser,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -483,12 +486,15 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-violet-700",
     items: [
       { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
+      { name: "Sales Tracker", href: "/sales-analysis/tracker", icon: TrendingUp },
+      { name: "Prime Dashboard", href: "/sales-analysis/prime", icon: Crown },
       { name: "Sales Report", href: "/sales-analysis/report", icon: Table2 },
       { name: "Sales Performance", href: "/sales-analysis/performance", icon: Gauge },
       { name: "Top 30 Companies", href: "/sales-analysis/top-companies", icon: Trophy },
       { name: "Item-wise Sales", href: "/sales-analysis/items", icon: Package },
       { name: "Weekly Targets", href: "/sales-analysis/weekly-targets", icon: CalendarRange },
       { name: "Overdue List", href: "/sales-analysis/overdues", icon: AlertTriangle },
+      { name: "All Company Details", href: "/sales-analysis/companies", icon: BookUser },
       { name: "Opening Balances", href: "/sales-analysis/openings", icon: Landmark },
       { name: "Targets", href: "/sales-analysis/targets", icon: Target },
       { name: "Target Settings", href: "/sales-analysis/target-settings", icon: SlidersHorizontal },

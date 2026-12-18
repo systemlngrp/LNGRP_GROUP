@@ -608,6 +608,64 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return { group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: yearStart(date), previous, avgMonths, creditNotes: settings.creditNotes, rows: list };
   }));
 
+  // Item trend of one company (owner, 18-Dec-2026, Prime Dashboard; old PRIME DASHBOARD item box): every item of the
+  // company, quantity and value (before GST) month by month from the start of the financial year to the date.
+  app.get("/api/sales-item-trend", deps.requireAuth, handle(async (db, req) => {
+    const group = groupOf(req.query.group || "LNKI-LNCB");
+    const key = s(req.query.key);
+    if (!key) throw new BadRequest("Choose a company.");
+    const today = indiaToday();
+    const date = s(req.query.date) || today;
+    if (!isDate(date) || date > today || date < "2025-04-01") throw new BadRequest("Choose a date from 01-04-2025 to today.");
+    const from = yearStart(date);
+    const { base, settings } = await monthTargets(db, group, date.slice(0, 7) < FIRST_TARGET_MONTH ? FIRST_TARGET_MONTH : date.slice(0, 7), today);
+    const { of } = partiesOf(base, settings);
+    const [lines] = await db.query(
+      `SELECT party, itemName AS item, entryType AS type, DATE_FORMAT(voucherDate, '%Y-%m') AS m, SUM(billedQty) AS qty, SUM(itemValue) AS value, MAX(unit) AS unit
+       FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND itemName IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, itemName, entryType, m`,
+      [TARGET_GROUPS[group], from, date]);
+    const items = new Map<string, any>();
+    for (const line of lines as any[]) {
+      if (line.type === "Credit Note" && !settings.creditNotes) continue;
+      if (of(line.party)?.rowKey !== key) continue;
+      const item = s(line.item);
+      let row = items.get(item.toLowerCase());
+      if (!row) { row = { item, unit: s(line.unit), months: {} as Record<string, { qty: number; value: number }>, qty: 0, value: 0 }; items.set(item.toLowerCase(), row); }
+      const sign = line.type === "Credit Note" ? -1 : 1;
+      const cell = row.months[line.m] || (row.months[line.m] = { qty: 0, value: 0 });
+      cell.qty = round2(cell.qty + sign * Number(line.qty || 0)); cell.value = round2(cell.value + sign * Number(line.value || 0));
+      row.qty = round2(row.qty + sign * Number(line.qty || 0)); row.value = round2(row.value + sign * Number(line.value || 0));
+    }
+    return { group, key, date, from, months: monthsBetween(from.slice(0, 7), date.slice(0, 7)), creditNotes: settings.creditNotes, items: Array.from(items.values()).sort((a, b) => b.value - a.value) };
+  }));
+
+  // Follow-up fields of All Company Details (owner, 18-Dec-2026; old ALL COMPANY DETAILS columns Priority, Followup
+  // Frequency, Auto Email, Followup Approval). Kept in the app, one row per company (Companies Master id or party name).
+  let followupTable: Promise<void> | null = null;
+  const followupsReady = (db: mysql.Pool) => (followupTable ||= db.query(
+    "CREATE TABLE IF NOT EXISTS `companyfollowups` (rowKey VARCHAR(191) NOT NULL PRIMARY KEY, companyName VARCHAR(255), priority VARCHAR(20), frequency VARCHAR(20), autoEmail VARCHAR(5), approval VARCHAR(20), note VARCHAR(500), updatedBy VARCHAR(255), updatedAt VARCHAR(40))",
+  ).then(() => undefined).catch((error) => { followupTable = null; throw error; }));
+  app.get("/api/company-followups", deps.requireAuth, handle(async (db) => {
+    await followupsReady(db);
+    const [rows] = await db.query("SELECT rowKey AS `key`, priority, frequency, autoEmail, approval, note, updatedBy, updatedAt FROM `companyfollowups`");
+    return { rows };
+  }));
+  app.post("/api/company-followups", deps.requireAuth, handle(async (db, req, user) => {
+    await followupsReady(db);
+    const key = s(req.body?.key).slice(0, 191);
+    if (!key) throw new BadRequest("Company is missing.");
+    const pick = (value: unknown, allowed: string[]) => { const v = s(value); if (v && !allowed.includes(v)) throw new BadRequest(`"${v}" is not allowed.`); return v || null; };
+    const row = {
+      priority: pick(req.body?.priority, ["High", "Medium", "Low"]), frequency: pick(req.body?.frequency, ["Daily", "Weekly", "Fortnightly", "Monthly"]),
+      autoEmail: pick(req.body?.autoEmail, ["Yes", "No"]), approval: pick(req.body?.approval, ["Approved", "Pending", "Not needed"]), note: s(req.body?.note).slice(0, 500) || null,
+    };
+    const at = new Date().toISOString();
+    await db.query(
+      "INSERT INTO `companyfollowups` (rowKey, companyName, priority, frequency, autoEmail, approval, note, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE companyName = VALUES(companyName), priority = VALUES(priority), frequency = VALUES(frequency), autoEmail = VALUES(autoEmail), approval = VALUES(approval), note = VALUES(note), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)",
+      [key, s(req.body?.company).slice(0, 255) || null, row.priority, row.frequency, row.autoEmail, row.approval, row.note, byName(user), at]);
+    return { ok: true, key, ...row, updatedAt: at };
+  }));
+
   app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
     const group = groupOf(req.query.group);
     const kind = s(req.query.kind) === "settings" ? "settings" : "target";
