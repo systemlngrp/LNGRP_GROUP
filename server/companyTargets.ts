@@ -36,12 +36,12 @@ const OWN_FIRMS = ["laxminarayancorrugatedboards", "laxminarayankraftindustries"
 /** Own firms of each group: sales between them are never counted in that group. */
 const GROUP_FIRMS: Record<string, string[]> = { "LNKI-LNCB": ["laxminarayancorrugatedboards", "laxminarayankraftindustries"], LNPI: ["laxminarayanpackagingindustries"] };
 /**
- * Related parties (owner, 18-Dec-2026, as the old Sales Analysis sheet): group firms and the parties in its SUPPORT
- * list (Pawan Kraft, Purbanchal, Megha Trading). The old LNKI-LNCB REPORT keeps them for dues and collections
- * (dealing person "FIRM"); the old SALES TRACKER leaves them out of customer sales.
+ * Related parties (owner, 18-Dec-2026, as the old Sales Analysis sheet): the group firms by name, plus every company
+ * marked Related Party = Yes in Companies Master (first set for Pawan Kraft, Purbanchal and Megha Trading). The old
+ * LNKI-LNCB REPORT keeps them for dues and collections (dealing person "FIRM"); the old SALES TRACKER leaves them out.
  */
-const RELATED_EXTRA = ["shreepawankraftpapermills", "purbanchalpapermill", "meghatrading"];
-export const isRelated = (key: string) => OWN_FIRMS.some((firm) => key.startsWith(firm)) || RELATED_EXTRA.some((name) => key.includes(name));
+const isOwnFirm = (key: string) => OWN_FIRMS.some((firm) => key.startsWith(firm));
+const relatedOf = (base: { byName: Map<string, any> }, name: unknown) => { const key = nameKey(name); return isOwnFirm(key) || s(base.byName.get(key)?.relatedParty) === "Yes"; };
 
 export type Period = { mode: "last" | "fixed"; months: number; from: string; to: string };
 export type TargetSettings = {
@@ -135,6 +135,15 @@ export function ensureCompanyTargetTables(db: mysql.Pool) {
       await db.query("CREATE TABLE IF NOT EXISTS `companytargetmonths` (`grp` VARCHAR(20) NOT NULL, `month` CHAR(7) NOT NULL, `lockedAt` VARCHAR(40) NOT NULL, PRIMARY KEY (`grp`, `month`)) DEFAULT CHARSET=utf8mb4");
       await db.query("CREATE TABLE IF NOT EXISTS `companytargetsettings` (`grp` VARCHAR(20) NOT NULL, `effectiveFrom` CHAR(7) NOT NULL, `settings` TEXT NOT NULL, `updatedBy` VARCHAR(255) NULL, `updatedAt` VARCHAR(40) NULL, PRIMARY KEY (`grp`, `effectiveFrom`)) DEFAULT CHARSET=utf8mb4");
       await db.query("CREATE TABLE IF NOT EXISTS `companytargetlog` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `at` VARCHAR(40) NOT NULL, `byUser` VARCHAR(255) NULL, `grp` VARCHAR(20) NOT NULL, `month` CHAR(7) NOT NULL, `kind` VARCHAR(10) NOT NULL, `companyName` VARCHAR(255) NULL, `oldValue` TEXT NULL, `newValue` TEXT NULL, KEY `idx_companytargetlog` (`grp`, `kind`, `id`)) DEFAULT CHARSET=utf8mb4");
+      // Related Party in Companies Master (owner, 18-Dec-2026). Added once; the three parties of the old sheet's list are set to Yes then.
+      // The column may already have been added by the server's column check, so a log row marks that the seed was done.
+      const [col] = await db.query("SHOW COLUMNS FROM `companies` LIKE 'relatedParty'");
+      if (!(col as any[]).length) await db.query("ALTER TABLE `companies` ADD COLUMN `relatedParty` VARCHAR(5) NULL");
+      const [seeded] = await db.query("SELECT 1 FROM `companytargetlog` WHERE kind = 'relseed' LIMIT 1");
+      if (!(seeded as any[]).length) {
+        await db.query("UPDATE `companies` SET relatedParty = 'Yes' WHERE UPPER(name) LIKE '%PAWAN KRAFT PAPER%' OR UPPER(name) LIKE '%PURBANCHAL PAPER%' OR UPPER(name) LIKE '%MEGHA TRADING%'");
+        await db.query("INSERT INTO `companytargetlog` (`at`, `byUser`, `grp`, `month`, `kind`, `companyName`) VALUES (?, 'system', 'ALL', '2026-12', 'relseed', 'Related Party first set')", [new Date().toISOString()]);
+      }
     })().catch((error) => { tablesReady = null; throw error; });
   }
   return tablesReady;
@@ -149,7 +158,7 @@ async function loadBase(db: mysql.Pool, group: string, today: string) {
     `SELECT entryType AS type, DATE_FORMAT(voucherDate, '%Y-%m') AS month, party, SUM(voucherTotal) AS gst, SUM(itemValue) AS basic,
       SUM(IF(voucherDate < ?, voucherTotal, 0)) AS gstY, SUM(IF(voucherDate < ?, itemValue, 0)) AS basicY
      FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL GROUP BY type, month, party`, [today, today, TARGET_GROUPS[group]]);
-  const [companies] = await db.query("SELECT id, name, salesPerson, reffPerson, active FROM `companies`");
+  const [companies] = await db.query("SELECT id, name, salesPerson, reffPerson, active, relatedParty FROM `companies`");
   const byName = new Map<string, any>();
   for (const company of companies as any[]) {
     const key = nameKey(company.name);
@@ -172,7 +181,7 @@ function partiesOf(base: Base, settings: TargetSettings, group?: string) {
     const rowKey = company ? `c:${company.id}` : `p:${key}`.slice(0, 191);
     let party = parties.get(rowKey);
     if (!party) {
-      party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), ref: s(company?.reffPerson), inMaster: Boolean(company), related: isRelated(key), sales: new Map(), toYesterday: new Map() };
+      party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), ref: s(company?.reffPerson), inMaster: Boolean(company), related: isOwnFirm(key) || s(company?.relatedParty) === "Yes", sales: new Map(), toYesterday: new Map() };
       parties.set(rowKey, party);
     }
     return party;
@@ -211,7 +220,7 @@ function buildMonth(base: Base, stored: any[], settings: TargetSettings, month: 
     let party = parties.get(row.rowKey) || (row.companyId ? null : of(row.companyName));
     if (!party) {
       const master = base.companies.find((company) => String(company.id) === row.companyId);
-      party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(master?.salesPerson || row.dealingPerson), ref: s(master?.reffPerson), inMaster: Boolean(row.companyId), related: isRelated(nameKey(row.companyName)), sales: new Map(), toYesterday: new Map() };
+      party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(master?.salesPerson || row.dealingPerson), ref: s(master?.reffPerson), inMaster: Boolean(row.companyId), related: relatedOf(base, row.companyName), sales: new Map(), toYesterday: new Map() };
       parties.set(party.rowKey, party);
     }
     const other = manual.get(party.rowKey);
@@ -394,7 +403,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     const [[latest]] = await db.query("SELECT DATE_FORMAT(MAX(receiptDate), '%Y-%m-%d') AS last, MAX(syncedAt) AS synced FROM `salesreceipts` WHERE grp = ?", [group]) as any;
     const { of } = partiesOf(base, settings, group); // sister firms stay, as related parties (old report "FIRM" rows)
     const blank = { monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, colDay: 0, colMonth: 0, colYtd: 0, avgSales: 0, months: new Array(12).fill(0) as number[] };
-    const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, related: isRelated(nameKey(row.company)), target: row.target, ...blank, months: new Array(12).fill(0), avgSales: round2(Number(row.avgSales || 0)) }]));
+    const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, related: relatedOf(base, row.company), target: row.target, ...blank, months: new Array(12).fill(0), avgSales: round2(Number(row.avgSales || 0)) }]));
     const fields = ["monthSales", "toYesterday", "day", "lastMonth", "ytd"] as const;
     for (const line of sums as any[]) {
       if (line.type === "Credit Note" && !settings.creditNotes) continue;

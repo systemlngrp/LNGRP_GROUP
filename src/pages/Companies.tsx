@@ -55,6 +55,7 @@ export function Companies() {
   const [autoEmail, setAutoEmail] = useState("");
   const [followupApproval, setFollowupApproval] = useState("");
   const [active, setActive] = useState<"Yes" | "No">("Yes");
+  const [relatedParty, setRelatedParty] = useState<"Yes" | "No">("No");
 
   const resetForm = () => {
     setName("");
@@ -86,6 +87,7 @@ export function Companies() {
     setAutoEmail("");
     setFollowupApproval("");
     setActive("Yes");
+    setRelatedParty("No");
     setEditingId(null);
   };
 
@@ -173,6 +175,7 @@ export function Companies() {
           autoEmail: String(row["Auto Email"] || "").trim() || undefined,
           followupApproval: String(row["Followup Approval"] || "").trim() || undefined,
           active: (String(row["Active"] || "Yes").trim().toLowerCase() === "no" ? "No" : "Yes") as Company["active"],
+          relatedParty: (String(row["Related Party"] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No") as Company["relatedParty"],
           ...audit,
         })).filter(c => c.name);
 
@@ -232,6 +235,7 @@ export function Companies() {
       "Followup Frequency": c.followupFrequency || "",
       "Auto Email": c.autoEmail || "",
       "Followup Approval": c.followupApproval || "",
+      "Related Party": c.relatedParty === "Yes" ? "Yes" : "No",
       "Active": c.active === "No" ? "No" : "Yes"
     }));
 
@@ -291,6 +295,7 @@ export function Companies() {
         autoEmail: autoEmail.trim() || undefined,
         followupApproval: followupApproval.trim() || undefined,
         active,
+        relatedParty,
         ...audit,
       };
 
@@ -358,6 +363,7 @@ export function Companies() {
     setAutoEmail(company.autoEmail || "");
     setFollowupApproval(company.followupApproval || "");
     setActive(company.active === "No" ? "No" : "Yes");
+    setRelatedParty(company.relatedParty === "Yes" ? "Yes" : "No");
     setEditingId(company.id);
     setIsFormOpen(true);
   };
@@ -422,12 +428,14 @@ export function Companies() {
     c.followupApproval,
     c.deviationAllowed,
     c.toleranceAllowed,
+    c.relatedParty === "Yes" ? "Related Party" : "",
     c.active === "No" ? "No" : "Yes",
   ]);
   const { sorted: sortedFilteredCompanies, sort, toggle: toggleSort } = useTableSort(filteredCompanies, (c, key) => {
     switch (key) {
       case "gstSupplyType": return c.gstSupplyType || "INTRA_STATE";
       case "active": return c.active === "No" ? "No" : "Yes";
+      case "relatedParty": return c.relatedParty === "Yes" ? "Yes" : "No";
       case "allowedFirm": return allowedFirmOf(c);
       case "poApplicable": return poApplicableOf(c);
       default: return (c as any)[key];
@@ -628,6 +636,14 @@ export function Companies() {
             </div>
 
             <div className="flex flex-col space-y-1">
+              <label className="font-bold text-black" title="Group firm or related party: counted for dues and collections, left out of customer sales analysis">Related Party</label>
+              <select value={relatedParty} onChange={(e) => setRelatedParty(e.target.value === "Yes" ? "Yes" : "No")} className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors">
+                <option value="No">No</option>
+                <option value="Yes">Yes</option>
+              </select>
+            </div>
+
+            <div className="flex flex-col space-y-1">
               <label className="font-bold text-black">Active</label>
               <select value={active} onChange={(e) => setActive(e.target.value === "No" ? "No" : "Yes")} className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors">
                 <option value="Yes">Yes</option>
@@ -711,7 +727,7 @@ export function Companies() {
                   <div className="text-xs text-slate-700">Opening: {c.openingBalance ?? "-"} | Overdues: {c.overdues ?? "-"} | Target: {c.target ?? "-"}</div>
                   <div className="text-xs text-slate-700">Followup: {c.followupFrequency || "-"} | Auto Email: {c.autoEmail || "-"} | Approval: {c.followupApproval || "-"}</div>
                   <div className="text-xs text-slate-700">REFF. PERSON: {c.reffPerson || "-"}</div>
-                  <div className="text-xs font-bold text-slate-700">Active: {c.active === "No" ? "No" : "Yes"}</div>
+                  <div className="text-xs font-bold text-slate-700">Active: {c.active === "No" ? "No" : "Yes"}{c.relatedParty === "Yes" ? " | Related Party" : ""}</div>
                   <div className="text-xs text-slate-700">Deviation Allowed: {c.deviationAllowed ?? "-"}%</div>
                   <div className="text-xs text-slate-700">Tolerance Allowed: {c.toleranceAllowed ?? "-"}%</div>
                 </div>
@@ -757,6 +773,7 @@ export function Companies() {
                 <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Followup Approval" sortKey="followupApproval" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-2 text-right text-sm font-bold text-black uppercase border border-black"><SortHeader label="Deviation Allowed" sortKey="deviationAllowed" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-4 py-2 text-right text-sm font-bold text-black uppercase border border-black"><SortHeader label="Tolerance Allowed" sortKey="toleranceAllowed" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Related Party" sortKey="relatedParty" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-2 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Active" sortKey="active" sort={sort} onToggle={toggleSort} align="left" /></th>
                 <th className="px-4 py-2 text-right text-sm font-bold text-black uppercase border border-black">Actions</th>
               </tr>
@@ -816,6 +833,7 @@ export function Companies() {
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.followupApproval}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black text-right border border-black">{c.deviationAllowed ?? "-"}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm text-black text-right border border-black">{c.toleranceAllowed ?? "-"}</td>
+                    <td className="px-4 py-3 whitespace-nowrap text-sm text-black border border-black">{c.relatedParty === "Yes" ? "Yes" : "No"}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-sm font-bold text-black border border-black">{c.active === "No" ? "No" : "Yes"}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-right text-sm font-medium border border-black">
                         {canManage ? <button

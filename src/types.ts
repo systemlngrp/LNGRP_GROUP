@@ -758,6 +758,8 @@ export interface Company {
   followupFrequency?: string;
   autoEmail?: string;
   followupApproval?: string;
+  /** Group firm or related party (owner, 18-Dec-2026): counted for dues, left out of customer sales analysis. */
+  relatedParty?: "Yes" | "No";
   active?: "Yes" | "No";
   updatedBy?: string;
   updateTimestamp?: string;
