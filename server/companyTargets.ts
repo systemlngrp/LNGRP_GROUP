@@ -302,6 +302,7 @@ export const yearStart = (date: string) => `${Number(date.slice(5, 7)) >= 4 ? da
 
 export function registerCompanyTargets(app: Express, deps: Deps) {
   class BadRequest extends Error {}
+  class Forbidden extends Error {}
   const handle = (run: (db: mysql.Pool, req: Request, user: any) => Promise<unknown>): RequestHandler => async (req, res) => {
     try {
       const user = await deps.getRequestUser(req);
@@ -312,13 +313,33 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       await ensureCompanyTargetTables(db);
       return res.json(await run(db, req, user));
     } catch (error) {
-      return res.status(error instanceof BadRequest ? 400 : 500).json({ error: (error as Error).message });
+      return res.status(error instanceof BadRequest ? 400 : error instanceof Forbidden ? 403 : 500).json({ error: (error as Error).message });
     }
   };
   const groupOf = (value: unknown) => { const group = s(value); if (!TARGET_GROUPS[group]) throw new BadRequest("Group is not valid."); return group; };
   const byName = (user: any) => s(user?.name || user?.userId || user?.email).slice(0, 255);
 
-  app.get("/api/company-targets", deps.requireAuth, handle(async (db, req) => {
+  // Whose data (owner, 18-Dec-2026): an Admin sees every company; anyone else only the companies whose Sales Person in
+  // Companies Master is the dealing person set on their user (first name: Bikram Barman = BIKRAM). No dealing person = none.
+  const personKey = (value: unknown) => { const first = s(value).toUpperCase().split(/\s+/)[0] || ""; if (first === "BANAJIT") return "BANJIT"; return first === "PARTY" ? "PARTY WITHOUT ORDER" : first; };
+  const scopeOf = (user: any): string | null => (user?.role === "Admin" ? null : personKey(user?.dealingPerson));
+  const mine = (scope: string | null, person: unknown) => scope === null || (Boolean(scope) && personKey(person) === scope);
+  const adminOnly = (user: any) => { if (user?.role !== "Admin") throw new Forbidden("Only Admins can open this."); };
+  /** Company keys ("c:<id>") of the user's customers; null = all (Admin). */
+  const myKeys = async (db: mysql.Pool, user: any): Promise<Set<string> | null> => {
+    const scope = scopeOf(user);
+    if (scope === null) return null;
+    if (!scope) return new Set();
+    const [rows] = await db.query("SELECT id, salesPerson FROM `companies`");
+    return new Set((rows as any[]).filter((row) => personKey(row.salesPerson) === scope).map((row) => `c:${row.id}`));
+  };
+  const mustBeMine = async (db: mysql.Pool, user: any, key: string) => {
+    const keys = await myKeys(db, user);
+    if (keys && !keys.has(key)) throw new Forbidden("This company is not one of your customers.");
+  };
+
+  app.get("/api/company-targets", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     const group = groupOf(req.query.group);
     const today = indiaToday();
     const currentMonth = today.slice(0, 7);
@@ -334,6 +355,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
 
   // Manual targets. null = blank (the settings decide), 0 = no target.
   app.post("/api/company-targets", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     const group = groupOf(req.body?.group);
     const month = s(req.body?.month);
     const currentMonth = indiaToday().slice(0, 7);
@@ -376,7 +398,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
   }));
 
   // Sales report (owner, 18-Dec-2026): every company of a group with its target, sales and collections as on a date.
-  app.get("/api/sales-report", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/sales-report", deps.requireAuth, handle(async (db, req, user) => {
     const group = groupOf(req.query.group || "LNKI-LNCB");
     const today = indiaToday();
     const date = s(req.query.date) || today;
@@ -462,12 +484,12 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return {
       dues: { ready: due.ready, reason: due.reason, openingDate: due.openingDate, salesFrom: due.salesFrom },
       group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
-      receiptsUpTo: s(latest?.last), receiptsSynced: s(latest?.synced), targetsFrom: FIRST_TARGET_MONTH, days: workingDays(month, date), rows: Array.from(byKey.values()),
+      receiptsUpTo: s(latest?.last), receiptsSynced: s(latest?.synced), targetsFrom: FIRST_TARGET_MONTH, days: workingDays(month, date), rows: Array.from(byKey.values()).filter((row) => mine(scopeOf(user), row.person)), scope: scopeOf(user),
     };
   }));
 
   // Opening balances by group and as-on date (server/salesOpenings.ts).
-  app.get("/api/sales-openings", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/sales-openings", deps.requireAuth, handle(async (db, req, user) => {
     const group = groupOf(req.query.group || "LNKI-LNCB");
     await ensureOpeningTable(db);
     const [dates] = await db.query("SELECT DATE_FORMAT(asOn, '%Y-%m-%d') AS asOn, COUNT(*) AS companies, SUM(openingBalance) AS opening FROM `salesopenings` WHERE grp = ? GROUP BY asOn ORDER BY asOn", [group]);
@@ -476,9 +498,14 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     const [rows] = asOn ? await db.query(
       "SELECT nameKey AS `key`, companyName AS company, openingBalance AS opening, openingOverdue AS overdue, paymentTerms AS terms, source, updatedBy, updatedAt FROM `salesopenings` WHERE grp = ? AND asOn = ? ORDER BY companyName",
       [group, asOn]) : [[]];
-    return { group, asOn, dates: list, rows };
+    const scope = scopeOf(user);
+    if (scope === null) return { group, asOn, dates: list, rows };
+    const [companies] = await db.query("SELECT name, salesPerson FROM `companies`");
+    const person = new Map((companies as any[]).map((c) => [nameKey(c.name), c.salesPerson]));
+    return { group, asOn, dates: [], rows: (rows as any[]).filter((row) => mine(scope, person.get(s(row.key)))) };
   }));
   app.post("/api/sales-openings", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     let prepared;
     try { prepared = prepareOpenings(req.body); } catch (error) { throw new BadRequest((error as Error).message); }
     return saveOpenings(db, prepared, byName(user));
@@ -488,13 +515,13 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
   // Sales target of a week = month targets of the ticked dealing persons ÷ 4, plus what earlier weeks fell short; the
   // collection target is typed per week (kept in `weeklytargets`) and also carries the shortfall forward.
   const weekOf = (day: number) => (day <= 7 ? 0 : day <= 14 ? 1 : day <= 21 ? 2 : 3);
-  const personKey = (value: unknown) => { const first = s(value).toUpperCase().split(/\s+/)[0] || ""; if (first === "BANAJIT") return "BANJIT"; return first === "PARTY" ? "PARTY WITHOUT ORDER" : first; };
   let weeklyReady: Promise<unknown> | null = null;
   const ensureWeekly = (db: mysql.Pool) => (weeklyReady ||= db.query(`CREATE TABLE IF NOT EXISTS \`weeklytargets\` (
     \`month\` VARCHAR(7) NOT NULL, \`week\` TINYINT NOT NULL, \`collectionTarget\` DECIMAL(15,2) NOT NULL DEFAULT 0, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
     PRIMARY KEY (\`month\`, \`week\`)) DEFAULT CHARSET=utf8mb4`).catch((error) => { weeklyReady = null; throw error; }));
 
-  app.get("/api/weekly-targets", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/weekly-targets", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     await ensureWeekly(db);
     await ensureReceiptTable(db);
     const today = indiaToday();
@@ -573,6 +600,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     };
   }));
   app.post("/api/weekly-targets", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     await ensureWeekly(db);
     const month = s(req.body?.month);
     if (!isMonth(month)) throw new BadRequest("Month is not valid.");
@@ -587,7 +615,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
 
   // Item-wise sales (owner, 18-Dec-2026; old "ITEM WISE SALES" tabs): each company's items, this month against the
   // average of the 3 full months before it, last month and the year. Item lines carry no GST, so values are before GST.
-  app.get("/api/sales-items", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/sales-items", deps.requireAuth, handle(async (db, req, user) => {
     const group = groupOf(req.query.group || "LNKI-LNCB");
     const today = indiaToday();
     const date = s(req.query.date) || today;
@@ -622,17 +650,18 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       if (avgMonths.includes(line.m)) { row.avgQty += qty / avgMonths.length; row.avgValue += value / avgMonths.length; }
       if (Number(line.inYear)) { row.ytdQty += qty; row.ytdValue += value; }
     }
-    const list = Array.from(rows.values()).filter((row) => Math.round(row.value) || Math.round(row.avgValue) || Math.round(row.lastValue) || Math.round(row.ytdValue))
+    const list = Array.from(rows.values()).filter((row) => mine(scopeOf(user), row.person)).filter((row) => Math.round(row.value) || Math.round(row.avgValue) || Math.round(row.lastValue) || Math.round(row.ytdValue))
       .map((row) => { for (const k of ["qty", "value", "lastQty", "lastValue", "avgQty", "avgValue", "ytdQty", "ytdValue"]) row[k] = round2(row[k]); return row; });
     return { group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: yearStart(date), previous, avgMonths, creditNotes: settings.creditNotes, rows: list };
   }));
 
   // Item trend of one company (owner, 18-Dec-2026, Prime Dashboard; old PRIME DASHBOARD item box): every item of the
   // company, quantity and value (before GST) month by month from the start of the financial year to the date.
-  app.get("/api/sales-item-trend", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/sales-item-trend", deps.requireAuth, handle(async (db, req, user) => {
     const group = groupOf(req.query.group || "LNKI-LNCB");
     const key = s(req.query.key);
     if (!key) throw new BadRequest("Choose a company.");
+    await mustBeMine(db, user, key);
     const today = indiaToday();
     const date = s(req.query.date) || today;
     if (!isDate(date) || date > today || date < "2025-04-01") throw new BadRequest("Choose a date from 01-04-2025 to today.");
@@ -664,15 +693,17 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
   const followupsReady = (db: mysql.Pool) => (followupTable ||= db.query(
     "CREATE TABLE IF NOT EXISTS `companyfollowups` (rowKey VARCHAR(191) NOT NULL PRIMARY KEY, companyName VARCHAR(255), priority VARCHAR(20), frequency VARCHAR(20), autoEmail VARCHAR(5), approval VARCHAR(20), note VARCHAR(500), updatedBy VARCHAR(255), updatedAt VARCHAR(40))",
   ).then(() => undefined).catch((error) => { followupTable = null; throw error; }));
-  app.get("/api/company-followups", deps.requireAuth, handle(async (db) => {
+  app.get("/api/company-followups", deps.requireAuth, handle(async (db, _req, user) => {
     await followupsReady(db);
     const [rows] = await db.query("SELECT rowKey AS `key`, priority, frequency, autoEmail, approval, note, updatedBy, updatedAt FROM `companyfollowups`");
-    return { rows };
+    const keys = await myKeys(db, user);
+    return { rows: keys ? (rows as any[]).filter((row) => keys.has(row.key)) : rows };
   }));
   app.post("/api/company-followups", deps.requireAuth, handle(async (db, req, user) => {
     await followupsReady(db);
     const key = s(req.body?.key).slice(0, 191);
     if (!key) throw new BadRequest("Company is missing.");
+    await mustBeMine(db, user, key);
     const pick = (value: unknown, allowed: string[]) => { const v = s(value); if (v && !allowed.includes(v)) throw new BadRequest(`"${v}" is not allowed.`); return v || null; };
     const row = {
       priority: pick(req.body?.priority, ["High", "Medium", "Low"]), frequency: pick(req.body?.frequency, ["Daily", "Weekly", "Fortnightly", "Monthly"]),
@@ -698,15 +729,16 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     if (!have.has("promisedAmount")) await db.query("ALTER TABLE `companyfollowuplog` ADD COLUMN promisedAmount DECIMAL(15,2) NULL, ADD COLUMN promisedDate DATE NULL");
   }).catch((error) => { logTable = null; throw error; }));
   const logCols = "id, rowKey AS `key`, companyName AS company, DATE_FORMAT(followDate, '%Y-%m-%d') AS followDate, type, contactPerson, notes, DATE_FORMAT(nextDate, '%Y-%m-%d') AS nextDate, loggedBy, loggedAt, promisedAmount, DATE_FORMAT(promisedDate, '%Y-%m-%d') AS promisedDate";
-  app.get("/api/company-followup-log", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/company-followup-log", deps.requireAuth, handle(async (db, req, user) => {
     await logReady(db);
     const key = s(req.query.key).slice(0, 191);
     if (!key) throw new BadRequest("Company is missing.");
+    await mustBeMine(db, user, key);
     const [rows] = await db.query(`SELECT ${logCols} FROM \`companyfollowuplog\` WHERE rowKey = ? ORDER BY followDate DESC, id DESC`, [key]);
     return { rows };
   }));
   // Latest entry per company: its date and its next follow-up date, for the Last / Next due columns.
-  app.get("/api/company-followup-log/summary", deps.requireAuth, handle(async (db) => {
+  app.get("/api/company-followup-log/summary", deps.requireAuth, handle(async (db, _req, user) => {
     await logReady(db);
     const [rows] = await db.query(
       `SELECT l.rowKey AS \`key\`, DATE_FORMAT(l.followDate, '%Y-%m-%d') AS lastDate, l.type AS lastType, DATE_FORMAT(l.nextDate, '%Y-%m-%d') AS nextDate, l.notes AS lastNotes, l.loggedBy AS lastBy, l.loggedAt AS lastAt,
@@ -714,13 +746,15 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
          (SELECT COUNT(*) FROM \`companyfollowuplog\` n WHERE n.rowKey = l.rowKey) AS entries
        FROM \`companyfollowuplog\` l
        WHERE l.id = (SELECT y.id FROM \`companyfollowuplog\` y WHERE y.rowKey = l.rowKey ORDER BY y.followDate DESC, y.id DESC LIMIT 1)`);
-    return { rows };
+    const keys = await myKeys(db, user);
+    return { rows: keys ? (rows as any[]).filter((row) => keys.has(row.key)) : rows };
   }));
   app.post("/api/company-followup-log", deps.requireAuth, handle(async (db, req, user) => {
     await logReady(db);
     const key = s(req.body?.key).slice(0, 191);
     const followDate = s(req.body?.followDate); const nextDate = s(req.body?.nextDate); const type = s(req.body?.type);
     if (!key) throw new BadRequest("Company is missing.");
+    await mustBeMine(db, user, key);
     if (!isDate(followDate) || followDate > indiaToday()) throw new BadRequest("Pick the follow-up date (today or earlier).");
     if (!LOG_TYPES.includes(type)) throw new BadRequest("Pick Call, Email, Visit or WhatsApp.");
     if (nextDate && (!isDate(nextDate) || nextDate < followDate)) throw new BadRequest("Next follow-up date must be on or after the follow-up date.");
@@ -739,11 +773,12 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
   // Upcoming Payments (owner, 18-Dec-2026): every promised payment from the follow-up log, with what the company has
   // paid since the follow-up (Tally receipts of both groups, matched to the company like the Sales Report). Received when
   // that covers the promise; Missed when the promised date has passed without it.
-  app.get("/api/company-promises", deps.requireAuth, handle(async (db) => {
+  app.get("/api/company-promises", deps.requireAuth, handle(async (db, _req, user) => {
     await logReady(db);
     const today = indiaToday();
     const [promises] = await db.query(`SELECT ${logCols} FROM \`companyfollowuplog\` WHERE promisedAmount IS NOT NULL ORDER BY promisedDate, id`);
-    const list = promises as any[];
+    const keys = await myKeys(db, user);
+    const list = (promises as any[]).filter((p) => !keys || keys.has(p.key));
     if (!list.length) return { today, rows: [] };
     const from = list.map((p) => p.followDate).sort()[0];
     const paid = new Map<string, { d: string; amount: number }[]>();
@@ -772,15 +807,17 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     await logReady(db);
     const id = Number(req.body?.id);
     if (!Number.isInteger(id) || id <= 0) throw new BadRequest("Entry is missing.");
-    const [found] = await db.query("SELECT loggedBy FROM `companyfollowuplog` WHERE id = ?", [id]);
+    const [found] = await db.query("SELECT loggedBy, rowKey FROM `companyfollowuplog` WHERE id = ?", [id]);
     const row = (found as any[])[0];
     if (!row) throw new BadRequest("This entry is already removed.");
+    await mustBeMine(db, user, s(row.rowKey));
     if (s(row.loggedBy) !== byName(user)) throw new BadRequest(`Only ${row.loggedBy || "the person who logged it"} can remove this entry.`);
     await db.query("DELETE FROM `companyfollowuplog` WHERE id = ?", [id]);
     return { ok: true };
   }));
 
-  app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     const group = groupOf(req.query.group);
     const kind = s(req.query.kind) === "settings" ? "settings" : "target";
     const month = s(req.query.month);
@@ -788,7 +825,8 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return { rows };
   }));
 
-  app.get("/api/company-target-settings", deps.requireAuth, handle(async (db, req) => {
+  app.get("/api/company-target-settings", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     const group = groupOf(req.query.group);
     const today = indiaToday();
     const month = [today.slice(0, 7), FIRST_TARGET_MONTH].sort()[1];
@@ -806,7 +844,8 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
   };
 
   // Old and new figures side by side; saves nothing.
-  app.post("/api/company-target-settings/preview", deps.requireAuth, handle(async (db, req) => {
+  app.post("/api/company-target-settings/preview", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     const { group, effectiveFrom, settings } = readSettings(req.body);
     const today = indiaToday();
     const [base, versions, stored] = await Promise.all([loadBase(db, group, today), loadSettings(db, group), storedUpTo(db, group, effectiveFrom)]);
@@ -825,6 +864,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
   }));
 
   app.post("/api/company-target-settings", deps.requireAuth, handle(async (db, req, user) => {
+    adminOnly(user);
     const { group, effectiveFrom, settings } = readSettings(req.body);
     const versions = await loadSettings(db, group);
     const at = new Date().toISOString();

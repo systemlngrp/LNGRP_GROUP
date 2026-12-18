@@ -207,7 +207,9 @@ function ensureSyncTable(db: mysql.Pool) {
 export function registerSalesAnalysis(app: Express, deps: Deps) {
   const page = (run: (db: mysql.Pool, req: Request) => Promise<unknown>): RequestHandler => async (req, res) => {
     try {
-      if (!canView(await deps.getRequestUser(req))) return res.status(403).json({ error: "Not allowed." });
+      // The register itself (every voucher of every party) is for Admins only (owner, 18-Dec-2026).
+      const user = await deps.getRequestUser(req);
+      if (!canView(user) || user?.role !== "Admin") return res.status(403).json({ error: "Not allowed." });
       const db = await deps.getPool();
       if (!db) return res.status(500).json({ error: "DB connection not available" });
       await ensureSalesAnalysisTable(db);

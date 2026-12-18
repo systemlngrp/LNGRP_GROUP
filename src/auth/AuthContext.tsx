@@ -116,11 +116,14 @@ function isSuperAdmin(user: AuthUser) {
 // Sales Analysis (owner, 18-Dec-2026): every active Admin sees all of it; anyone else only the pages ticked for them
 // in Users (a "*" all-menus tick does not count). Same rule on the server (server/salesAnalysis.ts canView).
 export const SALES_ANALYSIS_PATH = "/sales-analysis";
+/** Company-wide Sales Analysis pages, for Admins only: the register, opening balances and the target pages. Everyone
+ *  else sees only their own customers (dealing person on the user) on the other pages. */
+export const SALES_ADMIN_ONLY = ["/sales-analysis", "/sales-analysis/openings", "/sales-analysis/targets", "/sales-analysis/target-settings", "/sales-analysis/weekly-targets"];
 
 function isDirectlyAllowed(user: AuthUser | null, href: string) {
   if (!user) return false;
   if (href === "/") return true;
-  if (href === SALES_ANALYSIS_PATH || href.startsWith(`${SALES_ANALYSIS_PATH}/`)) return user.status === "Active" && (user.role === "Admin" || normalizeMenuAccess(user.menuAccess).includes(href));
+  if (href === SALES_ANALYSIS_PATH || href.startsWith(`${SALES_ANALYSIS_PATH}/`)) return user.status === "Active" && (user.role === "Admin" || (!SALES_ADMIN_ONLY.includes(href) && normalizeMenuAccess(user.menuAccess).includes(href)));
   if (href === PASSWORD_MASTER_PATH) return isSuperAdmin(user) || (user.status === "Active" && normalizeMenuAccess(user.menuAccess).includes(PASSWORD_MASTER_PATH));
   if (user.role === "Admin") return true;
   if (user.status !== "Active") return false;

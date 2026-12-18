@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { SPECIAL_PERMISSIONS, isSpecialPermissionKey } from "../lib/specialPermissions";
 import { useData } from "../hooks/useData";
-import { SALES_ANALYSIS_PATH, useAuth } from "../auth/AuthContext";
+import { SALES_ADMIN_ONLY, SALES_ANALYSIS_PATH, useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { Machine, Setting, User } from "../types";
 import { isUserAssignedToMachine } from "../lib/userMachineAccess";
@@ -98,6 +98,7 @@ export function Users() {
       let directParent: MenuAccessParent | null = null;
 
       group.items.forEach((item) => {
+        if (group.section === "Sales Analysis" && "href" in item && SALES_ADMIN_ONLY.includes(item.href)) return; // Admins only, no tick
         if ("items" in item) {
           parents.push({
             section: item.section,
@@ -124,6 +125,7 @@ export function Users() {
     email: string;
     password: string;
     designation: string;
+    dealingPerson: string;
     role: SystemRole;
     status: "Active" | "Inactive";
     menuAccess: string[];
@@ -134,6 +136,7 @@ export function Users() {
     email: "",
     password: "",
     designation: "",
+    dealingPerson: "",
     role: "Employee",
     status: "Active",
     menuAccess: ["/"],
@@ -148,7 +151,7 @@ export function Users() {
     setModalMode("create");
     setEditingId(null);
     setShowPassword(false);
-    setFormData({ userId: "", name: "", mobile: "", email: "", password: "", designation: "", role: roleOptions[0] || "Employee", status: "Active", menuAccess: ["/"] });
+    setFormData({ userId: "", name: "", mobile: "", email: "", password: "", designation: "", dealingPerson: "", role: roleOptions[0] || "Employee", status: "Active", menuAccess: ["/"] });
     setSelectedMachineIds([]);
     setIsFormOpen(true);
   };
@@ -206,6 +209,7 @@ export function Users() {
       email: user.email || "",
       password: "",
       designation: user.designation || "",
+      dealingPerson: String((user as any).dealingPerson || ""),
       role: user.role || "Employee",
       status: user.status || "Active",
       menuAccess: Array.isArray(user.menuAccess) ? user.menuAccess : ["/"],
@@ -277,6 +281,7 @@ export function Users() {
         mobile: formData.mobile.trim(),
         email: formData.email.trim() || null,
         designation: formData.designation.trim() || null,
+        dealingPerson: formData.role === "Admin" ? null : formData.dealingPerson.trim().toUpperCase() || null,
         menuAccess: formData.menuAccess,
       };
       if (editingId && !String(payload.password || "").trim()) {
@@ -352,7 +357,7 @@ export function Users() {
   // Anyone else only with the pages ticked here by hand; Select All leaves them out.
   const isSalesKey = (key: string) => key === SALES_ANALYSIS_PATH || key.startsWith(`${SALES_ANALYSIS_PATH}/`);
   const salesLocked = formData.role === "Admin";
-  const salesKeys = useMemo(() => (NAVIGATION.find((group) => group.section === "Sales Analysis")?.items || []).flatMap((item: any) => ("items" in item ? item.items.map((child: any) => child.href) : [item.href])), []);
+  const salesKeys = useMemo(() => (NAVIGATION.find((group) => group.section === "Sales Analysis")?.items || []).flatMap((item: any) => ("items" in item ? item.items.map((child: any) => child.href) : [item.href])).filter((key: string) => !SALES_ADMIN_ONLY.includes(key)), []);
   const selectedMenuAccess = useMemo(() => new Set([...formData.menuAccess, ...(salesLocked ? salesKeys : [])]), [formData.menuAccess, salesLocked, salesKeys]);
 
   const getParentKeys = (parent: MenuAccessParent) => parent.children.map((child) => child.key);
@@ -553,6 +558,23 @@ export function Users() {
               </div>
             </div>
 
+            {formData.role !== "Admin" ? (
+              <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black text-sm">Dealing Person (Sales Analysis)</label>
+                <input
+                  type="text"
+                  list="dealing-person-options"
+                  value={formData.dealingPerson}
+                  onChange={(e) => setFormData({ ...formData, dealingPerson: e.target.value })}
+                  disabled={isViewMode}
+                  placeholder="e.g. BIKRAM"
+                  className="border-2 border-black rounded p-3 uppercase text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 disabled:bg-slate-100 disabled:text-slate-500"
+                />
+                <datalist id="dealing-person-options">{["BIKRAM", "BHASKAR", "BANJIT"].map((name) => <option key={name} value={name} />)}</datalist>
+                <p className="text-[11px] font-semibold text-slate-700">Sales Person of Companies Master, by first name. In the Sales Analysis pages ticked below this user sees only these customers. Blank = no customers. Admins always see everyone.</p>
+              </div>
+            ) : null}
+
             <div className="flex flex-col space-y-1">
               <label className="font-bold text-black text-sm">{editingId ? "Set/Reset Password" : "Password *"}</label>
               <div className="relative">
@@ -624,7 +646,7 @@ export function Users() {
                             onChange={(e) => toggleMenuKeys(groupKeys, e.target.checked)}
                           />
                           <span className="truncate">{group.section}</span>
-                          {group.section === "Sales Analysis" ? <span className="normal-case font-semibold text-slate-600">{salesLocked ? "· Admins always see all of it" : "· only the pages ticked here; not part of Select All"}</span> : null}
+                          {group.section === "Sales Analysis" ? <span className="normal-case font-semibold text-slate-600">{salesLocked ? "· Admins always see all of it" : "· only the pages ticked here, own customers only (Dealing Person); not part of Select All"}</span> : null}
                         </label>
                         <button
                           type="button"
