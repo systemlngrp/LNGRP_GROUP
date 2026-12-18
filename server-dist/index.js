@@ -11611,6 +11611,7 @@ async function initDb(retries = 5) {
                 { table: "companies", column: "followupFrequency", type: "VARCHAR(255)" },
                 { table: "companies", column: "autoEmail", type: "VARCHAR(255)" },
                 { table: "companies", column: "followupApproval", type: "VARCHAR(255)" },
+                { table: "companies", column: "relatedParty", type: "VARCHAR(5)" },
                 { table: "companies", column: "syncSource", type: "VARCHAR(50)" },
                 { table: "companies", column: "syncStatus", type: "VARCHAR(20) DEFAULT 'active'" },
                 { table: "machines", column: "name", type: "VARCHAR(255) NOT NULL" },
