@@ -281,7 +281,7 @@ export function SalesAnalysis() {
 }
 
 /** Firm dropdown with checkboxes; nothing ticked or everything ticked = all firms. Each tick applies at once. */
-function FirmPicker({ value, onChange }: { value: string[]; onChange: (firms: string[]) => void }) {
+export function FirmPicker({ value, onChange, options = FIRMS }: { value: string[]; onChange: (firms: string[]) => void; options?: string[] }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -292,7 +292,7 @@ function FirmPicker({ value, onChange }: { value: string[]; onChange: (firms: st
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
   }, [open]);
-  const all = value.length === FIRMS.length;
+  const all = value.length === options.length;
   const row = "flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-bold text-black hover:bg-indigo-50";
   const tick = "h-4 w-4 shrink-0 accent-indigo-700";
   return (
@@ -302,8 +302,8 @@ function FirmPicker({ value, onChange }: { value: string[]; onChange: (firms: st
       </button>
       {open ? (
         <div role="group" aria-label="Choose firms" className="absolute left-0 top-9 z-50 w-48 rounded border-2 border-black bg-white shadow-lg">
-          <label className={`${row} border-b-2 border-black`}><input type="checkbox" className={tick} checked={all} ref={(el) => { if (el) el.indeterminate = value.length > 0 && !all; }} onChange={() => onChange(all ? [] : [...FIRMS])} />All Firms</label>
-          {FIRMS.map((firm) => <label key={firm} className={row}><input type="checkbox" className={tick} checked={value.includes(firm)} onChange={() => onChange(FIRMS.filter((entry) => (entry === firm ? !value.includes(firm) : value.includes(entry))))} />{firm}</label>)}
+          <label className={`${row} border-b-2 border-black`}><input type="checkbox" className={tick} checked={all} ref={(el) => { if (el) el.indeterminate = value.length > 0 && !all; }} onChange={() => onChange(all ? [] : [...options])} />All Firms</label>
+          {options.map((firm) => <label key={firm} className={row}><input type="checkbox" className={tick} checked={value.includes(firm)} onChange={() => onChange(options.filter((entry) => (entry === firm ? !value.includes(firm) : value.includes(entry))))} />{firm}</label>)}
         </div>
       ) : null}
     </div>

@@ -233,7 +233,7 @@ export function CompanyTargets() {
 }
 
 /** Table heading with a note on how the column is worked out: on mouse over, keyboard focus or tap. */
-function HeadNote({ lines, className, children }: { lines: string[]; className: string; children: ReactNode }) {
+export function HeadNote({ lines, className, children }: { lines: string[]; className: string; children: ReactNode }) {
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const hide = () => setAt(null);
   useEffect(() => {
