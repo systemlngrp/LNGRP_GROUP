@@ -25,6 +25,11 @@ export function prepareSalesAnalysisRows(body, syncedAt) {
         throw new Error(`firm must be one of ${SALES_ANALYSIS_FIRMS.join(", ")}.`);
     const lines = Array.isArray(body?.lines) ? body.lines : [];
     const lineNos = new Map();
+    // Blank voucher no (owner, 18-Dec-2026): the line is loaded, not refused. Its voucher is named "(blank)", "(blank 2)"…
+    // per firm, type and year, so its lines stay together; a new one starts at a line carrying the voucher total, or
+    // when the date or party changes. The sheet keeps them blank.
+    const blanks = new Map();
+    let lastBlank = null;
     const sums = {
         Sale: { lines: 0, itemValue: 0, voucherTotal: 0 },
         "Credit Note": { lines: 0, itemValue: 0, voucherTotal: 0 },
@@ -40,10 +45,23 @@ export function prepareSalesAnalysisRows(body, syncedAt) {
         const originalInvoiceDate = s(line.originalInvoiceDate);
         if (originalInvoiceDate && !isDate(originalInvoiceDate))
             throw new Error(`${at}: original invoice date is not valid.`);
-        const voucherNo = s(line.voucherNo);
-        if (!voucherNo)
-            throw new Error(`${at}: voucher no is blank.`);
         const financialYear = financialYearOf(voucherDate);
+        let voucherNo = s(line.voucherNo);
+        if (!voucherNo) {
+            const scope = `${entryType}|${financialYear}`;
+            const party = s(line.party);
+            const continues = lastBlank && lastBlank.scope === scope && lastBlank.date === voucherDate && lastBlank.party === party && !Number(line.voucherTotal || 0);
+            if (continues)
+                voucherNo = lastBlank.name;
+            else {
+                const count = (blanks.get(scope) || 0) + 1;
+                blanks.set(scope, count);
+                voucherNo = count === 1 ? "(blank)" : `(blank ${count})`;
+                lastBlank = { scope, date: voucherDate, party, name: voucherNo };
+            }
+        }
+        else
+            lastBlank = null;
         const voucherKey = `${firm}|${entryType === "Sale" ? "S" : "CN"}|${financialYear}|${voucherNo}`;
         const lineNo = (lineNos.get(voucherKey) || 0) + 1;
         lineNos.set(voucherKey, lineNo);
@@ -58,7 +76,7 @@ export function prepareSalesAnalysisRows(body, syncedAt) {
         sums[entryType].voucherTotal += Number(line.voucherTotal ?? 0);
         return [
             `${voucherKey}|${lineNo}`, firm, entryType, voucherDate, originalInvoiceDate || null, lineNo,
-            ...Object.entries(TEXT).map(([key, max]) => s(line[key]).slice(0, max) || null),
+            ...Object.entries(TEXT).map(([key, max]) => (key === "voucherNo" ? voucherNo : s(line[key])).slice(0, max) || null),
             ...LONG_TEXT.map((key) => s(line[key]) || null),
             ...numbers,
             MONTHS[Number(voucherDate.slice(5, 7)) - 1], financialYear, syncedAt,
