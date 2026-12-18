@@ -31,6 +31,14 @@ export async function runAutoMrrHold(db: Db) {
         AND (i.id IS NULL OR COALESCE(TRIM(i.tallyInvNo), '') = '')`,
     [WAITING_UNIT1_TALLY_STATUS, now],
   );
+  // 1b. Pending Tally auto MRRs still carrying the app no. though the Tally no. exists -> fix now.
+  await db.query(
+    `UPDATE material_in m JOIN invoices i ON i.id = m.linkedInvoiceId
+        SET m.status = ?
+      WHERE ${AUTO_MRR} AND m.status = 'Pending Tally'
+        AND COALESCE(TRIM(i.tallyInvNo), '') <> '' AND COALESCE(TRIM(m.invoiceNo), '') <> TRIM(i.tallyInvNo)`,
+    [WAITING_UNIT1_TALLY_STATUS],
+  );
   // 2. Release: the Unit 1 invoice now has its Tally number -> copy it and send to Pending Tally.
   const [ready] = await db.query(
     `SELECT m.id, TRIM(i.tallyInvNo) AS tallyInvNo, COALESCE(NULLIF(TRIM(i.tallyInvDate), ''), i.date) AS tallyInvDate
