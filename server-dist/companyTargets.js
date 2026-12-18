@@ -118,7 +118,7 @@ async function loadBase(db, group, today) {
     const [raw] = await db.query(`SELECT entryType AS type, DATE_FORMAT(voucherDate, '%Y-%m') AS month, party, SUM(voucherTotal) AS gst, SUM(itemValue) AS basic,
       SUM(IF(voucherDate < ?, voucherTotal, 0)) AS gstY, SUM(IF(voucherDate < ?, itemValue, 0)) AS basicY
      FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL GROUP BY type, month, party`, [today, today, TARGET_GROUPS[group]]);
-    const [companies] = await db.query("SELECT id, name, salesPerson, active FROM `companies`");
+    const [companies] = await db.query("SELECT id, name, salesPerson, reffPerson, active FROM `companies`");
     const byName = new Map();
     for (const company of companies) {
         const key = nameKey(company.name);
@@ -140,7 +140,7 @@ function partiesOf(base, settings) {
         const rowKey = company ? `c:${company.id}` : `p:${key}`.slice(0, 191);
         let party = parties.get(rowKey);
         if (!party) {
-            party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), inMaster: Boolean(company), sales: new Map(), toYesterday: new Map() };
+            party = { rowKey, companyId: company ? String(company.id) : null, name: s(company?.name) || s(name), person: s(company?.salesPerson), ref: s(company?.reffPerson), inMaster: Boolean(company), sales: new Map(), toYesterday: new Map() };
             parties.set(rowKey, party);
         }
         return party;
@@ -180,7 +180,8 @@ function buildMonth(base, stored, settings, month, today) {
         // A party typed before it was in Companies Master follows its name into the master.
         let party = parties.get(row.rowKey) || (row.companyId ? null : of(row.companyName));
         if (!party) {
-            party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(base.companies.find((company) => String(company.id) === row.companyId)?.salesPerson || row.dealingPerson), inMaster: Boolean(row.companyId), sales: new Map(), toYesterday: new Map() };
+            const master = base.companies.find((company) => String(company.id) === row.companyId);
+            party = { rowKey: row.rowKey, companyId: row.companyId, name: row.companyName, person: s(master?.salesPerson || row.dealingPerson), ref: s(master?.reffPerson), inMaster: Boolean(row.companyId), sales: new Map(), toYesterday: new Map() };
             parties.set(party.rowKey, party);
         }
         const other = manual.get(party.rowKey);
@@ -197,7 +198,7 @@ function buildMonth(base, stored, settings, month, today) {
         const target = finalTarget(manualTarget, automated, settings);
         const sales = round2(party.sales.get(month) || 0);
         return {
-            key: party.rowKey, companyId: party.companyId, company: party.name, person: party.person, inMaster: party.inMaster,
+            key: party.rowKey, companyId: party.companyId, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster,
             lastMonth: round2(party.sales.get(lastMonth) || 0), avgSales: average(party.sales, avgPeriod.months, settings.zeroMonths), automated, manual: manualTarget, target,
             carriedFrom: manualTarget !== null && row.month !== month ? s(row.month) : "",
             sales, salesToYesterday: round2(party.toYesterday.get(month) || 0), updatedBy: s(row?.updatedBy), updatedAt: s(row?.updatedAt),
@@ -234,6 +235,30 @@ async function lockFinishedMonths(db, group, today, base, versions) {
         }
     }
 }
+/** Targets of a month as the Targets page shows them (locked months as they were stored). */
+async function monthTargets(db, group, month, today) {
+    const [base, versions] = await Promise.all([loadBase(db, group, today), loadSettings(db, group)]);
+    await lockFinishedMonths(db, group, today, base, versions);
+    const settings = settingsFor(versions, month);
+    const stored = await storedUpTo(db, group, month);
+    const built = buildMonth(base, stored, settings, month, today);
+    const locked = month < today.slice(0, 7);
+    let rows = built.rows;
+    if (month < FIRST_TARGET_MONTH)
+        rows = rows.map((row) => ({ ...row, target: 0 }));
+    else if (locked) {
+        const kept = new Map(stored.filter((row) => row.month === month).map((row) => [s(row.rowKey), row]));
+        rows = rows.map((row) => {
+            const old = kept.get(row.key);
+            return { ...row, person: old ? s(old.dealingPerson) : row.person, avgSales: Number(old?.avgSales || 0), automated: Number(old?.automatedTarget || 0), target: Number(old?.target || 0) };
+        });
+    }
+    return { base, settings, built, locked, rows };
+}
+const isDate = (value) => /^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
+const lastDay = (month) => `${month}-${String(new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate()).padStart(2, "0")}`;
+/** 1 April of the financial year of a date. */
+export const yearStart = (date) => `${Number(date.slice(5, 7)) >= 4 ? date.slice(0, 4) : Number(date.slice(0, 4)) - 1}-04-01`;
 export function registerCompanyTargets(app, deps) {
     class BadRequest extends Error {
     }
@@ -264,20 +289,7 @@ export function registerCompanyTargets(app, deps) {
         const maxMonth = addMonths(currentMonth, 12);
         if (!isMonth(month) || month < FIRST_TARGET_MONTH || month > maxMonth)
             throw new BadRequest(`Choose a month from ${FIRST_TARGET_MONTH} to ${maxMonth}.`);
-        const [base, versions] = await Promise.all([loadBase(db, group, today), loadSettings(db, group)]);
-        await lockFinishedMonths(db, group, today, base, versions);
-        const settings = settingsFor(versions, month);
-        const stored = await storedUpTo(db, group, month);
-        const built = buildMonth(base, stored, settings, month, today);
-        const locked = month < currentMonth;
-        let rows = built.rows;
-        if (locked) {
-            const kept = new Map(stored.filter((row) => row.month === month).map((row) => [s(row.rowKey), row]));
-            rows = rows.map((row) => {
-                const old = kept.get(row.key);
-                return { ...row, person: old ? s(old.dealingPerson) : row.person, avgSales: Number(old?.avgSales || 0), automated: Number(old?.automatedTarget || 0), target: Number(old?.target || 0) };
-            });
-        }
+        const { base, settings, built, locked, rows } = await monthTargets(db, group, month, today);
         return {
             group, month, currentMonth, firstMonth: FIRST_TARGET_MONTH, maxMonth, locked, settings, dataStart: base.dataStart, avgPeriod: built.avgPeriod, autoPeriod: built.autoPeriod,
             days: workingDays(month, today), rows,
@@ -330,6 +342,49 @@ export function registerCompanyTargets(app, deps) {
             conn.release();
         }
         return { ok: true, saved: changes.size };
+    }));
+    // LNKI-LNCB sales report (owner, 18-Dec-2026): every company with its target and sales as on a date.
+    app.get("/api/sales-report", deps.requireAuth, handle(async (db, req) => {
+        const group = "LNKI-LNCB";
+        const today = indiaToday();
+        const date = s(req.query.date) || today;
+        if (!isDate(date) || date > today || date < "2025-04-01")
+            throw new BadRequest("Choose a date from 01-04-2025 to today.");
+        const asked = [].concat(req.query.firm ?? []).map(s);
+        const firms = TARGET_GROUPS[group].filter((firm) => !asked.length || asked.includes(firm));
+        if (!firms.length)
+            throw new BadRequest("Firm is not valid.");
+        const month = date.slice(0, 7);
+        const { base, settings, rows } = await monthTargets(db, group, month, today);
+        const previous = addMonths(month, -1);
+        const from = yearStart(date);
+        const amount = settings.withGst ? "voucherTotal" : "itemValue";
+        const [sums] = await db.query(`SELECT party, entryType AS type,
+        SUM(IF(voucherDate BETWEEN ? AND ?, ${amount}, 0)) AS monthSales, SUM(IF(voucherDate >= ? AND voucherDate < ?, ${amount}, 0)) AS toYesterday,
+        SUM(IF(voucherDate = ?, ${amount}, 0)) AS day, SUM(IF(voucherDate BETWEEN ? AND ?, ${amount}, 0)) AS lastMonth, SUM(IF(voucherDate >= ?, ${amount}, 0)) AS ytd
+       FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType`, [`${month}-01`, date, `${month}-01`, date, date, `${previous}-01`, lastDay(previous), from, firms, [from, `${previous}-01`].sort()[0], date]);
+        const { of } = partiesOf(base, settings);
+        const byKey = new Map(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, target: row.target, monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0 }]));
+        const fields = ["monthSales", "toYesterday", "day", "lastMonth", "ytd"];
+        for (const line of sums) {
+            if (line.type === "Credit Note" && !settings.creditNotes)
+                continue;
+            const party = of(line.party);
+            if (!party)
+                continue;
+            let row = byKey.get(party.rowKey);
+            if (!row) {
+                row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0 };
+                byKey.set(party.rowKey, row);
+            }
+            const sign = line.type === "Credit Note" ? -1 : 1;
+            for (const field of fields)
+                row[field] = round2(row[field] + sign * Number(line[field] || 0));
+        }
+        return {
+            date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
+            targetsFrom: FIRST_TARGET_MONTH, days: workingDays(month, date), rows: Array.from(byKey.values()),
+        };
     }));
     app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
         const group = groupOf(req.query.group);
