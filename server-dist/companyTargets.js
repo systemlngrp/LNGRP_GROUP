@@ -749,8 +749,14 @@ export function registerCompanyTargets(app, deps) {
     // WhatsApp), each with an optional next follow-up date. Keyed like companyfollowups ("c:<companies.id>" or "p:<name>").
     const LOG_TYPES = ["Call", "Email", "Visit", "WhatsApp"];
     let logTable = null;
-    const logReady = (db) => (logTable ||= db.query("CREATE TABLE IF NOT EXISTS `companyfollowuplog` (id BIGINT AUTO_INCREMENT PRIMARY KEY, rowKey VARCHAR(191) NOT NULL, companyName VARCHAR(255), followDate DATE NOT NULL, type VARCHAR(20) NOT NULL, contactPerson VARCHAR(255), notes TEXT, nextDate DATE NULL, loggedBy VARCHAR(255), loggedAt VARCHAR(40), KEY idx_companyfollowuplog (rowKey, followDate)) DEFAULT CHARSET=utf8mb4").then(() => undefined).catch((error) => { logTable = null; throw error; }));
-    const logCols = "id, rowKey AS `key`, companyName AS company, DATE_FORMAT(followDate, '%Y-%m-%d') AS followDate, type, contactPerson, notes, DATE_FORMAT(nextDate, '%Y-%m-%d') AS nextDate, loggedBy, loggedAt";
+    const logReady = (db) => (logTable ||= db.query("CREATE TABLE IF NOT EXISTS `companyfollowuplog` (id BIGINT AUTO_INCREMENT PRIMARY KEY, rowKey VARCHAR(191) NOT NULL, companyName VARCHAR(255), followDate DATE NOT NULL, type VARCHAR(20) NOT NULL, contactPerson VARCHAR(255), notes TEXT, nextDate DATE NULL, loggedBy VARCHAR(255), loggedAt VARCHAR(40), KEY idx_companyfollowuplog (rowKey, followDate)) DEFAULT CHARSET=utf8mb4").then(async () => {
+        // Payment promised (owner, 18-Dec-2026): amount and date the client promised, shown in Upcoming Payments.
+        const [cols] = await db.query("SHOW COLUMNS FROM `companyfollowuplog`");
+        const have = new Set(cols.map((c) => c.Field));
+        if (!have.has("promisedAmount"))
+            await db.query("ALTER TABLE `companyfollowuplog` ADD COLUMN promisedAmount DECIMAL(15,2) NULL, ADD COLUMN promisedDate DATE NULL");
+    }).catch((error) => { logTable = null; throw error; }));
+    const logCols = "id, rowKey AS `key`, companyName AS company, DATE_FORMAT(followDate, '%Y-%m-%d') AS followDate, type, contactPerson, notes, DATE_FORMAT(nextDate, '%Y-%m-%d') AS nextDate, loggedBy, loggedAt, promisedAmount, DATE_FORMAT(promisedDate, '%Y-%m-%d') AS promisedDate";
     app.get("/api/company-followup-log", deps.requireAuth, handle(async (db, req) => {
         await logReady(db);
         const key = s(req.query.key).slice(0, 191);
@@ -762,7 +768,8 @@ export function registerCompanyTargets(app, deps) {
     // Latest entry per company: its date and its next follow-up date, for the Last / Next due columns.
     app.get("/api/company-followup-log/summary", deps.requireAuth, handle(async (db) => {
         await logReady(db);
-        const [rows] = await db.query(`SELECT l.rowKey AS \`key\`, DATE_FORMAT(l.followDate, '%Y-%m-%d') AS lastDate, l.type AS lastType, DATE_FORMAT(l.nextDate, '%Y-%m-%d') AS nextDate,
+        const [rows] = await db.query(`SELECT l.rowKey AS \`key\`, DATE_FORMAT(l.followDate, '%Y-%m-%d') AS lastDate, l.type AS lastType, DATE_FORMAT(l.nextDate, '%Y-%m-%d') AS nextDate, l.notes AS lastNotes, l.loggedBy AS lastBy, l.loggedAt AS lastAt,
+         l.contactPerson AS lastContact, l.promisedAmount, DATE_FORMAT(l.promisedDate, '%Y-%m-%d') AS promisedDate,
          (SELECT COUNT(*) FROM \`companyfollowuplog\` n WHERE n.rowKey = l.rowKey) AS entries
        FROM \`companyfollowuplog\` l
        WHERE l.id = (SELECT y.id FROM \`companyfollowuplog\` y WHERE y.rowKey = l.rowKey ORDER BY y.followDate DESC, y.id DESC LIMIT 1)`);
@@ -785,8 +792,48 @@ export function registerCompanyTargets(app, deps) {
         const notes = s(req.body?.notes).slice(0, 4000);
         if (!notes)
             throw new BadRequest("Write what was discussed.");
-        const [result] = await db.query("INSERT INTO `companyfollowuplog` (rowKey, companyName, followDate, type, contactPerson, notes, nextDate, loggedBy, loggedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [key, s(req.body?.company).slice(0, 255) || null, followDate, type, s(req.body?.contactPerson).slice(0, 255) || null, notes, nextDate || null, byName(user), new Date().toISOString()]);
+        const promisedAmount = req.body?.promisedAmount === undefined || req.body?.promisedAmount === "" || req.body?.promisedAmount === null ? null : Number(req.body.promisedAmount);
+        const promisedDate = s(req.body?.promisedDate);
+        if (promisedAmount !== null && !(Number.isFinite(promisedAmount) && promisedAmount > 0))
+            throw new BadRequest("Promised amount must be more than 0.");
+        if (promisedAmount !== null && (!isDate(promisedDate) || promisedDate < followDate))
+            throw new BadRequest("Pick the date the payment was promised for (on or after the follow-up date).");
+        if (promisedAmount === null && promisedDate)
+            throw new BadRequest("Enter the promised amount, or clear the promised date.");
+        const [result] = await db.query("INSERT INTO `companyfollowuplog` (rowKey, companyName, followDate, type, contactPerson, notes, nextDate, loggedBy, loggedAt, promisedAmount, promisedDate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [key, s(req.body?.company).slice(0, 255) || null, followDate, type, s(req.body?.contactPerson).slice(0, 255) || null, notes, nextDate || null, byName(user), new Date().toISOString(), promisedAmount === null ? null : round2(promisedAmount), promisedAmount === null ? null : promisedDate]);
         return { ok: true, id: result.insertId };
+    }));
+    // Upcoming Payments (owner, 18-Dec-2026): every promised payment from the follow-up log, with what the company has
+    // paid since the follow-up (Tally receipts of both groups, matched to the company like the Sales Report). Received when
+    // that covers the promise; Missed when the promised date has passed without it.
+    app.get("/api/company-promises", deps.requireAuth, handle(async (db) => {
+        await logReady(db);
+        const today = indiaToday();
+        const [promises] = await db.query(`SELECT ${logCols} FROM \`companyfollowuplog\` WHERE promisedAmount IS NOT NULL ORDER BY promisedDate, id`);
+        const list = promises;
+        if (!list.length)
+            return { today, rows: [] };
+        const from = list.map((p) => p.followDate).sort()[0];
+        const paid = new Map();
+        for (const group of Object.keys(TARGET_GROUPS)) {
+            const { base, settings } = await monthTargets(db, group, [today.slice(0, 7), FIRST_TARGET_MONTH].sort()[1], today);
+            const { of } = partiesOf(base, settings, group);
+            const [receipts] = await db.query("SELECT party, DATE_FORMAT(receiptDate, '%Y-%m-%d') AS d, SUM(collection) AS amount FROM `salesreceipts` WHERE grp = ? AND receiptDate BETWEEN ? AND ? GROUP BY party, d", [group, from, today]);
+            for (const r of receipts) {
+                const key = of(r.party)?.rowKey;
+                if (!key)
+                    continue;
+                paid.set(key, [...(paid.get(key) || []), { d: r.d, amount: Number(r.amount || 0) }]);
+            }
+        }
+        const rows = list.map((p) => {
+            const received = round2((paid.get(p.key) || []).filter((r) => r.d >= p.followDate).reduce((t, r) => t + r.amount, 0));
+            const amount = Number(p.promisedAmount);
+            const later = list.some((q) => q.key === p.key && q.id > p.id); // a newer promise of the same company replaces this one
+            const status = received >= amount - 1 ? "Received" : later ? "Replaced" : p.promisedDate < today ? "Missed" : p.promisedDate === today ? "Due today" : "Upcoming";
+            return { ...p, promisedAmount: amount, received, status };
+        });
+        return { today, rows };
     }));
     // Only the person who logged an entry can remove it.
     app.post("/api/company-followup-log/delete", deps.requireAuth, handle(async (db, req, user) => {
