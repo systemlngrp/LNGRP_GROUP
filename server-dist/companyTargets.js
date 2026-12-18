@@ -471,6 +471,123 @@ export function registerCompanyTargets(app, deps) {
         }
         return saveOpenings(db, prepared, byName(user));
     }));
+    // Weekly targets (owner, 18-Dec-2026; old "Weekly Target Sheet" tab): both groups together, weeks 1-7, 8-14, 15-21, 22-end.
+    // Sales target of a week = month targets of the ticked dealing persons ÷ 4, plus what earlier weeks fell short; the
+    // collection target is typed per week (kept in `weeklytargets`) and also carries the shortfall forward.
+    const weekOf = (day) => (day <= 7 ? 0 : day <= 14 ? 1 : day <= 21 ? 2 : 3);
+    const personKey = (value) => { const first = s(value).toUpperCase().split(/\s+/)[0] || ""; if (first === "BANAJIT")
+        return "BANJIT"; return first === "PARTY" ? "PARTY WITHOUT ORDER" : first; };
+    let weeklyReady = null;
+    const ensureWeekly = (db) => (weeklyReady ||= db.query(`CREATE TABLE IF NOT EXISTS \`weeklytargets\` (
+    \`month\` VARCHAR(7) NOT NULL, \`week\` TINYINT NOT NULL, \`collectionTarget\` DECIMAL(15,2) NOT NULL DEFAULT 0, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
+    PRIMARY KEY (\`month\`, \`week\`)) DEFAULT CHARSET=utf8mb4`).catch((error) => { weeklyReady = null; throw error; }));
+    app.get("/api/weekly-targets", deps.requireAuth, handle(async (db, req) => {
+        await ensureWeekly(db);
+        await ensureReceiptTable(db);
+        const today = indiaToday();
+        const month = s(req.query.month) || today.slice(0, 7);
+        if (!isMonth(month) || month < "2025-04" || month > today.slice(0, 7))
+            throw new BadRequest("Choose a month from Apr 2025 to this month.");
+        const ticked = [].concat(req.query.person ?? []).map(personKey).filter(Boolean);
+        const from = `${month}-01`;
+        const to = lastDay(month);
+        const persons = new Set();
+        const target = new Map();
+        const sales = new Map();
+        const add = (map, person, week, value) => { const list = map.get(person) || [0, 0, 0, 0]; list[week] += value; map.set(person, list); };
+        let withGst = true;
+        let creditNotes = true;
+        for (const group of Object.keys(TARGET_GROUPS)) {
+            const { base, settings, rows } = await monthTargets(db, group, month < FIRST_TARGET_MONTH ? FIRST_TARGET_MONTH : month, today);
+            if (group === "LNKI-LNCB") {
+                withGst = settings.withGst;
+                creditNotes = settings.creditNotes;
+            }
+            if (month >= FIRST_TARGET_MONTH)
+                for (const row of rows) {
+                    const person = personKey(row.person) || "NO PERSON";
+                    persons.add(person);
+                    target.set(person, (target.get(person) || 0) + Number(row.target || 0));
+                }
+            const { of } = partiesOf(base, settings);
+            const [lines] = await db.query(`SELECT party, entryType AS type, DAY(voucherDate) AS d, SUM(${settings.withGst ? "voucherTotal" : "itemValue"}) AS total FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType, d`, [TARGET_GROUPS[group], from, to]);
+            for (const line of lines) {
+                if (line.type === "Credit Note" && !settings.creditNotes)
+                    continue;
+                const party = of(line.party);
+                if (!party)
+                    continue;
+                const person = personKey(party.person) || "NO PERSON";
+                persons.add(person);
+                add(sales, person, weekOf(Number(line.d)), (line.type === "Credit Note" ? -1 : 1) * Number(line.total || 0));
+            }
+        }
+        // Collections: the receipt tab's own DEALING PERSON column, as the old sheet. SUSPENSE is always counted (as the old
+        // sheet); GST REFUNDABLE is shown on its own line.
+        const [receipts] = await db.query("SELECT party, dealingPerson, DAY(receiptDate) AS d, SUM(collection) AS total FROM `salesreceipts` WHERE receiptDate BETWEEN ? AND ? GROUP BY party, dealingPerson, d", [from, to]);
+        const collected = new Map();
+        let suspense = [0, 0, 0, 0];
+        let gstRefundable = 0;
+        for (const line of receipts) {
+            const key = nameKey(line.party);
+            const value = Number(line.total || 0);
+            const week = weekOf(Number(line.d));
+            if (key === "gstrefundable") {
+                gstRefundable += value;
+                continue;
+            }
+            if (key === "suspense") {
+                suspense[week] += value;
+                continue;
+            }
+            const person = personKey(line.dealingPerson) || "NO PERSON";
+            persons.add(person);
+            add(collected, person, week, value);
+        }
+        const chosen = ticked.length ? ticked : ["BIKRAM", "BHASKAR", "BANJIT"];
+        const sum4 = (map) => [0, 1, 2, 3].map((week) => round2(chosen.reduce((total, person) => total + (map.get(person)?.[week] || 0), 0)));
+        const salesDone = sum4(sales);
+        const collectedDone = sum4(collected).map((value, week) => round2(value + suspense[week]));
+        const monthTarget = round2(chosen.reduce((total, person) => total + (target.get(person) || 0), 0));
+        // Collection targets of the month, else the latest month before it.
+        const [stored] = await db.query("SELECT month, week, collectionTarget FROM `weeklytargets` WHERE month = (SELECT MAX(month) FROM `weeklytargets` WHERE month <= ?) ORDER BY week", [month]);
+        const storedList = stored;
+        const collectionTargets = [0, 1, 2, 3].map((week) => Number(storedList.find((row) => Number(row.week) === week + 1)?.collectionTarget || 0));
+        const day = month === today.slice(0, 7) ? Number(today.slice(8, 10)) : 31;
+        const started = [0, 1, 2, 3].map((week) => day >= [1, 8, 15, 22][week]);
+        const carry = (base, done) => {
+            const out = [];
+            let short = 0;
+            for (let week = 0; week < 4; week++) {
+                const weekTarget = round2(base[week] + short);
+                const gap = started[week] ? round2(done[week] - weekTarget) : 0;
+                out.push({ target: weekTarget, done: done[week], gap });
+                short = started[week] && gap < 0 ? -gap : 0;
+            }
+            return out;
+        };
+        return {
+            month, today, persons: Array.from(persons).sort(), chosen, monthTarget, withGst, creditNotes,
+            targetsFrom: FIRST_TARGET_MONTH, collectionFrom: s(storedList[0]?.month), collectionTargets,
+            sales: carry([0, 1, 2, 3].map(() => round2(monthTarget / 4)), salesDone), collection: carry(collectionTargets, collectedDone),
+            gstRefundable: round2(gstRefundable),
+        };
+    }));
+    app.post("/api/weekly-targets", deps.requireAuth, handle(async (db, req, user) => {
+        await ensureWeekly(db);
+        const month = s(req.body?.month);
+        if (!isMonth(month))
+            throw new BadRequest("Month is not valid.");
+        const values = Array.isArray(req.body?.collectionTargets) ? req.body.collectionTargets : [];
+        if (values.length !== 4)
+            throw new BadRequest("Send the four weekly collection targets.");
+        const amounts = values.map((value, index) => { const n = Number(value); if (!Number.isFinite(n) || n < 0 || n > 1e12)
+            throw new BadRequest(`Week ${index + 1}: not a valid amount.`); return round2(n); });
+        const at = new Date().toISOString();
+        const by = byName(user);
+        await db.query("INSERT INTO `weeklytargets` (month, week, collectionTarget, updatedBy, updatedAt) VALUES ? ON DUPLICATE KEY UPDATE collectionTarget = VALUES(collectionTarget), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)", [amounts.map((amount, index) => [month, index + 1, amount, by, at])]);
+        return { ok: true };
+    }));
     app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
         const group = groupOf(req.query.group);
         const kind = s(req.query.kind) === "settings" ? "settings" : "target";
