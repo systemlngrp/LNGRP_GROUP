@@ -1,5 +1,6 @@
 import { ensureSalesAnalysisTable } from "./salesAnalysis.js";
 import { ensureReceiptTable } from "./salesReceipts.js";
+import { duesOn, ensureOpeningTable, openingKey, openingsOn, prepareOpenings, saveOpenings } from "./salesOpenings.js";
 export const TARGET_GROUPS = { "LNKI-LNCB": ["Unit-I", "Unit-II", "LNKI"], LNPI: ["LNPI"] };
 /** Targets are kept from this month on. */
 export const FIRST_TARGET_MONTH = "2026-12";
@@ -400,10 +401,59 @@ export function registerCompanyTargets(app, deps) {
             for (const field of ["colDay", "colMonth", "colYtd"])
                 row[field] = round2(row[field] + Number(line[field] || 0));
         }
+        // Dues (owner, 18-Dec-2026): for the whole group, from the latest opening balance on or before the date.
+        const own = (key) => OWN_FIRMS.some((firm) => key.startsWith(firm));
+        const [termRows] = await db.query("SELECT name, paymentTerms FROM `companies`");
+        const terms = new Map();
+        for (const row of termRows) {
+            const days = parseInt(s(row.paymentTerms), 10);
+            if (Number.isFinite(days))
+                terms.set(openingKey(row.name), days);
+        }
+        const due = await duesOn(db, { group, firms: TARGET_GROUPS[group], date, openings: await openingsOn(db, group, date), termsOf: (key) => terms.get(key) ?? 0, own });
+        if (due.ready) {
+            const zero = { dues: 0, notDue: 0, overdue: 0, overdue7: 0, onAccount: 0 };
+            for (const row of byKey.values())
+                Object.assign(row, zero);
+            for (const [key, value] of due.rows) {
+                const party = of(value.name);
+                if (!party)
+                    continue;
+                let row = byKey.get(party.rowKey);
+                if (!row) {
+                    row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, target: 0, ...blank, ...zero };
+                    byKey.set(party.rowKey, row);
+                }
+                for (const field of ["dues", "notDue", "overdue", "overdue7", "onAccount"])
+                    row[field] = round2((row[field] || 0) + value[field]);
+                row.terms = value.terms;
+            }
+        }
         return {
+            dues: { ready: due.ready, reason: due.reason, openingDate: due.openingDate, salesFrom: due.salesFrom },
             group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
             receiptsUpTo: s(latest?.last), receiptsSynced: s(latest?.synced), targetsFrom: FIRST_TARGET_MONTH, days: workingDays(month, date), rows: Array.from(byKey.values()),
         };
+    }));
+    // Opening balances by group and as-on date (server/salesOpenings.ts).
+    app.get("/api/sales-openings", deps.requireAuth, handle(async (db, req) => {
+        const group = groupOf(req.query.group || "LNKI-LNCB");
+        await ensureOpeningTable(db);
+        const [dates] = await db.query("SELECT DATE_FORMAT(asOn, '%Y-%m-%d') AS asOn, COUNT(*) AS companies, SUM(openingBalance) AS opening FROM `salesopenings` WHERE grp = ? GROUP BY asOn ORDER BY asOn", [group]);
+        const list = dates;
+        const asOn = s(req.query.asOn) || s(list[list.length - 1]?.asOn);
+        const [rows] = asOn ? await db.query("SELECT nameKey AS `key`, companyName AS company, openingBalance AS opening, openingOverdue AS overdue, paymentTerms AS terms, source, updatedBy, updatedAt FROM `salesopenings` WHERE grp = ? AND asOn = ? ORDER BY companyName", [group, asOn]) : [[]];
+        return { group, asOn, dates: list, rows };
+    }));
+    app.post("/api/sales-openings", deps.requireAuth, handle(async (db, req, user) => {
+        let prepared;
+        try {
+            prepared = prepareOpenings(req.body);
+        }
+        catch (error) {
+            throw new BadRequest(error.message);
+        }
+        return saveOpenings(db, prepared, byName(user));
     }));
     app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
         const group = groupOf(req.query.group);

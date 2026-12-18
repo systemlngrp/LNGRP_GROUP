@@ -1,3 +1,4 @@
+import { prepareOpenings, saveOpenings } from "./salesOpenings.js";
 import { ensureReceiptTable, prepareReceipts, RECEIPT_COLUMNS } from "./salesReceipts.js";
 /** For now only the System Admin login (same rule as the menu, src/auth/AuthContext.tsx). */
 export const canView = (user) => user?.status === "Active" && user?.role === "Admin" && [user?.userId, user?.email].some((value) => s(value).toLowerCase() === "system.lngrp.in");
@@ -300,6 +301,25 @@ export function registerSalesAnalysis(app, deps) {
                 conn.release();
             }
             return res.json({ ok: true, group: prepared.group, receipts: prepared.rows.length, collection: prepared.total });
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
+    // Opening balances of one group and date (server/salesOpenings.ts), e.g. from the sheet's COMPANY DETAILS tabs.
+    app.post("/api/tally-sync/sales-openings", uploadGuard, async (req, res) => {
+        let prepared;
+        try {
+            prepared = prepareOpenings(req.body);
+        }
+        catch (error) {
+            return res.status(400).json({ error: error.message });
+        }
+        try {
+            const db = await deps.getPool();
+            if (!db)
+                return res.status(500).json({ error: "DB connection not available" });
+            return res.json(await saveOpenings(db, prepared, "Sync"));
         }
         catch (error) {
             return res.status(500).json({ error: error.message });
