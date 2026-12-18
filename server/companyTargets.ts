@@ -685,6 +685,59 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return { ok: true, key, ...row, updatedAt: at };
   }));
 
+  // Follow-up Log (owner, 18-Dec-2026): a child table of the company, many entries per company (call, email, visit or
+  // WhatsApp), each with an optional next follow-up date. Keyed like companyfollowups ("c:<companies.id>" or "p:<name>").
+  const LOG_TYPES = ["Call", "Email", "Visit", "WhatsApp"];
+  let logTable: Promise<void> | null = null;
+  const logReady = (db: mysql.Pool) => (logTable ||= db.query(
+    "CREATE TABLE IF NOT EXISTS `companyfollowuplog` (id BIGINT AUTO_INCREMENT PRIMARY KEY, rowKey VARCHAR(191) NOT NULL, companyName VARCHAR(255), followDate DATE NOT NULL, type VARCHAR(20) NOT NULL, contactPerson VARCHAR(255), notes TEXT, nextDate DATE NULL, loggedBy VARCHAR(255), loggedAt VARCHAR(40), KEY idx_companyfollowuplog (rowKey, followDate)) DEFAULT CHARSET=utf8mb4",
+  ).then(() => undefined).catch((error) => { logTable = null; throw error; }));
+  const logCols = "id, rowKey AS `key`, companyName AS company, DATE_FORMAT(followDate, '%Y-%m-%d') AS followDate, type, contactPerson, notes, DATE_FORMAT(nextDate, '%Y-%m-%d') AS nextDate, loggedBy, loggedAt";
+  app.get("/api/company-followup-log", deps.requireAuth, handle(async (db, req) => {
+    await logReady(db);
+    const key = s(req.query.key).slice(0, 191);
+    if (!key) throw new BadRequest("Company is missing.");
+    const [rows] = await db.query(`SELECT ${logCols} FROM \`companyfollowuplog\` WHERE rowKey = ? ORDER BY followDate DESC, id DESC`, [key]);
+    return { rows };
+  }));
+  // Latest entry per company: its date and its next follow-up date, for the Last / Next due columns.
+  app.get("/api/company-followup-log/summary", deps.requireAuth, handle(async (db) => {
+    await logReady(db);
+    const [rows] = await db.query(
+      `SELECT l.rowKey AS \`key\`, DATE_FORMAT(l.followDate, '%Y-%m-%d') AS lastDate, l.type AS lastType, DATE_FORMAT(l.nextDate, '%Y-%m-%d') AS nextDate,
+         (SELECT COUNT(*) FROM \`companyfollowuplog\` n WHERE n.rowKey = l.rowKey) AS entries
+       FROM \`companyfollowuplog\` l
+       WHERE l.id = (SELECT y.id FROM \`companyfollowuplog\` y WHERE y.rowKey = l.rowKey ORDER BY y.followDate DESC, y.id DESC LIMIT 1)`);
+    return { rows };
+  }));
+  app.post("/api/company-followup-log", deps.requireAuth, handle(async (db, req, user) => {
+    await logReady(db);
+    const key = s(req.body?.key).slice(0, 191);
+    const followDate = s(req.body?.followDate); const nextDate = s(req.body?.nextDate); const type = s(req.body?.type);
+    if (!key) throw new BadRequest("Company is missing.");
+    if (!isDate(followDate) || followDate > indiaToday()) throw new BadRequest("Pick the follow-up date (today or earlier).");
+    if (!LOG_TYPES.includes(type)) throw new BadRequest("Pick Call, Email, Visit or WhatsApp.");
+    if (nextDate && (!isDate(nextDate) || nextDate < followDate)) throw new BadRequest("Next follow-up date must be on or after the follow-up date.");
+    const notes = s(req.body?.notes).slice(0, 4000);
+    if (!notes) throw new BadRequest("Write what was discussed.");
+    const [result] = await db.query(
+      "INSERT INTO `companyfollowuplog` (rowKey, companyName, followDate, type, contactPerson, notes, nextDate, loggedBy, loggedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [key, s(req.body?.company).slice(0, 255) || null, followDate, type, s(req.body?.contactPerson).slice(0, 255) || null, notes, nextDate || null, byName(user), new Date().toISOString()]);
+    return { ok: true, id: (result as any).insertId };
+  }));
+  // Only the person who logged an entry can remove it.
+  app.post("/api/company-followup-log/delete", deps.requireAuth, handle(async (db, req, user) => {
+    await logReady(db);
+    const id = Number(req.body?.id);
+    if (!Number.isInteger(id) || id <= 0) throw new BadRequest("Entry is missing.");
+    const [found] = await db.query("SELECT loggedBy FROM `companyfollowuplog` WHERE id = ?", [id]);
+    const row = (found as any[])[0];
+    if (!row) throw new BadRequest("This entry is already removed.");
+    if (s(row.loggedBy) !== byName(user)) throw new BadRequest(`Only ${row.loggedBy || "the person who logged it"} can remove this entry.`);
+    await db.query("DELETE FROM `companyfollowuplog` WHERE id = ?", [id]);
+    return { ok: true };
+  }));
+
   app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
     const group = groupOf(req.query.group);
     const kind = s(req.query.kind) === "settings" ? "settings" : "target";
