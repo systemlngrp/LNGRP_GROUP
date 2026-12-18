@@ -206,6 +206,7 @@ const PendingPhpLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLo
 const PendingPlateLoadingTallyPosting = lazy(() => import("./pages/PendingLinkedLoadingTally").then((module) => ({ default: module.PendingPlateLoadingTallyPosting })));
 const PendingLoadingWastage = lazy(() => import("./pages/PendingLoadingWastage").then((module) => ({ default: module.PendingLoadingWastage })));
 const PendingInvoicing = lazy(() => import("./pages/PendingInvoicing").then((module) => ({ default: module.PendingInvoicing })));
+const WastageSoldReport = lazy(() => import("./pages/WastageSoldReport").then((module) => ({ default: module.WastageSoldReport })));
 const DailyConsumablesItemized = lazy(() => import("./pages/DailyConsumablesItemized").then((module) => ({ default: module.DailyConsumablesItemized })));
 const MfjTallyPosted = lazy(() => import("./pages/MfjTallyPosted").then((module) => ({ default: module.MfjTallyPosted })));
 const MrrTallyPosted = lazy(() => import("./pages/MrrTallyPosted").then((module) => ({ default: module.MrrTallyPosted })));
@@ -607,6 +608,7 @@ export default function App() {
           <Route path="reports/other-consumables-inventory" element={<OtherConsumablesInventoryReport />} />
           <Route path="reports/erp-wise-reel-stock" element={<ErpWiseReelStockReport />} />
           <Route path="reports/fg-stock" element={<FGStockReport />} />
+          <Route path="reports/wastage-sold" element={<WastageSoldReport />} />
           <Route path="reports/live-stock" element={<LiveStockReport />} />
           <Route path="reports/live-stock/job-wise" element={<JobwiseFgStock />} />
           <Route path="reports/job-wise-tracker" element={<JobWiseTracker />} />
