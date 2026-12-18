@@ -66,6 +66,7 @@ const AiKnowledgeBase = lazy(() => import("./pages/AiKnowledgeBase").then((modul
 const PasswordMaster = lazy(() => import("./pages/PasswordMaster").then((module) => ({ default: module.PasswordMaster })));
 const CompanyTargets = lazy(() => import("./pages/CompanyTargets").then((module) => ({ default: module.CompanyTargets })));
 const SalesReport = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.SalesReport })));
+const OpeningBalances = lazy(() => import("./pages/OpeningBalances").then((module) => ({ default: module.OpeningBalances })));
 const TargetSettings = lazy(() => import("./pages/TargetSettings").then((module) => ({ default: module.TargetSettings })));
 const SalesAnalysis = lazy(() => import("./pages/SalesAnalysis").then((module) => ({ default: module.SalesAnalysis })));
 const TaskTagsMaster = lazy(() => import("./pages/TaskTagsMaster").then((module) => ({ default: module.TaskTagsMaster })));
@@ -344,6 +345,7 @@ export default function App() {
           <Route path="sales-analysis" element={<SalesAnalysis />} />
           <Route path="sales-analysis/targets" element={<CompanyTargets />} />
           <Route path="sales-analysis/report" element={<SalesReport />} />
+          <Route path="sales-analysis/openings" element={<OpeningBalances />} />
           <Route path="sales-analysis/target-settings" element={<TargetSettings />} />
           <Route path="vendors/rate-list" element={<VendorRateList />} />
           <Route path="vendors/approval-history" element={<ApprovalHistory />} />

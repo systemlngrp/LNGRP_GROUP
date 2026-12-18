@@ -1,3 +1,4 @@
+import { prepareOpenings, saveOpenings } from "./salesOpenings.js";
 import type { Express, Request, RequestHandler } from "express";
 import type mysql from "mysql2/promise";
 import { ensureReceiptTable, prepareReceipts, RECEIPT_COLUMNS } from "./salesReceipts.js";
@@ -306,6 +307,19 @@ export function registerSalesAnalysis(app: Express, deps: Deps) {
         conn.release();
       }
       return res.json({ ok: true, group: prepared.group, receipts: prepared.rows.length, collection: prepared.total });
+    } catch (error) {
+      return res.status(500).json({ error: (error as Error).message });
+    }
+  });
+
+  // Opening balances of one group and date (server/salesOpenings.ts), e.g. from the sheet's COMPANY DETAILS tabs.
+  app.post("/api/tally-sync/sales-openings", uploadGuard, async (req, res) => {
+    let prepared: ReturnType<typeof prepareOpenings>;
+    try { prepared = prepareOpenings(req.body); } catch (error) { return res.status(400).json({ error: (error as Error).message }); }
+    try {
+      const db = await deps.getPool();
+      if (!db) return res.status(500).json({ error: "DB connection not available" });
+      return res.json(await saveOpenings(db, prepared, "Sync"));
     } catch (error) {
       return res.status(500).json({ error: (error as Error).message });
     }

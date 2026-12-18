@@ -31,6 +31,7 @@ import {
   SlidersHorizontal,
   Target,
   Table2,
+  Landmark,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -478,6 +479,7 @@ export const NAVIGATION: NavGroup[] = [
     items: [
       { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
       { name: "Sales Report", href: "/sales-analysis/report", icon: Table2 },
+      { name: "Opening Balances", href: "/sales-analysis/openings", icon: Landmark },
       { name: "Targets", href: "/sales-analysis/targets", icon: Target },
       { name: "Target Settings", href: "/sales-analysis/target-settings", icon: SlidersHorizontal },
     ],
