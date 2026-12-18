@@ -17,8 +17,12 @@ type Deps = {
   getRequestUser: (req: Request) => Promise<any>;
 };
 
-/** For now only the System Admin login (same rule as the menu, src/auth/AuthContext.tsx). */
-export const canView = (user: any) => user?.status === "Active" && user?.role === "Admin" && [user?.userId, user?.email].some((value) => s(value).toLowerCase() === "system.lngrp.in");
+/** Sales Analysis data (owner, 18-Dec-2026): every active Admin, or anyone with at least one Sales Analysis page ticked in
+ *  Users (same rule as the menu, src/auth/AuthContext.tsx). The ticks choose the pages; the data behind them is shared. */
+const salesTicks = (user: any) => { let list = user?.menuAccess; if (typeof list === "string") { try { list = JSON.parse(list); } catch { list = list.split(","); } } return (Array.isArray(list) ? list : []).map(s); };
+export const canView = (user: any) => user?.status === "Active" && (user?.role === "Admin" || salesTicks(user).some((key: string) => key === "/sales-analysis" || key.startsWith("/sales-analysis/")));
+/** Uploading the registers stays with the System Admin login (the Apps Script signs in with it). */
+const canUpload = (user: any) => user?.status === "Active" && user?.role === "Admin" && [user?.userId, user?.email].some((value) => s(value).toLowerCase() === "system.lngrp.in");
 
 export const SALES_ANALYSIS_FIRMS = ["Unit-I", "Unit-II", "LNKI", "LNPI"];
 const MONTHS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"];
@@ -276,7 +280,7 @@ export function registerSalesAnalysis(app: Express, deps: Deps) {
     if (req.header("x-tally-sync-secret")) return deps.tallySyncSecretGuard(req, res, next);
     return deps.requireAuth(req, res, () => {
       deps.getRequestUser(req)
-        .then((user) => (canView(user) ? next() : res.status(403).json({ error: "This login is not allowed to update Sales Analysis." })))
+        .then((user) => (canUpload(user) ? next() : res.status(403).json({ error: "This login is not allowed to update Sales Analysis." })))
         .catch((error) => res.status(500).json({ error: (error as Error).message }));
     });
   };

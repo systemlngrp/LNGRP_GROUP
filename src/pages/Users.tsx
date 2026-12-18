@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { SPECIAL_PERMISSIONS, isSpecialPermissionKey } from "../lib/specialPermissions";
 import { useData } from "../hooks/useData";
-import { useAuth } from "../auth/AuthContext";
+import { SALES_ANALYSIS_PATH, useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { Machine, Setting, User } from "../types";
 import { isUserAssignedToMachine } from "../lib/userMachineAccess";
@@ -93,7 +93,7 @@ export function Users() {
     return [...configuredRoleOptions, currentRole].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
   }, [configuredRoleOptions, editingId, users]);
   const allMenuItems = useMemo<MenuAccessGroup[]>(() => {
-    return NAVIGATION.filter((group) => group.section !== "Sales Analysis").map((group) => { // Sales Analysis: System Admin only, no tick
+    return NAVIGATION.map((group) => {
       const parents: MenuAccessParent[] = [];
       let directParent: MenuAccessParent | null = null;
 
@@ -348,7 +348,12 @@ export function Users() {
     paginatedItems: paginatedUsers,
   } = useClientPagination(columnSortedUsers, 25);
 
-  const selectedMenuAccess = useMemo(() => new Set(formData.menuAccess), [formData.menuAccess]);
+  // Sales Analysis (owner, 18-Dec-2026): every Admin sees all of it, so for an Admin its ticks show ticked and locked.
+  // Anyone else only with the pages ticked here by hand; Select All leaves them out.
+  const isSalesKey = (key: string) => key === SALES_ANALYSIS_PATH || key.startsWith(`${SALES_ANALYSIS_PATH}/`);
+  const salesLocked = formData.role === "Admin";
+  const salesKeys = useMemo(() => (NAVIGATION.find((group) => group.section === "Sales Analysis")?.items || []).flatMap((item: any) => ("items" in item ? item.items.map((child: any) => child.href) : [item.href])), []);
+  const selectedMenuAccess = useMemo(() => new Set([...formData.menuAccess, ...(salesLocked ? salesKeys : [])]), [formData.menuAccess, salesLocked, salesKeys]);
 
   const getParentKeys = (parent: MenuAccessParent) => parent.children.map((child) => child.key);
   const getGrandParentKeys = (group: MenuAccessGroup) => group.parents.flatMap(getParentKeys);
@@ -371,7 +376,7 @@ export function Users() {
   const areSomeSelected = (keys: string[]) => keys.some((key) => selectedMenuAccess.has(key));
 
   const setAllMenus = () => {
-    const keys = allMenuItems.flatMap(getGrandParentKeys);
+    const keys = allMenuItems.flatMap(getGrandParentKeys).filter((key) => !isSalesKey(key) || formData.menuAccess.includes(key));
     // Special permissions are kept; they are ticked on their own.
     setFormData((prev) => ({ ...prev, menuAccess: Array.from(new Set([...keys, ...prev.menuAccess.filter(isSpecialPermissionKey)])) }));
   };
@@ -606,6 +611,7 @@ export function Users() {
                   const groupKeys = getGrandParentKeys(group);
                   const groupChecked = areAllSelected(groupKeys);
                   const groupPartial = !groupChecked && areSomeSelected(groupKeys);
+                  const locked = isViewMode || (salesLocked && group.section === "Sales Analysis");
 
                   return (
                     <div key={group.section} className="bg-white border border-black rounded p-2">
@@ -614,17 +620,18 @@ export function Users() {
                           <IndeterminateCheckbox
                             checked={groupChecked}
                             indeterminate={groupPartial}
-                            disabled={isViewMode}
+                            disabled={locked}
                             onChange={(e) => toggleMenuKeys(groupKeys, e.target.checked)}
                           />
                           <span className="truncate">{group.section}</span>
+                          {group.section === "Sales Analysis" ? <span className="normal-case font-semibold text-slate-600">{salesLocked ? "· Admins always see all of it" : "· only the pages ticked here; not part of Select All"}</span> : null}
                         </label>
                         <button
                           type="button"
                           onClick={() => removeMenuKeys(groupKeys)}
                           title="Clear"
                           aria-label={`Clear ${group.section}`}
-                          disabled={isViewMode}
+                          disabled={locked}
                           className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-black bg-white text-black hover:bg-slate-100 disabled:opacity-50"
                         >
                           <Eraser size={13} />
@@ -649,7 +656,7 @@ export function Users() {
                                   <IndeterminateCheckbox
                                     checked={parentChecked}
                                     indeterminate={parentPartial}
-                                    disabled={isViewMode}
+                                    disabled={locked}
                                     onChange={(e) => toggleMenuKeys(parentKeys, e.target.checked)}
                                   />
                                   <span className="truncate">{parentLabel}</span>
@@ -659,7 +666,7 @@ export function Users() {
                                   onClick={() => removeMenuKeys(parentKeys)}
                                   title="Clear"
                                   aria-label={`Clear ${parentLabel}`}
-                                  disabled={isViewMode}
+                                  disabled={locked}
                                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-black bg-white text-black hover:bg-slate-100 disabled:opacity-50"
                                 >
                                   <Eraser size={13} />
@@ -673,7 +680,7 @@ export function Users() {
                                       <input
                                         type="checkbox"
                                         checked={checked}
-                                        disabled={isViewMode}
+                                        disabled={locked}
                                         onChange={(e) => toggleMenuKeys([child.key], e.target.checked)}
                                       />
                                       <span className="min-w-0 break-words leading-tight">{child.name}</span>
