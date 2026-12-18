@@ -1,7 +1,7 @@
 import { prepareOpenings, saveOpenings } from "./salesOpenings.js";
 import type { Express, Request, RequestHandler } from "express";
 import type mysql from "mysql2/promise";
-import { ensureReceiptTable, prepareReceipts, RECEIPT_COLUMNS } from "./salesReceipts.js";
+import { ensureReceiptTable, prepareReceiptRegister, prepareReceipts, RECEIPT_COLUMNS } from "./salesReceipts.js";
 
 // Sales Analysis (owner, 17-Dec-2026): table `salesanalysis` = the item lines of the
 // four Tally registers (Google Sheets 9001-9004), sales and credit notes together.
@@ -315,6 +315,9 @@ export function registerSalesAnalysis(app: Express, deps: Deps) {
       const db = await deps.getPool();
       if (!db) return res.status(500).json({ error: "DB connection not available" });
       await ensureReceiptTable(db);
+      // Once a group's receipts come from the Tally Receipt Registers, the old sheet's tabs are no longer used.
+      const [tally] = await db.query("SELECT 1 FROM `salesreceipts` WHERE `grp` = ? AND `source` = 'tally' LIMIT 1", [prepared.group]);
+      if ((tally as any[]).length) return res.json({ ok: true, skipped: true, group: prepared.group, message: "Not used: receipts of this group now come from the Tally Receipt Registers." });
       const conn = await db.getConnection();
       try {
         await conn.beginTransaction();
@@ -329,6 +332,39 @@ export function registerSalesAnalysis(app: Express, deps: Deps) {
         conn.release();
       }
       return res.json({ ok: true, group: prepared.group, receipts: prepared.rows.length, collection: prepared.total });
+    } catch (error) {
+      return res.status(500).json({ error: (error as Error).message });
+    }
+  });
+
+  // Receipt Register of one firm (server/salesReceipts.ts prepareReceiptRegister): replaces that firm's Tally receipts and,
+  // the first time, the old sheet's receipts of its group, in one transaction.
+  app.post("/api/tally-sync/receipt-register", uploadGuard, async (req, res) => {
+    let prepared: ReturnType<typeof prepareReceiptRegister>;
+    try {
+      prepared = prepareReceiptRegister(req.body, new Date().toISOString());
+    } catch (error) {
+      return res.status(400).json({ error: (error as Error).message });
+    }
+    try {
+      const db = await deps.getPool();
+      if (!db) return res.status(500).json({ error: "DB connection not available" });
+      await ensureReceiptTable(db);
+      const conn = await db.getConnection();
+      try {
+        await conn.beginTransaction();
+        await conn.query("DELETE FROM `salesreceipts` WHERE `firm` = ? AND `source` = 'tally'", [prepared.firm]);
+        await conn.query("DELETE FROM `salesreceipts` WHERE `grp` = ? AND (`source` IS NULL OR `source` = 'sheet')", [prepared.group]);
+        const insert = `INSERT INTO \`salesreceipts\` (${RECEIPT_COLUMNS.map((column) => `\`${column}\``).join(", ")}) VALUES ?`;
+        for (let i = 0; i < prepared.rows.length; i += 500) await conn.query(insert, [prepared.rows.slice(i, i + 500)]);
+        await conn.commit();
+      } catch (error) {
+        await conn.rollback().catch(() => undefined);
+        throw error;
+      } finally {
+        conn.release();
+      }
+      return res.json({ ok: true, firm: prepared.firm, receipts: prepared.receipts, lines: prepared.rows.length, amount: prepared.total });
     } catch (error) {
       return res.status(500).json({ error: (error as Error).message });
     }
