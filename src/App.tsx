@@ -69,6 +69,7 @@ const SalesReport = lazy(() => import("./pages/SalesReport").then((module) => ({
 const SalesPerformance = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.SalesPerformance })));
 const TopCompanies = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.TopCompanies })));
 const OverdueList = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.OverdueList })));
+const ItemSales = lazy(() => import("./pages/ItemSales").then((module) => ({ default: module.ItemSales })));
 const WeeklyTargets = lazy(() => import("./pages/WeeklyTargets").then((module) => ({ default: module.WeeklyTargets })));
 const OpeningBalances = lazy(() => import("./pages/OpeningBalances").then((module) => ({ default: module.OpeningBalances })));
 const TargetSettings = lazy(() => import("./pages/TargetSettings").then((module) => ({ default: module.TargetSettings })));
@@ -352,6 +353,7 @@ export default function App() {
           <Route path="sales-analysis/performance" element={<SalesPerformance />} />
           <Route path="sales-analysis/top-companies" element={<TopCompanies />} />
           <Route path="sales-analysis/overdues" element={<OverdueList />} />
+          <Route path="sales-analysis/items" element={<ItemSales />} />
           <Route path="sales-analysis/weekly-targets" element={<WeeklyTargets />} />
           <Route path="sales-analysis/openings" element={<OpeningBalances />} />
           <Route path="sales-analysis/target-settings" element={<TargetSettings />} />

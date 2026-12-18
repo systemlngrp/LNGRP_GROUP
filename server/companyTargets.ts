@@ -566,6 +566,48 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return { ok: true };
   }));
 
+  // Item-wise sales (owner, 18-Dec-2026; old "ITEM WISE SALES" tabs): each company's items, this month against the
+  // average of the 3 full months before it, last month and the year. Item lines carry no GST, so values are before GST.
+  app.get("/api/sales-items", deps.requireAuth, handle(async (db, req) => {
+    const group = groupOf(req.query.group || "LNKI-LNCB");
+    const today = indiaToday();
+    const date = s(req.query.date) || today;
+    if (!isDate(date) || date > today || date < "2025-04-01") throw new BadRequest("Choose a date from 01-04-2025 to today.");
+    const asked = ([] as unknown[]).concat(req.query.firm ?? []).map(s);
+    const firms = TARGET_GROUPS[group].filter((firm) => !asked.length || asked.includes(firm));
+    if (!firms.length) throw new BadRequest("Firm is not valid.");
+    const month = date.slice(0, 7);
+    const avgFrom = addMonths(month, -3); const previous = addMonths(month, -1);
+    const from = [yearStart(date), `${avgFrom}-01`].sort()[0];
+    const { base, settings } = await monthTargets(db, group, month < FIRST_TARGET_MONTH ? FIRST_TARGET_MONTH : month, today);
+    const { of } = partiesOf(base, settings);
+    const [lines] = await db.query(
+      `SELECT party, itemName AS item, entryType AS type, DATE_FORMAT(voucherDate, '%Y-%m') AS m, voucherDate >= ? AS inYear, SUM(billedQty) AS qty, SUM(itemValue) AS value, MAX(unit) AS unit
+       FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND itemName IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, itemName, entryType, m, inYear`,
+      [yearStart(date), firms, from, date]);
+    const [[first]] = await db.query("SELECT DATE_FORMAT(MIN(voucherDate), '%Y-%m') AS m FROM `salesanalysis` WHERE firm IN (?)", [firms]) as any;
+    const avgMonths = [1, 2, 3].map((n) => addMonths(month, -n)).filter((m) => m >= s(first?.m));
+    const rows = new Map<string, any>();
+    for (const line of lines as any[]) {
+      const party = of(line.party);
+      if (!party) continue;
+      const item = s(line.item);
+      const key = `${party.rowKey}|${item.toLowerCase()}`;
+      let row = rows.get(key);
+      if (!row) { row = { key, company: party.name, person: party.person, ref: party.ref, item, unit: s(line.unit), qty: 0, value: 0, lastQty: 0, lastValue: 0, avgQty: 0, avgValue: 0, ytdQty: 0, ytdValue: 0 }; rows.set(key, row); }
+      const sign = line.type === "Credit Note" ? -1 : 1;
+      if (line.type === "Credit Note" && !settings.creditNotes) continue;
+      const qty = sign * Number(line.qty || 0); const value = sign * Number(line.value || 0);
+      if (line.m === month) { row.qty += qty; row.value += value; }
+      if (line.m === previous) { row.lastQty += qty; row.lastValue += value; }
+      if (avgMonths.includes(line.m)) { row.avgQty += qty / avgMonths.length; row.avgValue += value / avgMonths.length; }
+      if (Number(line.inYear)) { row.ytdQty += qty; row.ytdValue += value; }
+    }
+    const list = Array.from(rows.values()).filter((row) => Math.round(row.value) || Math.round(row.avgValue) || Math.round(row.lastValue) || Math.round(row.ytdValue))
+      .map((row) => { for (const k of ["qty", "value", "lastQty", "lastValue", "avgQty", "avgValue", "ytdQty", "ytdValue"]) row[k] = round2(row[k]); return row; });
+    return { group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: yearStart(date), previous, avgMonths, creditNotes: settings.creditNotes, rows: list };
+  }));
+
   app.get("/api/company-targets/log", deps.requireAuth, handle(async (db, req) => {
     const group = groupOf(req.query.group);
     const kind = s(req.query.kind) === "settings" ? "settings" : "target";
