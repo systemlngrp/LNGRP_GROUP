@@ -20068,6 +20068,41 @@ const isSystemAdminUser = (user: AuthUser | null | undefined) =>
 // The voucher must already be deleted in Tally; the MRR goes back to Pending Tally.
 // Owner, 16-Dec-2026: Tally Posted MFJ › Undo (System Admin). One Tally voucher can hold many
 // jobs (daily MFJ), so the undo covers every processing entry of that voucher.
+// Owner, 18-Dec-2026: Tally Posted Daily Consumables › Undo (System Admin). Voucher must be deleted in Tally first.
+app.post("/api/daily-consumptions/:id/undo-tally", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!isSystemAdminUser(user)) return res.status(403).json({ error: "Only System Admin can undo a Tally posting." });
+  const id = String(req.params.id || "").trim();
+  const reason = String(req.body?.reason || "").trim();
+  if (!reason) return res.status(400).json({ error: "Enter the reason for undoing the Tally posting." });
+  if (req.body?.deletedInTally !== true) return res.status(400).json({ error: "First delete the voucher in Tally, then tick the confirmation." });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    try { await db.query("ALTER TABLE `daily_consumptions` ADD COLUMN `tallyUndoLog` TEXT NULL"); } catch {}
+    const [rows] = await db.query("SELECT * FROM `daily_consumptions` WHERE id = ? LIMIT 1", [id]);
+    const row = (rows as any[])[0];
+    if (!row) return res.status(404).json({ error: "Daily Consumption not found." });
+    const st = String(row.tallyPostingStatus || "").trim().toLowerCase();
+    if (["cancelled", "not applicable"].includes(st) || !String(row.tallyTimestamp || "").trim()) return res.status(409).json({ error: "This Daily Consumption is not posted to Tally." });
+    const who = String(user.name || user.userId || "System Admin");
+    const now = new Date().toISOString();
+    let log: any[] = [];
+    try { const parsed = JSON.parse(String(row.tallyUndoLog || "[]")); if (Array.isArray(parsed)) log = parsed; } catch { log = []; }
+    log.push({ at: now, by: who, reason, tallyTimestamp: row.tallyTimestamp || "", tallyVoucherNo: row.tallyVoucherNo || "", tallyVoucherDate: row.tallyVoucherDate || "", tallyPostingStatus: row.tallyPostingStatus || "" });
+    await db.query(
+      "UPDATE `daily_consumptions` SET tallyPostingStatus = 'Pending', tallyTimestamp = NULL, tallyVoucherNo = NULL, tallyVoucherDate = NULL, tallyVoucherType = NULL, tallyVoucherId = NULL, tallyPostedBy = NULL, tallyPostingError = NULL, tallyPostingRemark = ?, tallyUndoLog = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?",
+      [`Tally posting undone by ${who} on ${now.slice(0, 10)} (was ${row.tallyVoucherNo || "-"}): ${reason}`, JSON.stringify(log), who, now, id],
+    );
+    publishRealtimeDataChange(["daily_consumptions", "daily_consumption_items"]);
+    return res.json({ ok: true, issueNo: row.issueNo || "" });
+  } catch (error) {
+    console.error("[daily undo-tally] failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to undo the Tally posting." });
+  }
+});
+
 app.post("/api/production-processing/undo-tally", async (req, res) => {
   const user = await getRequestUser(req).catch(() => null);
   if (!user) return res.status(401).json({ error: "Unauthorized" });
