@@ -7,7 +7,7 @@ import { SortHeader, useTableSort } from "../lib/tableSort";
 import { formatDate } from "../lib/serial";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { isMeghaTrading } from "../lib/scrapSales";
-import type { Company, Firm, Invoice, InvoiceLineItem } from "../types";
+import type { Company, Firm, Invoice, InvoiceLineItem, MaterialIssue, MaterialIssueReelLine, MaterialReturn, MaterialReturnReelLine } from "../types";
 
 /**
  * Owner, 18-Dec-2026: Report › Wastage Sold – quantity invoiced to Megha Trading (all firms),
@@ -28,6 +28,11 @@ export function WastageSoldReport() {
   const [slips] = useData<any>("loading_slips", [], { firmScope: "all", fields: ["slipNo", "truckNo", "vehicleNo", "companyId", "companyName", "date", "status", "firmId"], storageKey: "wastage-sold-slips" });
   const [companies] = useData<Company>("companies", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
+  // Owner, 18-Dec-2026: reel issued / returned in the same period, to compare with wastage sold.
+  const [issues] = useData<MaterialIssue>("material-issues", [], { firmScope: "all", fields: ["date", "firmId"], storageKey: "wastage-sold-issues" });
+  const [issueReels] = useData<MaterialIssueReelLine>("material-issue-reel-lines", [], { firmScope: "all", fields: ["materialIssueId", "weightKg"], storageKey: "wastage-sold-issue-reels" });
+  const [returns] = useData<MaterialReturn>("material-returns", [], { firmScope: "all", fields: ["date", "firmId"], storageKey: "wastage-sold-returns" });
+  const [returnReels] = useData<MaterialReturnReelLine>("material-return-reel-lines", [], { firmScope: "all", fields: ["materialReturnId", "weightKg"], storageKey: "wastage-sold-return-reels" });
   const [fromDate, setFromDate] = useState(monthStart());
   const [toDate, setToDate] = useState(today());
   const [firmId, setFirmId] = useState("");
@@ -61,6 +66,17 @@ export function WastageSoldReport() {
     return slips.filter((s: any) => (meghaIds.has(s.companyId) || isMeghaTrading(s.companyName)) && String(s.status || "").toLowerCase() !== "cancelled" && !billed.has(s.id) && (!firmId || s.firmId === firmId));
   }, [slips, lines, meghaIds, firmId]);
 
+  const reelByMonth = useMemo(() => {
+    const inRange = (d: string, f: string) => (!fromDate || d >= fromDate) && (!toDate || d <= toDate) && (!firmId || f === firmId);
+    const head = (list: any[]) => new Map(list.filter((x) => inRange(day(x.date), String(x.firmId || ""))).map((x) => [x.id, day(x.date)]));
+    const iss = head(issues as any[]); const ret = head(returns as any[]);
+    const months = new Map<string, { issued: number; returned: number }>();
+    let issued = 0, returned = 0;
+    (issueReels as any[]).forEach((l) => { const d = iss.get(l.materialIssueId); if (!d) return; const w = Number(l.weightKg || 0); issued += w; const m = months.get(d.slice(0, 7)) || { issued: 0, returned: 0 }; m.issued += w; months.set(d.slice(0, 7), m); });
+    (returnReels as any[]).forEach((l) => { const d = ret.get(l.materialReturnId); if (!d) return; const w = Number(l.weightKg || 0); returned += w; const m = months.get(d.slice(0, 7)) || { issued: 0, returned: 0 }; m.returned += w; months.set(d.slice(0, 7), m); });
+    return { issued, returned, net: issued - returned, months };
+  }, [issues, issueReels, returns, returnReels, fromDate, toDate, firmId]);
+
   const itemOptions = useMemo(() => [...new Set(allRows.map((r) => r.item))].sort(), [allRows]);
   const filtered = useMemo(() => {
     const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -90,7 +106,7 @@ export function WastageSoldReport() {
     const data = sorted.map((r) => ({ "Invoice No": r.invoiceNo, "Invoice Date": r.date, Firm: r.firm, "Vehicle No": r.vehicle, "Loading Slip No": r.slipNo, "Wastage Type": r.item, "Quantity (Kg)": r.qty, Rate: r.rate, "Sale Value": Math.round(r.value * 100) / 100, Tally: r.tally }));
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(data), "Wastage Sold");
-    XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(totals.byMonth.map(([m, x]) => ({ Month: monthLabel(m), "Quantity (Kg)": Math.round(x.kg * 100) / 100, "Sale Value": Math.round(x.value * 100) / 100, "Avg Rate": x.kg ? Math.round((x.value / x.kg) * 100) / 100 : 0, Invoices: x.invoices.size }))), "Month-wise");
+    XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(totals.byMonth.map(([m, x]) => ({ Month: monthLabel(m), "Quantity (Kg)": Math.round(x.kg * 100) / 100, "Sale Value": Math.round(x.value * 100) / 100, "Avg Rate": x.kg ? Math.round((x.value / x.kg) * 100) / 100 : 0, Invoices: x.invoices.size, ...(() => { const r = reelByMonth.months.get(m) || { issued: 0, returned: 0 }; const net = r.issued - r.returned; return { "Reel Issued (Kg)": Math.round(r.issued * 100) / 100, "Reel Returned (Kg)": Math.round(r.returned * 100) / 100, "Net Reel Used (Kg)": Math.round(net * 100) / 100, "Wastage %": net > 0 ? Math.round((x.kg / net) * 10000) / 100 : "" }; })() }))), "Month-wise");
     XLSX.writeFile(book, `Wastage_Sold_${fromDate || "all"}_${toDate || "all"}.xlsx`);
   };
 
@@ -107,12 +123,16 @@ export function WastageSoldReport() {
         <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-slate-50"><Download size={14} /> Export Excel</button>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-5">
         {[
           ["Total Sold (Kg)", qtyFmt(totals.kg), "bg-indigo-50 text-indigo-900"],
           ["Sale Value", `₹${money(totals.value)}`, "bg-green-50 text-green-800"],
           ["Avg Rate / Kg", `₹${money(totals.avg)}`, "bg-white"],
           ["Invoices", String(totals.invoices), "bg-white"],
+          ["Reel Issued (Kg)", qtyFmt(reelByMonth.issued), "bg-sky-50 text-sky-900"],
+          ["Reel Returned (Kg)", qtyFmt(reelByMonth.returned), "bg-white"],
+          ["Net Reel Used (Kg)", qtyFmt(reelByMonth.net), "bg-white"],
+          ["Wastage Sold % of Net Reel", reelByMonth.net > 0 ? `${((totals.kg / reelByMonth.net) * 100).toFixed(2)}%` : "-", "bg-rose-50 text-rose-800"],
           ["Loaded, not invoiced", `${notInvoiced.length} slip${notInvoiced.length === 1 ? "" : "s"}`, notInvoiced.length ? "bg-amber-50 text-amber-800" : "bg-white"],
         ].map(([l, v, c]) => <div key={l} className={`rounded-lg border-2 border-black p-3 ${c}`} title={l === "Loaded, not invoiced" ? notInvoiced.map((s: any) => `${s.slipNo} (${formatDate(day(s.date))})`).join(", ") : undefined}><div className="text-[11px] font-black uppercase">{l}</div><div className="text-lg font-black tabular-nums">{v}</div></div>)}
       </div>
@@ -128,8 +148,8 @@ export function WastageSoldReport() {
 
       <div className="rounded border border-black bg-white">
         <button type="button" onClick={() => setShowMonths((v) => !v)} className="w-full border-b border-black px-3 py-2 text-left text-xs font-black uppercase">{showMonths ? "▾" : "▸"} Month-wise summary</button>
-        {showMonths ? <table className="w-full max-w-3xl border-collapse text-xs"><thead><tr className="bg-slate-100">{["Month", "Quantity (Kg)", "Sale Value", "Avg Rate / Kg", "Invoices"].map((h) => <th key={h} className="border border-slate-300 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
-          <tbody>{totals.byMonth.length === 0 ? <tr><td colSpan={5} className="px-2 py-3 text-center text-slate-500">No sales in this period.</td></tr> : totals.byMonth.map(([m, x]) => <tr key={m}><td className="border border-slate-300 px-2 py-1 font-bold">{monthLabel(m)}</td><td className="border border-slate-300 px-2 py-1 text-right">{qtyFmt(x.kg)}</td><td className="border border-slate-300 px-2 py-1 text-right">₹{money(x.value)}</td><td className="border border-slate-300 px-2 py-1 text-right">₹{money(x.kg ? x.value / x.kg : 0)}</td><td className="border border-slate-300 px-2 py-1 text-right">{x.invoices.size}</td></tr>)}</tbody></table> : null}
+        {showMonths ? <table className="w-full border-collapse text-xs"><thead><tr className="bg-slate-100">{["Month", "Wastage Sold (Kg)", "Sale Value", "Avg Rate / Kg", "Invoices", "Reel Issued (Kg)", "Reel Returned (Kg)", "Net Reel Used (Kg)", "Wastage %"].map((h) => <th key={h} className="border border-slate-300 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
+          <tbody>{totals.byMonth.length === 0 ? <tr><td colSpan={9} className="px-2 py-3 text-center text-slate-500">No sales in this period.</td></tr> : totals.byMonth.map(([m, x]) => <tr key={m}><td className="border border-slate-300 px-2 py-1 font-bold">{monthLabel(m)}</td><td className="border border-slate-300 px-2 py-1 text-right">{qtyFmt(x.kg)}</td><td className="border border-slate-300 px-2 py-1 text-right">₹{money(x.value)}</td><td className="border border-slate-300 px-2 py-1 text-right">₹{money(x.kg ? x.value / x.kg : 0)}</td><td className="border border-slate-300 px-2 py-1 text-right">{x.invoices.size}</td>{(() => { const r = reelByMonth.months.get(m) || { issued: 0, returned: 0 }; const net = r.issued - r.returned; return <><td className="border border-slate-300 px-2 py-1 text-right">{qtyFmt(r.issued)}</td><td className="border border-slate-300 px-2 py-1 text-right">{qtyFmt(r.returned)}</td><td className="border border-slate-300 px-2 py-1 text-right font-bold">{qtyFmt(net)}</td><td className="border border-slate-300 px-2 py-1 text-right font-bold text-rose-700">{net > 0 ? `${((x.kg / net) * 100).toFixed(2)}%` : "-"}</td></>; })()}</tr>)}</tbody></table> : null}
       </div>
 
       {loading ? <div className="flex justify-center py-10"><Spinner /></div> : (
