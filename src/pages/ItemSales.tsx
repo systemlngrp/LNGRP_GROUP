@@ -43,11 +43,12 @@ export function ItemSales() {
   const day = Number((data?.date || date).slice(8, 10));
   const month = data?.month || date.slice(0, 7);
   const monthDays = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
-  // Pace: this month so far against the average for the same share of a month.
+  // Pace on quantity (owner, 18-Dec-2026, as the old ITEM WISE SALES tabs): this month's qty so far
+  // against the average qty for the same share of a month. The Rs columns stay for reference only.
   const statusOf = (row: any) => {
-    if (num(row.avgValue) <= 0) return num(row.value) > 0 ? "New" : "-";
-    if (num(row.value) <= 0) return "Not sold";
-    const pace = num(row.value) / ((num(row.avgValue) / monthDays) * day);
+    if (num(row.avgQty) <= 0) return num(row.qty) > 0 ? "New" : "-";
+    if (num(row.qty) <= 0) return "Not sold";
+    const pace = num(row.qty) / ((num(row.avgQty) / monthDays) * day);
     return pace >= 1.1 ? "Up" : pace >= 0.9 ? "On average" : "Down";
   };
   const persons = useMemo(() => Array.from(new Set<string>(rows.map(personOf))).sort(), [rows]);
@@ -64,7 +65,7 @@ export function ItemSales() {
     qty: [`Billed quantity from 01-${month.slice(5, 7)}-${month.slice(0, 4)} to ${dmy(data?.date || date)}.`], value: [`Sales from 01-${month.slice(5, 7)}-${month.slice(0, 4)} to ${dmy(data?.date || date)}.`, basis],
     avgQty: [`Average quantity a month of ${avgText}.`], avgValue: [`Average sales a month of ${avgText}.`, basis],
     lastValue: [`Sales of ${data ? monthLabel(data.previous) : ""}.`, basis], ytdQty: [`Quantity from ${dmy(data?.yearStart || "")}.`], ytdValue: [`Sales from ${dmy(data?.yearStart || "")}.`, basis],
-    status: ["This month so far against the average for the same part of a month:", "Up = 110% or more, On average = 90-110%, Down = below 90%, Not sold = nothing yet this month, New = no sales in the average months."],
+    status: ["Quantity this month so far against the average quantity for the same part of a month (sales in Rs are not used):", "Up = 110% or more, On average = 90-110%, Down = below 90%, Not sold = nothing yet this month, New = no sales in the average months."],
   };
 
   const exportExcel = () => {
