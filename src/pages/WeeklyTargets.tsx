@@ -44,11 +44,11 @@ export function WeeklyTargets() {
   const { label: LABEL, input: INPUT, pill, th: TH, td: TD } = targetStyles;
   const NUM = `${TD} whitespace-nowrap text-right tabular-nums`;
   const persons: string[] = data ? Array.from(new Set([...MAIN, ...data.persons])) : MAIN;
-  const basis = data ? `Sales ${data.withGst ? "with" : "before"} GST${data.creditNotes ? ", minus credit notes" : ""} (Target Settings of LNKI-LNCB), all four firms; dealing person of the company in Companies Master.` : "";
+  const basis = "Gross sales with GST, credit notes not taken off (as the old sheet), all four firms; dealing person of the company in Companies Master.";
   const notes: Record<string, string[]> = {
     colTarget: ["Typed for each week (Save). A new month starts with the latest month's figures."],
     colWeek: ["This week's collection target + what earlier weeks fell short.", "Same as the old sheet's AUTOMATIC REFLECT."],
-    colDone: ["Money received in the week, LNKI-LNCB and LNPI receipt tabs.", "By the DEALING PERSON column of the receipt tab. SUSPENSE is always counted, as in the old sheet; GST REFUNDABLE is shown below."],
+    colDone: ["Money received in the week, LNKI-LNCB and LNPI receipt tabs.", "By the DEALING PERSON column of the receipt tab. As the old sheet: SUSPENSE and LNPI's GST REFUNDABLE always count; LNKI-LNCB's GST REFUNDABLE counts under its dealing person."],
     gap: ["Achieved − Target of the week. Minus = short; the shortfall is added to next week's target.", "Blank until the week has started."],
     salesTarget: ["Month target of the ticked dealing persons (Targets page, both groups) ÷ 4 + what earlier weeks fell short.", data && month < data.targetsFrom ? `Targets are kept from ${monthLabel(data.targetsFrom)}.` : ""],
     salesDone: ["Sales in the week of the ticked dealing persons.", basis],
@@ -105,7 +105,7 @@ export function WeeklyTargets() {
             <tfoot>
               <tr className="bg-yellow-100 font-black"><td className={`${TD} font-black`}>GROSS TOTAL</td><td className={NUM}>{rupees(typed.reduce((s, v) => s + num(v), 0))}</td><td className={TD} /><td className={`${NUM} font-black`}>{rupees(total(data.collection, "done"))}</td><td className={TD} /><td className={NUM}>{rupees(data.monthTarget)}</td><td className={`${NUM} font-black`}>{rupees(total(data.sales, "done"))}</td><td className={TD} /></tr>
               <tr><td className={`${TD} font-bold`}>GST REFUNDABLE</td><td className={TD} /><td className={TD} /><td className={NUM}>{rupees(data.gstRefundable)}</td><td className={TD} colSpan={4} /></tr>
-              <tr className="bg-yellow-100"><td className={`${TD} font-black`}>NET TOTAL</td><td className={TD} /><td className={TD} /><td className={`${NUM} font-black`}>{rupees(total(data.collection, "done") + data.gstRefundable)}</td><td className={TD} colSpan={4} /></tr>
+              <tr className="bg-yellow-100"><td className={`${TD} font-black`}>NET TOTAL</td><td className={TD} /><td className={TD} /><td className={`${NUM} font-black`} title="Gross total + the GST REFUNDABLE not already inside the weeks (the old sheet added it twice)">{rupees(total(data.collection, "done") + data.gstRefundable - data.gstInWeeks)}</td><td className={TD} colSpan={4} /></tr>
             </tfoot>
           </table>
         </div>

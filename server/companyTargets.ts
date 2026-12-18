@@ -487,28 +487,32 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       if (month >= FIRST_TARGET_MONTH) for (const row of rows) { const person = personKey(row.person) || "NO PERSON"; persons.add(person); target.set(person, (target.get(person) || 0) + Number(row.target || 0)); }
       const { of } = partiesOf(base, settings);
       const [lines] = await db.query(
-        `SELECT party, entryType AS type, DAY(voucherDate) AS d, SUM(${settings.withGst ? "voucherTotal" : "itemValue"}) AS total FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType, d`,
+        // As the old sheet (owner, 18-Dec-2026): gross sales with GST, credit notes not taken off.
+        "SELECT party, entryType AS type, DAY(voucherDate) AS d, SUM(voucherTotal) AS total FROM `salesanalysis` WHERE firm IN (?) AND party IS NOT NULL AND entryType = 'Sale' AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType, d",
         [TARGET_GROUPS[group], from, to]);
       for (const line of lines as any[]) {
-        if (line.type === "Credit Note" && !settings.creditNotes) continue;
         const party = of(line.party);
         if (!party) continue;
         const person = personKey(party.person) || "NO PERSON";
         persons.add(person);
-        add(sales, person, weekOf(Number(line.d)), (line.type === "Credit Note" ? -1 : 1) * Number(line.total || 0));
+        add(sales, person, weekOf(Number(line.d)), Number(line.total || 0));
       }
     }
     // Collections: the receipt tab's own DEALING PERSON column, as the old sheet. SUSPENSE is always counted (as the old
     // sheet); GST REFUNDABLE is shown on its own line.
     const [receipts] = await db.query(
-      "SELECT party, dealingPerson, DAY(receiptDate) AS d, SUM(collection) AS total FROM `salesreceipts` WHERE receiptDate BETWEEN ? AND ? GROUP BY party, dealingPerson, d", [from, to]);
+      "SELECT grp, party, dealingPerson, DAY(receiptDate) AS d, SUM(collection) AS total FROM `salesreceipts` WHERE receiptDate BETWEEN ? AND ? GROUP BY grp, party, dealingPerson, d", [from, to]);
     const collected = new Map<string, number[]>();
-    let suspense = [0, 0, 0, 0]; let gstRefundable = 0;
+    const suspense = [0, 0, 0, 0]; let gstRefundable = 0; let gstInWeeks = 0;
+    const gstByPerson = new Map<string, number>();
     for (const line of receipts as any[]) {
       const key = nameKey(line.party); const value = Number(line.total || 0); const week = weekOf(Number(line.d));
-      if (key === "gstrefundable") { gstRefundable += value; continue; }
-      if (key === "suspense") { suspense[week] += value; continue; }
+      // As the old sheet: LNPI's GST REFUNDABLE and SUSPENSE count in every week; LNKI-LNCB's GST REFUNDABLE counts
+      // under its dealing person. All GST REFUNDABLE of the month is also shown on its own line.
+      if (key === "gstrefundable") gstRefundable += value;
+      if (key === "suspense" || (key === "gstrefundable" && line.grp === "LNPI")) { suspense[week] += value; if (key === "gstrefundable") gstInWeeks += value; continue; }
       const person = personKey(line.dealingPerson) || "NO PERSON";
+      if (key === "gstrefundable") gstByPerson.set(person, (gstByPerson.get(person) || 0) + value);
       persons.add(person);
       add(collected, person, week, value);
     }
@@ -516,6 +520,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     const sum4 = (map: Map<string, number[]>) => [0, 1, 2, 3].map((week) => round2(chosen.reduce((total, person) => total + (map.get(person)?.[week] || 0), 0)));
     const salesDone = sum4(sales);
     const collectedDone = sum4(collected).map((value, week) => round2(value + suspense[week]));
+    gstInWeeks += chosen.reduce((total, person) => total + (gstByPerson.get(person) || 0), 0);
     const monthTarget = round2(chosen.reduce((total, person) => total + (target.get(person) || 0), 0));
     // Collection targets of the month, else the latest month before it.
     const [stored] = await db.query("SELECT month, week, collectionTarget FROM `weeklytargets` WHERE month = (SELECT MAX(month) FROM `weeklytargets` WHERE month <= ?) ORDER BY week", [month]);
@@ -538,7 +543,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       month, today, persons: Array.from(persons).sort(), chosen, monthTarget, withGst, creditNotes,
       targetsFrom: FIRST_TARGET_MONTH, collectionFrom: s(storedList[0]?.month), collectionTargets,
       sales: carry([0, 1, 2, 3].map(() => round2(monthTarget / 4)), salesDone), collection: carry(collectionTargets, collectedDone),
-      gstRefundable: round2(gstRefundable),
+      gstRefundable: round2(gstRefundable), gstInWeeks: round2(gstInWeeks),
     };
   }));
   app.post("/api/weekly-targets", deps.requireAuth, handle(async (db, req, user) => {
