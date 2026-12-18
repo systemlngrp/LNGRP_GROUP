@@ -7105,6 +7105,7 @@ async function loadAuthUserByIdOnce(userId) {
         role: normalizeUserRole(row.role),
         status: String(row.status || "Active") === "Inactive" ? "Inactive" : "Active",
         menuAccess: normalizeMenuAccess(row.menuAccess),
+        dealingPerson: row.dealingPerson ? String(row.dealingPerson) : null,
         truckId: null,
     };
 }
@@ -11521,6 +11522,7 @@ async function initDb(retries = 5) {
                 { table: "users", column: "email", type: "VARCHAR(255)" },
                 { table: "users", column: "password", type: "VARCHAR(255)" },
                 { table: "users", column: "designation", type: "VARCHAR(255)" },
+                { table: "users", column: "dealingPerson", type: "VARCHAR(50)" },
                 { table: "companies", column: "deviationAllowed", type: "DECIMAL(10,2)" },
                 { table: "companies", column: "toleranceAllowed", type: "DECIMAL(10,2)" },
                 { table: "companies", column: "gstSupplyType", type: "VARCHAR(20) DEFAULT 'INTRA_STATE'" },
@@ -16249,6 +16251,8 @@ const createHandlers = (tableName) => {
                         email: data.email ? String(data.email).trim() : null,
                         password: data.password ? String(data.password) : null,
                         designation: data.designation ? String(data.designation).trim() : null,
+                        // Sales Analysis (owner, 18-Dec-2026): the Sales Person of Companies Master whose customers this user sees.
+                        dealingPerson: data.dealingPerson ? String(data.dealingPerson).trim().toUpperCase().slice(0, 50) : null,
                         role: normalizeUserRole(data.role),
                         status: String(data.status || "Active") === "Inactive" ? "Inactive" : "Active",
                         menuAccess: JSON.stringify(normalizeMenuAccess(data.menuAccess)),
@@ -16269,6 +16273,7 @@ const createHandlers = (tableName) => {
                     assignIfPresent("email", userRecord.email);
                     assignIfPresent("password", userRecord.password);
                     assignIfPresent("designation", userRecord.designation);
+                    assignIfPresent("dealingPerson", userRecord.dealingPerson);
                     assignIfPresent("role", userRecord.role);
                     assignIfPresent("status", userRecord.status);
                     assignIfPresent("menuAccess", userRecord.menuAccess);

@@ -206,7 +206,9 @@ function ensureSyncTable(db) {
 export function registerSalesAnalysis(app, deps) {
     const page = (run) => async (req, res) => {
         try {
-            if (!canView(await deps.getRequestUser(req)))
+            // The register itself (every voucher of every party) is for Admins only (owner, 18-Dec-2026).
+            const user = await deps.getRequestUser(req);
+            if (!canView(user) || user?.role !== "Admin")
                 return res.status(403).json({ error: "Not allowed." });
             const db = await deps.getPool();
             if (!db)
