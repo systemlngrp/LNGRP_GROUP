@@ -477,7 +477,7 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-violet-700",
     items: [
       { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
-      { name: "LNKI-LNCB Report", href: "/sales-analysis/report", icon: Table2 },
+      { name: "Sales Report", href: "/sales-analysis/report", icon: Table2 },
       { name: "Targets", href: "/sales-analysis/targets", icon: Target },
       { name: "Target Settings", href: "/sales-analysis/target-settings", icon: SlidersHorizontal },
     ],

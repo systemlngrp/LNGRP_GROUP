@@ -4,13 +4,13 @@ import { Download, RefreshCw } from "lucide-react";
 import { MasterHeader } from "../components/MasterHeader";
 import { Spinner } from "../components/Spinner";
 import { exportsAllowed } from "../lib/exportPolicy";
-import { monthLabel, nameKey, num, rupees, targetApi, targetStyles } from "../lib/companyTargets";
+import { monthLabel, nameKey, num, rupees, TARGET_GROUPS, targetApi, targetStyles } from "../lib/companyTargets";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { HeadNote } from "./CompanyTargets";
 import { FirmPicker } from "./SalesAnalysis";
 
-// LNKI-LNCB Report (owner, 18-Dec-2026): every company's target and sales as on a date, with a total
-// strip and a dealing person summary on top. Server: /api/sales-report in server/companyTargets.ts.
+// Sales Report (owner, 18-Dec-2026): LNKI-LNCB or LNPI, every company's target, sales and collections as on
+// a date, with a total strip and a dealing person summary on top. Server: /api/sales-report in server/companyTargets.ts.
 const personOf = (row: any) => String(row.person || "").trim().toUpperCase() || "NO PERSON";
 const percent = (value: number, of: number) => (of > 0 ? `${((value / of) * 100).toFixed(1)}%` : "-");
 const dmy = (date: string) => (date ? `${date.slice(8, 10)}-${date.slice(5, 7)}-${date.slice(0, 4)}` : "");
@@ -20,6 +20,7 @@ const R = (value: number) => Math.round(value).toLocaleString("en-IN");
 type Line = { name: string; target: number; monthSales: number; toYesterday: number; day: number; lastMonth: number; ytd: number; colDay: number; colMonth: number; colYtd: number; perDay: number; achievedPerDay: number; gap: number; needed: number };
 
 export function SalesReport() {
+  const [group, setGroup] = useState<string>(TARGET_GROUPS[0][0]);
   const [date, setDate] = useState(indiaToday());
   const [firms, setFirms] = useState<string[]>([]);
   const [person, setPerson] = useState("");
@@ -32,13 +33,13 @@ export function SalesReport() {
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    const query = new URLSearchParams({ date });
+    const query = new URLSearchParams({ group, date });
     firms.forEach((firm) => query.append("firm", firm));
     targetApi(`/api/sales-report?${query}`, undefined, controller.signal)
       .then((body) => { setData(body); setError(""); setLoading(false); })
       .catch((e) => { if (!controller.signal.aborted) { setError((e as Error).message); setLoading(false); } });
     return () => controller.abort();
-  }, [date, firms, reload]);
+  }, [group, date, firms, reload]);
 
   const rows: any[] = data?.rows || [];
   const days = data?.days || { total: 0, passed: 0, left: 0 };
@@ -64,10 +65,10 @@ export function SalesReport() {
 
   const month = data?.month || date.slice(0, 7);
   const day = dmy(data?.date || date);
-  const basis = data ? `Sales are ${data.withGst ? "with" : "before"} GST${data.creditNotes ? ", minus credit notes" : ""}, of ${data.firms.length === data.allFirms.length ? "Unit-I, Unit-II and LNKI" : data.firms.join(", ")}.` : "";
-  const targetNote = data ? (month < data.targetsFrom ? `Targets are kept from ${monthLabel(data.targetsFrom)}, so there is none for this month.` : "Target of the month from the Targets page, for Unit-I, Unit-II and LNKI together (also when fewer firms are ticked).") : "";
+  const basis = data ? `Sales are ${data.withGst ? "with" : "before"} GST${data.creditNotes ? ", minus credit notes" : ""}, of ${data.firms.length === data.allFirms.length ? data.allFirms.join(", ") : data.firms.join(", ")}.` : "";
+  const targetNote = data ? (month < data.targetsFrom ? `Targets are kept from ${monthLabel(data.targetsFrom)}, so there is none for this month.` : `Target of the month from the Targets page${data.allFirms.length > 1 ? `, for ${data.allFirms.join(", ")} together (also when fewer firms are ticked)` : ""}.`) : "";
   const all = summary[summary.length - 1];
-  const colBasis = data ? `COLLECTION column of the LNKI-LNCB RECEIPT tab (old Sales Analysis sheet), all three firms together${data.receiptsUpTo ? `; receipts there go up to ${dmy(data.receiptsUpTo)}` : "; no receipts received yet"}.` : "";
+  const colBasis = data ? `COLLECTION column of the ${data.group} RECEIPT tab (old Sales Analysis sheet)${data.allFirms.length > 1 ? ", all firms together" : ""}${data.receiptsUpTo ? `; receipts there go up to ${dmy(data.receiptsUpTo)}` : "; no receipts received yet"}.` : "";
   const inMonth = `${days.total} working days in ${monthLabel(month)} (Sundays left out); ${days.passed} done before ${day}, ${days.left} left with ${day}.`;
   const NOTES: Record<string, string[]> = {
     target: ["Month target", targetNote],
@@ -97,8 +98,8 @@ export function SalesReport() {
       [`Collected On ${day}`]: num(row.colDay), "Collected This Month": num(row.colMonth), "Collected Year To Date": num(row.colYtd),
     })));
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, sheet, "LNKI-LNCB Report");
-    XLSX.writeFile(book, `LNKI-LNCB_Report_${data.date}.xlsx`);
+    XLSX.utils.book_append_sheet(book, sheet, `${data.group} Report`);
+    XLSX.writeFile(book, `${data.group}_Report_${data.date}.xlsx`);
   };
 
   const { label: LABEL, input: INPUT, pill, th: TH, td: TD } = targetStyles;
@@ -115,14 +116,18 @@ export function SalesReport() {
 
   return (
     <div className="space-y-2.5">
-      <MasterHeader title="LNKI-LNCB Report">
+      <MasterHeader title="Sales Report">
         {exportsAllowed() ? <button type="button" onClick={exportExcel} disabled={!data || !sorted.length} aria-label="Excel" className={`${pill(false)} inline-flex items-center gap-1.5`}><Download size={14} /> Excel</button> : null}
       </MasterHeader>
 
       <div className="rounded border border-black bg-white p-2.5">
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 border-b border-black pb-2">
+          {TARGET_GROUPS.map(([key, label, note]) => <button key={key} type="button" title={note} onClick={() => { if (key !== group) { setFirms([]); setPerson(""); setData(null); setGroup(key); } }} className={pill(group === key)}>{label}</button>)}
+          {group === "LNKI-LNCB" ? <span className="text-xs font-bold text-black">Unit-I, Unit-II and LNKI</span> : null}
+        </div>
         <div className="grid grid-cols-2 items-end gap-2 lg:grid-cols-[150px_200px_1fr_1fr_auto]">
           <div><span className={LABEL}>Date</span><input type="date" aria-label="Date" value={date} min="2025-04-01" max={indiaToday()} onChange={(e) => e.target.value && setDate(e.target.value)} className={INPUT} /></div>
-          <div><span className={LABEL}>Firm</span><FirmPicker value={firms} onChange={(next) => setFirms(next.length === 3 ? [] : next)} options={["Unit-I", "Unit-II", "LNKI"]} /></div>
+          {group === "LNKI-LNCB" ? <div><span className={LABEL}>Firm</span><FirmPicker value={firms} onChange={(next) => setFirms(next.length === 3 ? [] : next)} options={["Unit-I", "Unit-II", "LNKI"]} /></div> : <div />}
           <div><span className={LABEL}>Dealing person</span><select aria-label="Dealing person" value={person} onChange={(e) => setPerson(e.target.value)} className={INPUT}><option value="">All</option>{persons.map((name) => <option key={name} value={name}>{name}</option>)}</select></div>
           <div><span className={LABEL}>Search</span><input type="text" aria-label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Company or reference person" className={INPUT} /></div>
           <button type="button" onClick={() => setReload((count) => count + 1)} title="Refresh" aria-label="Refresh" className="flex h-[38px] w-[38px] items-center justify-center rounded-md border-2 border-black bg-white text-black hover:bg-slate-100"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>

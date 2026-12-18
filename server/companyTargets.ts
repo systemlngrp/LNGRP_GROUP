@@ -355,9 +355,9 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return { ok: true, saved: changes.size };
   }));
 
-  // LNKI-LNCB sales report (owner, 18-Dec-2026): every company with its target and sales as on a date.
+  // Sales report (owner, 18-Dec-2026): every company of a group with its target, sales and collections as on a date.
   app.get("/api/sales-report", deps.requireAuth, handle(async (db, req) => {
-    const group = "LNKI-LNCB";
+    const group = groupOf(req.query.group || "LNKI-LNCB");
     const today = indiaToday();
     const date = s(req.query.date) || today;
     if (!isDate(date) || date > today || date < "2025-04-01") throw new BadRequest("Choose a date from 01-04-2025 to today.");
@@ -376,7 +376,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
        FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType`,
       [`${month}-01`, date, `${month}-01`, date, date, `${previous}-01`, lastDay(previous), from, firms, [from, `${previous}-01`].sort()[0], date]);
     await ensureReceiptTable(db);
-    // Collections: all three firms together, by company, as the old report (round 1: no firm column in the source).
+    // Collections: by company for the whole group, as the old reports (round 1: the LNKI-LNCB source has no firm column).
     const [collected] = await db.query(
       `SELECT party, SUM(IF(receiptDate = ?, collection, 0)) AS colDay, SUM(IF(receiptDate >= ?, collection, 0)) AS colMonth, SUM(collection) AS colYtd
        FROM \`salesreceipts\` WHERE grp = ? AND receiptDate BETWEEN ? AND ? GROUP BY party`, [date, `${month}-01`, group, from, date]);
@@ -402,7 +402,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       for (const field of ["colDay", "colMonth", "colYtd"]) row[field] = round2(row[field] + Number(line[field] || 0));
     }
     return {
-      date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
+      group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
       receiptsUpTo: s(latest?.last), receiptsSynced: s(latest?.synced), targetsFrom: FIRST_TARGET_MONTH, days: workingDays(month, date), rows: Array.from(byKey.values()),
     };
   }));
