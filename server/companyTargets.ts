@@ -433,6 +433,13 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
         row.terms = value.terms;
       }
     }
+    // Contacts for the Overdue List (Companies Master).
+    const [contacts] = await db.query("SELECT id, contactPerson, contactNumber, email, priority FROM `companies`");
+    const contactOf = new Map((contacts as any[]).map((row) => [`c:${row.id}`, row]));
+    for (const row of byKey.values()) {
+      const c = contactOf.get(row.key);
+      if (c) Object.assign(row, { contact: s(c.contactPerson), phone: s(c.contactNumber), email: s(c.email), priority: s(c.priority) });
+    }
     return {
       dues: { ready: due.ready, reason: due.reason, openingDate: due.openingDate, salesFrom: due.salesFrom },
       group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
