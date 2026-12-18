@@ -40,6 +40,7 @@ import {
   TrendingUp,
   Crown,
   BookUser,
+  HandCoins,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -495,6 +496,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Item-wise Sales", href: "/sales-analysis/items", icon: Package },
       { name: "Weekly Targets", href: "/sales-analysis/weekly-targets", icon: CalendarRange },
       { name: "Overdue List", href: "/sales-analysis/overdues", icon: AlertTriangle },
+      { name: "Upcoming Payments", href: "/sales-analysis/upcoming-payments", icon: HandCoins },
       { name: "All Company Details", href: "/sales-analysis/companies", icon: BookUser },
       { name: "Opening Balances", href: "/sales-analysis/openings", icon: Landmark },
       { name: "Targets", href: "/sales-analysis/targets", icon: Target },

@@ -8,6 +8,7 @@ import { monthLabel, nameKey, num, rupees, TARGET_GROUPS, targetApi, targetStyle
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { HeadNote } from "./CompanyTargets";
 import { FirmPicker } from "./SalesAnalysis";
+import { FollowupLog, showDate, showRupees, showTime, type LogSummary } from "./FollowupLog";
 
 // Sales Report (owner, 18-Dec-2026): LNKI-LNCB or LNPI, every company's target, sales and collections as on
 // a date, with a total strip and a dealing person summary on top. Server: /api/sales-report in server/companyTargets.ts.
@@ -38,6 +39,17 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
+  // Follow up button of the Dues List (owner, 18-Dec-2026): last follow-up of each company and the log panel.
+  const [logs, setLogs] = useState<Map<string, LogSummary>>(new Map());
+  const [logTick, setLogTick] = useState(0);
+  const [openRow, setOpenRow] = useState<any>(null);
+  useEffect(() => {
+    if (view !== "overdue") return;
+    const controller = new AbortController();
+    targetApi("/api/company-followup-log/summary", undefined, controller.signal)
+      .then((body) => setLogs(new Map((body.rows as LogSummary[]).map((row) => [row.key, row])))).catch(() => undefined);
+    return () => controller.abort();
+  }, [view, reload, logTick]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -253,15 +265,25 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
         </div> : null}
         {view === "overdue" && dueReady ? <div data-plain-table className="max-h-[calc(100vh-150px)] overflow-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[1200px] border-separate border-spacing-0">
-            <thead className="sticky top-0 z-30"><tr>{([["Company", "company"], ["Dealing person", "person"], ["Terms", "terms"], ["Total dues", "dues"], ["Not yet due", "notDue"], ["Overdue", "overdue"], ["Overdue in 7 days", "overdue7"], ["Collected this month", "colMonth"], ["Contact", "contact"], ["Phone", "phone"], ["Email", "email"]] as string[][]).map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-red-700 ${index >= 2 && index <= 7 ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
-            <tbody>{(() => { const least = Number(minAmount) || 0; const amountOf = (row: any) => Math.round(num(row[show])); const list = listed.filter((row: any) => (show === "overdue" ? Math.round(num(row.overdue)) > 0 || Math.round(num(row.overdue7)) > 0 : amountOf(row) > 0) && (!least || amountOf(row) >= least)).sort((a: any, b: any) => amountOf(b) - amountOf(a) || num(b.overdue7) - num(a.overdue7)); return !list.length ? <tr><td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-black">{show === "overdue" ? "Nothing overdue." : show === "notDue" ? "Nothing pending within terms." : "No dues."}</td></tr> : list.map((row: any, index: number) => (
+            <thead className="sticky top-0 z-30"><tr>{([["Company", "company"], ["Dealing person", "person"], ["Terms", "terms"], ["Total dues", "dues"], ["Not yet due", "notDue"], ["Overdue", "overdue"], ["Overdue in 7 days", "overdue7"], ["Collected this month", "colMonth"], ["Contact", "contact"], ["Phone", "phone"], ["Email", "email"], ["Follow-up", "followup"]] as string[][]).map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-red-700 ${index >= 2 && index <= 7 ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
+            <tbody>{(() => { const least = Number(minAmount) || 0; const amountOf = (row: any) => Math.round(num(row[show])); const list = listed.filter((row: any) => (show === "overdue" ? Math.round(num(row.overdue)) > 0 || Math.round(num(row.overdue7)) > 0 : amountOf(row) > 0) && (!least || amountOf(row) >= least)).sort((a: any, b: any) => amountOf(b) - amountOf(a) || num(b.overdue7) - num(a.overdue7)); return !list.length ? <tr><td colSpan={12} className="px-6 py-10 text-center text-sm font-bold text-black">{show === "overdue" ? "Nothing overdue." : show === "notDue" ? "Nothing pending within terms." : "No dues."}</td></tr> : list.map((row: any, index: number) => (
               <tr key={row.key} className={index % 2 ? "bg-slate-100" : "bg-white"}>
                 <td className={`${TD} min-w-[200px] font-bold`}>{row.company}{row.related ? <span className="ml-1 rounded bg-slate-200 px-1 text-[10px] font-bold text-black">Related party</span> : null}</td><td className={TD}>{row.person ? personOf(row) : "-"}</td><td className={NUM}>{row.terms ?? "-"}</td>
                 <td className={NUM}>{rupees(row.dues)}</td><td className={NUM}>{rupees(row.notDue)}</td><td className={`${NUM} bg-red-100 font-black`}>{rupees(row.overdue)}</td><td className={NUM}>{rupees(row.overdue7)}</td><td className={`${NUM} bg-sky-50`}>{rupees(row.colMonth)}</td>
-                <td className={TD}>{row.contact || "-"}</td><td className={`${TD} whitespace-nowrap`}>{row.phone ? <a className="font-bold text-blue-800 underline" href={`tel:${String(row.phone).split(/[\/,]/)[0].trim()}`}>{row.phone}</a> : "-"}</td><td className={`${TD} max-w-[220px] break-all`}>{row.email ? <a className="text-blue-800 underline" href={`mailto:${String(row.email).split(/[\/,;]/)[0].trim()}`}>{row.email}</a> : "-"}</td>
+                <td className={TD}>{row.contact || "-"}</td><td className={`${TD} whitespace-nowrap`}>{row.phone ? <a className="font-bold text-blue-800 underline" href={`tel:${String(row.phone).split(/[\/,]/)[0].trim()}`}>{row.phone}</a> : "-"}</td><td className={`${TD} max-w-[220px] break-all`}>{row.email ? <a className="text-blue-800 underline" href={`mailto:${String(row.email).split(/[\/,;]/)[0].trim()}`}>{row.email}</a> : "-"}</td><td className={`${TD} min-w-[230px]`}>{(() => { const log = logs.get(row.key); return <>
+                  <button type="button" onClick={() => setOpenRow(row)} className="h-7 rounded-md border-2 border-black bg-indigo-700 px-2.5 text-xs font-bold text-white hover:bg-indigo-800">Follow up</button>
+                  {log ? <div className="mt-1 text-[11px] leading-snug text-black">
+                    <div className="font-bold">Last: {showDate(log.lastDate)}{log.lastAt ? `, ${showTime(log.lastAt)}` : ""} · {log.lastType}</div>
+                    {log.lastNotes ? <div className="line-clamp-2" title={log.lastNotes}>{log.lastNotes}</div> : null}
+                    {log.promisedAmount ? <div className="font-bold text-emerald-800">Promised {showRupees(log.promisedAmount)} by {showDate(log.promisedDate)}</div> : null}
+                    {log.nextDate ? <div className={log.nextDate <= indiaToday() ? "font-bold text-red-700" : ""}>Next: {showDate(log.nextDate)}</div> : null}
+                  </div> : <div className="mt-1 text-[11px] text-slate-600">Not followed up yet</div>}
+                </>; })()}</td>
               </tr>)); })()}</tbody>
           </table>
         </div> : null}
+
+        {openRow ? <FollowupLog company={openRow.company} rowKey={openRow.key} contact={openRow.contact} onClose={() => setOpenRow(null)} onChanged={() => setLogTick((n) => n + 1)} /> : null}
 
         {view === "top30" ? <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
           <HeadNote className="block border-b-2 border-black bg-teal-50 px-2 py-1 text-xs font-black uppercase text-black" lines={NOTES.top}>Top 30 companies: month on month, {data.yearStart.slice(0, 4)}-{Number(data.yearStart.slice(0, 4)) + 1}</HeadNote>

@@ -73,6 +73,7 @@ const ItemSales = lazy(() => import("./pages/ItemSales").then((module) => ({ def
 const SalesTracker = lazy(() => import("./pages/SalesTracker").then((module) => ({ default: module.SalesTracker })));
 const PrimeDashboard = lazy(() => import("./pages/PrimeDashboard").then((module) => ({ default: module.PrimeDashboard })));
 const CompanyDetails = lazy(() => import("./pages/CompanyDetails").then((module) => ({ default: module.CompanyDetails })));
+const UpcomingPayments = lazy(() => import("./pages/UpcomingPayments").then((module) => ({ default: module.UpcomingPayments })));
 const WeeklyTargets = lazy(() => import("./pages/WeeklyTargets").then((module) => ({ default: module.WeeklyTargets })));
 const OpeningBalances = lazy(() => import("./pages/OpeningBalances").then((module) => ({ default: module.OpeningBalances })));
 const TargetSettings = lazy(() => import("./pages/TargetSettings").then((module) => ({ default: module.TargetSettings })));
@@ -361,6 +362,7 @@ export default function App() {
           <Route path="sales-analysis/tracker" element={<SalesTracker />} />
           <Route path="sales-analysis/prime" element={<PrimeDashboard />} />
           <Route path="sales-analysis/companies" element={<CompanyDetails />} />
+          <Route path="sales-analysis/upcoming-payments" element={<UpcomingPayments />} />
           <Route path="sales-analysis/weekly-targets" element={<WeeklyTargets />} />
           <Route path="sales-analysis/openings" element={<OpeningBalances />} />
           <Route path="sales-analysis/target-settings" element={<TargetSettings />} />
