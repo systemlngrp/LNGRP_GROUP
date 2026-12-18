@@ -31,6 +31,9 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
   const [firms, setFirms] = useState<string[]>([]);
   const [person, setPerson] = useState("");
   const [search, setSearch] = useState("");
+  // Overdue List filters (owner, 18-Dec-2026): which dues to show, and a minimum amount of that kind.
+  const [show, setShow] = useState<"overdue" | "notDue" | "dues">("overdue");
+  const [minAmount, setMinAmount] = useState("");
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -162,6 +165,10 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
           <div><span className={LABEL}>Search</span><input type="text" aria-label="Search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Company or reference person" className={INPUT} /></div>
           <button type="button" onClick={() => setReload((count) => count + 1)} title="Refresh" aria-label="Refresh" className="flex h-[38px] w-[38px] items-center justify-center rounded-md border-2 border-black bg-white text-black hover:bg-slate-100"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
         </div>
+        {view === "overdue" ? <div className="mt-2 flex flex-wrap items-end gap-2 border-t border-black pt-2">
+          <div><span className={LABEL}>Show</span><div className="flex gap-1.5">{([["overdue", "Overdue"], ["notDue", "Not yet due"], ["dues", "All dues"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setShow(key)} className={pill(show === key)}>{label}</button>)}</div></div>
+          <div className="w-44"><span className={LABEL}>Minimum {show === "dues" ? "dues" : show === "notDue" ? "not due" : "overdue"} (₹)</span><input type="number" min="0" inputMode="numeric" aria-label="Minimum amount" value={minAmount} onChange={(e) => setMinAmount(e.target.value)} placeholder="Any" className={INPUT} /></div>
+        </div> : null}
       </div>
 
       {error ? <div className="rounded border-2 border-red-700 bg-red-50 p-3 text-sm font-bold text-red-800">{error}</div> : null}
@@ -246,11 +253,11 @@ export function SalesReport({ view = "report" }: { view?: ReportView }) {
         </div> : null}
         {view === "overdue" && dueReady ? <div data-plain-table className="max-h-[calc(100vh-150px)] overflow-auto rounded border-2 border-black bg-white">
           <table className="w-full min-w-[1200px] border-separate border-spacing-0">
-            <thead className="sticky top-0 z-30"><tr>{([["Company", "company"], ["Dealing person", "person"], ["Terms", "terms"], ["Total dues", "dues"], ["Overdue", "overdue"], ["Overdue in 7 days", "overdue7"], ["Collected this month", "colMonth"], ["Contact", "contact"], ["Phone", "phone"], ["Email", "email"]] as string[][]).map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-red-700 ${index >= 2 && index <= 6 ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
-            <tbody>{(() => { const list = listed.filter((row: any) => num(row.overdue) > 0 || num(row.overdue7) > 0).sort((a: any, b: any) => num(b.overdue) - num(a.overdue) || num(b.overdue7) - num(a.overdue7)); return !list.length ? <tr><td colSpan={10} className="px-6 py-10 text-center text-sm font-bold text-black">Nothing overdue.</td></tr> : list.map((row: any, index: number) => (
+            <thead className="sticky top-0 z-30"><tr>{([["Company", "company"], ["Dealing person", "person"], ["Terms", "terms"], ["Total dues", "dues"], ["Not yet due", "notDue"], ["Overdue", "overdue"], ["Overdue in 7 days", "overdue7"], ["Collected this month", "colMonth"], ["Contact", "contact"], ["Phone", "phone"], ["Email", "email"]] as string[][]).map(([head, key], index) => <HeadNote key={key} className={`${TH} !bg-red-700 ${index >= 2 && index <= 7 ? "text-right" : "text-left"}`} lines={NOTES[key] || []}>{head}</HeadNote>)}</tr></thead>
+            <tbody>{(() => { const least = Number(minAmount) || 0; const amountOf = (row: any) => Math.round(num(row[show])); const list = listed.filter((row: any) => (show === "overdue" ? Math.round(num(row.overdue)) > 0 || Math.round(num(row.overdue7)) > 0 : amountOf(row) > 0) && (!least || amountOf(row) >= least)).sort((a: any, b: any) => amountOf(b) - amountOf(a) || num(b.overdue7) - num(a.overdue7)); return !list.length ? <tr><td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-black">{show === "overdue" ? "Nothing overdue." : show === "notDue" ? "Nothing pending within terms." : "No dues."}</td></tr> : list.map((row: any, index: number) => (
               <tr key={row.key} className={index % 2 ? "bg-slate-100" : "bg-white"}>
                 <td className={`${TD} min-w-[200px] font-bold`}>{row.company}{row.related ? <span className="ml-1 rounded bg-slate-200 px-1 text-[10px] font-bold text-black">Related party</span> : null}</td><td className={TD}>{row.person ? personOf(row) : "-"}</td><td className={NUM}>{row.terms ?? "-"}</td>
-                <td className={NUM}>{rupees(row.dues)}</td><td className={`${NUM} bg-red-100 font-black`}>{rupees(row.overdue)}</td><td className={NUM}>{rupees(row.overdue7)}</td><td className={`${NUM} bg-sky-50`}>{rupees(row.colMonth)}</td>
+                <td className={NUM}>{rupees(row.dues)}</td><td className={NUM}>{rupees(row.notDue)}</td><td className={`${NUM} bg-red-100 font-black`}>{rupees(row.overdue)}</td><td className={NUM}>{rupees(row.overdue7)}</td><td className={`${NUM} bg-sky-50`}>{rupees(row.colMonth)}</td>
                 <td className={TD}>{row.contact || "-"}</td><td className={`${TD} whitespace-nowrap`}>{row.phone ? <a className="font-bold text-blue-800 underline" href={`tel:${String(row.phone).split(/[\/,]/)[0].trim()}`}>{row.phone}</a> : "-"}</td><td className={`${TD} max-w-[220px] break-all`}>{row.email ? <a className="text-blue-800 underline" href={`mailto:${String(row.email).split(/[\/,;]/)[0].trim()}`}>{row.email}</a> : "-"}</td>
               </tr>)); })()}</tbody>
           </table>
