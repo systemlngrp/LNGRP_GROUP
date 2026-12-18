@@ -4,6 +4,7 @@ import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Su
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
+import * as XLSX from "xlsx";
 import { Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X, Building2, UserPen } from "lucide-react";
 import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
 import { requestPartyChange, partyChangeMessage } from "../lib/partyChange";
@@ -24,7 +25,7 @@ import { MrrDebitNoteDialog } from "../components/MrrDebitNoteDialog";
 import { useAuth } from "../auth/AuthContext";
 
 type Stage = "All Approval" | "Pending PH" | "Pending Accounts" | "Pending MD";
-type SortField = "timestamp" | "gateEntryNo" | "transactionNo" | "date" | "value" | "firm" | "party" | "type" | "status" | "mrrQty" | "invQty";
+type SortField = "timestamp" | "gateEntryNo" | "transactionNo" | "date" | "value" | "firm" | "party" | "type" | "status" | "mrrQty" | "invQty" | "invoiceNo";
 type SortDirection = "asc" | "desc";
 
 export function MrrApprovals() {
@@ -124,7 +125,7 @@ export function MrrApprovals() {
         // Search box: the table columns (MRR No, GE No, Date, Firm, Party, Type, Status, MRR Qty, Inv Qty, Item Value).
         const mrrQty = m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0);
         const invQty = m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0);
-        return matchesTableSearch([m.transactionNo, m.gateEntryNo || "-", m.date, getFirmName(m), getSupplierName(m.supplierId), mrrTypeLabel(m.mrrType) || "-", statusLabel(m.status), mrrQty.toFixed(2), invQty.toFixed(2), getItemValue(m).toFixed(2)], words);
+        return matchesTableSearch([m.transactionNo, m.gateEntryNo || "-", m.date, getFirmName(m), getSupplierName(m.supplierId), m.invoiceNo || "-", mrrTypeLabel(m.mrrType) || "-", statusLabel(m.status), mrrQty.toFixed(2), invQty.toFixed(2), getItemValue(m).toFixed(2)], words);
       })
       .sort((a, b) => {
         let comparison = 0;
@@ -141,6 +142,8 @@ export function MrrApprovals() {
           comparison = getFirmName(a).localeCompare(getFirmName(b), undefined, { numeric: true, sensitivity: "base" });
         } else if (sortField === "party") {
           comparison = getSupplierName(a.supplierId).localeCompare(getSupplierName(b.supplierId), undefined, { numeric: true, sensitivity: "base" });
+        } else if (sortField === "invoiceNo") {
+          comparison = String(a.invoiceNo || "").localeCompare(String(b.invoiceNo || ""), undefined, { numeric: true, sensitivity: "base" });
         } else if (sortField === "type") {
           comparison = String(a.mrrType || "").localeCompare(String(b.mrrType || ""), undefined, { numeric: true, sensitivity: "base" });
         } else if (sortField === "status") {
@@ -622,9 +625,21 @@ export function MrrApprovals() {
 
   return (
     <div className="space-y-4">
-      <div className="border-b border-black pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
       {dnMrr ? <MrrDebitNoteDialog mrr={dnMrr} itemName={dnItemName} userName={String(user?.name || user?.email || "Accounts")} onClose={() => setDnMrr(null)} onSave={async (patch) => { await setMaterialIn((prev) => prev.map((x) => (x.id === dnMrr.id ? { ...x, ...patch, updateTimestamp: new Date().toISOString() } : x))); }} /> : null}
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Approvals</h2>
+        <button type="button" onClick={() => {
+          const data = filteredList.map((m) => ({
+            "MRR No": m.transactionNo, "GE No": m.gateEntryNo || "", Date: String(m.date || "").slice(0, 10), Firm: getFirmName(m), Party: getSupplierName(m.supplierId),
+            "Party Invoice No": m.invoiceNo || "", "Party Invoice Date": String(m.invDate || "").slice(0, 10), Type: mrrTypeLabel(m.mrrType) || "", Status: statusLabel(m.status),
+            "MRR Qty": Math.round(m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0) * 100) / 100,
+            "Inv Qty": Math.round(m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0) * 100) / 100,
+            "Item Value": Math.round(getItemValue(m) * 100) / 100,
+          }));
+          const book = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(data), "Pending MRR Approvals");
+          XLSX.writeFile(book, `Pending_MRR_Approvals_${activeStage.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        }} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-slate-50"><Download size={14} /> Export Excel</button>
       </div>
 
       {/* Stage tabs */}
@@ -715,6 +730,7 @@ export function MrrApprovals() {
               <th className="border border-black px-3 py-3 text-left">{sortHeader("Date", "date")}</th>
               <th className="border border-black px-3 py-3 text-left">{sortHeader("Firm", "firm")}</th>
               <th className="border border-black px-3 py-3 text-left">{sortHeader("Party", "party")}</th>
+              <th className="border border-black px-3 py-3 text-left">{sortHeader("Party Inv No", "invoiceNo")}</th>
               <th className="border border-black px-3 py-3 text-left">{sortHeader("Type", "type")}</th>
               <th className="border border-black px-3 py-3 text-left">{sortHeader("Status", "status")}</th>
               <th className="border border-black px-3 py-3 text-right">{sortHeader("MRR Qty", "mrrQty", "right")}</th>
@@ -726,7 +742,7 @@ export function MrrApprovals() {
           <tbody>
             {filteredList.length === 0 ? (
               <tr>
-                <td colSpan={13} className="h-16" aria-label="No records" />
+                <td colSpan={14} className="h-16" aria-label="No records" />
               </tr>
             ) : (
               pagination.paginatedItems.map((m) => {
@@ -755,6 +771,7 @@ export function MrrApprovals() {
                       <td className="border border-black px-3 py-2">{formatDate(m.date)}</td>
                       <td className="border border-black px-3 py-2 font-semibold">{getFirmName(m)}</td>
                       <td className="border border-black px-3 py-2">{getSupplierName(m.supplierId)}</td>
+                      <td className="border border-black px-3 py-2 whitespace-nowrap">{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>
                       <td className="border border-black px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>
                       <td className="border border-black px-3 py-2"><StatusBadge status={m.status} /></td>
                       <td className="border border-black px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>
@@ -767,7 +784,7 @@ export function MrrApprovals() {
                     </tr>
                     {isExpanded ? (
                       <tr className="bg-slate-50">
-                        <td colSpan={13} className="border border-black px-4 py-3">{renderDetails(m)}</td>
+                        <td colSpan={14} className="border border-black px-4 py-3">{renderDetails(m)}</td>
                       </tr>
                     ) : null}
                   </Fragment>

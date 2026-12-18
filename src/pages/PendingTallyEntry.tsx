@@ -8,7 +8,8 @@ import { Spinner } from "../components/Spinner";
 import { MaterialReceiptFilters } from "../components/MaterialReceiptFilters";
 import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
-import { CheckCircle, ChevronDown, ChevronRight, Pencil } from "lucide-react";
+import { CheckCircle, ChevronDown, ChevronRight, Download, Pencil } from "lucide-react";
+import * as XLSX from "xlsx";
 import { useNavigate } from "react-router-dom";
 import { useNpdItemNames } from "../hooks/useNpdItems";
 import { useAuth } from "../auth/AuthContext";
@@ -44,7 +45,7 @@ export function PendingTallyEntry() {
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const currentUserEmail = String(user?.email || "").trim().toLowerCase();
   const canPostTally = currentUserEmail === "pankaj@bizskilledu.com";
-  const tableColumnCount = canPostTally ? 24 : 22;
+  const tableColumnCount = canPostTally ? 25 : 23;
   const formatMoney = (value?: number) =>
     `${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -88,6 +89,7 @@ export function PendingTallyEntry() {
       case "mrrType": return m.mrrType || "";
       case "date": return m.date;
       case "party": return getSupplierName(m.supplierId);
+      case "invoiceNo": return String(m.invoiceNo || "");
       case "itemName": return getItemNameList(m);
       case "items": return m.lines?.length || 0;
       case "gross": return Number(m.totalAmount || 0);
@@ -233,8 +235,21 @@ export function PendingTallyEntry() {
 
   return (
     <div className="space-y-4">
-      <div className="border-b border-black pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Tally Posting</h2>
+        <button type="button" onClick={() => {
+          const data = sortedPendingList.map((m: MaterialIn) => ({
+            "MRR No": m.transactionNo, Firm: getFirmName(m), "MRR Type": m.mrrType || "", Date: String(m.date || "").slice(0, 10), Party: getSupplierName(m.supplierId),
+            "Party Invoice No": m.invoiceNo || "", "Party Invoice Date": String(m.invDate || "").slice(0, 10),
+            "Gross Amount": Number(m.totalAmount || 0), TDS: Number(m.tdsAmount || 0),
+            "Net Payable": Number(m.netSupplierPayable ?? (Number(m.totalAmount || 0) - Number(m.tdsAmount || 0))) || 0,
+            "Pre-GST Invoice Value": Number((m as any).totalInvoiceValue || 0), CGST: Number(m.totalCgst || 0), SGST: Number(m.totalSgst || 0), IGST: Number(m.totalIgst || 0),
+            "Post-GST Invoice Value": Number((m as any).totalInvoiceValueAfterGst || 0), "Round Off": Number(m.roundOff || 0), "Sync Remark": m.tallySyncRemark || "",
+          }));
+          const book = XLSX.utils.book_new();
+          XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(data), "Pending MRR Tally");
+          XLSX.writeFile(book, `Pending_MRR_Tally_Posting_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        }} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-slate-50"><Download size={14} /> Export Excel</button>
       </div>
 
       <MaterialReceiptFilters firmFilter={firmFilter} onFirmChange={setFirmFilter} itemFilter={itemFilter} onItemChange={setItemFilter} supplierFilter={supplierFilter} onSupplierChange={setSupplierFilter} mrrFilter={mrrFilter} onMrrChange={setMrrFilter} firms={firmOptions} suppliers={supplierOptions} />
@@ -273,6 +288,7 @@ export function PendingTallyEntry() {
               <th className={`${th} text-left`}><SortHeader label="MRR Type" sortKey="mrrType" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className={`${th} text-left`}><SortHeader label="Date" sortKey="date" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className={`${th} text-left`}><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className={`${th} text-left`}><SortHeader label="Party Inv No" sortKey="invoiceNo" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className={`${th} text-left`}><SortHeader label="Item Name" sortKey="itemName" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className={`${th} text-left`}><SortHeader label="Items" sortKey="items" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className={`${th} text-right`}><SortHeader label="Gross Amount" sortKey="gross" sort={sort} onToggle={toggleSort} align="right" /></th>
@@ -314,6 +330,7 @@ export function PendingTallyEntry() {
                       <td className={td}>{mrrTypeLabel(m.mrrType) || "-"}</td>
                       <td className={td}>{formatDate(m.date)}</td>
                       <td className={td} title={getSupplierName(m.supplierId)}><div className="line-clamp-2">{getSupplierName(m.supplierId)}</div></td>
+                      <td className={`${td} whitespace-nowrap`}>{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>
                       <td className={td} title={getItemNameList(m)}><div className="line-clamp-2">{getItemNameList(m) || "-"}</div></td>
                       <td className={td}>{m.lines?.length || 0} item{(m.lines?.length || 0) === 1 ? "" : "s"}</td>
                       <td className={`${money} font-bold`}>{formatMoney(m.totalAmount)}</td>
