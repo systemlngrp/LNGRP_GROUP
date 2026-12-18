@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import * as XLSX from "xlsx";
 import { Download, Search } from "lucide-react";
 import { useData } from "../hooks/useData";
@@ -6,7 +7,7 @@ import { Spinner } from "../components/Spinner";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { formatDate } from "../lib/serial";
 import { getFirmDisplayName } from "../lib/firmDisplay";
-import { isMeghaTrading } from "../lib/scrapSales";
+import { isCorrugatedScrap, isMeghaTrading } from "../lib/scrapSales";
 import type { Company, Firm, Invoice, InvoiceLineItem, MaterialIssue, MaterialIssueReelLine, MaterialReturn, MaterialReturnReelLine } from "../types";
 
 /**
@@ -33,10 +34,12 @@ export function WastageSoldReport() {
   const [issueReels] = useData<MaterialIssueReelLine>("material-issue-reel-lines", [], { firmScope: "all", fields: ["materialIssueId", "weightKg"], storageKey: "wastage-sold-issue-reels" });
   const [returns] = useData<MaterialReturn>("material-returns", [], { firmScope: "all", fields: ["date", "firmId"], storageKey: "wastage-sold-returns" });
   const [returnReels] = useData<MaterialReturnReelLine>("material-return-reel-lines", [], { firmScope: "all", fields: ["materialReturnId", "weightKg"], storageKey: "wastage-sold-return-reels" });
-  const [fromDate, setFromDate] = useState(monthStart());
-  const [toDate, setToDate] = useState(today());
+  // Opened from the Summary Sheet "Total Wastage %" tile with ?from=&to=&type=corrugated.
+  const [params] = useSearchParams();
+  const [fromDate, setFromDate] = useState(params.get("from") || monthStart());
+  const [toDate, setToDate] = useState(params.get("to") || today());
   const [firmId, setFirmId] = useState("");
-  const [itemFilter, setItemFilter] = useState("");
+  const [itemFilter, setItemFilter] = useState(params.get("type") === "corrugated" ? "__corrugated" : "");
   const [search, setSearch] = useState("");
   const [showMonths, setShowMonths] = useState(true);
 
@@ -84,7 +87,7 @@ export function WastageSoldReport() {
       if (fromDate && r.date < fromDate) return false;
       if (toDate && r.date > toDate) return false;
       if (firmId && r.firmId !== firmId) return false;
-      if (itemFilter && r.item !== itemFilter) return false;
+      if (itemFilter === "__corrugated" ? !isCorrugatedScrap(r.item) : itemFilter && r.item !== itemFilter) return false;
       if (!words.length) return true;
       const t = [r.invoiceNo, r.vehicle, r.slipNo, r.item, r.firm].join(" ").toLowerCase();
       return words.every((w) => t.includes(w));
@@ -143,7 +146,7 @@ export function WastageSoldReport() {
         <label><span className={LABEL}>From</span><input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></label>
         <label><span className={LABEL}>To</span><input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm" /></label>
         <label><span className={LABEL}>Firm</span><select value={firmId} onChange={(e) => setFirmId(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="">All</option>{firms.map((f) => <option key={f.id} value={f.id}>{getFirmDisplayName(f)}</option>)}</select></label>
-        <label><span className={LABEL}>Wastage Type</span><select value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="">All</option>{itemOptions.map((i) => <option key={i} value={i}>{i}</option>)}</select></label>
+        <label><span className={LABEL}>Wastage Type</span><select value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} className="w-full rounded border-2 border-black px-2 py-1.5 text-sm"><option value="">All</option><option value="__corrugated">Corrugated scrap only (no core pipe)</option>{itemOptions.map((i) => <option key={i} value={i}>{i}</option>)}</select></label>
       </div>
 
       <div className="rounded border border-black bg-white">
