@@ -163,16 +163,16 @@ export function MaterialIssueForm() {
     firmScope: "all",
     cacheToLocalStorage: false,
   });
-  const [packingSlips] = useData<MaterialInPackingSlip>("material-in-packing-slips", [], { firmScope: "all", cacheToLocalStorage: false });
+  const [packingSlips, , packingSlipsLoading, { progress: packingSlipsProgress }] = useData<MaterialInPackingSlip>("material-in-packing-slips", [], { firmScope: "all", cacheToLocalStorage: false });
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const [productions, setProductions] = useData<Production>("productions", [], { firmScope: "all" });
   const [materialIssues, setMaterialIssues, , { refresh: refreshMaterialIssues }] = useData<MaterialIssue>("material-issues", [], { firmScope: "all" });
   const [materialIssueLines, setMaterialIssueLines, , { refresh: refreshMaterialIssueLines }] = useData<MaterialIssueLine>("material-issue-lines", [], { firmScope: "all" });
-  const [materialIssueReelLines, setMaterialIssueReelLines, , { refresh: refreshMaterialIssueReelLines }] = useData<MaterialIssueReelLine>("material-issue-reel-lines", []);
+  const [materialIssueReelLines, setMaterialIssueReelLines, issueReelLinesLoading, { refresh: refreshMaterialIssueReelLines, progress: issueReelLinesProgress }] = useData<MaterialIssueReelLine>("material-issue-reel-lines", []);
   const [materialReturns] = useData<MaterialReturn>("material-returns", [], { firmScope: "all" });
   const [materialReturnLines] = useData<MaterialReturnLine>("material-return-lines", [], { firmScope: "all" });
   const [loadingSlipsForStock] = useData<any>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
-  const [materialReturnReelLines] = useData<MaterialReturnReelLine>("material-return-reel-lines", []);
+  const [materialReturnReelLines, , returnReelLinesLoading, { progress: returnReelLinesProgress }] = useData<MaterialReturnReelLine>("material-return-reel-lines", []);
   // Only id, ERP, name, UOM, rate and consumable are used here: the NPD name
   // list has them without waiting for the firm-wise stock calculation.
   const npdItems = useNpdItemNames();
@@ -606,6 +606,17 @@ export function MaterialIssueForm() {
     const parsed = parseQrPayload(rawQrValue);
     const reelNo = String(parsed.reelNo || "").trim();
     if (!reelNo) throw new Error("Reel number is required in QR.");
+    // A half-loaded list gives a wrong reel balance (reel 11113752 showed 1,304 kg, owner 19-Dec-2026).
+    const stillLoading = [
+      [packingSlipsLoading, packingSlipsProgress],
+      [issueReelLinesLoading, issueReelLinesProgress],
+      [returnReelLinesLoading, returnReelLinesProgress],
+    ].filter(([busy]) => busy);
+    if (stillLoading.length) {
+      const loaded = stillLoading.reduce((sum, [, pr]: any) => sum + Number(pr?.loaded || 0), 0);
+      const total = stillLoading.reduce((sum, [, pr]: any) => sum + Number(pr?.total || 0), 0);
+      throw new Error(`Reel data is still loading${total ? ` (${loaded.toLocaleString("en-IN")} of ${total.toLocaleString("en-IN")})` : ""}. Please wait a moment and scan again.`);
+    }
 
     const originalSlip = issuePackingSlips.find((slip) => normalizeText(slip.ourReelNo) === normalizeText(reelNo));
     if (!originalSlip) throw new Error(`Reel ${reelNo} was not found in reel stock.`);
