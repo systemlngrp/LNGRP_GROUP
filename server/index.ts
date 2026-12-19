@@ -18725,6 +18725,73 @@ app.get("/api/truck-status-logs", async (req, res) => {
   }
 });
 
+// Owner, 19-Dec-2026: Admin can edit or delete a truck status log. When the changed log is the
+// truck's latest (before or after), the truck's current status follows the latest remaining log.
+async function syncTruckStatusFromLatestLog(db: any, truckId: string, touchedLogId: string, latestBeforeId: string) {
+  const [latestRows] = await db.query("SELECT id, liveStatus, statusUpdatedAt, statusUpdatedBy FROM `truck_status_logs` WHERE truckId = ? ORDER BY `statusUpdatedAt` DESC, `updateTimestamp` DESC LIMIT 1", [truckId]);
+  const latest = (latestRows as any[])[0];
+  if (latestBeforeId !== touchedLogId && latest?.id !== touchedLogId) return;
+  if (!latest) return;
+  await db.query("UPDATE `trucks` SET `liveStatus` = ?, `statusUpdatedAt` = ?, `statusUpdatedBy` = ? WHERE id = ?", [latest.liveStatus, latest.statusUpdatedAt, latest.statusUpdatedBy, truckId]);
+}
+
+async function latestTruckLogId(db: any, truckId: string) {
+  const [rows] = await db.query("SELECT id FROM `truck_status_logs` WHERE truckId = ? ORDER BY `statusUpdatedAt` DESC, `updateTimestamp` DESC LIMIT 1", [truckId]);
+  return String((rows as any[])[0]?.id || "");
+}
+
+app.put("/api/truck-status-logs/:id", async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (user.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit truck logs." });
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    await ensureTruckStatusLogTable(db);
+    const [rows] = await db.query("SELECT * FROM `truck_status_logs` WHERE id = ? LIMIT 1", [req.params.id]);
+    const log = (rows as any[])[0];
+    if (!log) return res.status(404).json({ error: "Log not found." });
+    const liveStatus = normalizeTruckLiveStatus(req.body?.liveStatus);
+    if (!liveStatus) return res.status(400).json({ error: "Choose a valid status." });
+    const when = String(req.body?.statusUpdatedAt || "").trim();
+    if (!when || Number.isNaN(new Date(when).getTime())) return res.status(400).json({ error: "Enter a valid date and time." });
+    const clean = (value: unknown) => String(value ?? "").trim() || null;
+    const latestBefore = await latestTruckLogId(db, log.truckId);
+    const who = String(user.name || user.email || "Admin");
+    await db.query(
+      "UPDATE `truck_status_logs` SET liveStatus = ?, statusUpdatedAt = ?, invoiceNo = ?, partyName = ?, driverName = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?",
+      [liveStatus, new Date(when).toISOString(), clean(req.body?.invoiceNo), clean(req.body?.partyName), clean(req.body?.driverName), `Edited by ${who}`, new Date().toISOString(), log.id],
+    );
+    await syncTruckStatusFromLatestLog(db, log.truckId, log.id, latestBefore);
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("[TRUCK_STATUS_LOGS] edit failed:", error);
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
+app.delete("/api/truck-status-logs/:id", async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (user.role !== "Admin") return res.status(403).json({ error: "Only Admin can delete truck logs." });
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    await ensureTruckStatusLogTable(db);
+    const [rows] = await db.query("SELECT id, truckId FROM `truck_status_logs` WHERE id = ? LIMIT 1", [req.params.id]);
+    const log = (rows as any[])[0];
+    if (!log) return res.status(404).json({ error: "Log not found." });
+    const latestBefore = await latestTruckLogId(db, log.truckId);
+    await db.query("DELETE FROM `truck_status_logs` WHERE id = ?", [log.id]);
+    await syncTruckStatusFromLatestLog(db, log.truckId, log.id, latestBefore);
+    console.log(`[TRUCK_STATUS_LOGS] ${user.email || user.name} deleted log ${log.id}`);
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("[TRUCK_STATUS_LOGS] delete failed:", error);
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.post("/api/materials/opening-reels/bulk", async (req, res) => {
   const user = await getRequestUser(req);
   if (!user) return res.status(401).json({ error: "Unauthorized" });

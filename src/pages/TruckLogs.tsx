@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { Pencil, Search, Trash2 } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
 import { useData } from "../hooks/useData";
 import { useTrackPageLoading } from "../components/DataLoadingBoundary";
 import { Select } from "../components/Select";
@@ -46,6 +47,53 @@ export function TruckLogs() {
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [logs, setLogs] = useState<TruckStatusLog[]>([]);
+  const { user } = useAuth();
+  const isAdmin = user?.role === "Admin";
+  const [editLog, setEditLog] = useState<TruckStatusLog | null>(null);
+  const [editForm, setEditForm] = useState({ liveStatus: "", when: "", invoiceNo: "", partyName: "", driverName: "" });
+  const [saving, setSaving] = useState(false);
+  // ISO time -> value for <input type="datetime-local"> in the browser's local time (IST).
+  const toLocalInput = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (x: number) => String(x).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const openEdit = (log: TruckStatusLog) => {
+    setEditLog(log);
+    setEditForm({ liveStatus: normalizeTruckStatus(log.liveStatus) || "", when: toLocalInput(String(log.statusUpdatedAt || "")), invoiceNo: String(log.invoiceNo || ""), partyName: String(log.partyName || ""), driverName: String(log.driverName || "") });
+  };
+  const saveEdit = async () => {
+    if (!editLog) return;
+    if (!editForm.liveStatus || !editForm.when) { window.alert("Status and Date & Time are required."); return; }
+    setSaving(true);
+    try {
+      const response = await fetch(`/api/truck-status-logs/${editLog.id}`, {
+        method: "PUT",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ liveStatus: editForm.liveStatus, statusUpdatedAt: new Date(editForm.when).toISOString(), invoiceNo: editForm.invoiceNo, partyName: editForm.partyName, driverName: editForm.driverName }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not save the log.");
+      setEditLog(null);
+      await fetchLogs();
+    } catch (err) {
+      window.alert((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const deleteLog = async (log: TruckStatusLog, whenText: string) => {
+    if (!window.confirm(`Delete this log of ${log.truckNo}, ${whenText}? This cannot be undone.`)) return;
+    try {
+      const response = await fetch(`/api/truck-status-logs/${log.id}`, { method: "DELETE", headers: authHeaders });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Could not delete the log.");
+      await fetchLogs();
+    } catch (err) {
+      window.alert((err as Error).message);
+    }
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -173,6 +221,12 @@ export function TruckLogs() {
               {log.invoiceNo ? <span>Invoice <span className="font-bold text-black">{log.invoiceNo}</span></span> : null}
               {log.driverName ? <span>Driver <span className="font-bold uppercase text-black">{log.driverName}</span></span> : null}
             </div>
+            {isAdmin ? (
+              <div className="mt-2 flex gap-2">
+                <button type="button" onClick={() => openEdit(log)} className="flex items-center gap-1 rounded border border-blue-700 px-2 py-1 text-xs font-bold text-blue-700"><Pencil className="h-3.5 w-3.5" /> Edit</button>
+                <button type="button" onClick={() => void deleteLog(log, when.text)} className="flex items-center gap-1 rounded border border-red-700 px-2 py-1 text-xs font-bold text-red-700"><Trash2 className="h-3.5 w-3.5" /> Delete</button>
+              </div>
+            ) : null}
           </div>
         ))}
       </div>
@@ -190,12 +244,13 @@ export function TruckLogs() {
                 <th className={TH}><SortHeader label={"Invoice No."} sortKey="invoiceNo" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}><SortHeader label={"Party"} sortKey="partyName" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}><SortHeader label={"Driver Name"} sortKey="driverName" sort={sort} onToggle={toggleSort} /></th>
+                {isAdmin ? <th className={TH}>Action</th> : null}
               </tr>
             </thead>
             <tbody>
               {paginatedItems.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading..." : "No status logs found."}</td>
+                  <td colSpan={isAdmin ? 9 : 8} className="px-6 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading..." : "No status logs found."}</td>
                 </tr>
               ) : paginatedItems.map(({ log, status, when, source }) => (
                 <tr key={log.id} className="hover:bg-slate-50">
@@ -207,6 +262,12 @@ export function TruckLogs() {
                   <td className={`${TD} whitespace-nowrap uppercase`}>{log.invoiceNo || "-"}</td>
                   <td className={`${TD} uppercase`}>{log.partyName || "-"}</td>
                   <td className={`${TD} uppercase`}>{log.driverName || "-"}</td>
+                  {isAdmin ? (
+                    <td className={`${TD} whitespace-nowrap text-center`}>
+                      <button type="button" title="Edit log" onClick={() => openEdit(log)} className="mr-2 inline-flex rounded border border-blue-700 p-1 text-blue-700 hover:bg-blue-50"><Pencil className="h-4 w-4" /></button>
+                      <button type="button" title="Delete log" onClick={() => void deleteLog(log, when.text)} className="inline-flex rounded border border-red-700 p-1 text-red-700 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button>
+                    </td>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -215,6 +276,32 @@ export function TruckLogs() {
       </div>
 
       <ClientPagination page={page} pageSize={pageSize} totalItems={totalItems} onPageChange={setPage} onPageSizeChange={setPageSize} />
+
+      {editLog ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !saving && setEditLog(null)}>
+          <div className="w-full max-w-md rounded border-2 border-black bg-white p-5" onClick={(event) => event.stopPropagation()}>
+            <h2 className="mb-1 text-lg font-black uppercase">Edit Truck Log</h2>
+            <p className="mb-4 text-xs font-bold text-slate-600">{editLog.truckNo} · Source: {String(editLog.updateSource || "-")}</p>
+            <label className="mb-1 block text-xs font-black uppercase">Status</label>
+            <select className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={editForm.liveStatus} onChange={(event) => setEditForm((f) => ({ ...f, liveStatus: event.target.value }))}>
+              <option value="">Select status</option>
+              {TRUCK_LIVE_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+            </select>
+            <label className="mb-1 block text-xs font-black uppercase">Date &amp; Time</label>
+            <input type="datetime-local" className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={editForm.when} onChange={(event) => setEditForm((f) => ({ ...f, when: event.target.value }))} />
+            <label className="mb-1 block text-xs font-black uppercase">Invoice No.</label>
+            <input className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={editForm.invoiceNo} onChange={(event) => setEditForm((f) => ({ ...f, invoiceNo: event.target.value }))} />
+            <label className="mb-1 block text-xs font-black uppercase">Party</label>
+            <input className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={editForm.partyName} onChange={(event) => setEditForm((f) => ({ ...f, partyName: event.target.value }))} />
+            <label className="mb-1 block text-xs font-black uppercase">Driver Name</label>
+            <input className="mb-4 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={editForm.driverName} onChange={(event) => setEditForm((f) => ({ ...f, driverName: event.target.value }))} />
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={saving} onClick={() => setEditLog(null)} className="rounded border border-black px-4 py-2 text-sm font-black">Cancel</button>
+              <button type="button" disabled={saving} onClick={() => void saveEdit()} className="rounded border border-black bg-blue-700 px-4 py-2 text-sm font-black text-white disabled:opacity-60">{saving ? "Saving..." : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
