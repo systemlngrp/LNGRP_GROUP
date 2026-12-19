@@ -137,6 +137,13 @@ async function loadCutoff(db: mysql.Pool): Promise<LiveStockCutoff | null> {
   };
 }
 
+/** A plate / PHP job: linked as a plate job, or its own ERP differs from the Master ERP it belongs to. */
+export function isPlateOrPhpJob(job: { masterErp?: unknown; erpCode?: unknown; plateScheduledJobId?: unknown }) {
+  const master = String(job.masterErp ?? "").trim();
+  const own = String(job.erpCode ?? "").trim();
+  return Boolean(String(job.plateScheduledJobId ?? "").trim()) || Boolean(master && own && own !== master);
+}
+
 export async function buildLiveStock(db: mysql.Pool) {
   await ensureTables(db);
   const cutoff = await loadCutoff(db);
@@ -179,11 +186,14 @@ export async function buildLiveStock(db: mysql.Pool) {
   // FG jobs started in the app: their whole record counts (printed - loaded - loading wastage).
   // Closed jobs count 0. Cancelled jobs do not count.
   const [appJobRows] = await db.query(
-    "SELECT id, transactionNo, masterErp, npdId, closeBy, status FROM `productions` WHERE LEFT(`date`, 10) >= ? AND COALESCE(status, '') <> 'Cancelled'",
+    "SELECT id, transactionNo, masterErp, erpCode, plateScheduledJobId, npdId, closeBy, status FROM `productions` WHERE LEFT(`date`, 10) >= ? AND COALESCE(status, '') <> 'Cancelled'",
     [APP_START_DATE],
   );
   const appJobs = new Map<string, { erp: string; name: string; ref: string; no: string; closed: boolean }>();
   for (const job of appJobRows as any[]) {
+    // Plate / PHP jobs carry the main FG's ERP as Master ERP but make plates / PHP (own ERP
+    // differs, or linked as a plate job): never count them as the main FG's boxes (owner, 19-Dec-2026).
+    if (isPlateOrPhpJob(job)) continue;
     const npd = npdById.get(s(job.npdId));
     appJobs.set(s(job.id), { erp: s(job.masterErp) || npd?.erp || "", name: npd?.name || "", ref: s(job.transactionNo), no: s(job.transactionNo).split("/").pop() || s(job.transactionNo), closed: s(job.closeBy).toLowerCase() === "yes" });
   }
@@ -236,8 +246,9 @@ export async function buildLiveStock(db: mysql.Pool) {
   for (const row of slipRows as any[]) for (const w of arr(row.jobWastage)) if (s(w.jobId)) wastageJobIds.add(s(w.jobId));
   const jobErp = new Map<string, { erp: string; name: string }>();
   if (wastageJobIds.size) {
-    const [jobRows] = await db.query("SELECT id, masterErp, npdId FROM `productions` WHERE id IN (?)", [[...wastageJobIds]]);
+    const [jobRows] = await db.query("SELECT id, masterErp, erpCode, plateScheduledJobId, npdId FROM `productions` WHERE id IN (?)", [[...wastageJobIds]]);
     for (const job of jobRows as any[]) {
+      if (isPlateOrPhpJob(job)) continue;
       const npd = npdById.get(s(job.npdId));
       jobErp.set(s(job.id), { erp: s(job.masterErp) || npd?.erp || "", name: npd?.name || "" });
     }
@@ -324,8 +335,9 @@ export async function checkSlipsAgainstLiveStock(db: mysql.Pool, entity: LiveSto
   const missingJobs = new Set<string>();
   for (const row of rowsIn) for (const w of arr(row.jobWastage)) if (s(w.jobId) && !jobErp.has(s(w.jobId))) missingJobs.add(s(w.jobId));
   if (missingJobs.size) {
-    const [jobRows] = await db.query("SELECT id, masterErp, npdId FROM `productions` WHERE id IN (?)", [[...missingJobs]]);
+    const [jobRows] = await db.query("SELECT id, masterErp, erpCode, plateScheduledJobId, npdId FROM `productions` WHERE id IN (?)", [[...missingJobs]]);
     for (const job of jobRows as any[]) {
+      if (isPlateOrPhpJob(job)) continue;
       const npd = live.context.npdById.get(s(job.npdId));
       jobErp.set(s(job.id), { erp: s(job.masterErp) || npd?.erp || "", name: npd?.name || "" });
     }
