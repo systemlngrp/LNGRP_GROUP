@@ -716,6 +716,211 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     return { ok: true, key, ...row, updatedAt: at };
   }));
 
+  // Sales Insights (owner, 20-Dec-2026): one page of key sales figures and charts, period A against period B.
+  // group = LNKI-LNCB, LNPI or BOTH. Customers only: own firms and related parties are left out. A salesman sees only
+  // his own customers (scopeOf), and the per-salesman split only shows for Admins. Sales follow each group's Target
+  // Settings (with or without GST, credit notes subtracted or not), like the Sales Report.
+  app.get("/api/sales-insights", deps.requireAuth, handle(async (db, req, user) => {
+    const today = indiaToday();
+    const pick = (value: unknown, fallback: string) => { const v = s(value); return isDate(v) ? v : fallback; };
+    const aTo = pick(req.query.aTo, today); const aFrom = pick(req.query.aFrom, `${aTo.slice(0, 7)}-01`);
+    const back = (date: string, months: number) => { const m = addMonths(date.slice(0, 7), months); const day = Math.min(Number(date.slice(8, 10)), Number(lastDay(m).slice(8, 10))); return `${m}-${String(day).padStart(2, "0")}`; };
+    const bFrom = pick(req.query.bFrom, back(aFrom, -1)); const bTo = pick(req.query.bTo, back(aTo, -1));
+    if (aFrom > aTo || bFrom > bTo) throw new BadRequest("A period's start is after its end.");
+    const choice = s(req.query.group || "BOTH");
+    const groups = choice === "BOTH" ? Object.keys(TARGET_GROUPS) : [groupOf(choice)];
+    const scope = scopeOf(user);
+    const month = aTo.slice(0, 7);
+    const fyOf = (date: string) => { const y = Number(date.slice(0, 4)) - (Number(date.slice(5, 7)) < 4 ? 1 : 0); return y; };
+    const fy = fyOf(aTo);
+    const histFrom = [`${fy - 1}-04-01`, bFrom, back(aFrom, -12)].sort()[0];
+    const days = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+    const inP = (d: string, from: string, to: string) => d >= from && d <= to;
+    const r0 = (v: number) => Math.round(v);
+
+    type Line = { firm: string; type: string; d: string; no: string; key: string; name: string; person: string; item: string; stock: string; qty: number; rate: number; basic: number; amt: number };
+    const lines: Line[] = [];
+    const custs = new Map<string, { key: string; name: string; person: string; terms: number }>();
+    const invoices = new Map<string, { d: string; key: string }>(); // firm|voucherNo
+    const tails = new Map<string, { d: string; key: string }[]>(); // firm|number
+    const receipts: { grp: string; firm: string; d: string; key: string; inv: string; amt: number }[] = [];
+    let target = 0;
+    const targetByMonth = new Map<string, number>();
+    const personTarget = new Map<string, number>();
+    const dues = { a: { dues: 0, overdue: 0, ready: true }, b: { dues: 0, overdue: 0, ready: true } };
+    const [termRows] = await db.query("SELECT name, paymentTerms FROM `companies`");
+    const terms = new Map<string, number>();
+    for (const row of termRows as any[]) { const d = parseInt(s(row.paymentTerms), 10); if (Number.isFinite(d)) terms.set(openingKey(row.name), d); }
+
+    for (const group of groups) {
+      const { base, settings, rows } = await monthTargets(db, group, month < FIRST_TARGET_MONTH ? FIRST_TARGET_MONTH : month, today);
+      const { of } = partiesOf(base, settings);
+      const keep = (name: string) => { const p = of(name); return p && !p.related && mine(scope, p.person) ? p : null; };
+      if (month >= FIRST_TARGET_MONTH) for (const row of rows as any[]) {
+        if (relatedOf(base, row.company) || !mine(scope, row.person)) continue;
+        target += Number(row.target || 0);
+        const person = personKey(row.person) || "NONE";
+        personTarget.set(person, (personTarget.get(person) || 0) + Number(row.target || 0));
+      }
+      const [stored] = await db.query("SELECT month, companyName AS company, dealingPerson, target FROM `companytargets` WHERE grp = ? AND month >= ? AND month < ?", [group, FIRST_TARGET_MONTH, month]);
+      for (const row of stored as any[]) {
+        if (relatedOf(base, row.company) || !mine(scope, row.dealingPerson)) continue;
+        targetByMonth.set(row.month, (targetByMonth.get(row.month) || 0) + Number(row.target || 0));
+      }
+      if (month >= FIRST_TARGET_MONTH) targetByMonth.set(month, (targetByMonth.get(month) || 0) + (rows as any[]).filter((row) => !relatedOf(base, row.company) && mine(scope, row.person)).reduce((t, row) => t + Number(row.target || 0), 0));
+
+      const amount = settings.withGst ? "voucherTotal" : "itemValue";
+      const [raw] = await db.query(
+        `SELECT firm, entryType AS type, DATE_FORMAT(voucherDate, '%Y-%m-%d') AS d, voucherNo AS no, party, itemName AS item, stockGroup AS stock,
+           billedQty AS qty, rate, itemValue AS basic, ${amount} AS amt FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate >= ?`,
+        [TARGET_GROUPS[group], histFrom]);
+      for (const r of raw as any[]) {
+        if (r.type === "Sale") {
+          const p = of(r.party);
+          const no = s(r.no).toUpperCase().replace(/\s/g, "");
+          if (p) { const inv = { d: r.d, key: p.rowKey }; invoices.set(`${r.firm}|${no}`, inv); const t = no.match(/(\d+)$/); if (t) { const k = `${r.firm}|${Number(t[1])}`; tails.set(k, [...(tails.get(k) || []), inv]); } }
+        }
+        if (r.type === "Credit Note" && !settings.creditNotes) continue;
+        const p = keep(r.party);
+        if (!p) continue;
+        if (!custs.has(p.rowKey)) custs.set(p.rowKey, { key: p.rowKey, name: p.name, person: personKey(p.person) || "—", terms: terms.get(openingKey(p.name)) ?? 0 });
+        lines.push({ firm: r.firm, type: r.type, d: r.d, no: s(r.no), key: p.rowKey, name: p.name, person: personKey(p.person) || "—", item: s(r.item), stock: s(r.stock) || "Other", qty: Number(r.qty || 0), rate: Number(r.rate || 0), basic: Number(r.basic || 0), amt: Number(r.amt || 0) });
+      }
+      await ensureReceiptTable(db);
+      const [rec] = await db.query("SELECT firm, DATE_FORMAT(receiptDate, '%Y-%m-%d') AS d, party, invNo, collection FROM `salesreceipts` WHERE grp = ? AND receiptDate >= ?", [group, histFrom]);
+      for (const r of rec as any[]) {
+        const p = keep(r.party);
+        if (!p) continue;
+        receipts.push({ grp: group, firm: s(r.firm), d: r.d, key: p.rowKey, inv: s(r.invNo).toUpperCase().replace(/\s/g, ""), amt: Number(r.collection || 0) });
+      }
+      const own = (key: string) => GROUP_FIRMS[group].some((firm) => key.startsWith(firm));
+      for (const [side, date] of [["a", aTo], ["b", bTo]] as const) {
+        const due = await duesOn(db, { group, firms: TARGET_GROUPS[group], date, openings: await openingsOn(db, group, date), termsOf: (key) => terms.get(key) ?? 0, own });
+        if (!due.ready) { dues[side].ready = false; continue; }
+        for (const [, value] of due.rows) { if (!keep(value.name)) continue; dues[side].dues += value.dues; dues[side].overdue += value.overdue; }
+      }
+    }
+
+    const sign = (l: Line) => (l.type === "Credit Note" ? -1 : 1);
+    const net = (from: string, to: string, filter: (l: Line) => boolean = () => true) => lines.reduce((t, l) => t + (inP(l.d, from, to) && filter(l) ? sign(l) * l.amt : 0), 0);
+    // Days to pay: each receipt line naming a bill, from the bill date to the receipt date, weighted by amount.
+    const paid = receipts.flatMap((r) => {
+      if (!r.inv || r.inv === "ONACCOUNT" || r.inv === "-") return [];
+      let inv = invoices.get(`${r.firm}|${r.inv}`);
+      if (!inv) { const t = r.inv.match(/(\d+)$/); const list = t ? (tails.get(`${r.firm}|${Number(t[1])}`) || []).filter((x) => x.d <= r.d && x.key === r.key) : []; inv = list.sort((x, y) => (x.d < y.d ? 1 : -1))[0]; }
+      return inv && inv.d <= r.d ? [{ key: r.key, d: r.d, days: days(inv.d, r.d), amt: r.amt }] : [];
+    });
+    const payDays = (from: string, to: string, key?: string) => { const list = paid.filter((x) => inP(x.d, from, to) && (!key || x.key === key) && x.amt > 0); const w = list.reduce((t, x) => t + x.amt, 0); return w ? Math.round(list.reduce((t, x) => t + x.days * x.amt, 0) / w) : null; };
+    const kpi = (from: string, to: string) => {
+      const inside = lines.filter((l) => inP(l.d, from, to));
+      const sales = inside.filter((l) => l.type === "Sale"); const cn = inside.filter((l) => l.type !== "Sale");
+      const gross = sales.reduce((t, l) => t + l.amt, 0); const notes = cn.reduce((t, l) => t + l.amt, 0);
+      return { net: r0(gross - notes), gross: r0(gross), creditNotes: r0(notes), cnPct: gross ? Math.round((notes / gross) * 1000) / 10 : 0,
+        customers: new Set(sales.map((l) => l.key)).size, invoices: new Set(sales.map((l) => `${l.firm}|${l.no}`)).size,
+        collection: r0(receipts.reduce((t, r) => t + (inP(r.d, from, to) ? r.amt : 0), 0)), payDays: payDays(from, to) };
+    };
+
+    // Month: target, pace and month-end projection for the month of A's end.
+    const mFrom = `${month}-01`; const mEnd = lastDay(month);
+    const doneDays = Number(aTo.slice(8, 10)); const monthDays = Number(mEnd.slice(8, 10));
+    const mtd = net(mFrom, aTo);
+    const projected = r0((mtd / doneDays) * monthDays);
+    const monthBox = { month, sales: r0(mtd), target: r0(target), pct: target ? Math.round((mtd / target) * 1000) / 10 : null, projected, projectedPct: target ? Math.round((projected / target) * 1000) / 10 : null, doneDays, monthDays };
+
+    // Trend: this financial year and last, month by month.
+    const names = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
+    const monthKey = (y: number, i: number) => `${i < 9 ? y : y + 1}-${String(((i + 3) % 12) + 1).padStart(2, "0")}`;
+    const trend = names.map((name, i) => {
+      const cur = monthKey(fy, i); const last = monthKey(fy - 1, i);
+      const curTo = cur === month ? aTo : lastDay(cur);
+      return { month: name, key: cur, cur: cur > month ? null : r0(net(`${cur}-01`, curTo)), last: r0(net(`${last}-01`, lastDay(last))),
+        collection: cur > month ? null : r0(receipts.reduce((t, r) => t + (r.d.startsWith(cur) && r.d <= aTo ? r.amt : 0), 0)),
+        target: targetByMonth.has(cur) ? r0(targetByMonth.get(cur) || 0) : null };
+    });
+    const spark = Array.from({ length: 12 }, (_, i) => { const m = addMonths(month, i - 11); return { m, v: r0(net(`${m}-01`, m === month ? aTo : lastDay(m))) }; });
+
+    // Customers: A against B, growing and falling.
+    const byCust = (from: string, to: string) => { const map = new Map<string, number>(); for (const l of lines) if (inP(l.d, from, to)) map.set(l.key, (map.get(l.key) || 0) + sign(l) * l.amt); return map; };
+    const ca = byCust(aFrom, aTo); const cb = byCust(bFrom, bTo);
+    const custRows = Array.from(new Set([...ca.keys(), ...cb.keys()])).map((key) => { const c = custs.get(key)!; const a = r0(ca.get(key) || 0); const b = r0(cb.get(key) || 0); return { key, company: c.name, person: c.person, a, b, diff: a - b, pct: b ? Math.round(((a - b) / b) * 1000) / 10 : null }; });
+    const growing = custRows.filter((r) => r.diff > 0).sort((x, y) => y.diff - x.diff).slice(0, 50);
+    const falling = custRows.filter((r) => r.diff < 0).sort((x, y) => x.diff - y.diff).slice(0, 50);
+
+    // Going quiet: buyers with 4+ order days in the 12 months up to A's end, not ordering for much longer than usual.
+    const yearAgo = back(aTo, -12);
+    const orderDays = new Map<string, Set<string>>();
+    for (const l of lines) if (l.type === "Sale" && inP(l.d, yearAgo, aTo)) { if (!orderDays.has(l.key)) orderDays.set(l.key, new Set()); orderDays.get(l.key)!.add(l.d); }
+    const quiet = Array.from(orderDays.entries()).flatMap(([key, set]) => {
+      const list = Array.from(set).sort(); if (list.length < 4) return [];
+      const gap = days(list[0], list[list.length - 1]) / (list.length - 1); const since = days(list[list.length - 1], aTo);
+      if (since <= Math.max(2 * gap, gap + 15)) return [];
+      const c = custs.get(key)!; const monthly = r0(net(yearAgo, aTo, (l) => l.key === key) / 12);
+      return [{ key, company: c.name, person: c.person, lastOrder: list[list.length - 1], usualGap: Math.round(gap), since, monthly }];
+    }).sort((x, y) => y.monthly - x.monthly).slice(0, 50);
+
+    // New and lost customers by month of this financial year (data starts 1-Apr-2025, so "new" means first sale since then).
+    const first = new Map<string, string>(); const lastSale = new Map<string, string[]>();
+    for (const l of lines.filter((x) => x.type === "Sale").sort((x, y) => (x.d < y.d ? -1 : 1))) { if (!first.has(l.key)) first.set(l.key, l.d); if (!lastSale.has(l.key)) lastSale.set(l.key, []); lastSale.get(l.key)!.push(l.d); }
+    const dataStart = lines.map((l) => l.d).sort()[0] || "";
+    const newLost = names.map((name, i) => {
+      const m = monthKey(fy, i); if (m > month) return { month: name, key: m, new: null, lost: null };
+      const end = m === month ? aTo : lastDay(m);
+      const isNew = Array.from(first.entries()).filter(([, d]) => d.startsWith(m) && d > back(dataStart, 3)).map(([k]) => k);
+      // Lost in a month: the 90 days without a sale ran out in that month.
+      const lost = Array.from(lastSale.entries()).filter(([, list]) => list.some((d, j) => { const next = list[j + 1]; const out = back(d, 3); return out.startsWith(m) && out <= end && (!next || next > out); })).map(([k]) => k);
+      return { month: name, key: m, new: isNew.length, lost: lost.length, newList: isNew.map((k) => custs.get(k)!.name), lostList: lost.map((k) => custs.get(k)!.name) };
+    });
+
+    // Concentration of A's sales.
+    const ranked = Array.from(ca.entries()).filter(([, v]) => v > 0).sort((x, y) => y[1] - x[1]);
+    const total = ranked.reduce((t, [, v]) => t + v, 0);
+    const top = (n: number) => ranked.slice(0, n).reduce((t, [, v]) => t + v, 0);
+    const concentration = { total: r0(total), top5: r0(top(5)), top10: r0(top(10)), rest: r0(total - top(10)), customers: ranked.length,
+      list: ranked.slice(0, 10).map(([k, v]) => ({ key: k, company: custs.get(k)!.name, value: r0(v), share: total ? Math.round((v / total) * 1000) / 10 : 0 })) };
+
+    // Splits: firm, salesman (Admins), stock group (before GST: GST sits on the voucher, not the item line).
+    const split = (field: "firm" | "person") => { const keys = Array.from(new Set(lines.map((l) => l[field]))); return keys.map((k) => ({ name: k, a: r0(net(aFrom, aTo, (l) => l[field] === k)), b: r0(net(bFrom, bTo, (l) => l[field] === k)) })).filter((r) => r.a || r.b).sort((x, y) => y.a - x.a); };
+    const byFirm = split("firm");
+    const byPerson = scope === null ? split("person").map((r) => ({ ...r, target: r0(personTarget.get(r.name) || 0) })) : [];
+    const stockMap = new Map<string, { a: number; b: number }>();
+    for (const l of lines) { const g = stockMap.get(l.stock) || { a: 0, b: 0 }; if (inP(l.d, aFrom, aTo)) g.a += sign(l) * l.basic; if (inP(l.d, bFrom, bTo)) g.b += sign(l) * l.basic; stockMap.set(l.stock, g); }
+    const byStock = Array.from(stockMap.entries()).map(([name, v]) => ({ name, a: r0(v.a), b: r0(v.b) })).filter((r) => r.a || r.b).sort((x, y) => y.a - x.a);
+
+    // Days to pay per customer: receipts in the 6 months up to A's end.
+    const sixAgo = back(aTo, -6);
+    const payRows = Array.from(new Set(paid.filter((x) => inP(x.d, sixAgo, aTo)).map((x) => x.key))).map((key) => {
+      const c = custs.get(key)!; const amt = paid.filter((x) => x.key === key && inP(x.d, sixAgo, aTo)).reduce((t, x) => t + x.amt, 0);
+      return { key, company: c.name, person: c.person, days: payDays(sixAgo, aTo, key) || 0, terms: c.terms, paid: r0(amt) };
+    }).filter((r) => r.paid > 0).sort((x, y) => y.paid - x.paid).slice(0, 60);
+
+    // Rate drops: an item sold to a customer in A below its average rate in the 3 months before A.
+    const before = back(aFrom, -3);
+    const rateKey = (l: Line) => `${l.key}|${l.item}`;
+    const oldRates = new Map<string, { v: number; q: number }>();
+    for (const l of lines) if (l.type === "Sale" && l.rate > 0 && l.qty > 0 && l.d >= before && l.d < aFrom) { const o = oldRates.get(rateKey(l)) || { v: 0, q: 0 }; o.v += l.rate * l.qty; o.q += l.qty; oldRates.set(rateKey(l), o); }
+    const newRates = new Map<string, { v: number; q: number; l: Line }>();
+    for (const l of lines) if (l.type === "Sale" && l.rate > 0 && l.qty > 0 && inP(l.d, aFrom, aTo)) { const o = newRates.get(rateKey(l)) || { v: 0, q: 0, l }; o.v += l.rate * l.qty; o.q += l.qty; newRates.set(rateKey(l), o); }
+    const rateDrops = Array.from(newRates.entries()).flatMap(([k, n]) => {
+      const o = oldRates.get(k); if (!o || !o.q) return [];
+      const was = o.v / o.q; const now = n.v / n.q; const pct = ((now - was) / was) * 100;
+      if (pct > -3) return [];
+      return [{ key: n.l.key, company: n.l.name, person: n.l.person, item: n.l.item, was: Math.round(was * 100) / 100, now: Math.round(now * 100) / 100, pct: Math.round(pct * 10) / 10, qty: Math.round(n.q), loss: r0((was - now) * n.q) }];
+    }).sort((x, y) => y.loss - x.loss).slice(0, 50);
+
+    // Credit notes against sales in A, by customer.
+    const cnRows = Array.from(new Set(lines.filter((l) => l.type !== "Sale" && inP(l.d, aFrom, aTo)).map((l) => l.key))).map((key) => {
+      const gross = lines.reduce((t, l) => t + (l.key === key && l.type === "Sale" && inP(l.d, aFrom, aTo) ? l.amt : 0), 0);
+      const notes = lines.reduce((t, l) => t + (l.key === key && l.type !== "Sale" && inP(l.d, aFrom, aTo) ? l.amt : 0), 0);
+      const c = custs.get(key)!; return { key, company: c.name, person: c.person, sales: r0(gross), creditNotes: r0(notes), pct: gross ? Math.round((notes / gross) * 1000) / 10 : null };
+    }).sort((x, y) => y.creditNotes - x.creditNotes).slice(0, 30);
+
+    return {
+      today, group: choice, scope, a: { from: aFrom, to: aTo, ...kpi(aFrom, aTo), dues: r0(dues.a.dues), overdue: r0(dues.a.overdue), duesReady: dues.a.ready },
+      b: { from: bFrom, to: bTo, ...kpi(bFrom, bTo), dues: r0(dues.b.dues), overdue: r0(dues.b.overdue), duesReady: dues.b.ready },
+      month: monthBox, spark, trend, growing, falling, quiet, newLost, concentration, byFirm, byPerson, byStock, payRows, rateDrops, cnRows,
+    };
+  }));
+
   // Follow-up Log (owner, 18-Dec-2026): a child table of the company, many entries per company (call, email, visit or
   // WhatsApp), each with an optional next follow-up date. Keyed like companyfollowups ("c:<companies.id>" or "p:<name>").
   const LOG_TYPES = ["Call", "Email", "Visit", "WhatsApp"];

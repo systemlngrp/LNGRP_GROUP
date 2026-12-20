@@ -41,6 +41,7 @@ import {
   Crown,
   BookUser,
   HandCoins,
+  Lightbulb,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -490,6 +491,7 @@ export const NAVIGATION: NavGroup[] = [
     items: [
       { name: "Sales Analysis", href: "/sales-analysis", icon: BarChart3 },
       { name: "Sales Tracker", href: "/sales-analysis/tracker", icon: TrendingUp },
+      { name: "Sales Insights", href: "/sales-analysis/insights", icon: Lightbulb },
       { name: "Prime Dashboard", href: "/sales-analysis/prime", icon: Crown },
       { name: "Sales Report", href: "/sales-analysis/report", icon: Table2 },
       { name: "Sales Performance", href: "/sales-analysis/performance", icon: Gauge },

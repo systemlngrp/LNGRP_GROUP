@@ -73,6 +73,7 @@ const ItemSales = lazy(() => import("./pages/ItemSales").then((module) => ({ def
 const SalesTracker = lazy(() => import("./pages/SalesTracker").then((module) => ({ default: module.SalesTracker })));
 const PrimeDashboard = lazy(() => import("./pages/PrimeDashboard").then((module) => ({ default: module.PrimeDashboard })));
 const CompanyDetails = lazy(() => import("./pages/CompanyDetails").then((module) => ({ default: module.CompanyDetails })));
+const SalesInsights = lazy(() => import("./pages/SalesInsights").then((module) => ({ default: module.SalesInsights })));
 const UpcomingPayments = lazy(() => import("./pages/UpcomingPayments").then((module) => ({ default: module.UpcomingPayments })));
 const WeeklyTargets = lazy(() => import("./pages/WeeklyTargets").then((module) => ({ default: module.WeeklyTargets })));
 const OpeningBalances = lazy(() => import("./pages/OpeningBalances").then((module) => ({ default: module.OpeningBalances })));
@@ -361,6 +362,7 @@ export default function App() {
           <Route path="sales-analysis/overdues" element={<OverdueList />} />
           <Route path="sales-analysis/items" element={<ItemSales />} />
           <Route path="sales-analysis/tracker" element={<SalesTracker />} />
+          <Route path="sales-analysis/insights" element={<SalesInsights />} />
           <Route path="sales-analysis/prime" element={<PrimeDashboard />} />
           <Route path="sales-analysis/companies" element={<CompanyDetails />} />
           <Route path="sales-analysis/upcoming-payments" element={<UpcomingPayments />} />
