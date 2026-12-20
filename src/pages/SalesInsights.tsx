@@ -243,7 +243,7 @@ export function SalesInsights() {
           </div>
 
           {/* Row 4: splits */}
-          <div className={`grid gap-4 ${data.byPerson.length ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
+          <div className={`grid gap-4 ${data.byPerson.length ? "lg:grid-cols-2" : ""}`}>
             <Card title="By firm" sub="This period against the other">
               <PairBars rows={data.byFirm} />
             </Card>
@@ -251,10 +251,6 @@ export function SalesInsights() {
               onOpen={() => open({ title: "By salesman", cols: [{ label: "Salesman", get: (r) => r.name }, { label: "This period", get: (r) => money(r.a), right: true }, { label: "Before", get: (r) => money(r.b), right: true }, { label: "Month target", get: (r) => money(r.target), right: true }], rows: data.byPerson })}>
               <PairBars rows={data.byPerson} target />
             </Card> : null}
-            <Card title="By stock group" sub="Before GST · top 8"
-              onOpen={() => open({ title: "By stock group", sub: "Item value before GST", cols: [{ label: "Stock group", get: (r) => r.name }, { label: "This period", get: (r) => money(r.a), right: true }, { label: "Before", get: (r) => money(r.b), right: true }, { label: "Change", get: (r) => <Delta a={r.a} b={r.b} />, right: true }], rows: data.byStock })}>
-              <PairBars rows={data.byStock.slice(0, 8)} horizontal />
-            </Card>
           </div>
 
           {/* Row 5: money and price */}
@@ -295,7 +291,7 @@ export function SalesInsights() {
             </Card>
           </div>
 
-          <Notice>Customers only: own firms and related parties are left out. Sales follow Target Settings (with or without GST, credit notes subtracted), like the Sales Report; stock groups are before GST. Days to pay use receipts that name a bill.</Notice>
+          <Notice>Customers only: own firms and related parties are left out. Sales follow Target Settings (with or without GST, credit notes subtracted), like the Sales Report. Days to pay use receipts that name a bill.</Notice>
         </div>
       )}
       {drill ? <DrillPanel drill={drill} onClose={() => setDrill(null)} /> : null}
