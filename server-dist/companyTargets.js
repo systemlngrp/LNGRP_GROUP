@@ -873,6 +873,9 @@ export function registerCompanyTargets(app, deps) {
                 const p = keep(r.party);
                 if (!p)
                     continue;
+                // A customer may have receipts in these months but no sale (paying old bills): known here too.
+                if (!custs.has(p.rowKey))
+                    custs.set(p.rowKey, { key: p.rowKey, name: p.name, person: personKey(p.person) || "—", terms: terms.get(openingKey(p.name)) ?? 0 });
                 receipts.push({ grp: group, firm: s(r.firm), d: r.d, key: p.rowKey, inv: s(r.invNo).toUpperCase().replace(/\s/g, ""), amt: Number(r.collection || 0) });
             }
             const own = (key) => GROUP_FIRMS[group].some((firm) => key.startsWith(firm));
@@ -992,20 +995,10 @@ export function registerCompanyTargets(app, deps) {
         const top = (n) => ranked.slice(0, n).reduce((t, [, v]) => t + v, 0);
         const concentration = { total: r0(total), top5: r0(top(5)), top10: r0(top(10)), rest: r0(total - top(10)), customers: ranked.length,
             list: ranked.slice(0, 10).map(([k, v]) => ({ key: k, company: custs.get(k).name, value: r0(v), share: total ? Math.round((v / total) * 1000) / 10 : 0 })) };
-        // Splits: firm, salesman (Admins), stock group (before GST: GST sits on the voucher, not the item line).
+        // Splits: firm and salesman (Admins). Stock group was taken out (owner, 20-Dec-2026).
         const split = (field) => { const keys = Array.from(new Set(lines.map((l) => l[field]))); return keys.map((k) => ({ name: k, a: r0(net(aFrom, aTo, (l) => l[field] === k)), b: r0(net(bFrom, bTo, (l) => l[field] === k)) })).filter((r) => r.a || r.b).sort((x, y) => y.a - x.a); };
         const byFirm = split("firm");
         const byPerson = scope === null ? split("person").map((r) => ({ ...r, target: r0(personTarget.get(r.name) || 0) })) : [];
-        const stockMap = new Map();
-        for (const l of lines) {
-            const g = stockMap.get(l.stock) || { a: 0, b: 0 };
-            if (inP(l.d, aFrom, aTo))
-                g.a += sign(l) * l.basic;
-            if (inP(l.d, bFrom, bTo))
-                g.b += sign(l) * l.basic;
-            stockMap.set(l.stock, g);
-        }
-        const byStock = Array.from(stockMap.entries()).map(([name, v]) => ({ name, a: r0(v.a), b: r0(v.b) })).filter((r) => r.a || r.b).sort((x, y) => y.a - x.a);
         // Days to pay per customer: receipts in the 6 months up to A's end.
         const sixAgo = back(aTo, -6);
         const payRows = Array.from(new Set(paid.filter((x) => inP(x.d, sixAgo, aTo)).map((x) => x.key))).map((key) => {
@@ -1053,7 +1046,7 @@ export function registerCompanyTargets(app, deps) {
         return {
             today, group: choice, scope, a: { from: aFrom, to: aTo, ...kpi(aFrom, aTo), dues: r0(dues.a.dues), overdue: r0(dues.a.overdue), duesReady: dues.a.ready },
             b: { from: bFrom, to: bTo, ...kpi(bFrom, bTo), dues: r0(dues.b.dues), overdue: r0(dues.b.overdue), duesReady: dues.b.ready },
-            month: monthBox, spark, trend, growing, falling, quiet, newLost, concentration, byFirm, byPerson, byStock, payRows, rateDrops, cnRows,
+            month: monthBox, spark, trend, growing, falling, quiet, newLost, concentration, byFirm, byPerson, payRows, rateDrops, cnRows,
         };
     }));
     // Follow-up Log (owner, 18-Dec-2026): a child table of the company, many entries per company (call, email, visit or
