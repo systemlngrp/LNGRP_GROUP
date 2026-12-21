@@ -112,7 +112,8 @@ export function ReelwiseStockReport() {
   const [maxAge, setMaxAge] = useState("");
   const [mrrDateFrom, setMrrDateFrom] = useState("");
   const [mrrDateTo, setMrrDateTo] = useState("");
-  const [excludeZeroAvailable, setExcludeZeroAvailable] = useState(false);
+  const [excludeZeroAvailable, setExcludeZeroAvailable] = useState(false); // now means "show 0 / used reels"
+  const [openingAsOn, setOpeningAsOn] = useState("2026-11-16");
   const [mrrFilter, setMrrFilter] = useState("");
   const [erpFilter, setErpFilter] = useState("");
   const [gsmFilter, setGsmFilter] = useState<string[]>([]);
@@ -137,10 +138,11 @@ export function ReelwiseStockReport() {
     if (minAge) params.set("minAge", minAge);
     if (maxAge) params.set("maxAge", maxAge);
     if (stockYetToIssueOnly) params.set("stockYetToIssue", "true");
-    if (excludeZeroAvailable) params.set("excludeZero", "true");
+    if (excludeZeroAvailable) params.set("showZero", "true");
+    if (openingAsOn) params.set("openingAsOn", openingAsOn);
     applySortParams(params, sort);
     return params;
-  }, [availabilityFilter, bfFilter, erpFilter, excludeZeroAvailable, gsmFilter, maxAge, minAge, mrrDateFrom, mrrDateTo, mrrFilter, searchTerm, sizeFilter, sort, stockYetToIssueOnly]);
+  }, [availabilityFilter, bfFilter, erpFilter, excludeZeroAvailable, gsmFilter, maxAge, minAge, mrrDateFrom, mrrDateTo, mrrFilter, openingAsOn, searchTerm, sizeFilter, sort, stockYetToIssueOnly]);
 
   // Exports cover every row matching the filters and search, not just this page.
   const [exporting, setExporting] = useState(false);
@@ -193,7 +195,7 @@ export function ReelwiseStockReport() {
 
   useEffect(() => {
     setPage(1);
-  }, [availabilityFilter, bfFilter, erpFilter, excludeZeroAvailable, gsmFilter, maxAge, minAge, mrrDateFrom, mrrDateTo, mrrFilter, searchTerm, sizeFilter, stockYetToIssueOnly]);
+  }, [availabilityFilter, bfFilter, erpFilter, excludeZeroAvailable, gsmFilter, maxAge, minAge, mrrDateFrom, mrrDateTo, mrrFilter, openingAsOn, searchTerm, sizeFilter, stockYetToIssueOnly]);
 
   useAutoRefreshEffect(() => {
     void loadReport();
@@ -575,8 +577,9 @@ export function ReelwiseStockReport() {
           </label>
           <label className="inline-flex h-[34px] items-center gap-1.5 rounded border-2 border-black bg-white px-2 text-[11px] font-black uppercase text-black">
             <input type="checkbox" checked={excludeZeroAvailable} onChange={(e) => setExcludeZeroAvailable(e.target.checked)} className="h-3.5 w-3.5 accent-indigo-600" />
-            Exclude 0 available
+            Show 0 / used reels
           </label>
+          <label className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase text-slate-600">Opening as on</span><input type="date" value={openingAsOn} onChange={(e) => setOpeningAsOn(e.target.value || "2026-11-16")} title="Opening Qty = each reel's stock at the start of this date; MRR, Issued and Return are from this date to today." className="h-[34px] rounded border-2 border-black px-2 text-xs font-semibold" /></label>
           {hasActiveFilters ? (
             <button type="button" onClick={handleClearFilters} className="ml-auto h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold text-black hover:bg-slate-50">Clear</button>
           ) : null}
