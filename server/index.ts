@@ -20264,6 +20264,49 @@ app.post("/api/material-in/:id/undo-tally", async (req, res) => {
   }
 });
 
+// System Admin: undo a credit note / debit note / wastage debit note Tally posting from Tally
+// Posted MRR (owner, 21-Dec-2026). Clears that note's posted flag so it is back in its Tally
+// Posting tab; the MRR's own posting is not touched. Logged in tallyUndoLog.
+app.post("/api/material-in/:id/undo-note-tally", async (req, res) => {
+  const user = await getRequestUser(req).catch(() => null);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  if (!isSystemAdminUser(user)) return res.status(403).json({ error: "Only System Admin can undo a Tally posting." });
+  const id = String(req.params.id || "").trim();
+  const note = String(req.body?.note || "").trim();
+  const reason = String(req.body?.reason || "").trim();
+  if (!["credit", "debit", "wastage"].includes(note)) return res.status(400).json({ error: "Unknown note type." });
+  if (!reason) return res.status(400).json({ error: "Enter the reason for undoing the Tally posting." });
+  if (req.body?.deletedInTally !== true) return res.status(400).json({ error: "First delete the voucher in Tally, then tick the confirmation." });
+  try {
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    const [rows] = await db.query("SELECT * FROM `material_in` WHERE id = ? LIMIT 1", [id]);
+    const mrr = (rows as any[])[0];
+    if (!mrr) return res.status(404).json({ error: "MRR not found." });
+    const who = String(user.name || user.userId || "System Admin");
+    const now = new Date().toISOString();
+    const label = note === "credit" ? "Credit Note" : note === "debit" ? "Debit Note" : "Wastage Debit Note";
+    const posted = note === "credit" ? mrr.creditTallyTimestamp || mrr.creditTallySync : note === "debit" ? mrr.debitTallySync || mrr.debitTallyTimestamp : mrr.wastageDebitTallySync;
+    if (!String(posted || "").trim()) return res.status(409).json({ error: `This ${label} is not posted to Tally.` });
+    let log: any[] = [];
+    try { const parsed = JSON.parse(String(mrr.tallyUndoLog || "[]")); if (Array.isArray(parsed)) log = parsed; } catch { log = []; }
+    log.push({ at: now, by: who, reason, note: label, postedAt: String(posted || "") });
+    const remark = `${label} Tally posting undone by ${who} on ${now.slice(0, 10)}: ${reason}`;
+    if (note === "credit") {
+      await db.query("UPDATE `material_in` SET `creditTallySync` = NULL, `creditTallyTimestamp` = NULL, `creditRemarkTally` = ?, `tallyUndoLog` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [remark, JSON.stringify(log), who, now, id]);
+    } else if (note === "debit") {
+      await db.query("UPDATE `material_in` SET `debitTallySync` = NULL, `debitTallyTimestamp` = NULL, `debitRemarkTally` = ?, `tallyUndoLog` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [remark, JSON.stringify(log), who, now, id]);
+    } else {
+      await db.query("UPDATE `material_in` SET `wastageDebitTallySync` = NULL, `tallyUndoLog` = ?, `updatedBy` = ?, `updateTimestamp` = ? WHERE id = ?", [JSON.stringify(log), who, now, id]);
+    }
+    publishRealtimeDataChange(["material_in"]);
+    return res.json({ ok: true, transactionNo: mrr.transactionNo || "" });
+  } catch (error) {
+    console.error("[mrr undo-note-tally] failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to undo the Tally posting." });
+  }
+});
+
 app.post("/api/invoices/:id/undo-tally", async (req, res) => {
   const user = await getRequestUser(req).catch(() => null);
   if (!user) return res.status(401).json({ error: "Unauthorized" });

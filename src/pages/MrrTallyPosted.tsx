@@ -8,12 +8,16 @@ import { Spinner } from "../components/Spinner";
 import { FirmTabs, countByFirm } from "../components/FirmTabs";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { formatDate } from "../lib/serial";
-import type { Firm, Material, MaterialIn, Supplier } from "../types";
+import type { Company, Firm, Material, MaterialIn, Supplier } from "../types";
 
 /**
  * Owner, 16-Dec-2026: Material Receipt › Tally Posted MRR — read-only list of
  * MRRs successfully posted to Tally (status Completed), newest posting first.
+ * Owner, 21-Dec-2026: tabs MRR | Credit Note | Debit Note — posted credit notes
+ * (Rejection In) and posted debit notes (shortage + wastage) are listed too.
  */
+type PostedKind = "mrr" | "credit" | "debit";
+const KIND_TABS: Array<[PostedKind, string]> = [["mrr", "MRR"], ["credit", "Credit Note"], ["debit", "Debit Note"]];
 const money = (v: number) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const day = (v?: string) => String(v || "").slice(0, 10);
@@ -37,6 +41,15 @@ export function MrrTallyPosted() {
     endpointOverride: "/api/material-in?status=Completed",
     storageKey: "material-in-tally-posted",
   });
+  // Credit / Debit Note tabs: every MRR (credit and debit notes are not "Completed" MRR postings).
+  const [kind, setKind] = useState<PostedKind>("mrr");
+  const [noteMrrs, , notesLoading] = useData<MaterialIn>("material-in", [], {
+    firmScope: "all",
+    endpointOverride: "/api/material-in",
+    storageKey: "material-in-tally-posted-notes",
+    enabled: kind !== "mrr",
+  });
+  const [companies] = useData<Company>("companies", []);
   const [materials] = useData<Material>("materials", []);
   const npdItems = useNpdItemNames();
   const [suppliers] = useData<Supplier>("suppliers", []);
@@ -54,23 +67,46 @@ export function MrrTallyPosted() {
     return (id: string) => map.get(id) || "Unknown";
   }, [materials, npdItems]);
   const supplierName = useMemo(() => {
-    const map = new Map(suppliers.map((s: any) => [s.id, s.name]));
+    const map = new Map<string, string>(suppliers.map((s: any) => [s.id, s.name]));
+    companies.forEach((c: any) => { if (!map.has(c.id)) map.set(c.id, c.name); });
     return (id: string) => map.get(id) || id || "";
-  }, [suppliers]);
+  }, [suppliers, companies]);
   const firmName = useMemo(() => {
     const map = new Map(firms.map((f) => [f.id, (f as any).shortName || f.firmName]));
     return (m: MaterialIn) => map.get(String(m.firmId || "")) || m.firmName || "";
   }, [firms]);
 
-  const rows = useMemo(() => materialIn
-    .filter((m) => m.status === "Completed" && !hidden.includes(m.id))
-    .map((m) => {
-      const lines = m.lines || [];
-      const total = (Number((m as any).totalInvoiceValueAfterGst) || Number((m as any).totalInvoiceValue) || lines.reduce((s, l) => s + lineValue(l), 0)) + Number((m as any).roundOff || 0);
-      const taxable = Number((m as any).totalInvoiceValue) || lines.reduce((s2, l) => s2 + lineValue(l), 0);
-      const gst = Number((m as any).totalCgst || 0) + Number((m as any).totalSgst || 0) + Number((m as any).totalIgst || 0);
-      return { m, lines, total, taxable, gst, party: supplierName(m.supplierId), firm: firmName(m), posted: m.tallyTimestamp || "" };
-    }), [materialIn, supplierName, firmName, hidden]);
+  const amounts = (m: MaterialIn) => {
+    const lines = m.lines || [];
+    const total = (Number((m as any).totalInvoiceValueAfterGst) || Number((m as any).totalInvoiceValue) || lines.reduce((s, l) => s + lineValue(l), 0)) + Number((m as any).roundOff || 0);
+    const taxable = Number((m as any).totalInvoiceValue) || lines.reduce((s2, l) => s2 + lineValue(l), 0);
+    const gst = Number((m as any).totalCgst || 0) + Number((m as any).totalSgst || 0) + Number((m as any).totalIgst || 0);
+    return { lines, total, taxable, gst };
+  };
+  type Row = ReturnType<typeof amounts> & { key: string; m: MaterialIn; party: string; firm: string; posted: string; remark: string; noteType: string; dnNo: string; dnDate: string; amount: number; undoNote: "" | "credit" | "debit" | "wastage" };
+  const rows = useMemo<Row[]>(() => {
+    const base = (m: MaterialIn) => ({ ...amounts(m), m, party: supplierName(m.supplierId), firm: firmName(m) });
+    if (kind === "credit") {
+      return noteMrrs
+        .filter((m) => m.mrrType === "Rejection In" && String(m.creditTallyTimestamp || "").trim() && !hidden.includes(`credit-${m.id}`))
+        .map((m) => { const b = base(m); return { ...b, key: `credit-${m.id}`, posted: String(m.creditTallyTimestamp || ""), remark: String(m.creditRemarkTally || ""), noteType: "Credit Note", dnNo: "", dnDate: "", amount: b.total, undoNote: "credit" as const }; });
+    }
+    if (kind === "debit") {
+      const shortage = noteMrrs
+        .filter((m) => String(m.debitNote || "").trim() && String(m.debitTallySync || m.debitTallyTimestamp || "").trim() && !hidden.includes(`debit-${m.id}`))
+        .map((m) => ({ ...base(m), key: `debit-${m.id}`, posted: String(m.debitTallyTimestamp || m.debitTallySync || ""), remark: String(m.debitRemarkTally || m.debitNoteRemark || ""), noteType: "Debit Note", dnNo: String(m.debitNote || ""), dnDate: String(m.debitNoteDate || ""), amount: Number(m.debitNoteAmount || 0), undoNote: "debit" as const }));
+      const wastage = noteMrrs
+        .filter((m: any) => String(m.wastageDebitNote || "").trim() && String(m.wastageDebitTallySync || "").trim() && !hidden.includes(`wastage-${m.id}`))
+        .map((m: any) => ({ ...base(m), key: `wastage-${m.id}`, posted: String(m.wastageDebitTallySync || ""), remark: `Wastage ${Number(m.wastageKg || 0).toLocaleString("en-IN")} kg × ₹${Number(m.wastageRate || 0).toLocaleString("en-IN")}`, noteType: "Wastage Debit Note", dnNo: `DN-W-${String(m.transactionNo || "").split("/").pop()}`, dnDate: String(m.date || ""), amount: Number(m.wastageValue || 0), undoNote: "wastage" as const }));
+      return [...shortage, ...wastage];
+    }
+    return materialIn
+      .filter((m) => m.status === "Completed" && !hidden.includes(m.id))
+      .map((m) => ({ ...base(m), key: m.id, posted: m.tallyTimestamp || "", remark: String(m.tallySyncRemark || ""), noteType: "", dnNo: "", dnDate: "", amount: 0, undoNote: "" as const }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, materialIn, noteMrrs, supplierName, firmName, hidden]);
+  const isDebit = kind === "debit";
+  const isMrr = kind === "mrr";
 
   const firmCounts = useMemo(() => countByFirm(rows, (r) => r.m.firmId), [rows]);
   const filtered = useMemo(() => {
@@ -81,7 +117,7 @@ export function MrrTallyPosted() {
       if (fromDate && d < fromDate) return false;
       if (toDate && d > toDate) return false;
       if (!words.length) return true;
-      const text = [r.m.transactionNo, r.m.tallyVoucherNo, r.party, r.m.invoiceNo, r.firm, r.m.mrrType, r.lines.map((l) => itemName(l.itemId)).join(" ")].join(" ").toLowerCase();
+      const text = [r.m.transactionNo, r.m.tallyVoucherNo, r.party, r.m.invoiceNo, r.firm, r.m.mrrType, r.dnNo, r.noteType, r.lines.map((l) => itemName(l.itemId)).join(" ")].join(" ").toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [rows, firmTab, search, dateBy, fromDate, toDate, itemName]);
@@ -101,7 +137,11 @@ export function MrrTallyPosted() {
       case "roundOff": return Number((r.m as any).roundOff || 0);
       case "vchNo": { const n = Number(String(r.m.tallyVoucherNo || "").replace(/[^0-9.]/g, "")); return r.m.tallyVoucherNo ? (Number.isFinite(n) && n ? n : String(r.m.tallyVoucherNo)) : ""; }
       case "vchDate": return day(r.m.tallyVoucherDate);
-      case "remark": return String(r.m.tallySyncRemark || "");
+      case "remark": return r.remark;
+      case "dnNo": return r.dnNo;
+      case "dnDate": return day(r.dnDate);
+      case "noteType": return r.noteType;
+      case "amount": return r.amount;
       default: return "";
     }
   }, [], { key: "posted", direction: "desc" });
@@ -123,15 +163,19 @@ export function MrrTallyPosted() {
       "MRR Date": day(r.m.date),
       "MRR Type": r.m.mrrType || "",
       Party: r.party,
-      "Invoice No": r.m.invoiceNo || "",
-      "Invoice Date": day(r.m.invDate),
-      "Taxable Value": Math.round(r.taxable * 100) / 100,
-      GST: Math.round(r.gst * 100) / 100,
-      "Round Off": Number((r.m as any).roundOff || 0),
-      "Total After GST": Math.round(r.total * 100) / 100,
-      "Tally Voucher No": r.m.tallyVoucherNo || "",
-      "Tally Voucher Date": day(r.m.tallyVoucherDate),
+      ...(isDebit
+        ? { "Debit Note Type": r.noteType, "Debit Note No": r.dnNo, "Debit Note Date": day(r.dnDate), "Debit Note Amount": Math.round(r.amount * 100) / 100 }
+        : {
+            "Invoice No": r.m.invoiceNo || "",
+            "Invoice Date": day(r.m.invDate),
+            "Taxable Value": Math.round(r.taxable * 100) / 100,
+            GST: Math.round(r.gst * 100) / 100,
+            "Round Off": Number((r.m as any).roundOff || 0),
+            "Total After GST": Math.round(r.total * 100) / 100,
+          }),
+      ...(isMrr ? { "Tally Voucher No": r.m.tallyVoucherNo || "", "Tally Voucher Date": day(r.m.tallyVoucherDate) } : {}),
       "Posted On": fmtStamp(r.posted),
+      Remark: r.remark,
       Item: l ? itemName(l.itemId) : "",
       Qty: l ? Number(l.qty || 0) : "",
       UOM: l ? l.uom || "" : "",
@@ -140,23 +184,27 @@ export function MrrTallyPosted() {
     })));
     const sheet = XLSX.utils.json_to_sheet(data);
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, sheet, "Tally Posted MRR");
-    XLSX.writeFile(book, `Tally_Posted_MRR_${today}.xlsx`);
+    const title = isMrr ? "Tally Posted MRR" : isDebit ? "Tally Posted Debit Note" : "Tally Posted Credit Note";
+    XLSX.utils.book_append_sheet(book, sheet, title);
+    XLSX.writeFile(book, `${title.replace(/ /g, "_")}_${today}.xlsx`);
   };
 
   const doUndo = async () => {
     if (!undoRow) return;
     setUndoBusy(true);
     try {
-      const res = await fetch(`/api/material-in/${undoRow.m.id}/undo-tally`, { method: "POST", headers: { "Content-Type": "application/json", ...getDataAuthHeaders() }, body: JSON.stringify({ reason: undoReason.trim(), deletedInTally: undoDeleted }) });
+      const note = undoRow.undoNote as Row["undoNote"];
+      const url = note ? `/api/material-in/${undoRow.m.id}/undo-note-tally` : `/api/material-in/${undoRow.m.id}/undo-tally`;
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...getDataAuthHeaders() }, body: JSON.stringify({ reason: undoReason.trim(), deletedInTally: undoDeleted, note }) });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body.error || "Undo failed.");
-      setHidden((p) => [...p, undoRow.m.id]);
+      setHidden((p) => [...p, undoRow.key]);
       setUndoRow(null);
-      alert(`${undoRow.m.transactionNo} is back in Pending MRR Tally Posting.`);
+      alert(`${undoRow.m.transactionNo} is back in ${note === "credit" ? "Credit Note" : note ? "Debit Note" : "Pending MRR"} Tally Posting.`);
     } catch (e) { alert((e as Error).message); } finally { setUndoBusy(false); }
   };
 
+  const colCount = (isMrr ? 15 : isDebit ? 12 : 13) + (isSystemAdmin ? 1 : 0);
   const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase text-white";
   const TD = "border border-black px-2 py-2 text-xs text-black";
   const LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
@@ -164,8 +212,14 @@ export function MrrTallyPosted() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Tally Posted MRR</h2>
+        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Tally Posted {isMrr ? "MRR" : isDebit ? "Debit Note" : "Credit Note"}</h2>
         <button type="button" onClick={exportExcel} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50"><Download size={14} /> Export Excel</button>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {KIND_TABS.map(([key, label]) => (
+          <button key={key} type="button" onClick={() => { setKind(key); setOpen([]); }} className={`rounded border-2 border-black px-4 py-2 text-sm font-black ${kind === key ? "bg-indigo-700 text-white" : "bg-white text-black hover:bg-indigo-50"}`}>{label}</button>
+        ))}
       </div>
 
       <FirmTabs firms={firms} counts={firmCounts} value={firmTab} onChange={setFirmTab} />
@@ -183,7 +237,7 @@ export function MrrTallyPosted() {
         {tiles.map((t) => <div key={t.label} className={`rounded border-2 border-black p-3 text-center ${t.cls}`}><div className="text-[11px] font-black uppercase">{t.label}</div><div className="text-2xl font-black">{t.value}</div></div>)}
       </div>
 
-      {loading && !rows.length ? <div className="flex justify-center py-10"><Spinner /></div> : (
+      {(isMrr ? loading : notesLoading) && !rows.length ? <div className="flex justify-center py-10"><Spinner /></div> : (
         <div className="overflow-auto rounded border-2 border-black bg-white">
           <table className="min-w-[1150px] w-full border-collapse">
             <thead className="sticky top-0 bg-green-700">
@@ -194,13 +248,28 @@ export function MrrTallyPosted() {
                 <th className={TH}><SortHeader label="MRR Date" sortKey="mrrDate" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="MRR Type" sortKey="mrrType" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="Party" sortKey="party" sort={sort} onToggle={toggle} /></th>
-                <th className={TH}><SortHeader label="Invoice No / Date" sortKey="invoice" sort={sort} onToggle={toggle} /></th>
-                <th className={TH}><SortHeader label="Taxable Value" sortKey="taxable" sort={sort} onToggle={toggle} align="right" /></th>
-                <th className={TH}><SortHeader label="GST" sortKey="gst" sort={sort} onToggle={toggle} align="right" /></th>
-                <th className={TH}><SortHeader label="Round Off" sortKey="roundOff" sort={sort} onToggle={toggle} align="right" /></th>
-                <th className={TH}><SortHeader label="Total After GST" sortKey="total" sort={sort} onToggle={toggle} align="right" /></th>
-                <th className={TH}><SortHeader label="Tally Voucher No" sortKey="vchNo" sort={sort} onToggle={toggle} /></th>
-                <th className={TH}><SortHeader label="Voucher Date" sortKey="vchDate" sort={sort} onToggle={toggle} /></th>
+                {isDebit ? (
+                  <>
+                    <th className={TH}><SortHeader label="Type" sortKey="noteType" sort={sort} onToggle={toggle} /></th>
+                    <th className={TH}><SortHeader label="Debit Note No" sortKey="dnNo" sort={sort} onToggle={toggle} /></th>
+                    <th className={TH}><SortHeader label="Debit Note Date" sortKey="dnDate" sort={sort} onToggle={toggle} /></th>
+                    <th className={TH}><SortHeader label="Debit Note Amount" sortKey="amount" sort={sort} onToggle={toggle} align="right" /></th>
+                  </>
+                ) : (
+                  <>
+                    <th className={TH}><SortHeader label="Invoice No / Date" sortKey="invoice" sort={sort} onToggle={toggle} /></th>
+                    <th className={TH}><SortHeader label="Taxable Value" sortKey="taxable" sort={sort} onToggle={toggle} align="right" /></th>
+                    <th className={TH}><SortHeader label="GST" sortKey="gst" sort={sort} onToggle={toggle} align="right" /></th>
+                    <th className={TH}><SortHeader label="Round Off" sortKey="roundOff" sort={sort} onToggle={toggle} align="right" /></th>
+                    <th className={TH}><SortHeader label="Total After GST" sortKey="total" sort={sort} onToggle={toggle} align="right" /></th>
+                  </>
+                )}
+                {isMrr ? (
+                  <>
+                    <th className={TH}><SortHeader label="Tally Voucher No" sortKey="vchNo" sort={sort} onToggle={toggle} /></th>
+                    <th className={TH}><SortHeader label="Voucher Date" sortKey="vchDate" sort={sort} onToggle={toggle} /></th>
+                  </>
+                ) : null}
                 <th className={TH}><SortHeader label="Posted On" sortKey="posted" sort={sort} onToggle={toggle} /></th>
                 <th className={TH}><SortHeader label="Remark" sortKey="remark" sort={sort} onToggle={toggle} /></th>
                 {isSystemAdmin ? <th className={TH}>Action</th> : null}
@@ -208,38 +277,53 @@ export function MrrTallyPosted() {
             </thead>
             <tbody>
               {sorted.length === 0 ? (
-                <tr><td colSpan={isSystemAdmin ? 16 : 15} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted MRR found.</td></tr>
+                <tr><td colSpan={colCount} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted {isMrr ? "MRR" : isDebit ? "debit note" : "credit note"} found.</td></tr>
               ) : sorted.map((r) => {
-                const isOpen = open.includes(r.m.id);
+                const isOpen = open.includes(r.key);
                 return (
-                  <Fragment key={r.m.id}>
+                  <Fragment key={r.key}>
                     <tr className="hover:bg-slate-50">
-                      <td className={`${TD} w-8 text-center`}><button type="button" onClick={() => setOpen((p) => isOpen ? p.filter((x) => x !== r.m.id) : [...p, r.m.id])} title="Show items">{isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button></td>
+                      <td className={`${TD} w-8 text-center`}><button type="button" onClick={() => setOpen((p) => isOpen ? p.filter((x) => x !== r.key) : [...p, r.key])} title="Show items">{isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button></td>
                       <td className={`${TD} whitespace-nowrap font-bold`}>{r.firm}</td>
                       <td className={`${TD} whitespace-nowrap font-black text-blue-800`}>{r.m.transactionNo}</td>
                       <td className={`${TD} whitespace-nowrap`}>{formatDate(day(r.m.date))}</td>
                       <td className={`${TD} whitespace-nowrap`}>{r.m.mrrType || "-"}</td>
                       <td className={`${TD} uppercase`}>{r.party}</td>
-                      <td className={`${TD} whitespace-nowrap`}>{r.m.invoiceNo || "-"}{r.m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.invDate))}</div> : null}</td>
-                      <td className={`${TD} whitespace-nowrap text-right`}>{money(r.taxable)}</td>
-                      <td className={`${TD} whitespace-nowrap text-right`}>{money(r.gst)}</td>
-                      <td className={`${TD} whitespace-nowrap text-right`}>{money(Number((r.m as any).roundOff || 0))}</td>
-                      <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.total)}</td>
-                      <td className={`${TD} whitespace-nowrap text-center font-black`}>{r.m.tallyVoucherNo || "-"}</td>
-                      <td className={`${TD} whitespace-nowrap`}>{r.m.tallyVoucherDate ? formatDate(day(r.m.tallyVoucherDate)) : "-"}</td>
+                      {isDebit ? (
+                        <>
+                          <td className={`${TD} whitespace-nowrap`}>{r.noteType}</td>
+                          <td className={`${TD} whitespace-nowrap font-black`}>{r.dnNo || "-"}</td>
+                          <td className={`${TD} whitespace-nowrap`}>{r.dnDate ? formatDate(day(r.dnDate)) : "-"}</td>
+                          <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.amount)}</td>
+                        </>
+                      ) : (
+                        <>
+                          <td className={`${TD} whitespace-nowrap`}>{r.m.invoiceNo || "-"}{r.m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(day(r.m.invDate))}</div> : null}</td>
+                          <td className={`${TD} whitespace-nowrap text-right`}>{money(r.taxable)}</td>
+                          <td className={`${TD} whitespace-nowrap text-right`}>{money(r.gst)}</td>
+                          <td className={`${TD} whitespace-nowrap text-right`}>{money(Number((r.m as any).roundOff || 0))}</td>
+                          <td className={`${TD} whitespace-nowrap text-right font-black`}>{money(r.total)}</td>
+                        </>
+                      )}
+                      {isMrr ? (
+                        <>
+                          <td className={`${TD} whitespace-nowrap text-center font-black`}>{r.m.tallyVoucherNo || "-"}</td>
+                          <td className={`${TD} whitespace-nowrap`}>{r.m.tallyVoucherDate ? formatDate(day(r.m.tallyVoucherDate)) : "-"}</td>
+                        </>
+                      ) : null}
                       <td className={`${TD} whitespace-nowrap font-bold text-green-800`}>{fmtStamp(r.posted) || "-"}</td>
-                      <td className={`${TD} max-w-[260px] break-words`}>{r.m.tallySyncRemark || "-"}</td>
+                      <td className={`${TD} max-w-[260px] break-words`}>{r.remark || "-"}</td>
                       {isSystemAdmin ? (
                         <td className={`${TD} whitespace-nowrap text-center`}>
                           <div className="flex items-center justify-center gap-1">
-                            <button type="button" disabled title="Undo Tally posting first, then edit from Pending MRR Tally Posting" className="cursor-not-allowed rounded border border-slate-300 p-1.5 text-slate-300"><Pencil size={14} /></button>
+                            {isMrr ? <button type="button" disabled title="Undo Tally posting first, then edit from Pending MRR Tally Posting" className="cursor-not-allowed rounded border border-slate-300 p-1.5 text-slate-300"><Pencil size={14} /></button> : null}
                             <button type="button" onClick={() => { setUndoRow(r); setUndoReason(""); setUndoDeleted(false); }} title="Undo Tally posting" className="rounded border-2 border-red-700 bg-red-600 p-1.5 text-white hover:bg-red-700"><Undo2 size={14} /></button>
                           </div>
                         </td>
                       ) : null}
                     </tr>
                     {isOpen && (
-                      <tr><td colSpan={isSystemAdmin ? 16 : 15} className="border border-black bg-slate-50 p-2">
+                      <tr><td colSpan={colCount} className="border border-black bg-slate-50 p-2">
                         <table className="w-full max-w-[860px] border-collapse bg-white text-xs">
                           <thead><tr className="bg-slate-200">{["#", "Item", "Qty", "UOM", "Rate", "Value"].map((h) => <th key={h} className="border border-slate-400 px-2 py-1 text-left font-black uppercase">{h}</th>)}</tr></thead>
                           <tbody>{r.lines.map((l: any, i) => (
@@ -266,16 +350,17 @@ export function MrrTallyPosted() {
       {undoRow ? (
         <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded border-2 border-black bg-white p-4 shadow-xl">
-            <h3 className="mb-3 text-lg font-black uppercase text-red-700">Undo Tally Posting</h3>
+            <h3 className="mb-3 text-lg font-black uppercase text-red-700">Undo {undoRow.noteType || "Tally"} Posting</h3>
             <div className="mb-3 grid grid-cols-2 gap-1 rounded border border-black bg-slate-50 p-2 text-xs">
               <span className="font-black">MRR No</span><span>{undoRow.m.transactionNo}</span>
               <span className="font-black">Party</span><span>{undoRow.party}</span>
-              <span className="font-black">Total</span><span>{money(undoRow.total)}</span>
-              <span className="font-black">Tally Voucher No</span><span>{undoRow.m.tallyVoucherNo || "-"}</span>
+              {undoRow.dnNo ? <><span className="font-black">Debit Note No</span><span>{undoRow.dnNo}</span></> : null}
+              <span className="font-black">{undoRow.undoNote === "debit" || undoRow.undoNote === "wastage" ? "Amount" : "Total"}</span><span>{money(undoRow.undoNote === "debit" || undoRow.undoNote === "wastage" ? undoRow.amount : undoRow.total)}</span>
+              {undoRow.undoNote ? null : <><span className="font-black">Tally Voucher No</span><span>{undoRow.m.tallyVoucherNo || "-"}</span></>}
             </div>
             <label className="mb-1 block text-[11px] font-black uppercase">Reason *</label>
             <textarea value={undoReason} onChange={(e) => setUndoReason(e.target.value)} rows={3} className="mb-3 w-full rounded border-2 border-black p-2 text-sm" />
-            <label className="mb-4 flex items-start gap-2 text-sm font-bold"><input type="checkbox" checked={undoDeleted} onChange={(e) => setUndoDeleted(e.target.checked)} className="mt-1 h-4 w-4 accent-red-600" /> I have deleted this Purchase voucher in Tally.</label>
+            <label className="mb-4 flex items-start gap-2 text-sm font-bold"><input type="checkbox" checked={undoDeleted} onChange={(e) => setUndoDeleted(e.target.checked)} className="mt-1 h-4 w-4 accent-red-600" /> I have deleted this {undoRow.undoNote === "credit" ? "Credit Note" : undoRow.undoNote ? "Debit Note" : "Purchase"} voucher in Tally.</label>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setUndoRow(null)} className="rounded border-2 border-black bg-white px-4 py-2 text-sm font-black uppercase">Cancel</button>
               <button type="button" disabled={undoBusy || !undoReason.trim() || !undoDeleted} onClick={doUndo} className="rounded border-2 border-black bg-red-600 px-4 py-2 text-sm font-black uppercase text-white disabled:opacity-40">{undoBusy ? "Undoing…" : "Undo Posting"}</button>
