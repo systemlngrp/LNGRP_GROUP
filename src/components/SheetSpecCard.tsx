@@ -1,0 +1,130 @@
+// Owner, 21-Dec-2026: New Spec card laid out exactly like the "NEW SPEC SHEET" tab of the Google Sheet
+// (same 13 columns A–M, merged boxes, colours and relative font sizes).
+import React from "react";
+
+type Row = Record<string, any>;
+const txt = (v: unknown) => String(v ?? "").trim();
+const pick = (row: Row | null | undefined, ...keys: string[]) => {
+  for (const k of keys) { const v = row?.[k]; if (v !== null && v !== undefined && String(v).trim() !== "") return txt(v); }
+  return "";
+};
+const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : NaN; };
+const fmt = (n: number, d = 3) => (Number.isFinite(n) ? n.toFixed(d).replace(/\.?0+$/, "") : "");
+
+// Column widths of A..M in the sheet (pixels).
+const COLS = [100, 169, 100, 35, 111, 75, 44, 117, 160, 139, 106, 88, 119];
+// Row heights of rows 1..44 in the sheet (pixels), scaled down below.
+const ROWS = [200, 54, 35, 21, 21, 21, 53, 49, 21, 21, 53, 38, 31, 39, 37, 33, 21, 21, 21, 21, 21, 12, 21, 48, 37, 36, 21, 37, 50, 21, 41, 21, 40, 34, 34, 21, 33, 46, 21, 21, 21, 54, 63, 43];
+
+type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; bg?: string; fg?: string; fs?: number; al?: "left" | "center" | "right" };
+
+export function SheetSpecCard({ npd, php, plate, fileNo, specialRemarks, approvedBy, logoUrl }: { npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; specialRemarks: string; approvedBy: string; logoUrl?: string }) {
+  const erp = pick(npd, "erp");
+  const reelMm = num(pick(npd, "reelSize", "deckleSize"));
+  const reelCm = Number.isFinite(reelMm) && reelMm ? reelMm / 10 : NaN;
+  const rate = num(pick(npd, "rate"));
+  const boxWt = num(pick(npd, "calculatedWeightPerBox", "standardWeightGms"));
+  const ups = num(pick(npd, "ups", "noOfUps"));
+  const c1 = pick(npd, "printingColour1"), c2 = pick(npd, "printingColour2");
+  const plateType = pick(plate, "typeOfPlate").toUpperCase();
+  const plateRows = ["V PLATE", "H PLATE", "Z PLATE", "U PLATE", "C PLATE", "GAP FILLER", "2 PLY LINER"];
+  const plateRowIdx = plateRows.findIndex((p) => plateType && (p.startsWith(plateType) || plateType.startsWith(p.split(" ")[0])));
+  const creaseCol = ["Z PLATE", "U PLATE", "O PLATE"].findIndex((p) => plateType && p.startsWith(plateType.split(" ")[0]));
+  const crCol = creaseCol >= 0 ? creaseCol : 0;
+  const issueDate = new Date().toLocaleDateString("en-GB");
+
+  const L = "#d9d1e9"; // label lilac
+  const cells: C[] = [
+    // Header
+    { r: 1, c: 0, t: "FILE NO.-", bg: "#fff1cc", fs: 27 },
+    { r: 1, c: 1, t: fileNo || "-", bg: "#d9ead3", fg: "#0000ff", fs: 32 },
+    { r: 1, c: 2, cs: 6, t: <div className="flex flex-col items-center gap-2">{logoUrl ? <img src={logoUrl} alt="" className="max-h-24 object-contain" /> : null}<span>LAXMINARAYAN CORRUGATED BOARDS LLP.</span></div>, fs: 15 },
+    { r: 1, c: 8, t: "Special Remarks", bg: "#fff1cc", fs: 18 },
+    { r: 1, c: 9, cs: 4, t: <span className="whitespace-pre-wrap">{specialRemarks || "-"}</span>, fs: 14 },
+    { r: 2, c: 0, cs: 2, t: "Sample No.-", bg: "#fff1cc", fs: 21, al: "left" },
+    { r: 2, c: 2, cs: 3, t: "ERP-", fs: 32 },
+    { r: 2, c: 5, cs: 3, t: erp, fg: "#3c4043", fs: 32 },
+    { r: 2, c: 8, t: "ISSUE DATE :", bg: "#fff1cc", fs: 15 },
+    { r: 2, c: 9, cs: 4, t: issueDate, bg: "#fff1cc", fs: 18 },
+    { r: 3, c: 0, cs: 2, t: "" },
+    { r: 3, c: 2, t: pick(npd, "status", "active") || "Active", bg: "#00ff00", fs: 16 },
+    { r: 3, c: 3, cs: 5, t: "" },
+    { r: 3, c: 8, cs: 4, t: "Rev.No/Date - 01/25.02.26", fs: 14, al: "right" },
+    { r: 3, c: 12, t: "" },
+    { r: 4, c: 0, cs: 13, t: "" },
+    { r: 5, c: 0, cs: 13, t: "SPECIFICATION SHEET - CFB", bg: "#ffff00", fs: 30 },
+    // Specification
+    { r: 6, c: 0, cs: 2, t: "ITEM NAME", bg: L, fs: 15 }, { r: 6, c: 2, cs: 5, t: pick(npd, "itemName", "name"), fs: 16 }, { r: 6, c: 7, t: "PARTY NAME", bg: L, fs: 15 }, { r: 6, c: 8, cs: 5, t: pick(npd, "customerName", "customer"), fs: 20 },
+    { r: 7, c: 0, cs: 2, t: "BOX DIMENSION (ID)", bg: L, fs: 15 }, { r: 7, c: 2, t: pick(npd, "lengthId"), fs: 30 }, { r: 7, c: 3, cs: 2, t: pick(npd, "breadthId"), fs: 30 }, { r: 7, c: 5, cs: 2, t: pick(npd, "heightId"), fs: 30 },
+    { r: 7, c: 7, t: "REEL DECKLE SIZE (Inch)", bg: L, fs: 15 }, { r: 7, c: 8, t: fmt(reelCm / 2.54, 2), fs: 30 }, { r: 7, c: 9, cs: 3, t: "REEL DECKLE SIZE (CM)", bg: "#00ff00", fs: 18 }, { r: 7, c: 12, t: fmt(reelCm, 1), bg: "#00ff00", fs: 30 },
+    { r: 8, c: 0, cs: 2, t: "ROTARY DIMENSION (OD)", bg: L, fs: 15 }, { r: 8, c: 2, t: pick(npd, "lengthOd"), fs: 30 }, { r: 8, c: 3, cs: 2, t: pick(npd, "breadthOd"), fs: 30 }, { r: 8, c: 5, cs: 2, t: pick(npd, "heightOd"), fs: 30 },
+    { r: 8, c: 7, t: "CUTTING LENGTH", bg: L, fs: 15 }, { r: 8, c: 8, cs: 3, t: pick(npd, "cuttingSize", "cuttingWithTrimming"), fs: 30 }, { r: 8, c: 11, t: "Required Box Wt.", bg: "#f4cccc", fs: 12 }, { r: 8, c: 12, t: pick(npd, "standardWeightGms", "requiredBoxWeight"), bg: "#f4cccc", fs: 25 },
+    { r: 9, c: 0, cs: 2, t: "NO.OF PLY", bg: L, fs: 15 }, { r: 9, c: 2, cs: 5, t: pick(npd, "ply"), fs: 18 }, { r: 9, c: 7, t: "FLUTING %", bg: L, fs: 15 }, { r: 9, c: 8, t: "B-37%", fs: 12 }, { r: 9, c: 9, t: "A-45%", fs: 12 },
+    { r: 9, c: 10, t: Number.isFinite(rate) && Number.isFinite(boxWt) && boxWt ? fmt(rate / boxWt / 100, 3) : "", fs: 10 }, { r: 9, c: 11, t: "Cal. Sheet Weight", bg: "#f4cccc", fs: 12 }, { r: 9, c: 12, t: pick(npd, "sheetWeight", "calculatedSheetWeight", "calSheetWeight"), bg: "#f4cccc", fs: 13 },
+    { r: 10, c: 0, cs: 2, t: "FLAP", bg: L, fs: 15 }, { r: 10, c: 2, cs: 5, t: pick(npd, "flapSize", "flap"), fs: 25 }, { r: 10, c: 7, t: "CREASING TYPE (M/F)", bg: L, fs: 15 }, { r: 10, c: 8, t: pick(npd, "creasingType") || "M/F", fs: 12 },
+    { r: 10, c: 9, t: "Glue / Stitch", bg: L, fs: 12 }, { r: 10, c: 10, t: pick(npd, "jointType", "glueStitch") || "Gluing", bg: "#00ffff", fs: 13 }, { r: 10, c: 11, t: "Cal. Box Weight", bg: "#f4cccc", fs: 12 }, { r: 10, c: 12, t: pick(npd, "calculatedWeightPerBox"), bg: "#f4cccc", fs: 13 },
+    { r: 11, c: 0, cs: 2, t: "TRIMMING", bg: L, fs: 15 }, { r: 11, c: 2, cs: 5, t: pick(npd, "trimming", "trim") || "18", fs: 25 }, { r: 11, c: 7, t: "PRINTING COLOUR", bg: L, fs: 15 }, { r: 11, c: 8, t: c1, bg: "#ffff00", fs: 15 }, { r: 11, c: 9, t: c2, bg: "#c17aa0", fs: 15 },
+    { r: 11, c: 10, cs: 2, t: "NO.OF COLOUR", bg: "#ead1dc", fs: 15 }, { r: 11, c: 12, t: c2 ? "2" : c1 ? "1" : "", fs: 19 },
+    { r: 12, c: 0, cs: 2, t: "REQUIRED BS", bg: L, fs: 15 }, { r: 12, c: 2, cs: 2, t: pick(npd, "bsKgCm2Std"), fs: 14 }, { r: 12, c: 4, t: "Cal. BS", bg: L, fs: 14 }, { r: 12, c: 5, cs: 2, t: pick(npd, "bsKgCm2Calculated"), fs: 14 },
+    { r: 12, c: 7, rs: 2, t: "FLUTE", bg: L, fs: 15 }, { r: 12, c: 8, rs: 2, cs: 3, t: pick(npd, "fluteType", "flute"), fs: 36 }, { r: 12, c: 11, rs: 2, t: "Box Type", bg: "#cee1f3", fs: 18 }, { r: 12, c: 12, rs: 2, t: pick(npd, "boxType") || "RSC", bg: "#cee1f3", fs: 19 },
+    { r: 13, c: 0, cs: 2, t: "REQUIRED BOARD GSM", bg: L, fs: 15 }, { r: 13, c: 2, cs: 2, t: pick(npd, "standardBGsm"), fs: 14 }, { r: 13, c: 4, t: "Cal. BGSM", bg: L, fs: 14 }, { r: 13, c: 5, cs: 2, t: pick(npd, "calculatedBGsm"), fs: 18 },
+    { r: 14, c: 0, cs: 2, t: "REQUIRED CS", bg: L, fs: 15 }, { r: 14, c: 2, cs: 2, t: pick(npd, "csKgStd"), fs: 25 }, { r: 14, c: 4, t: "TARGET CS", bg: L, fs: 14 }, { r: 14, c: 5, cs: 2, t: pick(npd, "csKgTarget", "rapc"), bg: "#00ff00", fs: 25 },
+    { r: 14, c: 7, cs: 2, t: "QTY.PER BUNDLE", bg: L, fs: 12 }, { r: 14, c: 9, t: pick(npd, "qtyPerBundle"), bg: "#ead1dc", fs: 12 }, { r: 14, c: 10, cs: 2, t: "STACK HEIGHT", bg: "#9fc5e7", fs: 14 }, { r: 14, c: 12, t: pick(npd, "stackHeight"), bg: "#ffff00", fs: 14 },
+    { r: 15, c: 0, cs: 10, t: "", bg: "#134f5c" }, { r: 15, c: 10, cs: 2, t: "NO OF UPS", bg: L, fs: 20 }, { r: 15, c: 12, t: Number.isFinite(ups) ? String(ups) : "", fs: 20 },
+    { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 }, { r: 16, c: 7, t: "" },
+    ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 16, c: 8 + i, t: `${u} UPS`, bg: "#cee1f3", fs: 18 }) as C),
+    ...([["Top Layer", "psL1", "psL1Bf"], ["Fluting 1", "psF1", "psF1Bf"], ["Backing 1", "psL2", "psL2Bf"], ["Fluting 2", "psF2", "psF2Bf"], ["Backing 2", "psL3", "psL3Bf"]] as const).flatMap(([label, g, b], i) => [
+      { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 }, { r: 17 + i, c: 7, t: "" },
+    ] as C[]),
+    ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 17, rs: 5, c: 8 + i, t: u === ups ? "●" : "", fs: 60 }) as C),
+    { r: 22, c: 0, cs: 13, t: "" },
+    // PHP / Plate
+    { r: 23, c: 0, cs: 2, t: "PHP", bg: "#ffff00", fs: 24 }, { r: 23, c: 2, cs: 2, t: "", bg: "#ffff00" }, { r: 23, c: 4, cs: 9, t: "PLATE", bg: "#7f6000", fg: "#ffffff", fs: 24 },
+    { r: 24, c: 0, t: "LENGTH", bg: "#a2c4c9", fs: 20 }, { r: 24, c: 1, t: "WIDTH", bg: "#a2c4c9", fs: 20 }, { r: 24, c: 2, cs: 2, t: "HEIGHT", bg: "#a2c4c9", fs: 20 },
+    ...(["PLATE TYPE", "ERP", "LENGTH", "WIDTH", "PLY", "FLUTE", "BS", "QTY/BOX"] as const).map((h, i) => ({ r: 24, c: i === 0 ? 4 : i === 1 ? 5 : i + 5, cs: i === 1 ? 2 : 1, t: h, bg: "#f1c131", fs: i < 2 ? 14 : 20 }) as C),
+    { r: 25, rs: 2, c: 0, t: pick(php, "length"), fs: 20 }, { r: 25, rs: 2, c: 1, t: pick(php, "breadth", "width"), fs: 20 }, { r: 25, rs: 2, c: 2, cs: 2, t: pick(php, "height"), fs: 20 },
+    ...plateRows.map((p, i) => {
+      const r = 25 + i;
+      const own = i === plateRowIdx;
+      return [
+        { r, c: 4, t: p, bg: "#ffd966", fs: 15 },
+        { r, c: 5, cs: 2, t: own ? pick(plate, "erpItemCode", "erp") : "", bg: "#d9d9d9", fs: 15 },
+        ...[pick(plate, "length"), pick(plate, "breadth", "width"), pick(plate, "noOfPly"), pick(plate, "fluteType"), pick(plate, "brustingStrengthReq"), pick(plate, "numberOfSetsPerBox")].map((v, j) => ({ r, c: 7 + j, t: own ? v : "", fs: 15 }) as C),
+      ] as C[];
+    }).flat(),
+    { r: 27, c: 0, cs: 4, t: "", bg: "#76a5ae" },
+    { r: 28, c: 0, cs: 2, t: "NO.OF PLY", bg: "#a2c4c9", fs: 18 }, { r: 28, c: 2, cs: 2, t: pick(php, "noOfPly"), fs: 18 },
+    { r: 29, c: 0, cs: 2, t: "BS(BURSTING STRENGTH)", bg: "#a2c4c9", fs: 18 }, { r: 29, c: 2, cs: 2, t: pick(php, "brustingStrengthReq"), fs: 18 },
+    { r: 30, rs: 2, c: 0, cs: 2, t: "HOLES (LENGTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 30, rs: 2, c: 2, cs: 2, t: pick(php, "holesOrientationL", "numberOfHolesInPhp"), fs: 18 },
+    { r: 32, c: 0, cs: 2, t: "HOLES (WIDTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 32, c: 2, cs: 2, t: pick(php, "holesOrientationW"), fs: 18 }, { r: 32, c: 4, cs: 9, t: "CREASER", bg: "#d4a6bd", fs: 20 },
+    { r: 33, c: 0, cs: 2, t: "QTY/BOX", bg: "#a2c4c9", fs: 18 }, { r: 33, c: 2, cs: 2, t: pick(php, "numberOfSetsPerBox"), fs: 18 },
+    { r: 33, c: 4, cs: 3, t: "CREASING POINT", bg: "#ead1dc", fs: 20 }, { r: 33, c: 7, cs: 2, t: "Z PLATE", bg: "#ead1dc", fs: 20 }, { r: 33, c: 9, cs: 2, t: "U PLATE", bg: "#ead1dc", fs: 20 }, { r: 33, c: 11, cs: 2, t: "O PLATE", bg: "#ead1dc", fs: 20 },
+    ...([["FLUTE TYPE", pick(php, "fluteType"), "1st CREASING AT", "creasor1"], ["FLUTE DIRECTION", pick(php, "fluteDirection"), "2nd CREASING AT", "creasor2"], ["REMARKS", pick(php, "remarks"), "3rd CREASING AT", "creasor3"]] as const).flatMap(([l, v, cl, ck], i) => [
+      { r: 34 + i, c: 0, cs: 2, t: l, bg: "#a2c4c9", fs: 18 }, { r: 34 + i, c: 2, cs: 2, t: v, fs: 18 }, { r: 34 + i, c: 4, cs: 3, t: cl, bg: "#ead1dc", fs: 20 },
+      ...[0, 1, 2].map((k) => ({ r: 34 + i, c: 7 + k * 2, cs: 2, t: k === crCol ? pick(plate, ck) : "", fs: 18 }) as C),
+    ] as C[]),
+    { r: 37, c: 0, cs: 13, t: "PHP DIAGRAM", fs: 20 },
+    { r: 38, c: 0, cs: 13, t: "" },
+    // Footer
+    { r: 39, c: 0, cs: 2, t: "REMARK", fs: 27 }, { r: 39, c: 2, cs: 9, t: <span className="whitespace-pre-wrap">{pick(npd, "remarks", "remark")}</span>, fs: 15, al: "left" }, { r: 39, c: 11, t: "FLAP GAP", bg: "#ffff00", fg: "#0000ff", fs: 14 }, { r: 39, c: 12, t: pick(npd, "flapGap"), bg: "#00ffff", fg: "#0000ff", fs: 14 },
+    { r: 40, c: 0, cs: 2, t: "Revision", fs: 18 }, { r: 40, rs: 2, c: 2, cs: 5, t: "Description of revision", fs: 20 }, { r: 40, rs: 2, c: 7, cs: 6, t: "Reason for Revision", fs: 20 },
+    { r: 41, c: 0, t: "No.", fs: 18 }, { r: 41, c: 1, t: "Date", fs: 18 },
+    { r: 42, c: 0, t: "4", fs: 15 }, { r: 42, c: 1, t: "25/02/2026", fs: 15 }, { r: 42, c: 2, cs: 5, t: "Auto calculated sheet weight, BS, B.Gsm added", fs: 15, al: "left" }, { r: 42, c: 7, cs: 6, t: "For better accuracy.", fs: 15 },
+    { r: 43, c: 0, cs: 2, t: "" }, { r: 43, c: 2, cs: 5, t: "" }, { r: 43, c: 7, cs: 6, t: approvedBy, fg: "#0070c0", fs: 15 },
+    { r: 44, c: 0, cs: 2, t: "PREPARED BY", fs: 20 }, { r: 44, c: 2, cs: 5, t: "" }, { r: 44, c: 7, cs: 6, t: "APPROVED BY", fg: "#37761c", fs: 20 },
+  ];
+
+  const scale = 0.62; // sheet pt → screen px
+  return (
+    <div className="overflow-x-auto rounded border-2 border-black bg-white">
+      <div className="grid min-w-[1100px]" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${Math.max(14, Math.round(h * (i === 0 ? 0.6 : 0.85)))}px, auto)`).join(" ") }}>
+        {cells.map((cell, i) => (
+          <div key={i} className="flex items-center overflow-hidden border border-black px-1 py-0.5 font-bold leading-tight"
+            style={{ gridRow: `${cell.r} / span ${cell.rs || 1}`, gridColumn: `${cell.c + 1} / span ${cell.cs || 1}`, background: cell.bg || "#ffffff", color: cell.fg || "#000000", fontSize: `${Math.round((cell.fs || 12) * scale)}px`, justifyContent: cell.al === "left" ? "flex-start" : cell.al === "right" ? "flex-end" : "center", textAlign: cell.al || "center" }}>
+            <span className="break-words">{cell.t}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
