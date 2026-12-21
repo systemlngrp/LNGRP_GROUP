@@ -14838,6 +14838,9 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         const anyOf = (name, value) => { const wanted = String(q[name] || '').split(',').map((entry) => entry.trim()).filter(Boolean); if (!wanted.length)
             return true; const actual = String(value ?? '').trim(); return wanted.some((entry) => entry === actual || (actual !== '' && Number.isFinite(Number(entry)) && Number(entry) === Number(actual))); };
         rows = rows.filter((row) => (!search || [row.erp, row.itemName, row.size, row.gsm, row.bf, row.color].join(' ').toLowerCase().includes(search)) && anyOf('erp', row.erp) && anyOf('size', row.size) && anyOf('gsm', row.gsm) && anyOf('bf', row.bf) && anyOf('color', row.color));
+        // Owner, 21-Dec-2026: ERPs with 0 stock are hidden unless ?showZero=1.
+        if (String(q.showZero || '') !== '1')
+            rows = rows.filter((row) => row.availableWeight > 0);
         // Available Weight greater than (?minAvailable=500).
         const minAvailable = String(q.minAvailable ?? '').trim();
         if (minAvailable !== '' && Number.isFinite(Number(minAvailable)))
