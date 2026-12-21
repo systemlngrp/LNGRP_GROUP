@@ -15176,6 +15176,8 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
     const summary = rows.reduce((s,r) => ({ openingStock:s.openingStock+r.openingStock, receipts:s.receipts+r.receipts, issued:s.issued+r.issued, returned:s.returned+r.returned, netIssued:s.netIssued+r.netIssued, availableWeight:s.availableWeight+r.availableWeight, tallyStock:s.tallyStock+r.tallyStock, stockDifference:s.stockDifference+(r.stockDifference||0), valuation:s.valuation+r.valuation, noOfReels:s.noOfReels+r.noOfReels }), { openingStock:0, receipts:0, issued:0, returned:0, netIssued:0, availableWeight:0, tallyStock:0, stockDifference:0, valuation:0, noOfReels:0 });
     const pageSize = Math.min(100, Math.max(1, Number(q.pageSize) || 100)); const totalRows=rows.length; const totalPages=Math.max(1,Math.ceil(totalRows/pageSize)); const page=Math.min(totalPages,Math.max(1,Number(q.page)||1));
     const options=(field:string)=>Array.from(new Set(rows.map((r:any)=>String(r[field]??'').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+    // Owner, 21-Dec-2026: the Total ERPs card counts only ERPs that have stock (available > 0).
+    (summary as any).erpsInStock = rows.filter((r) => r.availableWeight > 0).length;
     return res.json({ rows: rows.slice((page-1)*pageSize,page*pageSize), totalRows, page, pageSize, totalPages, summary, options:{erp:options('erp'),size:options('size'),gsm:options('gsm'),bf:options('bf'),color:options('color')}, unitOneFirm: unitOne });
   } catch (error) { console.error('[ERP_WISE_REEL_STOCK] failed:', error); return res.status(500).json({ error: 'Could not load ERP Wise Reel Stock report.' }); }
 });
