@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
-import { Firm, Material, MaterialIn, Supplier } from "../types";
+import { Company, Firm, Material, MaterialIn, Supplier } from "../types";
 import { formatDate } from "../lib/serial";
 import { MaterialReceiptFilters } from "../components/MaterialReceiptFilters";
 import { CheckCircle } from "lucide-react";
@@ -29,6 +29,7 @@ export function PendingDebitNote() {
     storageKey: "material-in-pending-wastage-debit-note",
   });
   const [suppliers] = useData<Supplier>("suppliers", []);
+  const [companies] = useData<Company>("companies", []);
   const [firms] = useData<Firm>("firms", [], { cacheToLocalStorage: false });
   const [materials] = useData<Material>("materials", []);
   const npdItems = useNpdItemNames(); // names only: no stock calculation needed
@@ -44,7 +45,7 @@ export function PendingDebitNote() {
   const columnCount = canPostDebitNote ? 8 : 7;
 
   function getSupplierName(id: string) {
-    return suppliers.find(s => s.id === id)?.name || id;
+    return suppliers.find(s => s.id === id)?.name || companies.find(c => c.id === id)?.name || id;
   }
   function getFirmName(mrr: MaterialIn) {
     return getFirmDisplayName(firms.find((firm) => firm.id === mrr.firmId || firm.id === mrr.destinationFirmId) || (mrr.firmName ? { firmName: mrr.firmName } : null));
@@ -68,7 +69,7 @@ export function PendingDebitNote() {
       })
       .filter((r) => !words.length || matchesTableSearch([r.m.transactionNo, r.dnNo, r.kind, r.m.invoiceNo ? `INV: ${r.m.invoiceNo}` : "INV:", r.m.invoiceNo, getFirmName(r.m), getSupplierName(r.m.supplierId), r.date || "-", r.amount.toFixed(2), r.remark || "-"], words))
       .sort((a, b) => new Date(b.m.updateTimestamp || b.m.timestamp).getTime() - new Date(a.m.updateTimestamp || a.m.timestamp).getTime());
-  }, [firmFilter, itemFilter, materialIn, wastageMrrs, mrrFilter, searchTerm, supplierFilter, suppliers]);
+  }, [firmFilter, itemFilter, materialIn, wastageMrrs, mrrFilter, searchTerm, supplierFilter, suppliers, companies]);
 
   const { sorted: sortedDebitNotes, sort, toggle: toggleSort } = useTableSort(debitNoteList, (r: DnRow, key) => {
     switch (key) {
@@ -81,7 +82,7 @@ export function PendingDebitNote() {
       case "remark": return r.remark;
       default: return "";
     }
-  }, [firms, suppliers]);
+  }, [firms, suppliers, companies]);
 
   const handleMarkPosted = async (mrrId: string, kind: "Shortage" | "Wastage" = "Shortage") => {
     if (kind === "Wastage") {
