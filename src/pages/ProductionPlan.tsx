@@ -8,7 +8,7 @@ import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
-import { Download, FileText } from "lucide-react";
+import { Download, FileText, Pencil } from "lucide-react";
 import { exportsAllowed } from "../lib/exportPolicy";
 import { useNpdItemNames } from "../hooks/useNpdItems";
 import { resolveProductionPlanCompany } from "../lib/productionPlanCompany";
@@ -19,8 +19,40 @@ import { useAuth } from "../auth/AuthContext";
 import { useServerReport } from "../hooks/useServerReport";
 
 export function ProductionPlan() {
-  const { activeFirm } = useAuth();
-  const [productions, setProductions, productionsLoading] = useData<Production>("productions", []);
+  const { activeFirm, user } = useAuth();
+  const isAdmin = user?.role === "Admin";
+  // Owner, 21-Dec-2026: Admin edits a job's plan qty, never above what its schedule allows (checked on the server too).
+  const [qtyEdit, setQtyEdit] = useState<{ job: Production; limit: { scheduleNo: string; scheduleQty: number; otherQty: number; maxQty: number } | null; loading: boolean; qty: string; reason: string; saving: boolean; error: string } | null>(null);
+  const authHeaders = (): Record<string, string> => { const t = window.localStorage.getItem("authToken") || ""; return t ? { Authorization: `Bearer ${t}` } : {}; };
+  const openQtyEdit = async (job: Production) => {
+    setQtyEdit({ job, limit: null, loading: true, qty: String(job.qty ?? ""), reason: "", saving: false, error: "" });
+    try {
+      const r = await fetch(`/api/productions/${job.id}/plan-qty-limit`, { headers: authHeaders() });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Could not load the schedule limit.");
+      setQtyEdit((e) => e && { ...e, loading: false, limit: d.limit, error: d.limit ? "" : "This job has no schedule, so its qty can't be edited here." });
+    } catch (err) {
+      setQtyEdit((e) => e && { ...e, loading: false, error: (err as Error).message });
+    }
+  };
+  const saveQtyEdit = async () => {
+    if (!qtyEdit) return;
+    const qty = Number(qtyEdit.qty);
+    if (!(qty > 0)) { setQtyEdit({ ...qtyEdit, error: "Enter a plan qty above 0." }); return; }
+    if (qtyEdit.limit && qty > qtyEdit.limit.maxQty) { setQtyEdit({ ...qtyEdit, error: `Max ${qtyEdit.limit.maxQty.toLocaleString("en-IN")} – schedule qty ${qtyEdit.limit.scheduleQty.toLocaleString("en-IN")}, other jobs ${qtyEdit.limit.otherQty.toLocaleString("en-IN")}.` }); return; }
+    if (!qtyEdit.reason.trim()) { setQtyEdit({ ...qtyEdit, error: "Enter a reason." }); return; }
+    setQtyEdit({ ...qtyEdit, saving: true, error: "" });
+    try {
+      const r = await fetch(`/api/productions/${qtyEdit.job.id}/plan-qty`, { method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ qty, reason: qtyEdit.reason.trim() }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Could not save.");
+      setQtyEdit(null);
+      await refreshProductions();
+    } catch (err) {
+      setQtyEdit((e) => e && { ...e, saving: false, error: (err as Error).message });
+    }
+  };
+  const [productions, setProductions, productionsLoading, { refresh: refreshProductions }] = useData<Production>("productions", []);
   const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", []);
   const [orders, , ordersLoading] = useData<Order>("orders", []);
   const [companies, , companiesLoading] = useData<Company>("companies", []);
@@ -386,7 +418,7 @@ export function ProductionPlan() {
                       <td className="px-4 py-3 text-[11px] text-black border border-black whitespace-normal break-words min-w-[320px] max-w-[320px]" title={item?.name}>{item?.name || "-"}</td>
                       <td className="px-4 py-3 text-[11px] text-black border border-black whitespace-nowrap">{p.erpCode || "-"}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(p.ups)}</td>
-                      <td className="px-4 py-3 text-right text-[11px] font-bold text-emerald-700 border border-black whitespace-nowrap">{format2(p.qty)}</td>
+                      <td className="px-4 py-3 text-right text-[11px] font-bold text-emerald-700 border border-black whitespace-nowrap">{format2(p.qty)}{isAdmin ? <button type="button" title="Edit plan qty" onClick={() => void openQtyEdit(p)} className="ml-2 inline-flex rounded border border-blue-700 p-0.5 align-middle text-blue-700 hover:bg-blue-50"><Pencil className="h-3 w-3" /></button> : null}</td>
                       <td className="px-4 py-3 text-[11px] font-semibold text-black border border-black whitespace-nowrap">{progressOf(p.id)?.status || (progressReport.result ? "-" : "…")}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{format2(consumedOf(p))}</td>
                       <td className="px-4 py-3 text-right text-[11px] text-black border border-black whitespace-nowrap">{progressOf(p.id) ? format2(progressOf(p.id)!.loading) : "-"}</td>
@@ -439,6 +471,36 @@ export function ProductionPlan() {
         </div>
         )}
       </div>
+      {qtyEdit ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !qtyEdit.saving && setQtyEdit(null)}>
+          <div className="w-full max-w-md rounded border-2 border-black bg-white p-5" onClick={(event) => event.stopPropagation()}>
+            <h2 className="mb-1 text-lg font-black uppercase">Edit Plan Qty</h2>
+            <p className="mb-3 text-xs font-bold text-slate-600">{displayJobNo(qtyEdit.job.transactionNo)} · {qtyEdit.job.erpCode || ""}</p>
+            {qtyEdit.loading ? <p className="text-sm font-bold">Loading schedule…</p> : qtyEdit.limit ? (
+              <div className="mb-3 grid grid-cols-2 gap-1 rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold">
+                <span>Schedule</span><span className="text-right">{qtyEdit.limit.scheduleNo || "-"}</span>
+                <span>Schedule qty</span><span className="text-right">{qtyEdit.limit.scheduleQty.toLocaleString("en-IN")}</span>
+                <span>Other jobs on schedule</span><span className="text-right">{qtyEdit.limit.otherQty.toLocaleString("en-IN")}</span>
+                <span className="text-emerald-700">Max for this job</span><span className="text-right text-emerald-700">{qtyEdit.limit.maxQty.toLocaleString("en-IN")}</span>
+              </div>
+            ) : null}
+            {qtyEdit.limit ? (
+              <>
+                <label className="mb-1 block text-xs font-black uppercase">New plan qty (now {format2(qtyEdit.job.qty)})</label>
+                <input type="number" min={1} max={qtyEdit.limit.maxQty} className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.qty} onChange={(event) => setQtyEdit({ ...qtyEdit, qty: event.target.value, error: "" })} />
+                <label className="mb-1 block text-xs font-black uppercase">Reason</label>
+                <input className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.reason} onChange={(event) => setQtyEdit({ ...qtyEdit, reason: event.target.value, error: "" })} />
+                <p className="mb-3 text-[11px] text-slate-600">Paper weight, planned meters and value change in the same ratio.</p>
+              </>
+            ) : null}
+            {qtyEdit.error ? <p className="mb-3 text-sm font-bold text-red-700">{qtyEdit.error}</p> : null}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={qtyEdit.saving} onClick={() => setQtyEdit(null)} className="rounded border border-black px-4 py-2 text-sm font-black">Cancel</button>
+              {qtyEdit.limit ? <button type="button" disabled={qtyEdit.saving} onClick={() => void saveQtyEdit()} className="rounded border border-black bg-blue-700 px-4 py-2 text-sm font-black text-white disabled:opacity-60">{qtyEdit.saving ? "Saving..." : "Save"}</button> : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

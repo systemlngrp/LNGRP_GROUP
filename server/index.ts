@@ -23995,6 +23995,103 @@ app.get("/api/daily-consumptions/:id/lines", requireAuth, async (req, res) => {
 // Summary Sheet: Admin edits a job's Remarks; everyone sees it (live job list).
 // Owner, 17-Dec-2026: Summary Sheet › Update Wastage (Admin). Job-level loading wastage,
 // counted wherever loading-slip wastage is counted (FG LEFT, live stock, printing check).
+// Owner, 21-Dec-2026: Admin can change a job's plan qty from the Production Plan, never above what its
+// schedule still allows (schedule qty - cancelled - qty on that schedule's other box jobs). Fields that grow
+// with qty are scaled in the same ratio; every change is logged on the job.
+const PLAN_QTY_SCALED_FIELDS = ["totalPaperWeight", "plannedProductionInMeter", "totalJobWeight", "paperRequiredNos", "topPaperWeightKg", "linerWeightKg"];
+const isPlateOrPhpProduction = (job: any) => {
+  const master = String(job?.masterErp ?? "").trim();
+  const own = String(job?.erpCode ?? "").trim();
+  return Boolean(String(job?.plateScheduledJobId ?? "").trim()) || Boolean(master && own && own !== master);
+};
+
+async function planQtyLimit(db: any, job: any) {
+  const scheduleId = String(job.scheduleId || "").trim();
+  if (!scheduleId) return null;
+  const [schRows] = await db.query("SELECT id, scheduleNo, qty, canceledQty FROM `orders_schedule` WHERE id = ? LIMIT 1", [scheduleId]);
+  const sch = (schRows as any[])[0];
+  if (!sch) return null;
+  const [others] = await db.query(
+    "SELECT id, qty, masterErp, erpCode, plateScheduledJobId FROM `productions` WHERE scheduleId = ? AND id <> ? AND COALESCE(status, '') <> 'Cancelled'",
+    [scheduleId, job.id],
+  );
+  const otherQty = (others as any[]).filter((o) => !isPlateOrPhpProduction(o)).reduce((sum, o) => sum + (Number(o.qty) || 0), 0);
+  const scheduleQty = (Number(sch.qty) || 0) - (Number(sch.canceledQty) || 0);
+  return { scheduleNo: sch.scheduleNo || "", scheduleQty, otherQty, maxQty: Math.max(0, scheduleQty - otherQty) };
+}
+
+app.get("/api/productions/:id/plan-qty-limit", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit plan qty." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  try {
+    const [rows] = await db.query("SELECT * FROM `productions` WHERE id = ? LIMIT 1", [req.params.id]);
+    const job = (rows as any[])[0];
+    if (!job) return res.status(404).json({ error: "Job not found." });
+    const limit = await planQtyLimit(db, job);
+    return res.json({ qty: Number(job.qty) || 0, limit });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
+app.patch("/api/productions/:id/plan-qty", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit plan qty." });
+  const newQty = Number(req.body?.qty);
+  const reason = String(req.body?.reason || "").trim();
+  if (!Number.isFinite(newQty) || newQty <= 0) return res.status(400).json({ error: "Enter a plan qty above 0." });
+  if (!reason) return res.status(400).json({ error: "Enter a reason." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  try {
+    const [rows] = await db.query("SELECT * FROM `productions` WHERE id = ? LIMIT 1", [req.params.id]);
+    const job = (rows as any[])[0];
+    if (!job) return res.status(404).json({ error: "Job not found." });
+    const status = String(job.status || "");
+    if (/cancel/i.test(status) || /^completed$/i.test(status) || String(job.closeBy || "").toLowerCase() === "yes") {
+      return res.status(400).json({ error: `This job is ${String(job.closeBy || "").toLowerCase() === "yes" ? "closed" : status}; its qty can't be changed.` });
+    }
+    const limit = await planQtyLimit(db, job);
+    if (!limit) return res.status(400).json({ error: "This job has no schedule, so its qty can't be checked against one. It can't be edited here." });
+    if (newQty > limit.maxQty + 0.0001) {
+      return res.status(400).json({ error: `Max ${limit.maxQty.toLocaleString("en-IN")} – schedule qty ${limit.scheduleQty.toLocaleString("en-IN")}, other jobs ${limit.otherQty.toLocaleString("en-IN")}.` });
+    }
+    const oldQty = Number(job.qty) || 0;
+    const ratio = oldQty > 0 ? newQty / oldQty : 0;
+    const sets: string[] = ["`qty` = ?"];
+    const params: any[] = [newQty];
+    if (ratio > 0) {
+      for (const field of PLAN_QTY_SCALED_FIELDS) {
+        if (!(field in job) || job[field] === null || job[field] === "") continue;
+        const value = Number(job[field]);
+        if (!Number.isFinite(value)) continue;
+        sets.push(`\`${field}\` = ?`);
+        params.push(Math.round(value * ratio * 1000) / 1000);
+      }
+    }
+    if ("plannedQty" in job && job.plannedQty !== null && job.plannedQty !== "") { sets.push("`plannedQty` = ?"); params.push(newQty); }
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin");
+    if (!("planQtyLog" in job)) {
+      await db.query("ALTER TABLE `productions` ADD COLUMN `planQtyLog` TEXT NULL").catch(() => undefined);
+    }
+    let log: any[] = [];
+    try { log = JSON.parse(String(job.planQtyLog || "[]")); } catch { log = []; }
+    if (!Array.isArray(log)) log = [];
+    log.push({ at: now, by: who, from: oldQty, to: newQty, reason });
+    sets.push("`planQtyLog` = ?", "`updatedBy` = ?", "`updateTimestamp` = ?");
+    params.push(JSON.stringify(log), who, now, job.id);
+    await db.query(`UPDATE \`productions\` SET ${sets.join(", ")} WHERE id = ?`, params);
+    console.log(`[PLAN_QTY] ${job.transactionNo}: ${oldQty} -> ${newQty} by ${who} (${reason})`);
+    return res.json({ success: true, oldQty, qty: newQty });
+  } catch (error) {
+    console.error("[PLAN_QTY] failed:", error);
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.patch("/api/productions/:id/summary-wastage", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (!user || user.role !== "Admin") return res.status(403).json({ error: "Only Admin can update wastage." });
