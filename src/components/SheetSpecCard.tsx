@@ -18,7 +18,7 @@ const ROWS = [200, 54, 35, 21, 21, 21, 53, 49, 21, 21, 53, 38, 31, 39, 37, 33, 2
 
 type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; bg?: string; fg?: string; fs?: number; al?: "left" | "center" | "right" };
 
-export function SheetSpecCard({ npd, php, plate, fileNo, specialRemarks, approvedBy, logoUrl }: { npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; specialRemarks: string; approvedBy: string; logoUrl?: string }) {
+export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl }: { npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
   const erp = pick(npd, "erp");
   const reelMm = num(pick(npd, "reelSize", "deckleSize"));
   const reelCm = Number.isFinite(reelMm) && reelMm ? reelMm / 10 : NaN;
@@ -40,9 +40,10 @@ export function SheetSpecCard({ npd, php, plate, fileNo, specialRemarks, approve
     { r: 1, c: 1, t: fileNo || "-", bg: "#d9ead3", fg: "#0000ff", fs: 32 },
     { r: 1, c: 2, cs: 6, t: <div className="flex flex-col items-center gap-2">{logoUrl ? <img src={logoUrl} alt="" className="max-h-24 object-contain" /> : null}<span>LAXMINARAYAN CORRUGATED BOARDS LLP.</span></div>, fs: 15 },
     { r: 1, c: 8, t: "Special Remarks", bg: "#fff1cc", fs: 18 },
-    { r: 1, c: 9, cs: 4, t: <span className="whitespace-pre-wrap">{specialRemarks || "-"}</span>, fs: 14 },
+    { r: 1, c: 9, cs: 4, t: <div className="flex h-full w-full flex-col gap-1"><textarea value={specialRemarks} onChange={(e) => onRemarksChange(e.target.value)} placeholder="Type special remarks" className="min-h-20 w-full flex-1 resize-y rounded border border-slate-400 p-1 text-sm font-bold" /><div className="flex items-center justify-end gap-2 text-xs"><span className="font-semibold text-slate-600">{remarksStatus}</span><button type="button" onClick={onRemarksSave} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save</button></div></div>, fs: 14 },
     { r: 2, c: 0, cs: 2, t: "Sample No.-", bg: "#fff1cc", fs: 21, al: "left" },
-    { r: 2, c: 2, cs: 3, t: "ERP-", fs: 32 },
+    { r: 2, c: 2, cs: 2, t: sampleNo || "-", fg: "#0000ff", fs: 26 },
+    { r: 2, c: 4, t: "ERP-", fs: 32 },
     { r: 2, c: 5, cs: 3, t: erp, fg: "#3c4043", fs: 32 },
     { r: 2, c: 8, t: "ISSUE DATE :", bg: "#fff1cc", fs: 15 },
     { r: 2, c: 9, cs: 4, t: issueDate, bg: "#fff1cc", fs: 18 },
