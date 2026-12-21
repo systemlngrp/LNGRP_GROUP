@@ -39,6 +39,7 @@ const tableColumns = [
   "Issued",
   "Return",
   "Net Issued",
+  "Issued Beyond Stock",
   "Available Weight",
   "Rate",
   "Valuation",
@@ -274,6 +275,7 @@ export function ReelwiseStockReport() {
       Issued: Number(formatQty(row.issuedWeight)),
       Return: Number(formatQty(row.returnedWeight)),
       "Net Issued": Number(formatQty(row.netIssuedWeight)),
+      "Issued Beyond Stock": Number(formatQty((row as { beyondStock?: number }).beyondStock || 0)),
       "Available Weight": Number(formatQty(row.availableWeight)),
       Rate: Number(formatQty(row.rate)),
       Valuation: Number(formatQty(row.valuation)),
@@ -602,12 +604,13 @@ export function ReelwiseStockReport() {
           <tbody>
             {rows.length > 0 ? (
               <tr className="bg-slate-50 font-black">
-                <td className="border border-black px-2 py-2" colSpan={9}>TOTAL ({totalRows.toLocaleString()})</td>
+                <td className="border border-black px-2 py-2" colSpan={9}>TOTAL – ALL REELS ({Number((summary as { allReels?: number }).allReels ?? totalRows).toLocaleString()})</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums text-blue-900">{showQty(summary.totalOpeningQty)}</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums text-purple-900">{showQty(summary.totalMrrQty)}</td>
-                <td className="border border-black px-2 py-2 text-right">-</td>
-                <td className="border border-black px-2 py-2 text-right">-</td>
+                <td className="border border-black px-2 py-2 text-right tabular-nums text-red-800">{showQty(summary.totalIssued)}</td>
+                <td className="border border-black px-2 py-2 text-right tabular-nums text-cyan-900">{showQty(summary.totalReturned)}</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums">{showQty(summary.totalNetIssued)}</td>
+                <td className="border border-black px-2 py-2 text-right tabular-nums text-orange-800">{showQty((summary as { totalBeyondStock?: number }).totalBeyondStock || 0)}</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums text-emerald-900">{showQty(summary.totalAvailableStock)}</td>
                 <td className="border border-black px-2 py-2 text-right">-</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums text-purple-900">{showQty(summary.totalValuation)}</td>
@@ -633,6 +636,7 @@ export function ReelwiseStockReport() {
                 <td className="border border-black px-2 py-2 text-right tabular-nums text-red-800">{showQty(row.issuedWeight)}</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums text-cyan-900">{showQty(row.returnedWeight)}</td>
                 <td className="border border-black px-2 py-2 text-right font-bold tabular-nums">{showQty(row.netIssuedWeight)}</td>
+                <td className="border border-black px-2 py-2 text-right tabular-nums text-orange-800">{showQty((row as { beyondStock?: number }).beyondStock || 0)}</td>
                 <td className="border border-black bg-emerald-50 px-2 py-2 text-right font-black tabular-nums text-emerald-900">{showQty(row.availableWeight)}</td>
                 <td className="border border-black px-2 py-2 text-right tabular-nums">{showQty(row.rate)}</td>
                 <td className="border border-black bg-purple-50 px-2 py-2 text-right font-bold tabular-nums text-purple-900">{showQty(row.valuation)}</td>

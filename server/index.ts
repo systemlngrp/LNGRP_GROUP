@@ -15120,7 +15120,7 @@ app.get("/api/reports/printing-shift", requireAuth, async (req, res) => {
 const REEL_STOCK_DEFAULT_OPENING_AS_ON = "2026-11-16";
 const ERP_WISE_REEL_STOCK_SORT_KEYS = [
   "erp", "itemName", "size", "gsm", "bf", "color", "openingStock", "receipts", "issued", "returned", "netIssued",
-  "availableWeight", "tallyStock", "stockDifference", "rate", "valuation", "noOfReels",
+  "availableWeight", "tallyStock", "stockDifference", "rate", "valuation", "noOfReels", "beyondStock",
 ] as const;
 
 app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
@@ -15161,23 +15161,22 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
       const available = Math.max(0, Number((weight + returned + preReturned - issued - preIssued).toFixed(2)));
       // Owner, 21-Dec-2026: by default each ERP is built only from its reels in stock (available > 0), so
       // Opening + Receipt - Net Issued = Available. ?showZero=1 includes every reel (used / negative too).
-      if (String((req.query as any).showZero || '') !== '1' && available <= 0) continue;
+      const openAsOn = (beforeAsOn ? weight : 0) - preIssued + preReturned;
+      const beyond = available - (Math.max(0, openAsOn) + (beforeAsOn ? 0 : weight) - issued + returned);
       const line = lines(row.lines).find((x) => String(x?.itemId || '') === String(row.materialId || ''));
       const rate = opening ? num(row.openingRate || row.materialOpeningRate) : num(line?.invoiceRate ?? line?.poRate ?? line?.rate ?? row.materialOpeningRate);
       const current = groups.get(erp) || { materialId: String(row.materialId), erp, itemName: String(row.itemName || ''), size: num(row.size), gsm: num(row.gsm), bf: num(row.bf), color: String(row.color || '').trim(), openingStock: 0, receipts: 0, issued: 0, returned: 0, availableWeight: 0, tallyStock: num(row.tallyStock), valuation: 0, noOfReels: 0 };
       // Opening = stock at the start of asOn; receipts / issued / returned = from asOn to today.
-      current.openingStock += (beforeAsOn ? weight : 0) - preIssued + preReturned; if (!beforeAsOn) current.receipts += weight;
+      current.openingStock += Math.max(0, openAsOn); if (!beforeAsOn) current.receipts += weight; current.beyondStock = (current.beyondStock || 0) + beyond;
       current.issued += issued; current.returned += returned; current.availableWeight += available; current.valuation += available * rate;
       if (available > 0) current.noOfReels += 1;
       groups.set(erp, current);
     }
-    let rows = Array.from(groups.values()).map((row) => ({ ...row, openingStock: Number(row.openingStock.toFixed(2)), receipts: Number(row.receipts.toFixed(2)), issued: Number(row.issued.toFixed(2)), returned: Number(row.returned.toFixed(2)), netIssued: Number((row.issued-row.returned).toFixed(2)), availableWeight: Number(row.availableWeight.toFixed(2)), valuation: Number(row.valuation.toFixed(2)), rate: row.availableWeight > 0 ? Number((row.valuation/row.availableWeight).toFixed(2)) : 0, stockDifference: row.tallyStock ? Number((row.tallyStock-row.availableWeight).toFixed(2)) : null }));
+    let rows = Array.from(groups.values()).map((row) => ({ ...row, openingStock: Number(row.openingStock.toFixed(2)), receipts: Number(row.receipts.toFixed(2)), issued: Number(row.issued.toFixed(2)), returned: Number(row.returned.toFixed(2)), netIssued: Number((row.issued-row.returned).toFixed(2)), beyondStock: Number((row.beyondStock||0).toFixed(2)), availableWeight: Number(row.availableWeight.toFixed(2)), valuation: Number(row.valuation.toFixed(2)), rate: row.availableWeight > 0 ? Number((row.valuation/row.availableWeight).toFixed(2)) : 0, stockDifference: row.tallyStock ? Number((row.tallyStock-row.availableWeight).toFixed(2)) : null }));
     const q = req.query as Record<string, unknown>; const search = String(q.search || '').trim().toLowerCase();
     // ERP / Size / GSM / BF: several values allowed (gsm=120,140); a row matches any of them.
     const anyOf = (name: string, value: unknown) => { const wanted = String(q[name] || '').split(',').map((entry) => entry.trim()).filter(Boolean); if (!wanted.length) return true; const actual = String(value ?? '').trim(); return wanted.some((entry) => entry === actual || (actual !== '' && Number.isFinite(Number(entry)) && Number(entry) === Number(actual))); };
     rows = rows.filter((row) => (!search || [row.erp,row.itemName,row.size,row.gsm,row.bf,row.color].join(' ').toLowerCase().includes(search)) && anyOf('erp', row.erp) && anyOf('size', row.size) && anyOf('gsm', row.gsm) && anyOf('bf', row.bf) && anyOf('color', row.color));
-    // Owner, 21-Dec-2026: ERPs with 0 stock are hidden unless ?showZero=1.
-    if (String(q.showZero || '') !== '1') rows = rows.filter((row) => row.availableWeight > 0);
     // Available Weight greater than (?minAvailable=500).
     const minAvailable = String(q.minAvailable ?? '').trim();
     if (minAvailable !== '' && Number.isFinite(Number(minAvailable))) rows = rows.filter((row) => row.availableWeight > Number(minAvailable));
@@ -15186,7 +15185,9 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
     // Size/GSM/BF show blank for 0; Tally Stock / Difference show "-" for null.
     const erpSort = readServerSort(q, ERP_WISE_REEL_STOCK_SORT_KEYS);
     if (erpSort) rows = sortRowsInMemory(rows, (row: any) => (["size", "gsm", "bf"].includes(erpSort.key) ? (row[erpSort.key] || null) : erpSort.key === "itemName" ? (row.itemName || null) : row[erpSort.key]), erpSort.direction);
-    const summary = rows.reduce((s,r) => ({ openingStock:s.openingStock+r.openingStock, receipts:s.receipts+r.receipts, issued:s.issued+r.issued, returned:s.returned+r.returned, netIssued:s.netIssued+r.netIssued, availableWeight:s.availableWeight+r.availableWeight, tallyStock:s.tallyStock+r.tallyStock, stockDifference:s.stockDifference+(r.stockDifference||0), valuation:s.valuation+r.valuation, noOfReels:s.noOfReels+r.noOfReels }), { openingStock:0, receipts:0, issued:0, returned:0, netIssued:0, availableWeight:0, tallyStock:0, stockDifference:0, valuation:0, noOfReels:0 });
+    const summary = rows.reduce((s,r) => ({ beyondStock:(s as any).beyondStock+(r as any).beyondStock, allErps:(s as any).allErps+1, openingStock:s.openingStock+r.openingStock, receipts:s.receipts+r.receipts, issued:s.issued+r.issued, returned:s.returned+r.returned, netIssued:s.netIssued+r.netIssued, availableWeight:s.availableWeight+r.availableWeight, tallyStock:s.tallyStock+r.tallyStock, stockDifference:s.stockDifference+(r.stockDifference||0), valuation:s.valuation+r.valuation, noOfReels:s.noOfReels+r.noOfReels }), { openingStock:0, receipts:0, issued:0, returned:0, netIssued:0, availableWeight:0, tallyStock:0, stockDifference:0, valuation:0, noOfReels:0, beyondStock:0, allErps:0 } as any);
+    // Owner, 21-Dec-2026: totals cover every ERP; the list hides 0-stock ERPs unless ?showZero=1.
+    if (String(q.showZero || '') !== '1') rows = rows.filter((row) => row.availableWeight > 0);
     const pageSize = Math.min(100, Math.max(1, Number(q.pageSize) || 100)); const totalRows=rows.length; const totalPages=Math.max(1,Math.ceil(totalRows/pageSize)); const page=Math.min(totalPages,Math.max(1,Number(q.page)||1));
     const options=(field:string)=>Array.from(new Set(rows.map((r:any)=>String(r[field]??'').trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
     // Owner, 21-Dec-2026: the Total ERPs card counts only ERPs that have stock (available > 0).
@@ -15450,7 +15451,10 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         netIssuedWeight: Number((issuedWeight - returnedWeight).toFixed(2)),
         availableWeight: Number(availableWeight.toFixed(2)),
         mrrQty: beforeAsOn ? 0 : Number(weightKg.toFixed(2)),
-        openingQty: Number(openingAsOn.toFixed(2)),
+        // Owner, 21-Dec-2026: opening and closing shown as positive stock; what was issued beyond a reel's
+        // stock is its own column so Opening + MRR - Issued + Return + Beyond = Available for every reel.
+        openingQty: Number(Math.max(0, openingAsOn).toFixed(2)),
+        beyondStock: Number((Number(availableWeight.toFixed(2)) - (Math.max(0, openingAsOn) + (beforeAsOn ? 0 : weightKg) - issuedWeight + returnedWeight)).toFixed(2)),
         rate: availableWeight > 0 ? Number(rate.toFixed(2)) : 0,
         valuation: availableWeight > 0 ? Number((availableWeight * rate).toFixed(2)) : 0,
         ageDays: ageDays(mrrDate),
@@ -15476,7 +15480,7 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
     const to = String(query.dateTo || "").trim();
     const minAge = query.minAge === undefined || query.minAge === "" ? null : Number(query.minAge);
     const maxAge = query.maxAge === undefined || query.maxAge === "" ? null : Number(query.maxAge);
-    const filteredRows = reportRows.filter((row: any) => {
+    const allFilteredRows = reportRows.filter((row: any) => {
       // Search: the table's columns; every word must match one of them.
       if (textWords.length) {
         const haystack = [row.mrrNo, row.ourReelNo, row.erp, row.firmName, row.supplierName, row.gsm, row.size, row.bf, row.openingQty, row.mrrQty, row.issuedWeight, row.returnedWeight, row.netIssuedWeight, row.availableWeight, row.rate, row.valuation, row.ageDays]
@@ -15491,9 +15495,9 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
       if (query.availability === "gt500" && row.availableWeight <= 500) return false;
       if (query.availability === "lt500" && row.availableWeight >= 500) return false;
       if (query.stockYetToIssue === "true" && !(row.issuedWeight === 0 && row.availableWeight > 0)) return false;
-      if (query.showZero !== "true" && row.availableWeight <= 0) return false;
       return true;
-    }).sort((a: any, b: any) => {
+    });
+    const filteredRows = allFilteredRows.filter((row: any) => query.showZero === "true" || row.availableWeight > 0).sort((a: any, b: any) => {
       const availability = Number(a.availableWeight <= 0) - Number(b.availableWeight <= 0);
       if (availability) return availability;
       const date = new Date(b.mrrDate || 0).getTime() - new Date(a.mrrDate || 0).getTime();
@@ -15506,7 +15510,8 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
     const sortedRows = reelSort
       ? sortRowsInMemory(filteredRows, (row: any) => (["gsm", "size", "bf"].includes(reelSort.key) ? (row[reelSort.key] || null) : row[reelSort.key]), reelSort.direction)
       : filteredRows;
-    const summary = filteredRows.reduce((sum: any, row: any) => ({
+    // Totals cover every reel (in stock, used up and negative), so they reconcile.
+    const summary = allFilteredRows.reduce((sum: any, row: any) => ({
       totalAvailableStock: sum.totalAvailableStock + row.availableWeight,
       totalReels: sum.totalReels + (row.availableWeight > 0 ? 1 : 0),
       totalValuation: sum.totalValuation + row.valuation,
@@ -15515,7 +15520,8 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
       totalIssued: sum.totalIssued + row.issuedWeight,
       totalReturned: sum.totalReturned + row.returnedWeight,
       totalNetIssued: sum.totalNetIssued + row.netIssuedWeight,
-    }), { totalAvailableStock: 0, totalReels: 0, totalValuation: 0, totalMrrQty: 0, totalOpeningQty: 0, totalIssued: 0, totalReturned: 0, totalNetIssued: 0 });
+      totalBeyondStock: sum.totalBeyondStock + row.beyondStock,
+    }), { totalAvailableStock: 0, totalReels: 0, totalValuation: 0, totalMrrQty: 0, totalOpeningQty: 0, totalIssued: 0, totalReturned: 0, totalNetIssued: 0, totalBeyondStock: 0, allReels: allFilteredRows.length });
     const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
     const page = Math.min(requestedPage, totalPages);
     const options = (field: string) => Array.from(new Set(filteredRows.map((row: any) => String(row[field] ?? "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
