@@ -22,28 +22,33 @@ export function ProductionPlan() {
   const { activeFirm, user } = useAuth();
   const isAdmin = user?.role === "Admin";
   // Owner, 21-Dec-2026: Admin edits a job's plan qty, never above what its schedule allows (checked on the server too).
-  const [qtyEdit, setQtyEdit] = useState<{ job: Production; limit: { scheduleNo: string; scheduleQty: number; otherQty: number; maxQty: number } | null; loading: boolean; qty: string; reason: string; saving: boolean; error: string } | null>(null);
+  const [qtyEdit, setQtyEdit] = useState<{ job: Production; limit: { scheduleNo: string; scheduleQty: number; otherQty: number; maxQty: number; candidates?: Array<{ id: string; scheduleNo: string; scheduledDate: string; qty: number; linked: boolean }> } | null; linkSel: string[]; loading: boolean; qty: string; reason: string; saving: boolean; error: string } | null>(null);
   const authHeaders = (): Record<string, string> => { const t = window.localStorage.getItem("authToken") || ""; return t ? { Authorization: `Bearer ${t}` } : {}; };
   const openQtyEdit = async (job: Production) => {
-    setQtyEdit({ job, limit: null, loading: true, qty: String(job.qty ?? ""), reason: "", saving: false, error: "" });
+    setQtyEdit({ job, limit: null, linkSel: [], loading: true, qty: String(job.qty ?? ""), reason: "", saving: false, error: "" });
     try {
       const r = await fetch(`/api/productions/${job.id}/plan-qty-limit`, { headers: authHeaders() });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "Could not load the schedule limit.");
-      setQtyEdit((e) => e && { ...e, loading: false, limit: d.limit, error: d.limit ? "" : "This job has no schedule, so its qty can't be edited here." });
+      setQtyEdit((e) => e && { ...e, loading: false, limit: d.limit, linkSel: (d.limit?.candidates || []).filter((c: { linked: boolean }) => c.linked).map((c: { id: string }) => String(c.id)), error: d.limit ? "" : "This job has no schedule, so its qty can't be edited here." });
     } catch (err) {
       setQtyEdit((e) => e && { ...e, loading: false, error: (err as Error).message });
     }
+  };
+  const editMax = (e: NonNullable<typeof qtyEdit>) => {
+    if (!e.limit) return 0;
+    const added = (e.limit.candidates || []).filter((c) => e.linkSel.includes(String(c.id))).reduce((sum, c) => sum + c.qty, 0);
+    return Math.max(0, e.limit.scheduleQty + added - e.limit.otherQty);
   };
   const saveQtyEdit = async () => {
     if (!qtyEdit) return;
     const qty = Number(qtyEdit.qty);
     if (!(qty > 0)) { setQtyEdit({ ...qtyEdit, error: "Enter a plan qty above 0." }); return; }
-    if (qtyEdit.limit && qty > qtyEdit.limit.maxQty) { setQtyEdit({ ...qtyEdit, error: `Max ${qtyEdit.limit.maxQty.toLocaleString("en-IN")} – schedule qty ${qtyEdit.limit.scheduleQty.toLocaleString("en-IN")}, other jobs ${qtyEdit.limit.otherQty.toLocaleString("en-IN")}.` }); return; }
+    if (qtyEdit.limit && qty > editMax(qtyEdit)) { setQtyEdit({ ...qtyEdit, error: `Max ${editMax(qtyEdit).toLocaleString("en-IN")} – schedule qty ${qtyEdit.limit.scheduleQty.toLocaleString("en-IN")}, other jobs ${qtyEdit.limit.otherQty.toLocaleString("en-IN")}.` }); return; }
     if (!qtyEdit.reason.trim()) { setQtyEdit({ ...qtyEdit, error: "Enter a reason." }); return; }
     setQtyEdit({ ...qtyEdit, saving: true, error: "" });
     try {
-      const r = await fetch(`/api/productions/${qtyEdit.job.id}/plan-qty`, { method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ qty, reason: qtyEdit.reason.trim() }) });
+      const r = await fetch(`/api/productions/${qtyEdit.job.id}/plan-qty`, { method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ qty, reason: qtyEdit.reason.trim(), linkScheduleIds: qtyEdit.linkSel }) });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "Could not save.");
       setQtyEdit(null);
@@ -481,13 +486,29 @@ export function ProductionPlan() {
                 <span>Schedule</span><span className="text-right">{qtyEdit.limit.scheduleNo || "-"}</span>
                 <span>Schedule qty</span><span className="text-right">{qtyEdit.limit.scheduleQty.toLocaleString("en-IN")}</span>
                 <span>Other jobs on schedule</span><span className="text-right">{qtyEdit.limit.otherQty.toLocaleString("en-IN")}</span>
-                <span className="text-emerald-700">Max for this job</span><span className="text-right text-emerald-700">{qtyEdit.limit.maxQty.toLocaleString("en-IN")}</span>
+                <span className="text-emerald-700">Max for this job</span><span className="text-right text-emerald-700">{editMax(qtyEdit).toLocaleString("en-IN")}</span>
+              </div>
+            ) : null}
+            {qtyEdit.limit ? (
+              <div className="mb-3 rounded border border-slate-300 p-2 text-xs">
+                <p className="mb-1 font-black uppercase">Add schedules of this order without a job</p>
+                {(qtyEdit.limit.candidates || []).length === 0 ? <p className="text-slate-500">No other schedule of this order without a job.</p> : (
+                  <div className="max-h-36 space-y-1 overflow-y-auto">
+                    {(qtyEdit.limit.candidates || []).map((c) => (
+                      <label key={c.id} className="flex items-center gap-2 font-bold">
+                        <input type="checkbox" checked={qtyEdit.linkSel.includes(String(c.id))} onChange={(event) => setQtyEdit({ ...qtyEdit, error: "", linkSel: event.target.checked ? [...qtyEdit.linkSel, String(c.id)] : qtyEdit.linkSel.filter((x) => x !== String(c.id)) })} />
+                        <span className="flex-1">{c.scheduleNo} · {c.scheduledDate ? c.scheduledDate.split("-").reverse().join("-") : "-"}</span>
+                        <span>{c.qty.toLocaleString("en-IN")}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : null}
             {qtyEdit.limit ? (
               <>
                 <label className="mb-1 block text-xs font-black uppercase">New plan qty (now {format2(qtyEdit.job.qty)})</label>
-                <input type="number" min={1} max={qtyEdit.limit.maxQty} className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.qty} onChange={(event) => setQtyEdit({ ...qtyEdit, qty: event.target.value, error: "" })} />
+                <input type="number" min={1} max={editMax(qtyEdit)} className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.qty} onChange={(event) => setQtyEdit({ ...qtyEdit, qty: event.target.value, error: "" })} />
                 <label className="mb-1 block text-xs font-black uppercase">Reason</label>
                 <input className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.reason} onChange={(event) => setQtyEdit({ ...qtyEdit, reason: event.target.value, error: "" })} />
                 <p className="mb-3 text-[11px] text-slate-600">Paper weight, planned meters and value change in the same ratio.</p>

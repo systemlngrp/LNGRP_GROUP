@@ -229,7 +229,7 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
         orderErp: order?.erpCode || "",
         plannedQty,
         producedFgQty,
-        pendingPlanning: Math.max((Number(s.qty) || 0) - (Number(s.canceledQty) || 0) - effectiveProducedForPlanning, 0),
+        pendingPlanning: String((s as { linkedProductionId?: string }).linkedProductionId || "").trim() ? 0 : Math.max((Number(s.qty) || 0) - (Number(s.canceledQty) || 0) - effectiveProducedForPlanning, 0),
         loaded,
         invoiced,
         pendingInvoice: Math.max(loaded - invoiced, 0),

@@ -15,6 +15,7 @@ import { SortHeader, useTableSort } from "../lib/tableSort";
 import { cancelScheduleQty } from "../lib/scheduleCancel";
 
 function getPendingProductionQty(schedule: OrderSchedule, consumedQty: number) {
+  if (String(schedule.linkedProductionId || "").trim()) return 0;
   return Math.max(
     Number(schedule.qty || 0) - Number(consumedQty || 0) - Number(schedule.canceledQty || 0),
     0

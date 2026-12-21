@@ -4,6 +4,8 @@ import type { Order, OrderSchedule } from "../types";
 import { isPlannableProductionOrder } from "./pendingPo";
 
 export function getPendingProductionQty(schedule: OrderSchedule, consumedQty: number) {
+  // Owner, 21-Dec-2026: a schedule added to another job (Edit Plan Qty) is planned there.
+  if (String(schedule.linkedProductionId || "").trim()) return 0;
   return Math.max(Number(schedule.qty || 0) - Number(consumedQty || 0) - Number(schedule.canceledQty || 0), 0);
 }
 

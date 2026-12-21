@@ -254,7 +254,7 @@ export function getPendingProductionPlanSchedules(schedules: OrderSchedule[], pr
   cutoffDate.setHours(23, 59, 59, 999);
 
   const consumptionByScheduleId = buildScheduleConsumptionByScheduleId(productions, phpJobs, plateJobs, { dispatchPlans, loadingSlips }, buildOrderSourceByScheduleId(schedules, orders));
-  const getPendingProductionQty = (schedule: OrderSchedule) =>
+  const getPendingProductionQty = (schedule: OrderSchedule) => String(schedule.linkedProductionId || "").trim() ? 0 :
     Math.max(
       Number(schedule.qty || 0) - Number(consumptionByScheduleId.get(schedule.id)?.effectiveConsumedQty || 0) - Number(schedule.canceledQty || 0),
       0
@@ -624,7 +624,7 @@ export function buildPendingTaskCounts(args: BuildPendingTaskCountsArgs): Record
       cutoffDate.setDate(cutoffDate.getDate() + 2);
       cutoffDate.setHours(23, 59, 59, 999);
       const consumptionByScheduleId = upcomingConsumptionByScheduleId;
-      const getPendingProductionQty = (row: OrderSchedule) =>
+      const getPendingProductionQty = (row: OrderSchedule) => String(row.linkedProductionId || "").trim() ? 0 :
         Math.max(
           Number(row.qty || 0) - Number(consumptionByScheduleId.get(row.id)?.effectiveConsumedQty || 0) - Number(row.canceledQty || 0),
           0

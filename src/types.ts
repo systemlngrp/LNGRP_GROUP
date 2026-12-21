@@ -819,6 +819,8 @@ export interface OrderSchedule {
   qty?: number;
   producedQty?: number;
   canceledQty?: number;
+  linkedProductionId?: string;
+  linkedJobNo?: string;
   updatedBy?: string;
   updateTimestamp?: string;
 }
