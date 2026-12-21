@@ -24342,6 +24342,54 @@ async function scheduleQtyLimits(db: any, sch: any) {
 // Only opening slips (no MRR voucher) whose current weight equals "from"; old weights are kept in
 // reel_opening_fix_log first. One connection, one transaction; dry run unless apply=true.
 // Owner, 21-Dec-2026: correct the weight of one reel return line (old weight logged first).
+// Owner, 21-Dec-2026: add reel returns that are in the sheet but missing in the app (new rows only).
+app.post("/api/admin/reel-return-gap-fill", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const apply = req.body?.apply === true;
+  if (!rows.length || rows.length > 200) return res.status(400).json({ error: "Send 1 to 200 rows." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  const conn = await db.getConnection();
+  try {
+    const [firmRows] = await conn.query("SELECT id, firmName FROM `firms`");
+    const unit1 = (firmRows as any[]).find((f) => String(f.firmName || "").toLowerCase().replace(/[^a-z0-9]/g, "").match(/(unit1|uniti)$/));
+    const plan: any[] = [], problems: any[] = [];
+    for (const r of rows) {
+      const reel = String(r.reel || "").trim(), job = String(r.job || "").trim(), date = String(r.date || "").slice(0, 10), wt = Number(r.weight);
+      const [slips] = await conn.query("SELECT id, materialId, openingRate FROM `material_in_packing_slips` WHERE ourReelNo = ? LIMIT 1", [reel]);
+      const slip = (slips as any[])[0];
+      const [prods] = await conn.query("SELECT id, transactionNo FROM `productions` WHERE transactionNo LIKE ? OR jobCardNo LIKE ?", [`%/${job}`, `%/${job}`]);
+      const prod = (prods as any[]).find((p) => String(Number(String(p.transactionNo || "").split("/").pop())) === job);
+      if (!slip || !prod || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !(wt > 0)) { problems.push({ ...r, reason: !slip ? "reel not in app" : !prod ? "job not in app" : "bad date/weight" }); continue; }
+      const returnNo = `RET-GAP-${reel}-${job}-${date.replace(/-/g, "")}${r.tag ? "-" + String(r.tag).replace(/[^A-Za-z0-9]/g, "") : ""}`;
+      const [ex] = await conn.query("SELECT id FROM `material_returns` WHERE returnNo = ? LIMIT 1", [returnNo]);
+      if ((ex as any[]).length) { problems.push({ ...r, reason: "already added" }); continue; }
+      plan.push({ reel, job, date, wt, slip, prod, returnNo });
+    }
+    if (!apply || problems.length) return res.json({ dryRun: !apply, plan: plan.map(({ slip, prod, ...p }) => ({ ...p, jobNo: prod.transactionNo })), problems });
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin");
+    await conn.beginTransaction();
+    for (const p of plan) {
+      const rid = crypto.randomUUID(), lid = crypto.randomUUID();
+      const rate = Number(p.slip.openingRate) || 0;
+      await conn.query("INSERT INTO `material_returns` (`id`, `returnNo`, `date`, `returnType`, `productionId`, `jobNo`, `firmId`, `remarks`, `updatedBy`, `updateTimestamp`) VALUES (?, ?, ?, 'Job', ?, ?, ?, 'Missing sheet return added 21-Dec-2026', 'Reel Return Gap Fill', ?)", [rid, p.returnNo, p.date, p.prod.id, p.prod.transactionNo, unit1?.id || null, now]);
+      await conn.query("INSERT INTO `material_return_lines` (`id`, `materialReturnId`, `materialId`, `qty`, `uom`, `rate`, `amount`, `updatedBy`, `updateTimestamp`) VALUES (?, ?, ?, ?, 'KG', ?, ?, 'Reel Return Gap Fill', ?)", [lid, rid, p.slip.materialId, p.wt, rate, p.wt * rate, now]);
+      await conn.query("INSERT INTO `material_return_reel_lines` (`id`, `materialReturnId`, `materialReturnLineId`, `materialId`, `packingSlipId`, `ourReelNo`, `weightKg`, `productionId`, `jobNo`, `updatedBy`, `updateTimestamp`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Reel Return Gap Fill', ?)", [crypto.randomUUID(), rid, lid, p.slip.materialId, p.slip.id, p.reel, p.wt, p.prod.id, p.prod.transactionNo, now]);
+    }
+    await conn.commit();
+    try { publishRealtimeDataChange(["material_returns", "material_return_lines", "material_return_reel_lines"]); } catch { /* best effort */ }
+    return res.json({ applied: true, added: plan.length });
+  } catch (error) {
+    try { await conn.rollback(); } catch { /* ignore */ }
+    return res.status(500).json({ error: (error as Error).message });
+  } finally {
+    conn.release();
+  }
+});
+
 app.post("/api/admin/reel-return-weight-fix", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
