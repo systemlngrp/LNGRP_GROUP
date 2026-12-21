@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState } from "react";
-import { Download, FileText, Search } from "lucide-react";
+import { Download, FileText, Pencil, Search } from "lucide-react";
+import { useAuth } from "../auth/AuthContext";
 import { useData } from "../hooks/useData";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { Select } from "../components/Select";
@@ -30,7 +31,7 @@ const STATUS_CLASS: Record<PhpPlatePlanRow["status"], string> = {
 export function PhpPlateProductionPlan({ source }: { source: PhpPlateSource }) {
   const label = source === "PHP" ? "PHP" : "Plate";
   const reportKey = source === "PHP" ? "php-production-plan" : "plate-production-plan";
-  const [sourceJobs] = useData<Production>(source === "PHP" ? "php_job_master" : "plate_job_master", [], { firmScope: "all", storageKey: source === "PHP" ? "php-job-master-all-firms" : "plate-job-master-all-firms" });
+  const [sourceJobs, , , { refresh: refreshSourceJobs }] = useData<Production>(source === "PHP" ? "php_job_master" : "plate_job_master", [], { firmScope: "all", storageKey: source === "PHP" ? "php-job-master-all-firms" : "plate-job-master-all-firms" });
   const [fgProductions] = useData<Production>("productions", [], { firmScope: "all", storageKey: "productions-all-firms" });
   const [schedules] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
   const [orders] = useData<Order>("orders", [], { firmScope: "all" });
@@ -38,6 +39,42 @@ export function PhpPlateProductionPlan({ source }: { source: PhpPlateSource }) {
   const [firms] = useData<Firm>("firms", [], { firmScope: "all", storageKey: "firms-all" });
   const { itemsBySource } = useOrderItemCatalog();
   const { loading } = usePageDataStatus();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "Admin";
+  const sourceJobIds = useMemo(() => new Set(sourceJobs.map((job) => job.id)), [sourceJobs]);
+  // Owner, 21-Dec-2026: Admin edits a PHP / Plate job's plan qty, capped at schedule qty x sets per box (server checks too).
+  type QtyLimit = { scheduleNo: string; scheduleQty: number; setsPerBox: number; allowed: number; otherQty: number; maxQty: number };
+  const [qtyEdit, setQtyEdit] = useState<{ id: string; jobNo: string; erp: string; current: number; limit: QtyLimit | null; loading: boolean; qty: string; reason: string; saving: boolean; error: string } | null>(null);
+  const apiSource = source === "PHP" ? "php" : "plate";
+  const authHeaders = (): Record<string, string> => { const t = window.localStorage.getItem("authToken") || ""; return t ? { Authorization: `Bearer ${t}` } : {}; };
+  const openQtyEdit = async (row: PhpPlatePlanRow) => {
+    setQtyEdit({ id: row.job.id, jobNo: row.jobNo, erp: row.erp || "", current: Number(row.plannedQty) || 0, limit: null, loading: true, qty: String(row.plannedQty ?? ""), reason: "", saving: false, error: "" });
+    try {
+      const r = await fetch(`/api/php-plate-jobs/${apiSource}/${row.job.id}/plan-qty-limit`, { headers: authHeaders() });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Could not load the schedule limit.");
+      setQtyEdit((e) => e && { ...e, loading: false, limit: d.limit, error: d.limit ? "" : "This job has no schedule, so its qty can't be edited here." });
+    } catch (err) {
+      setQtyEdit((e) => e && { ...e, loading: false, error: (err as Error).message });
+    }
+  };
+  const saveQtyEdit = async () => {
+    if (!qtyEdit) return;
+    const value = Number(qtyEdit.qty);
+    if (!(value > 0)) { setQtyEdit({ ...qtyEdit, error: "Enter a plan qty above 0." }); return; }
+    if (qtyEdit.limit && value > qtyEdit.limit.maxQty) { setQtyEdit({ ...qtyEdit, error: `Max ${qtyEdit.limit.maxQty.toLocaleString("en-IN")} – schedule ${qtyEdit.limit.scheduleQty.toLocaleString("en-IN")} x ${qtyEdit.limit.setsPerBox} per box, other jobs ${qtyEdit.limit.otherQty.toLocaleString("en-IN")}.` }); return; }
+    if (!qtyEdit.reason.trim()) { setQtyEdit({ ...qtyEdit, error: "Enter a reason." }); return; }
+    setQtyEdit({ ...qtyEdit, saving: true, error: "" });
+    try {
+      const r = await fetch(`/api/php-plate-jobs/${apiSource}/${qtyEdit.id}/plan-qty`, { method: "PATCH", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ qty: value, reason: qtyEdit.reason.trim() }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Could not save.");
+      setQtyEdit(null);
+      await refreshSourceJobs();
+    } catch (err) {
+      setQtyEdit((e) => e && { ...e, saving: false, error: (err as Error).message });
+    }
+  };
   const allowExports = exportsAllowed();
 
   const [selectedDate, setSelectedDate] = useState(todayKey);
@@ -190,7 +227,7 @@ export function PhpPlateProductionPlan({ source }: { source: PhpPlateSource }) {
                       <td className="border border-black px-3 py-2">{row.mainErp || "-"}</td>
                       <td className="border border-black px-3 py-2 font-bold">{row.erp || "-"}</td>
                       <td className="border border-black px-3 py-2">{row.methodology || "-"}</td>
-                      <td className="border border-black px-3 py-2 text-right">{qty(row.plannedQty)}</td>
+                      <td className="border border-black px-3 py-2 text-right whitespace-nowrap">{qty(row.plannedQty)}{isAdmin && sourceJobIds.has(row.job.id) ? <button type="button" title="Edit plan qty" onClick={() => void openQtyEdit(row)} className="ml-2 inline-flex rounded border border-blue-700 p-0.5 align-middle text-blue-700 hover:bg-blue-50"><Pencil className="h-3 w-3" /></button> : null}</td>
                       <td className="border border-black px-3 py-2 text-right">{qty(row.producedQty)}</td>
                       <td className="border border-black px-3 py-2 text-right font-bold">{qty(row.balanceQty)}</td>
                       <td className="border border-black px-3 py-2"><span className={`rounded-full px-2 py-0.5 text-xs font-black ${STATUS_CLASS[row.status]}`}>{row.status}</span></td>
@@ -220,6 +257,37 @@ export function PhpPlateProductionPlan({ source }: { source: PhpPlateSource }) {
           ) : null}
         </table>
       </div>
+      {qtyEdit ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !qtyEdit.saving && setQtyEdit(null)}>
+          <div className="w-full max-w-md rounded border-2 border-black bg-white p-5" onClick={(event) => event.stopPropagation()}>
+            <h2 className="mb-1 text-lg font-black uppercase">Edit {label} Plan Qty</h2>
+            <p className="mb-3 text-xs font-bold text-slate-600">{qtyEdit.jobNo} · {qtyEdit.erp}</p>
+            {qtyEdit.loading ? <p className="text-sm font-bold">Loading schedule…</p> : qtyEdit.limit ? (
+              <div className="mb-3 grid grid-cols-2 gap-1 rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold">
+                <span>Schedule</span><span className="text-right">{qtyEdit.limit.scheduleNo || "-"}</span>
+                <span>Schedule qty (boxes)</span><span className="text-right">{qtyEdit.limit.scheduleQty.toLocaleString("en-IN")}</span>
+                <span>Sets per box</span><span className="text-right">{qtyEdit.limit.setsPerBox}</span>
+                <span>Allowed ({label.toLowerCase()} qty)</span><span className="text-right">{qtyEdit.limit.allowed.toLocaleString("en-IN")}</span>
+                <span>Other jobs, same item</span><span className="text-right">{qtyEdit.limit.otherQty.toLocaleString("en-IN")}</span>
+                <span className="text-emerald-700">Max for this job</span><span className="text-right text-emerald-700">{qtyEdit.limit.maxQty.toLocaleString("en-IN")}</span>
+              </div>
+            ) : null}
+            {qtyEdit.limit ? (
+              <>
+                <label className="mb-1 block text-xs font-black uppercase">New plan qty (now {qtyEdit.current.toLocaleString("en-IN")})</label>
+                <input type="number" min={1} max={qtyEdit.limit.maxQty} className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.qty} onChange={(event) => setQtyEdit({ ...qtyEdit, qty: event.target.value, error: "" })} />
+                <label className="mb-1 block text-xs font-black uppercase">Reason</label>
+                <input className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={qtyEdit.reason} onChange={(event) => setQtyEdit({ ...qtyEdit, reason: event.target.value, error: "" })} />
+              </>
+            ) : null}
+            {qtyEdit.error ? <p className="mb-3 text-sm font-bold text-red-700">{qtyEdit.error}</p> : null}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={qtyEdit.saving} onClick={() => setQtyEdit(null)} className="rounded border border-black px-4 py-2 text-sm font-black">Cancel</button>
+              {qtyEdit.limit ? <button type="button" disabled={qtyEdit.saving} onClick={() => void saveQtyEdit()} className="rounded border border-black bg-blue-700 px-4 py-2 text-sm font-black text-white disabled:opacity-60">{qtyEdit.saving ? "Saving..." : "Save"}</button> : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
