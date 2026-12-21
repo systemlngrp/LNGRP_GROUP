@@ -24341,6 +24341,44 @@ async function scheduleQtyLimits(db: any, sch: any) {
 // Owner, 21-Dec-2026: set the 1-Apr opening weight of given reels to the sheet's 31-Mar balance.
 // Only opening slips (no MRR voucher) whose current weight equals "from"; old weights are kept in
 // reel_opening_fix_log first. One connection, one transaction; dry run unless apply=true.
+// Owner, 21-Dec-2026: correct the weight of one reel return line (old weight logged first).
+app.post("/api/admin/reel-return-weight-fix", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
+  const reel = String(req.body?.reel || "").trim(), date = String(req.body?.date || "").slice(0, 10);
+  const from = Number(req.body?.from), to = Number(req.body?.to), apply = req.body?.apply === true;
+  if (!reel || !date || !Number.isFinite(from) || !(to >= 0)) return res.status(400).json({ error: "reel, date, from, to required." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  const conn = await db.getConnection();
+  try {
+    const [rows] = await conn.query(
+      "SELECT l.id, l.materialReturnLineId, l.weightKg, l.jobNo, r.returnNo, r.date FROM `material_return_reel_lines` l JOIN `material_returns` r ON r.id = l.materialReturnId WHERE l.ourReelNo = ? AND LEFT(r.date, 10) = ?",
+      [reel, date],
+    );
+    const hits = (rows as any[]).filter((x) => Math.abs((Number(x.weightKg) || 0) - from) <= 1);
+    if (hits.length !== 1) return res.json({ dryRun: true, problem: `${hits.length} return lines found with ${from} kg`, rows });
+    const line = hits[0];
+    if (!apply) return res.json({ dryRun: true, line });
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin");
+    await conn.query("CREATE TABLE IF NOT EXISTS `reel_return_fix_log` (id VARCHAR(64) PRIMARY KEY, reelLineId VARCHAR(64), ourReelNo VARCHAR(64), oldWeightKg DECIMAL(14,3), newWeightKg DECIMAL(14,3), changedBy VARCHAR(100), changedAt VARCHAR(40))");
+    await conn.beginTransaction();
+    await conn.query("INSERT INTO `reel_return_fix_log` VALUES (?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), line.id, reel, line.weightKg, to, who, now]);
+    await conn.query("UPDATE `material_return_reel_lines` SET weightKg = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [to, who, now, line.id]);
+    const delta = to - (Number(line.weightKg) || 0);
+    if (line.materialReturnLineId) await conn.query("UPDATE `material_return_lines` SET qty = qty + ?, amount = amount + ? * rate, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [delta, delta, who, now, line.materialReturnLineId]);
+    await conn.commit();
+    try { publishRealtimeDataChange(["material_return_reel_lines", "material_return_lines"]); } catch { /* best effort */ }
+    return res.json({ applied: true, line, to });
+  } catch (error) {
+    try { await conn.rollback(); } catch { /* ignore */ }
+    return res.status(500).json({ error: (error as Error).message });
+  } finally {
+    conn.release();
+  }
+});
+
 app.post("/api/admin/reel-opening-fix", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
