@@ -15522,6 +15522,7 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
       totalNetIssued: sum.totalNetIssued + row.netIssuedWeight,
       totalBeyondStock: sum.totalBeyondStock + row.beyondStock,
     }), { totalAvailableStock: 0, totalReels: 0, totalValuation: 0, totalMrrQty: 0, totalOpeningQty: 0, totalIssued: 0, totalReturned: 0, totalNetIssued: 0, totalBeyondStock: 0, allReels: allFilteredRows.length });
+    (summary as any).allReels = allFilteredRows.length;
     const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
     const page = Math.min(requestedPage, totalPages);
     const options = (field: string) => Array.from(new Set(filteredRows.map((row: any) => String(row[field] ?? "").trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
