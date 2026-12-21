@@ -15157,7 +15157,8 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
       const weight = num(row.weightKg), issued = num(row.issuedWeight), returned = num(row.returnedWeight);
       const preIssued = num(row.preIssued), preReturned = num(row.preReturned);
       const beforeAsOn = opening || String(row.mrrDate || '').slice(0, 10) < asOn;
-      const available = Math.max(0, weight + returned + preReturned - issued - preIssued);
+      // Rounded to 2 decimals like Reel Stock, so a 0.004 kg remainder counts as 0.
+      const available = Math.max(0, Number((weight + returned + preReturned - issued - preIssued).toFixed(2)));
       // Owner, 21-Dec-2026: by default each ERP is built only from its reels in stock (available > 0), so
       // Opening + Receipt - Net Issued = Available. ?showZero=1 includes every reel (used / negative too).
       if (String((req.query as any).showZero || '') !== '1' && available <= 0) continue;
