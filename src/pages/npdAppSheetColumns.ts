@@ -70,7 +70,7 @@ export const APPSHEET_COLUMNS: Record<"NPD" | "PHP" | "PLATE", AppSheetColumn[]>
     ["RSF4-BF", "Number", "", "", "", "Y", "", ""],
     ["RSL5", "Number", "", "", "", "Y", "", ""],
     ["RSF5-BF", "Number", "", "", "", "Y", "", ""],
-    ["Flap Size", "Decimal", "IFS( [Box Type] = \"Die Cut\", 0, [Ply] = 5, ([Breadth (OD)] / 2) + 1, [Ply] = 3, ([Breadth (OD)] / 2), TRUE, \"\")", "", "", "Y", "", ""],
+    ["Flap Size", "Decimal", "IFS( [Box Type] = \"Die Cut\", 0, [Ply] = 5, CEILING(([Breadth (OD)] / 2) + 1), [Ply] = 3, CEILING([Breadth (OD)] / 2), TRUE, \"\")", "", "", "Y", "", ""],
     ["Color Id 1", "Ref", "", "", "", "", "", "Printing Color 1"],
     ["Printing Colour 1", "Text", "[Color Id 1].[Color Name]", "", "", "", "", ""],
     ["Color Id 2", "Ref", "", "", "", "", "", "Prinitng Color 2"],

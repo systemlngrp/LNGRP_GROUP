@@ -54,7 +54,7 @@ const NPD_RULES: Record<string, Rule> = {
   lengthOd: { rule: "Length (ID) + 3 for 3 ply, + 5 for 5 ply" },
   breadthOd: { rule: "Breadth (ID) + 3 for 3 ply, + 5 for 5 ply" },
   heightOd: { rule: "Height (ID) + 3 for 3 ply, + 5 for 5 ply" },
-  flapSize: { rule: "3 ply: Breadth OD ÷ 2; 5 ply: Breadth OD ÷ 2 + 1; DIE CUT: 0. Exact (can end in .5); RAPC single box, Reel stay whole numbers; Weight rounded to nearest", change: "Owner 11-Dec: exact flap, as the sheet (686 of 869 rows match)" },
+  flapSize: { rule: "3 ply: Breadth OD ÷ 2; 5 ply: Breadth OD ÷ 2 + 1; rounded UP to a whole number (150.5 → 151); DIE CUT: 0", change: "Owner 21-Dec: rounded up everywhere (was exact .5 from 11-Dec)" },
   takeUpFactor: { rule: "From the Take Up table by Flute Type" },
   calculatedBGsm: { rule: "PS-L1 + PS F1 × Take Up + PS L2 + PS F2 × Take Up + PS L3. Whole number" },
   bsKgCm2Calculated: { rule: "Starts at L1×BF/1000 + F1×BF/2000 + L2×BF/1000 + F2×BF/2000 + L3×BF/1000 (PS papers); can be typed over" },
@@ -118,7 +118,7 @@ const fixedText = (tab: Kind, p: NpdParams): Array<[string, string]> => {
     ["OD allowance", `3 ply +${p.odAdd3} mm · 5 ply +${p.odAdd5} mm`],
     ["Reel width for UPS", String(p.reelWidth)],
     ["Allowances", `RAPC / cutting size +${p.rapcAdd} · single box +${p.singleBoxAdd} · reel +${p.reelAdd} · cutting with trimming +${p.trimAdd} · NON - CONVENTIONAL +${p.nonConvAdd}`],
-    ["Flap Size", "Exact (can end in .5): 3 ply Breadth (OD) ÷ 2 · 5 ply ÷ 2 + 1 · DIE CUT 0"],
+    ["Flap Size", "Rounded UP to a whole number: 3 ply Breadth (OD) ÷ 2 · 5 ply ÷ 2 + 1 · DIE CUT 0"],
     ["Box Types", BOX_TYPES.join(" · ")],
     ["Old items", OLD_RULES],
   ];
@@ -258,7 +258,7 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
   return (
     <div className="fixed inset-0 z-[130] flex items-start justify-center overflow-auto bg-black/40 p-4" onClick={onClose}>
     <div className="mt-10 w-full max-w-3xl space-y-3 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
-      <div className="text-sm font-black uppercase text-black">Edit formula (Admin) – AppSheet style, e.g. IF([Ply] = 5, [Breadth (OD)] / 2 + 1, [Breadth (OD)] / 2)</div>
+      <div className="text-sm font-black uppercase text-black">Edit formula (Admin) – AppSheet style, e.g. IF([Ply] = 5, CEILING([Breadth (OD)] / 2 + 1), CEILING([Breadth (OD)] / 2))</div>
       <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-black">Field
         <select value={key} onChange={(e) => { setKey(e.target.value); setMessage(""); }} className="rounded border-2 border-slate-300 px-2 py-1">
           {editable.map((f) => <option key={f.key} value={f.key}>{f.label}{(getNpdParams().formulas || {})[`${tab}.${f.key}`] ? "  (changed by Admin)" : ""}</option>)}

@@ -8,11 +8,11 @@ test("NPD APP formulas follow AppSheet (with the owner's fixes)", () => {
   const row = computeNpdRow(fields, { erp: "1", boxType: "RSC", fluteType: "B+C", lengthId: 400, breadthId: 300, heightId: 200, noOfParts: 1, psL1: 150, psL1Bf: 20, psF1: 120, psF1Bf: 16, psL2: 120, psL2Bf: 16, psF2: 120, psF2Bf: 16, psL3: 150, psL3Bf: 20 });
   assert.equal(row.ply, 5);
   assert.equal(row.lengthOd, 405);
-  assert.equal(row.flapSize, 305 / 2 + 1); // 153.5 kept (owner, 11-Dec-2026)
+  assert.equal(row.flapSize, 154); // 153.5 rounded up (owner, 21-Dec-2026)
   assert.equal(row.takeUpFactor, 1.33);
   assert.equal(row.cuttingSize, (405 + 305) * 2 + 40);
   assert.equal(row.calculatedBGsm, Math.round(150 + 120 * 1.33 + 120 + 120 * 1.33 + 150));
-  assert.equal(row.ups, Math.floor(2230 / (2 * (305 / 2 + 1) + 16 + 205)));
+  assert.equal(row.ups, Math.floor(2230 / (2 * 154 + 16 + 205)));
   assert.equal(row.reelSize, (2 * row.flapSize + row.heightOd) * row.ups + 16);
   // UPS is editable (AppSheet initial value): a typed UPS wins and Reel Size follows it.
   const typed = computeNpdRow(fields, { ...row, ups: "3", __typed: ["ups"] });

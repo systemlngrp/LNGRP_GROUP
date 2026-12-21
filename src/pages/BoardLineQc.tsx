@@ -360,7 +360,8 @@ function calculateBoardLineForm(form: Partial<BoardLineQcCheck>, settings?: Sett
   const qcPerson = String(form.qcPerson || "").trim();
   const [flapAchievedOs, heightAchievedOs, flapLAchievedOs] = parseFlapHeightFlap(form.flapHeightFlapOperatorSide);
   const [flapAchievedDs, heightAchievedDs, flapLAchievedDs] = parseFlapHeightFlap(form.flapHeightFlapDriveSide);
-  const flap = isNumber(ply) && isNumber(width) ? (ply === 3 ? width / 2 : width / 2 + 1) : "";
+  // Flap rounded UP to a whole number, same as NPD Flap Size (owner, 21-Dec-2026).
+  const flap = isNumber(ply) && isNumber(width) ? (ply === 3 ? Math.ceil(width / 2) : Math.ceil(width / 2 + 1)) : "";
   // Flap MIN / MAX (DS) shown on the form follow the Drive Side tolerance in Boardline QC Settings.
   const dsFlapTolerance = boardlineTolerance(getQcTolerances(), "flapDs", ply);
   const flapMinDs = flap === "" || dsFlapTolerance === null ? "" : flap - dsFlapTolerance;
