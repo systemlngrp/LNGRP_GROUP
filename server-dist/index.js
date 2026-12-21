@@ -23719,7 +23719,7 @@ app.get("/api/daily-consumptions/:id/lines", requireAuth, async (req, res) => {
 // Owner, 17-Dec-2026: Summary Sheet › Update Wastage (Admin). Job-level loading wastage,
 // counted wherever loading-slip wastage is counted (FG LEFT, live stock, printing check).
 // Owner, 21-Dec-2026: Admin can change a job's plan qty from the Production Plan, never above what its
-// schedule still allows (schedule qty - cancelled - qty on that schedule's other box jobs). Fields that grow
+// schedule still allows (schedule qty - qty on that schedule's other box jobs). Fields that grow
 // with qty are scaled in the same ratio; every change is logged on the job.
 const PLAN_QTY_SCALED_FIELDS = ["totalPaperWeight", "plannedProductionInMeter", "totalJobWeight", "paperRequiredNos", "topPaperWeightKg", "linerWeightKg"];
 const isPlateOrPhpProduction = (job) => {
@@ -23737,7 +23737,7 @@ async function planQtyLimit(db, job) {
         return null;
     const [others] = await db.query("SELECT id, qty, masterErp, erpCode, plateScheduledJobId FROM `productions` WHERE scheduleId = ? AND id <> ? AND COALESCE(status, '') <> 'Cancelled'", [scheduleId, job.id]);
     const otherQty = others.filter((o) => !isPlateOrPhpProduction(o)).reduce((sum, o) => sum + (Number(o.qty) || 0), 0);
-    const scheduleQty = (Number(sch.qty) || 0) - (Number(sch.canceledQty) || 0);
+    const scheduleQty = Number(sch.qty) || 0;
     return { scheduleNo: sch.scheduleNo || "", scheduleQty, otherQty, maxQty: Math.max(0, scheduleQty - otherQty) };
 }
 app.get("/api/productions/:id/plan-qty-limit", requireAuth, async (req, res) => {
