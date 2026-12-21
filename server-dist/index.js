@@ -14772,6 +14772,7 @@ app.get("/api/reports/printing-shift", requireAuth, async (req, res) => {
         return res.status(500).json({ error: "Could not load Printing shift reports." });
     }
 });
+const REEL_STOCK_DEFAULT_OPENING_AS_ON = "2026-11-16";
 const ERP_WISE_REEL_STOCK_SORT_KEYS = [
     "erp", "itemName", "size", "gsm", "bf", "color", "openingStock", "receipts", "issued", "returned", "netIssued",
     "availableWeight", "tallyStock", "stockDifference", "rate", "valuation", "noOfReels",
@@ -14785,21 +14786,24 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         const unitOne = firms.find((row) => String(row.firmName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "").match(/(unit1|uniti)$/));
         if (!unitOne?.id)
             return res.status(500).json({ error: "Unit-I firm is not configured." });
+        const asOnRaw = String(req.query.openingAsOn || "").slice(0, 10);
+        const asOn = /^\d{4}-\d{2}-\d{2}$/.test(asOnRaw) ? asOnRaw : REEL_STOCK_DEFAULT_OPENING_AS_ON;
         const [rawRows] = await db.query(`
       SELECT ps.id slipId, ps.materialId, ps.materialInId, ps.weightKg, ps.openingRate,
              ps.ourReelNo, m.erpCode, m.name itemName, m.size, m.gsm, m.bf, m.color,
              m.openingRate materialOpeningRate, COALESCE(mi.date, '') mrrDate,
              mi.lines, COALESCE(i.issuedWeight,0) issuedWeight, COALESCE(r.returnedWeight,0) returnedWeight,
+             COALESCE(i.preIssued,0) preIssued, COALESCE(r.preReturned,0) preReturned,
              COALESCE(mfo.openingQty,0) tallyStock
       FROM material_in_packing_slips ps
       JOIN materials m ON m.id=ps.materialId
       LEFT JOIN material_in mi ON mi.id=ps.materialInId AND UPPER(TRIM(ps.materialInId)) <> 'OPENING'
-      LEFT JOIN (SELECT packingSlipId,SUM(COALESCE(weightKg,0)) issuedWeight FROM material_issue_reel_lines GROUP BY packingSlipId) i ON i.packingSlipId=ps.id
-      LEFT JOIN (SELECT packingSlipId,SUM(COALESCE(weightKg,0)) returnedWeight FROM material_return_reel_lines GROUP BY packingSlipId) r ON r.packingSlipId=ps.id
+      LEFT JOIN (SELECT l.packingSlipId,SUM(CASE WHEN COALESCE(LEFT(h.date,10),'') < ? THEN COALESCE(l.weightKg,0) ELSE 0 END) preIssued,SUM(CASE WHEN COALESCE(LEFT(h.date,10),'') >= ? THEN COALESCE(l.weightKg,0) ELSE 0 END) issuedWeight FROM material_issue_reel_lines l LEFT JOIN material_issues h ON h.id=l.materialIssueId GROUP BY l.packingSlipId) i ON i.packingSlipId=ps.id
+      LEFT JOIN (SELECT l.packingSlipId,SUM(CASE WHEN COALESCE(LEFT(h.date,10),'') < ? THEN COALESCE(l.weightKg,0) ELSE 0 END) preReturned,SUM(CASE WHEN COALESCE(LEFT(h.date,10),'') >= ? THEN COALESCE(l.weightKg,0) ELSE 0 END) returnedWeight FROM material_return_reel_lines l LEFT JOIN material_returns h ON h.id=l.materialReturnId GROUP BY l.packingSlipId) r ON r.packingSlipId=ps.id
       LEFT JOIN material_firm_openings mfo ON mfo.materialId=ps.materialId AND mfo.firmId=?
-      WHERE ps.firmId=? AND LOWER(TRIM(COALESCE(m.type,'')))='reel' AND LOWER(TRIM(COALESCE(m.active,'yes'))) <> 'no'
+      WHERE ps.firmId=? AND LOWER(TRIM(COALESCE(m.type,'')))='reel'
         AND (UPPER(TRIM(ps.materialInId))='OPENING' OR mi.id IS NOT NULL)
-    `, [unitOne.id, unitOne.id]);
+    `, [asOn, asOn, asOn, asOn, unitOne.id, unitOne.id]);
         const num = (v) => Number(v || 0);
         const lines = (v) => { try {
             const x = Array.isArray(v) ? v : JSON.parse(String(v || '[]'));
@@ -14815,13 +14819,15 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
                 continue;
             const opening = String(row.materialInId || '').trim().toLowerCase() === 'opening';
             const weight = num(row.weightKg), issued = num(row.issuedWeight), returned = num(row.returnedWeight);
-            const available = Math.max(0, weight + returned - issued);
+            const preIssued = num(row.preIssued), preReturned = num(row.preReturned);
+            const beforeAsOn = opening || String(row.mrrDate || '').slice(0, 10) < asOn;
+            const available = Math.max(0, weight + returned + preReturned - issued - preIssued);
             const line = lines(row.lines).find((x) => String(x?.itemId || '') === String(row.materialId || ''));
             const rate = opening ? num(row.openingRate || row.materialOpeningRate) : num(line?.invoiceRate ?? line?.poRate ?? line?.rate ?? row.materialOpeningRate);
             const current = groups.get(erp) || { materialId: String(row.materialId), erp, itemName: String(row.itemName || ''), size: num(row.size), gsm: num(row.gsm), bf: num(row.bf), color: String(row.color || '').trim(), openingStock: 0, receipts: 0, issued: 0, returned: 0, availableWeight: 0, tallyStock: num(row.tallyStock), valuation: 0, noOfReels: 0 };
-            if (opening)
-                current.openingStock += weight;
-            else
+            // Opening = stock at the start of asOn; receipts / issued / returned = from asOn to today.
+            current.openingStock += (beforeAsOn ? weight : 0) - preIssued + preReturned;
+            if (!beforeAsOn)
                 current.receipts += weight;
             current.issued += issued;
             current.returned += returned;
@@ -14859,7 +14865,7 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         const options = (field) => Array.from(new Set(rows.map((r) => String(r[field] ?? '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         // Owner, 21-Dec-2026: the Total ERPs card counts only ERPs that have stock (available > 0).
         summary.erpsInStock = rows.filter((r) => r.availableWeight > 0).length;
-        return res.json({ rows: rows.slice((page - 1) * pageSize, page * pageSize), totalRows, page, pageSize, totalPages, summary, options: { erp: options('erp'), size: options('size'), gsm: options('gsm'), bf: options('bf'), color: options('color') }, unitOneFirm: unitOne });
+        return res.json({ rows: rows.slice((page - 1) * pageSize, page * pageSize), totalRows, page, pageSize, totalPages, summary, openingAsOn: asOn, options: { erp: options('erp'), size: options('size'), gsm: options('gsm'), bf: options('bf'), color: options('color') }, unitOneFirm: unitOne });
     }
     catch (error) {
         console.error('[ERP_WISE_REEL_STOCK] failed:', error);
@@ -15042,6 +15048,10 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         });
         if (!unitOne?.id)
             return res.status(500).json({ error: "Unit-I firm is not configured." });
+        // Owner, 21-Dec-2026: Opening = each reel's stock at the start of ?openingAsOn (default 16-11-2026);
+        // MRR / Issued / Returned = from that date to today. Available is today's stock, as before.
+        const asOnRaw = String(_req.query.openingAsOn || "").slice(0, 10);
+        const asOn = /^\d{4}-\d{2}-\d{2}$/.test(asOnRaw) ? asOnRaw : REEL_STOCK_DEFAULT_OPENING_AS_ON;
         const [rows] = await db.query(`
       SELECT
         ps.id AS slipId,
@@ -15064,7 +15074,9 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         COALESCE(mi.supplierId, '') AS receiptSupplierId,
         mi.lines,
         COALESCE(receipts.issuedWeight, 0) AS issuedWeight,
-        COALESCE(returns.returnedWeight, 0) AS returnedWeight
+        COALESCE(returns.returnedWeight, 0) AS returnedWeight,
+        COALESCE(receipts.preIssued, 0) AS preIssued,
+        COALESCE(returns.preReturned, 0) AS preReturned
       FROM \`material_in_packing_slips\` ps
       INNER JOIN \`materials\` m ON m.id = ps.materialId
       LEFT JOIN \`suppliers\` s ON s.id = ps.supplierId
@@ -15072,24 +15084,27 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         ON mi.id = ps.materialInId
         AND UPPER(TRIM(ps.materialInId)) <> 'OPENING'
       LEFT JOIN (
-        SELECT packingSlipId, SUM(COALESCE(weightKg, 0)) AS issuedWeight
-        FROM \`material_issue_reel_lines\`
-        GROUP BY packingSlipId
+        SELECT l.packingSlipId,
+               SUM(CASE WHEN COALESCE(LEFT(h.date, 10), '') < ? THEN COALESCE(l.weightKg, 0) ELSE 0 END) AS preIssued,
+               SUM(CASE WHEN COALESCE(LEFT(h.date, 10), '') >= ? THEN COALESCE(l.weightKg, 0) ELSE 0 END) AS issuedWeight
+        FROM \`material_issue_reel_lines\` l LEFT JOIN \`material_issues\` h ON h.id = l.materialIssueId
+        GROUP BY l.packingSlipId
       ) receipts ON receipts.packingSlipId = ps.id
       LEFT JOIN (
-        SELECT packingSlipId, SUM(COALESCE(weightKg, 0)) AS returnedWeight
-        FROM \`material_return_reel_lines\`
-        GROUP BY packingSlipId
+        SELECT l.packingSlipId,
+               SUM(CASE WHEN COALESCE(LEFT(h.date, 10), '') < ? THEN COALESCE(l.weightKg, 0) ELSE 0 END) AS preReturned,
+               SUM(CASE WHEN COALESCE(LEFT(h.date, 10), '') >= ? THEN COALESCE(l.weightKg, 0) ELSE 0 END) AS returnedWeight
+        FROM \`material_return_reel_lines\` l LEFT JOIN \`material_returns\` h ON h.id = l.materialReturnId
+        GROUP BY l.packingSlipId
       ) returns ON returns.packingSlipId = ps.id
       WHERE ps.firmId = ?
         AND LOWER(TRIM(COALESCE(m.type, ''))) = 'reel'
-        AND LOWER(TRIM(COALESCE(m.active, 'yes'))) <> 'no'
         AND (
           UPPER(TRIM(ps.materialInId)) = 'OPENING'
           OR mi.id IS NOT NULL
         )
       ORDER BY COALESCE(mi.date, ''), ps.ourReelNo, ps.id
-    `, [unitOne.id]);
+    `, [asOn, asOn, asOn, asOn, unitOne.id]);
         const [supplierRows] = await db.query("SELECT id, name FROM `suppliers`");
         const supplierNames = new Map(supplierRows.map((row) => [String(row.id || ""), String(row.name || "")]));
         const today = new Date();
@@ -15121,7 +15136,10 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
             const weightKg = toNumber(row.weightKg);
             const issuedWeight = toNumber(row.issuedWeight);
             const returnedWeight = toNumber(row.returnedWeight);
-            const availableWeight = Math.max(0, weightKg + returnedWeight - issuedWeight);
+            const preIssued = toNumber(row.preIssued), preReturned = toNumber(row.preReturned);
+            const beforeAsOn = isOpening || String(row.mrrDate || "").slice(0, 10) < asOn;
+            const openingAsOn = (beforeAsOn ? weightKg : 0) - preIssued + preReturned;
+            const availableWeight = Math.max(0, weightKg + returnedWeight + preReturned - issuedWeight - preIssued);
             const lines = parseLines(row.lines);
             const receiptLine = lines.find((line) => String(line?.id || "") === String(row.materialLineId || ""))
                 || lines.find((line) => String(line?.itemId || "") === String(row.materialId || ""));
@@ -15149,8 +15167,8 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
                 returnedWeight: Number(returnedWeight.toFixed(2)),
                 netIssuedWeight: Number((issuedWeight - returnedWeight).toFixed(2)),
                 availableWeight: Number(availableWeight.toFixed(2)),
-                mrrQty: isOpening ? 0 : Number(weightKg.toFixed(2)),
-                openingQty: isOpening ? Number(weightKg.toFixed(2)) : 0,
+                mrrQty: beforeAsOn ? 0 : Number(weightKg.toFixed(2)),
+                openingQty: Number(openingAsOn.toFixed(2)),
                 rate: availableWeight > 0 ? Number(rate.toFixed(2)) : 0,
                 valuation: availableWeight > 0 ? Number((availableWeight * rate).toFixed(2)) : 0,
                 ageDays: ageDays(mrrDate),
@@ -15200,7 +15218,7 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
                 return false;
             if (query.stockYetToIssue === "true" && !(row.issuedWeight === 0 && row.availableWeight > 0))
                 return false;
-            if (query.excludeZero === "true" && row.availableWeight <= 0)
+            if (query.showZero !== "true" && row.availableWeight <= 0)
                 return false;
             return true;
         }).sort((a, b) => {
@@ -15234,7 +15252,7 @@ app.get("/api/reports/reelwise-stock", requireAuth, async (_req, res) => {
         const start = (page - 1) * pageSize;
         return res.json({
             rows: sortedRows.slice(start, start + pageSize), totalRows: filteredRows.length, page, pageSize: exportAll ? filteredRows.length : pageSize, totalPages,
-            summary, options: { mrr: options("mrrNo"), erp: options("erp"), gsm: options("gsm"), size: options("size"), bf: options("bf") }, unitOneFirm: unitOne,
+            summary, openingAsOn: asOn, options: { mrr: options("mrrNo"), erp: options("erp"), gsm: options("gsm"), size: options("size"), bf: options("bf") }, unitOneFirm: unitOne,
         });
     }
     catch (error) {
