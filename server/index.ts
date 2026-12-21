@@ -24189,6 +24189,72 @@ app.patch("/api/php-plate-jobs/:source/:id/plan-qty", requireAuth, async (req, r
   }
 });
 
+// Owner, 21-Dec-2026: Admin edits a schedule's qty on Scheduled Orders Master. Max = order qty minus the
+// other schedules of that order (net of cancelled); min = qty already planned in box jobs on this schedule.
+async function scheduleQtyLimits(db: any, sch: any) {
+  const [orderRows] = await db.query("SELECT id, orderNo, qty FROM `orders` WHERE id = ? LIMIT 1", [sch.orderId]);
+  const order = (orderRows as any[])[0];
+  if (!order) return null;
+  const [others] = await db.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ? AND id <> ?", [sch.orderId, sch.id]);
+  const otherScheduled = (others as any[]).reduce((sum, o) => sum + Math.max(0, (Number(o.qty) || 0) - (Number(o.canceledQty) || 0)), 0);
+  const [jobs] = await db.query("SELECT qty, masterErp, erpCode, plateScheduledJobId FROM `productions` WHERE scheduleId = ? AND COALESCE(status, '') <> 'Cancelled'", [sch.id]);
+  const planned = (jobs as any[]).filter((j) => !isPlateOrPhpProduction(j)).reduce((sum, j) => sum + (Number(j.qty) || 0), 0);
+  const orderQty = Number(order.qty) || 0;
+  const canceled = Number(sch.canceledQty) || 0;
+  return { orderNo: order.orderNo || "", orderQty, otherScheduled, pendingOrderQty: Math.max(0, orderQty - otherScheduled), planned, canceled,
+    maxQty: Math.max(0, orderQty - otherScheduled), minQty: planned + canceled };
+}
+
+app.get("/api/orders-schedule/:id/qty-limit", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit schedule qty." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  try {
+    const [rows] = await db.query("SELECT * FROM `orders_schedule` WHERE id = ? LIMIT 1", [req.params.id]);
+    const sch = (rows as any[])[0];
+    if (!sch) return res.status(404).json({ error: "Schedule not found." });
+    return res.json({ qty: Number(sch.qty) || 0, limit: await scheduleQtyLimits(db, sch) });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
+app.patch("/api/orders-schedule/:id/qty", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit schedule qty." });
+  const newQty = Number(req.body?.qty);
+  const reason = String(req.body?.reason || "").trim();
+  if (!Number.isFinite(newQty) || newQty <= 0) return res.status(400).json({ error: "Enter a schedule qty above 0." });
+  if (!reason) return res.status(400).json({ error: "Enter a reason." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  try {
+    const [rows] = await db.query("SELECT * FROM `orders_schedule` WHERE id = ? LIMIT 1", [req.params.id]);
+    const sch = (rows as any[])[0];
+    if (!sch) return res.status(404).json({ error: "Schedule not found." });
+    const limit = await scheduleQtyLimits(db, sch);
+    if (!limit) return res.status(400).json({ error: "The order of this schedule was not found." });
+    if (newQty > limit.maxQty + 0.0001) return res.status(400).json({ error: `Max ${limit.maxQty.toLocaleString("en-IN")} – order qty ${limit.orderQty.toLocaleString("en-IN")}, other schedules ${limit.otherScheduled.toLocaleString("en-IN")}.` });
+    if (newQty < limit.minQty - 0.0001) return res.status(400).json({ error: `Min ${limit.minQty.toLocaleString("en-IN")} – already planned in jobs ${limit.planned.toLocaleString("en-IN")}${limit.canceled ? ` + cancelled ${limit.canceled.toLocaleString("en-IN")}` : ""}.` });
+    const oldQty = Number(sch.qty) || 0;
+    if (!("qtyEditLog" in sch)) await db.query("ALTER TABLE `orders_schedule` ADD COLUMN `qtyEditLog` TEXT NULL").catch(() => undefined);
+    let log: any[] = [];
+    try { log = JSON.parse(String(sch.qtyEditLog || "[]")); } catch { log = []; }
+    if (!Array.isArray(log)) log = [];
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin");
+    log.push({ at: now, by: who, from: oldQty, to: newQty, reason });
+    await db.query("UPDATE `orders_schedule` SET qty = ?, qtyEditLog = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newQty, JSON.stringify(log), who, now, sch.id]);
+    try { publishRealtimeDataChange(["orders_schedule"]); } catch { /* best effort */ }
+    console.log(`[SCHEDULE_QTY] ${sch.scheduleNo}: ${oldQty} -> ${newQty} by ${who} (${reason})`);
+    return res.json({ success: true, oldQty, qty: newQty });
+  } catch (error) {
+    console.error("[SCHEDULE_QTY] failed:", error);
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.patch("/api/productions/:id/summary-wastage", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (!user || user.role !== "Admin") return res.status(403).json({ error: "Only Admin can update wastage." });

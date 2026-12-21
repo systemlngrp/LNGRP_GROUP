@@ -11,7 +11,7 @@ import {
   Firm,
 } from "../types";
 import { formatDate } from "../lib/serial";
-import { Search } from "lucide-react";
+import { Pencil, Search } from "lucide-react";
 import Select from "react-select";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { ClientPagination } from "../components/ClientPagination";
@@ -78,6 +78,42 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
   const [cancelRemarks, setCancelRemarks] = useState<Record<string, string>>({});
   const [savingCancelId, setSavingCancelId] = useState<string | null>(null);
   const { user } = useAuth();
+  const isAdmin = user?.role === "Admin";
+  // Owner, 21-Dec-2026: Admin edits a schedule's qty: at most the order's pending qty (order qty - other schedules),
+  // at least what is already planned in jobs on it. The server checks both.
+  type SchQtyLimit = { orderNo: string; orderQty: number; otherScheduled: number; pendingOrderQty: number; planned: number; canceled: number; maxQty: number; minQty: number };
+  const [schQtyEdit, setSchQtyEdit] = useState<{ id: string; scheduleNo: string; current: number; limit: SchQtyLimit | null; loading: boolean; qty: string; reason: string; saving: boolean; error: string } | null>(null);
+  const schAuth = (): Record<string, string> => { const t = window.localStorage.getItem("authToken") || ""; return t ? { Authorization: `Bearer ${t}` } : {}; };
+  const openSchQtyEdit = async (s: { id: string; scheduleNo: string; qty?: unknown }) => {
+    setSchQtyEdit({ id: s.id, scheduleNo: s.scheduleNo, current: Number(s.qty) || 0, limit: null, loading: true, qty: String(Number(s.qty) || ""), reason: "", saving: false, error: "" });
+    try {
+      const r = await fetch(`/api/orders-schedule/${s.id}/qty-limit`, { headers: schAuth() });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Could not load the order limit.");
+      setSchQtyEdit((e) => e && { ...e, loading: false, limit: d.limit, error: d.limit ? "" : "The order of this schedule was not found." });
+    } catch (err) {
+      setSchQtyEdit((e) => e && { ...e, loading: false, error: (err as Error).message });
+    }
+  };
+  const saveSchQtyEdit = async () => {
+    if (!schQtyEdit?.limit) return;
+    const v = Number(schQtyEdit.qty);
+    const L = schQtyEdit.limit;
+    if (!(v > 0)) { setSchQtyEdit({ ...schQtyEdit, error: "Enter a schedule qty above 0." }); return; }
+    if (v > L.maxQty) { setSchQtyEdit({ ...schQtyEdit, error: `Max ${L.maxQty.toLocaleString("en-IN")} – order qty ${L.orderQty.toLocaleString("en-IN")}, other schedules ${L.otherScheduled.toLocaleString("en-IN")}.` }); return; }
+    if (v < L.minQty) { setSchQtyEdit({ ...schQtyEdit, error: `Min ${L.minQty.toLocaleString("en-IN")} – already planned in jobs ${L.planned.toLocaleString("en-IN")}${L.canceled ? ` + cancelled ${L.canceled.toLocaleString("en-IN")}` : ""}.` }); return; }
+    if (!schQtyEdit.reason.trim()) { setSchQtyEdit({ ...schQtyEdit, error: "Enter a reason." }); return; }
+    setSchQtyEdit({ ...schQtyEdit, saving: true, error: "" });
+    try {
+      const r = await fetch(`/api/orders-schedule/${schQtyEdit.id}/qty`, { method: "PATCH", headers: { ...schAuth(), "Content-Type": "application/json" }, body: JSON.stringify({ qty: v, reason: schQtyEdit.reason.trim() }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "Could not save.");
+      setSchQtyEdit(null);
+      await schedulesState.refresh({ force: true });
+    } catch (err) {
+      setSchQtyEdit((e) => e && { ...e, saving: false, error: (err as Error).message });
+    }
+  };
   // Update Schedule Date form (prepone / postpone). Opened by clicking a Sch. Date.
   const [dateEdit, setDateEdit] = useState<null | { id: string; scheduleNo: string; orderNo: string; orderDate: string; companyName: string; itemName: string; current: string }>(null);
   const [newScheduleDate, setNewScheduleDate] = useState("");
@@ -579,7 +615,7 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                   <td className="px-3 py-2 border border-black min-w-[170px] max-w-[240px] whitespace-normal break-words leading-snug" title={s.companyName}>{s.companyName}</td>
                   <td className="px-3 py-2 border border-black min-w-[150px]">{s.itemName}</td>
                   <td className="px-3 py-2 border border-black">{s.itemErp}</td>
-                  <td className="px-3 py-2 border border-black text-right font-medium bg-indigo-50/30">{(Number(s.qty) || 0).toLocaleString()}</td>
+                  <td className="px-3 py-2 border border-black text-right font-medium bg-indigo-50/30 whitespace-nowrap">{(Number(s.qty) || 0).toLocaleString()}{isAdmin ? <button type="button" title="Edit schedule qty" onClick={() => void openSchQtyEdit(s)} className="ml-2 inline-flex rounded border border-blue-700 p-0.5 align-middle text-blue-700 hover:bg-blue-50"><Pencil className="h-3 w-3" /></button> : null}</td>
                   <td className="px-3 py-2 border border-black text-right font-medium text-red-600 bg-red-50/30">{(Number(s.canceledQty) || 0).toLocaleString()}</td>
                   <td className="px-3 py-2 border border-black text-right font-medium text-emerald-700 bg-emerald-50/30">{s.plannedQty.toLocaleString()}</td>
                   <td className="px-3 py-2 border border-black text-right font-medium text-lime-700 bg-lime-50/30">{s.producedFgQty.toLocaleString()}</td>
@@ -719,6 +755,37 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
             <div className="flex justify-end gap-2 border-t border-black px-4 py-3">
               <button type="button" onClick={() => setDateEdit(null)} disabled={savingScheduleDate} className="rounded border border-black bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-slate-100 disabled:opacity-50">Cancel</button>
               <button type="button" onClick={() => void handleSaveScheduleDate()} disabled={savingScheduleDate} className="rounded bg-indigo-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50">{savingScheduleDate ? "Saving..." : "Update"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {schQtyEdit ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !schQtyEdit.saving && setSchQtyEdit(null)}>
+          <div className="w-full max-w-md rounded border-2 border-black bg-white p-5" onClick={(event) => event.stopPropagation()}>
+            <h2 className="mb-1 text-lg font-black uppercase">Edit Schedule Qty</h2>
+            <p className="mb-3 text-xs font-bold text-slate-600">{schQtyEdit.scheduleNo}{schQtyEdit.limit ? ` · ${schQtyEdit.limit.orderNo}` : ""}</p>
+            {schQtyEdit.loading ? <p className="text-sm font-bold">Loading order…</p> : schQtyEdit.limit ? (
+              <div className="mb-3 grid grid-cols-2 gap-1 rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold">
+                <span>Order qty</span><span className="text-right">{schQtyEdit.limit.orderQty.toLocaleString("en-IN")}</span>
+                <span>Other schedules of this order</span><span className="text-right">{schQtyEdit.limit.otherScheduled.toLocaleString("en-IN")}</span>
+                <span className="text-emerald-700">Max (pending order qty)</span><span className="text-right text-emerald-700">{schQtyEdit.limit.maxQty.toLocaleString("en-IN")}</span>
+                <span>Planned in jobs on this schedule</span><span className="text-right">{schQtyEdit.limit.planned.toLocaleString("en-IN")}</span>
+                {schQtyEdit.limit.canceled ? <><span>Cancelled on this schedule</span><span className="text-right">{schQtyEdit.limit.canceled.toLocaleString("en-IN")}</span></> : null}
+                <span className="text-amber-700">Min</span><span className="text-right text-amber-700">{schQtyEdit.limit.minQty.toLocaleString("en-IN")}</span>
+              </div>
+            ) : null}
+            {schQtyEdit.limit ? (
+              <>
+                <label className="mb-1 block text-xs font-black uppercase">New schedule qty (now {schQtyEdit.current.toLocaleString("en-IN")})</label>
+                <input type="number" min={schQtyEdit.limit.minQty} max={schQtyEdit.limit.maxQty} className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={schQtyEdit.qty} onChange={(event) => setSchQtyEdit({ ...schQtyEdit, qty: event.target.value, error: "" })} />
+                <label className="mb-1 block text-xs font-black uppercase">Reason</label>
+                <input className="mb-3 w-full rounded border border-black px-2 py-2 text-sm font-bold" value={schQtyEdit.reason} onChange={(event) => setSchQtyEdit({ ...schQtyEdit, reason: event.target.value, error: "" })} />
+              </>
+            ) : null}
+            {schQtyEdit.error ? <p className="mb-3 text-sm font-bold text-red-700">{schQtyEdit.error}</p> : null}
+            <div className="flex justify-end gap-2">
+              <button type="button" disabled={schQtyEdit.saving} onClick={() => setSchQtyEdit(null)} className="rounded border border-black px-4 py-2 text-sm font-black">Cancel</button>
+              {schQtyEdit.limit ? <button type="button" disabled={schQtyEdit.saving} onClick={() => void saveSchQtyEdit()} className="rounded border border-black bg-blue-700 px-4 py-2 text-sm font-black text-white disabled:opacity-60">{schQtyEdit.saving ? "Saving..." : "Save"}</button> : null}
             </div>
           </div>
         </div>
