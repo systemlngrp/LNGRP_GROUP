@@ -23980,6 +23980,7 @@ app.post("/api/admin/reel-issue-gap-fill", requireAuth, async (req, res) => {
         return res.status(403).json({ error: "Admin only." });
     const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
     const apply = req.body?.apply === true;
+    const tag = String(req.body?.tag || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 6);
     if (!rows.length || rows.length > 1000)
         return res.status(400).json({ error: "Send 1 to 1000 rows." });
     const db = await getPool();
@@ -24019,11 +24020,11 @@ app.post("/api/admin/reel-issue-gap-fill", requireAuth, async (req, res) => {
                 skipped.push({ ...r, reason: "job not in app" });
                 continue;
             }
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || wt <= 0) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || wt < 0) {
                 skipped.push({ ...r, reason: "bad date/weight" });
                 continue;
             }
-            const issueNo = `REEL-GAP-${src || "X"}-${job}-${date.replace(/-/g, "")}`;
+            const issueNo = `REEL-GAP-${src || "X"}-${job}-${date.replace(/-/g, "")}${tag ? "-" + tag : ""}`;
             if (!groups.has(issueNo))
                 groups.set(issueNo, { issueNo, date, job, p, items: [] });
             groups.get(issueNo).items.push({ reel, wt, slip });
