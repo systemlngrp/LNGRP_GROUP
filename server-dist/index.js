@@ -14854,6 +14854,8 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
         const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
         const page = Math.min(totalPages, Math.max(1, Number(q.page) || 1));
         const options = (field) => Array.from(new Set(rows.map((r) => String(r[field] ?? '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        // Owner, 21-Dec-2026: the Total ERPs card counts only ERPs that have stock (available > 0).
+        summary.erpsInStock = rows.filter((r) => r.availableWeight > 0).length;
         return res.json({ rows: rows.slice((page - 1) * pageSize, page * pageSize), totalRows, page, pageSize, totalPages, summary, options: { erp: options('erp'), size: options('size'), gsm: options('gsm'), bf: options('bf'), color: options('color') }, unitOneFirm: unitOne });
     }
     catch (error) {
