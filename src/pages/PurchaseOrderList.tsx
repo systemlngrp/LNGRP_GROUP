@@ -18,7 +18,7 @@ import {
 import { Spinner } from "../components/Spinner";
 import { ClientPagination } from "../components/ClientPagination";
 import { PageHeader } from "../components/PageHeader";
-import { useData } from "../hooks/useData";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useClientPagination } from "../hooks/useClientPagination";
@@ -154,9 +154,13 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
   const [editingHeader, setEditingHeader] = useState<EditingHeader | null>(null);
   const [editingLines, setEditingLines] = useState<Record<string, EditingLineDraft>>({});
 
+  // Admin: edit Qty / Rate of one PO item line (owner, 21-Dec-2026).
+  const [lineEdit, setLineEdit] = useState<null | { order: PurchaseOrder; line: PurchaseOrderLine; qty: string; rate: string; remark: string; received: number; cancelled: number; error: string; saving: boolean }>(null);
+
   const currentSetting = settings[0];
   // Changing the supplier: users picked in Settings > Edit Settings, and the System Admin.
   const { user: authUser } = useAuth();
+  const isAdminUser = authUser?.role === "Admin";
   const canEditPoSupplier = useMemo(() => {
     const email = String((authUser as any)?.email || authUser?.userId || "").trim().toLowerCase();
     const isSystemAdmin = authUser?.role === "Admin" && [authUser?.userId, (authUser as any)?.email].some((value) => String(value || "").trim().toLowerCase() === "system.lngrp.in");
@@ -1670,6 +1674,7 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
                                   <th className="px-3 py-2 text-right">Amount</th>
                                   <th className="px-3 py-2 text-right">Amount after GST</th>
                                   <th className="px-3 py-2 text-left">Target Delivery</th>
+                                  {isAdminUser && !isEditing && order.status !== "Rejected" ? <th className="px-3 py-2 text-center">Edit</th> : null}
                                 </tr>
                               </thead>
                               <tbody className="bg-white divide-y divide-black">
@@ -1778,6 +1783,19 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
                                           line.targetDeliveryDate ? formatDate(line.targetDeliveryDate) : "-"
                                         )}
                                       </td>
+                                      {isAdminUser && !isEditing && order.status !== "Rejected" ? (
+                                        <td className="px-3 py-2 text-center">
+                                          <button
+                                            type="button"
+                                            onClick={() => setLineEdit({ order, line, qty: String(line.qty ?? ""), rate: String(line.rate ?? ""), remark: "", received: receivedQty, cancelled: cancelledQty, error: "", saving: false })}
+                                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-blue-700 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                                            title="Edit Qty / Rate (Admin)"
+                                            aria-label="Edit Qty / Rate"
+                                          >
+                                            <Pencil size={12} />
+                                          </button>
+                                        </td>
+                                      ) : null}
                                     </tr>
                                   );
                                 })}
@@ -1795,6 +1813,69 @@ export function PurchaseOrderList({ mode = "all" }: PurchaseOrderListProps) {
         </table>
       </div>
       )}
+
+      {lineEdit ? (() => {
+        const qty = Number(lineEdit.qty);
+        const rate = Number(lineEdit.rate);
+        const gstRate = Number(lineEdit.line.gstRate || 0);
+        const amount = Number.isFinite(qty * rate) ? Math.round(qty * rate * 100) / 100 : 0;
+        const gst = Math.round(amount * gstRate) / 100;
+        const minQty = lineEdit.received + lineEdit.cancelled;
+        const rateLocked = lineEdit.received > 0;
+        const save = async () => {
+          if (!(qty > 0) || !(rate > 0)) return setLineEdit((prev) => (prev ? { ...prev, error: "Enter Qty and Rate greater than 0." } : prev));
+          if (qty + 1e-9 < minQty) return setLineEdit((prev) => (prev ? { ...prev, error: `Qty can't be less than received + cancelled (${minQty}).` } : prev));
+          if (!lineEdit.remark.trim()) return setLineEdit((prev) => (prev ? { ...prev, error: "Remark is required." } : prev));
+          setLineEdit((prev) => (prev ? { ...prev, saving: true, error: "" } : prev));
+          try {
+            const response = await fetch(`/api/purchase-orders/${encodeURIComponent(lineEdit.order.id)}/lines/${encodeURIComponent(lineEdit.line.id)}/edit`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+              body: JSON.stringify({ qty, rate, remark: lineEdit.remark.trim() }),
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(body?.error || `HTTP ${response.status}`);
+            setLineEdit(null);
+          } catch (saveError) {
+            setLineEdit((prev) => (prev ? { ...prev, saving: false, error: (saveError as Error).message } : prev));
+          }
+        };
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !lineEdit.saving && setLineEdit(null)}>
+            <div className="w-full max-w-md rounded-lg border-2 border-black bg-white p-4" onClick={(event) => event.stopPropagation()}>
+              <h3 className="text-base font-black uppercase">Edit PO Item — {lineEdit.order.poNo}</h3>
+              <p className="mt-1 text-xs font-bold text-slate-700">
+                {lineEdit.line.erpCode || materialMap.get(lineEdit.line.materialId)?.erpCode || ""} · {materialMap.get(lineEdit.line.materialId)?.name || ""} ({lineEdit.line.uom})
+              </p>
+              <p className="mt-1 text-[11px] font-semibold text-slate-600">Received {lineEdit.received} · Cancelled {lineEdit.cancelled} · GST {gstRate}%</p>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <label className="text-[11px] font-black uppercase text-slate-700">
+                  Ordered Qty
+                  <input type="number" min={minQty} step="0.01" value={lineEdit.qty} onChange={(event) => setLineEdit((prev) => (prev ? { ...prev, qty: event.target.value } : prev))} className="mt-1 w-full rounded border-2 border-black bg-yellow-50 px-2 py-1.5 text-right text-sm font-bold" />
+                </label>
+                <label className="text-[11px] font-black uppercase text-slate-700">
+                  Rate
+                  <input type="number" min="0" step="0.01" value={lineEdit.rate} disabled={rateLocked} onChange={(event) => setLineEdit((prev) => (prev ? { ...prev, rate: event.target.value } : prev))} className={cn("mt-1 w-full rounded border-2 border-black px-2 py-1.5 text-right text-sm font-bold", rateLocked ? "bg-slate-200" : "bg-yellow-50")} />
+                </label>
+              </div>
+              {rateLocked ? <p className="mt-1 text-[11px] font-bold text-amber-800">Rate locked: material already received on this line.</p> : null}
+              <label className="mt-3 block text-[11px] font-black uppercase text-slate-700">
+                Remark *
+                <textarea value={lineEdit.remark} onChange={(event) => setLineEdit((prev) => (prev ? { ...prev, remark: event.target.value } : prev))} rows={2} className="mt-1 w-full rounded border-2 border-black bg-yellow-50 px-2 py-1 text-sm" />
+              </label>
+              <div className="mt-3 rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold">
+                Amount {formatMoney(amount)} + GST {formatMoney(gst)} = <span className="font-black">{formatMoney(Math.round((amount + gst) * 100) / 100)}</span>
+                <span className="ml-1 text-slate-500">(was {formatMoney(Number(lineEdit.line.lineTotal || 0))})</span>
+              </div>
+              {lineEdit.error ? <div className="mt-2 rounded border border-red-800 bg-red-50 px-2 py-1 text-xs font-bold text-red-800">{lineEdit.error}</div> : null}
+              <div className="mt-4 flex justify-end gap-2">
+                <button type="button" onClick={() => setLineEdit(null)} disabled={lineEdit.saving} className="rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase">Cancel</button>
+                <button type="button" onClick={() => void save()} disabled={lineEdit.saving} className="rounded border-2 border-black bg-blue-700 px-3 py-1.5 text-xs font-black uppercase text-white disabled:opacity-60">{lineEdit.saving ? "Saving…" : "Save"}</button>
+              </div>
+            </div>
+          </div>
+        );
+      })() : null}
 
       {cancelRequest ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">

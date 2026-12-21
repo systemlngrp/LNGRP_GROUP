@@ -21395,6 +21395,95 @@ function summarizePurchaseOrderTaxTotals(
   };
 }
 
+// Admin: edit Qty / Rate of one PO item line (owner, 21-Dec-2026). Line amount, GST (line's GST rate
+// and the supplier's supply type) and PO totals are recalculated; qty can't go below received +
+// cancelled; the rate can't change once anything is received on the line; Rejected POs can't be
+// edited. The change is logged on the PO remarks. Indent and MRRs are not touched.
+app.post("/api/purchase-orders/:id/lines/:lineId/edit", requireAuth, async (req, res) => {
+  const requestUser = await getRequestUser(req).catch(() => null);
+  if (!requestUser) return res.status(401).json({ error: "Unauthorized" });
+  if (requestUser.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit PO lines." });
+  const qty = Number(req.body?.qty);
+  const rate = Number(req.body?.rate);
+  const remark = String(req.body?.remark || "").trim().slice(0, 500);
+  if (!Number.isFinite(qty) || qty <= 0) return res.status(400).json({ error: "Enter a qty greater than 0." });
+  if (!Number.isFinite(rate) || rate <= 0) return res.status(400).json({ error: "Enter a rate greater than 0." });
+  if (!remark) return res.status(400).json({ error: "Remark is required." });
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const poId = String(req.params.id || "");
+    const lineId = String(req.params.lineId || "");
+    const [[po]] = await conn.query("SELECT * FROM `purchase_orders` WHERE id = ? LIMIT 1 FOR UPDATE", [poId]) as any;
+    if (!po) { await conn.rollback(); return res.status(404).json({ error: "Purchase order not found." }); }
+    if (String(po.status || "") === "Rejected") { await conn.rollback(); return res.status(400).json({ error: "A rejected PO can't be edited." }); }
+    const [lineRows] = await conn.query("SELECT * FROM `purchase_order_lines` WHERE purchaseOrderId = ? FOR UPDATE", [poId]);
+    const lines = lineRows as any[];
+    const line = lines.find((row) => String(row.id) === lineId);
+    if (!line) { await conn.rollback(); return res.status(404).json({ error: "PO line not found." }); }
+
+    // Received qty on this line (MRR lines carry poLineId).
+    const [mrrRows] = await conn.query("SELECT `lines` FROM `material_in` WHERE `lines` LIKE ?", [`%${lineId}%`]);
+    let received = 0;
+    (mrrRows as any[]).forEach((row) => {
+      let parsed: any = row.lines;
+      if (typeof parsed === "string") { try { parsed = JSON.parse(parsed); } catch { parsed = []; } }
+      (Array.isArray(parsed) ? parsed : []).forEach((item: any) => {
+        if (String(item?.poLineId || "").trim() !== lineId) return;
+        const value = Number(item.actualQty ?? item.qty ?? item.invoiceQty ?? 0);
+        if (Number.isFinite(value) && value > 0) received += value;
+      });
+    });
+    received = roundPoValue(received);
+    const cancelled = Math.max(0, Number(line.cancelledQty || 0));
+    const oldQty = Number(line.qty || 0);
+    const oldRate = Number(line.rate || 0);
+    if (qty + 1e-9 < received + cancelled) {
+      await conn.rollback();
+      return res.status(400).json({ error: `Qty can't be less than received (${received}) + cancelled (${cancelled}) = ${roundPoValue(received + cancelled)}.` });
+    }
+    if (received > 0 && Math.abs(rate - oldRate) > 1e-9) {
+      await conn.rollback();
+      return res.status(400).json({ error: `Rate can't be changed: ${received} is already received on this line.` });
+    }
+    if (Math.abs(qty - oldQty) < 1e-9 && Math.abs(rate - oldRate) < 1e-9) { await conn.rollback(); return res.status(400).json({ error: "Nothing changed." }); }
+
+    const [[supplierRow]] = await conn.query("SELECT gstSupplyType FROM `suppliers` WHERE id = ? LIMIT 1", [po.supplierId]) as any;
+    const supplyType = String(supplierRow?.gstSupplyType || (Number(line.igst || 0) > 0 && Number(line.cgst || 0) === 0 ? "INTER_STATE" : "INTRA_STATE"));
+    const tax = calculatePurchaseOrderLineTaxes(qty, rate, Number(line.gstRate || 0), supplyType);
+    const who = String(requestUser.name || requestUser.email || "Admin");
+    const at = new Date().toISOString();
+    await conn.query(
+      "UPDATE `purchase_order_lines` SET qty = ?, rate = ?, amount = ?, cgst = ?, sgst = ?, igst = ?, lineTotal = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?",
+      [qty, rate, tax.amount, tax.cgst, tax.sgst, tax.igst, tax.lineTotal, who, at, lineId]
+    );
+    const updatedLines = lines.map((row) => (String(row.id) === lineId ? { ...row, qty, rate, ...tax } : row));
+    const totals = summarizePurchaseOrderTaxTotals(updatedLines.map((row) => ({ qty: Number(row.qty || 0), amount: Number(row.amount || 0), cgst: Number(row.cgst || 0), sgst: Number(row.sgst || 0), igst: Number(row.igst || 0), lineTotal: Number(row.lineTotal || 0) })));
+    const [[material]] = await conn.query("SELECT name FROM `materials` WHERE id = ? LIMIT 1", [line.materialId]) as any;
+    const label = [String(line.erpCode || ""), String(material?.name || "")].filter(Boolean).join(" ");
+    const parts = [] as string[];
+    if (Math.abs(qty - oldQty) >= 1e-9) parts.push(`qty ${oldQty}→${qty}`);
+    if (Math.abs(rate - oldRate) >= 1e-9) parts.push(`rate ${oldRate}→${rate}`);
+    const note = `${at.slice(0, 10).split("-").reverse().join("-")} ${who}: ${label || "line"} ${parts.join(", ")} (${remark})`;
+    const remarks = [String(po.remarks || "").trim(), `Edited ${note}`].filter(Boolean).join(" | ");
+    await conn.query(
+      "UPDATE `purchase_orders` SET totalQty = ?, totalAmount = ?, taxableAmount = ?, cgst = ?, sgst = ?, igst = ?, grandTotal = ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?",
+      [totals.totalQty, totals.taxableAmount, totals.taxableAmount, totals.cgst, totals.sgst, totals.igst, roundPoValue(totals.grandTotal + Number(po.roundOff || 0)), remarks, who, at, poId]
+    );
+    await conn.commit();
+    publishRealtimeDataChange(["purchase_orders", "purchase_order_lines"]);
+    return res.json({ ok: true, line: { id: lineId, qty, rate, ...tax }, totals, received });
+  } catch (error) {
+    try { await conn.rollback(); } catch {}
+    console.error("[po-line-edit] failed", (error as Error).message);
+    return res.status(500).json({ error: "Unable to edit the PO line." });
+  } finally {
+    conn.release();
+  }
+});
+
 app.get("/api/purchase-orders/pending-indent-lines", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(500).json({ error: "DB connection not available" });
