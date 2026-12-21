@@ -27,6 +27,7 @@ export function PendingCreditNote() {
   // Only receipts this screen can list (all columns, so posting is unchanged);
   // the screen still applies its own filter below.
   const [materialIn, setMaterialIn, isLoading] = useData<MaterialIn>("material-in", [], {
+    firmScope: "all", // all firms, like Pending MRR Tally Posting (owner, 21-Dec-2026)
     endpointOverride: "/api/material-in?eq_mrrType=Rejection%20In&blank=creditTallyTimestamp",
     storageKey: "material-in-pending-credit-note",
   });

@@ -18,11 +18,13 @@ export function PendingDebitNote() {
   // Only receipts this screen can list (all columns, so posting is unchanged);
   // the screen still applies its own filter below.
   const [materialIn, setMaterialIn, isLoading] = useData<MaterialIn>("material-in", [], {
+    firmScope: "all", // all firms, like Pending MRR Tally Posting (owner, 21-Dec-2026)
     endpointOverride: "/api/material-in?notBlank=debitNote&blank=debitTallySync",
     storageKey: "material-in-pending-debit-note",
   });
   // Owner, 17-Dec-2026: MRR wastage Debit Notes (wastage kg × highest invoice rate).
   const [wastageMrrs, setWastageMrrs] = useData<MaterialIn>("material-in", [], {
+    firmScope: "all", // all firms, like Pending MRR Tally Posting (owner, 21-Dec-2026)
     endpointOverride: "/api/material-in?notBlank=wastageDebitNote&blank=wastageDebitTallySync",
     storageKey: "material-in-pending-wastage-debit-note",
   });
