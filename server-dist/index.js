@@ -23727,18 +23727,40 @@ const isPlateOrPhpProduction = (job) => {
     const own = String(job?.erpCode ?? "").trim();
     return Boolean(String(job?.plateScheduledJobId ?? "").trim()) || Boolean(master && own && own !== master);
 };
-async function planQtyLimit(db, job) {
+async function ensureScheduleLinkColumns(db) {
+    await db.query("ALTER TABLE `orders_schedule` ADD COLUMN `linkedProductionId` VARCHAR(64) NULL").catch(() => undefined);
+    await db.query("ALTER TABLE `orders_schedule` ADD COLUMN `linkedJobNo` VARCHAR(100) NULL").catch(() => undefined);
+}
+// Owner, 21-Dec-2026: a box job can also cover other schedules of the same order that have no job yet
+// (whole schedules only). Those schedules are marked linkedProductionId = job and stop showing as pending.
+async function planQtyLimit(db, job, selectedIds) {
     const scheduleId = String(job.scheduleId || "").trim();
     if (!scheduleId)
         return null;
-    const [schRows] = await db.query("SELECT id, scheduleNo, qty, canceledQty FROM `orders_schedule` WHERE id = ? LIMIT 1", [scheduleId]);
+    await ensureScheduleLinkColumns(db);
+    const [schRows] = await db.query("SELECT id, scheduleNo, qty, canceledQty, orderId FROM `orders_schedule` WHERE id = ? LIMIT 1", [scheduleId]);
     const sch = schRows[0];
     if (!sch)
         return null;
     const [others] = await db.query("SELECT id, qty, masterErp, erpCode, plateScheduledJobId FROM `productions` WHERE scheduleId = ? AND id <> ? AND COALESCE(status, '') <> 'Cancelled'", [scheduleId, job.id]);
     const otherQty = others.filter((o) => !isPlateOrPhpProduction(o)).reduce((sum, o) => sum + (Number(o.qty) || 0), 0);
     const scheduleQty = Number(sch.qty) || 0;
-    return { scheduleNo: sch.scheduleNo || "", scheduleQty, otherQty, maxQty: Math.max(0, scheduleQty - otherQty) };
+    const [cands] = await db.query("SELECT id, scheduleNo, scheduledDate, qty, canceledQty, linkedProductionId FROM `orders_schedule` WHERE orderId = ? AND id <> ? AND (COALESCE(linkedProductionId, '') = '' OR linkedProductionId = ?) ORDER BY scheduledDate, scheduleNo", [sch.orderId, scheduleId, job.id]);
+    const candIds = cands.map((c) => c.id);
+    const busy = new Set();
+    if (candIds.length) {
+        const [jobs] = await db.query("SELECT scheduleId, masterErp, erpCode, plateScheduledJobId FROM `productions` WHERE scheduleId IN (?) AND COALESCE(status, '') <> 'Cancelled'", [candIds]);
+        for (const j of jobs)
+            if (!isPlateOrPhpProduction(j))
+                busy.add(String(j.scheduleId));
+    }
+    const candidates = cands
+        .filter((c) => !busy.has(String(c.id)))
+        .map((c) => ({ id: c.id, scheduleNo: c.scheduleNo || "", scheduledDate: String(c.scheduledDate || "").slice(0, 10), qty: Math.max(0, (Number(c.qty) || 0) - (Number(c.canceledQty) || 0)), linked: String(c.linkedProductionId || "") === String(job.id) }))
+        .filter((c) => c.qty > 0 || c.linked);
+    const chosen = selectedIds ? new Set(selectedIds.map(String)) : new Set(candidates.filter((c) => c.linked).map((c) => String(c.id)));
+    const linkedQty = candidates.filter((c) => chosen.has(String(c.id))).reduce((sum, c) => sum + c.qty, 0);
+    return { scheduleNo: sch.scheduleNo || "", scheduleQty, otherQty, linkedQty, candidates, maxQty: Math.max(0, scheduleQty + linkedQty - otherQty) };
 }
 app.get("/api/productions/:id/plan-qty-limit", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
@@ -23781,11 +23803,15 @@ app.patch("/api/productions/:id/plan-qty", requireAuth, async (req, res) => {
         if (/cancel/i.test(status) || /^completed$/i.test(status) || String(job.closeBy || "").toLowerCase() === "yes") {
             return res.status(400).json({ error: `This job is ${String(job.closeBy || "").toLowerCase() === "yes" ? "closed" : status}; its qty can't be changed.` });
         }
-        const limit = await planQtyLimit(db, job);
+        const linkIds = Array.isArray(req.body?.linkScheduleIds) ? req.body.linkScheduleIds.map(String) : undefined;
+        const limit = await planQtyLimit(db, job, linkIds);
         if (!limit)
             return res.status(400).json({ error: "This job has no schedule, so its qty can't be checked against one. It can't be edited here." });
+        if (linkIds && linkIds.some((id) => !limit.candidates.some((c) => String(c.id) === id))) {
+            return res.status(400).json({ error: "A selected schedule now has a job or belongs to another job. Reopen and try again." });
+        }
         if (newQty > limit.maxQty + 0.0001) {
-            return res.status(400).json({ error: `Max ${limit.maxQty.toLocaleString("en-IN")} – schedule qty ${limit.scheduleQty.toLocaleString("en-IN")}, other jobs ${limit.otherQty.toLocaleString("en-IN")}.` });
+            return res.status(400).json({ error: `Max ${limit.maxQty.toLocaleString("en-IN")} – schedule qty ${limit.scheduleQty.toLocaleString("en-IN")}${limit.linkedQty ? ` + added schedules ${limit.linkedQty.toLocaleString("en-IN")}` : ""}, other jobs ${limit.otherQty.toLocaleString("en-IN")}.` });
         }
         const oldQty = Number(job.qty) || 0;
         const ratio = oldQty > 0 ? newQty / oldQty : 0;
@@ -23824,6 +23850,21 @@ app.patch("/api/productions/:id/plan-qty", requireAuth, async (req, res) => {
         sets.push("`planQtyLog` = ?", "`updatedBy` = ?", "`updateTimestamp` = ?");
         params.push(JSON.stringify(log), who, now, job.id);
         await db.query(`UPDATE \`productions\` SET ${sets.join(", ")} WHERE id = ?`, params);
+        if (linkIds) {
+            const jobNo = String(job.transactionNo || job.jobCardNo || "");
+            const add = limit.candidates.filter((c) => linkIds.includes(String(c.id))).map((c) => c.id);
+            const drop = limit.candidates.filter((c) => c.linked && !linkIds.includes(String(c.id))).map((c) => c.id);
+            if (add.length)
+                await db.query("UPDATE `orders_schedule` SET linkedProductionId = ?, linkedJobNo = ?, updatedBy = ?, updateTimestamp = ? WHERE id IN (?)", [job.id, jobNo, who, now, add]);
+            if (drop.length)
+                await db.query("UPDATE `orders_schedule` SET linkedProductionId = NULL, linkedJobNo = NULL, updatedBy = ?, updateTimestamp = ? WHERE id IN (?) AND linkedProductionId = ?", [who, now, drop, job.id]);
+            log[log.length - 1].linkedSchedules = limit.candidates.filter((c) => linkIds.includes(String(c.id))).map((c) => c.scheduleNo);
+            await db.query("UPDATE `productions` SET `planQtyLog` = ? WHERE id = ?", [JSON.stringify(log), job.id]);
+            try {
+                publishRealtimeDataChange(["orders_schedule"]);
+            }
+            catch { /* best effort */ }
+        }
         console.log(`[PLAN_QTY] ${job.transactionNo}: ${oldQty} -> ${newQty} by ${who} (${reason})`);
         return res.json({ success: true, oldQty, qty: newQty });
     }
