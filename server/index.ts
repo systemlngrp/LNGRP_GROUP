@@ -24249,6 +24249,56 @@ async function scheduleQtyLimits(db: any, sch: any) {
 // Owner, 21-Dec-2026: add the reel issues that the Reel Issue Register migration skipped
 // (rows already under an existing REEL-<Issue Id>). Only inserts new issues; existing data is not changed.
 // One DB connection, one transaction. Dry run unless apply=true. Kept out of Tally (Not Applicable).
+// Owner, 21-Dec-2026: set the 1-Apr opening weight of given reels to the sheet's 31-Mar balance.
+// Only opening slips (no MRR voucher) whose current weight equals "from"; old weights are kept in
+// reel_opening_fix_log first. One connection, one transaction; dry run unless apply=true.
+app.post("/api/admin/reel-opening-fix", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const apply = req.body?.apply === true;
+  if (!rows.length || rows.length > 200) return res.status(400).json({ error: "Send 1 to 200 rows." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  const conn = await db.getConnection();
+  try {
+    const reels = rows.map((r: any) => String(r.reel || "").trim());
+    const [slips] = await conn.query(
+      "SELECT s.id, s.ourReelNo, s.weightKg, s.materialInId, m.id AS mrrId FROM `material_in_packing_slips` s LEFT JOIN `material_in` m ON m.id = s.materialInId WHERE s.ourReelNo IN (?)",
+      [reels],
+    );
+    const plan: any[] = [];
+    const problems: any[] = [];
+    for (const r of rows) {
+      const reel = String(r.reel || "").trim();
+      const from = Number(r.from), to = Number(r.to);
+      const open = (slips as any[]).filter((x) => String(x.ourReelNo).trim() === reel && !x.mrrId);
+      if (open.length !== 1) { problems.push({ reel, reason: `${open.length} opening slips found` }); continue; }
+      const cur = Number(open[0].weightKg) || 0;
+      if (Math.abs(cur - from) > 1) { problems.push({ reel, reason: `weight now ${cur}, expected ${from}` }); continue; }
+      plan.push({ id: open[0].id, reel, from: cur, to });
+    }
+    if (!apply || problems.length) return res.json({ dryRun: !apply, plan, problems });
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin");
+    await conn.query("CREATE TABLE IF NOT EXISTS `reel_opening_fix_log` (id VARCHAR(64) PRIMARY KEY, slipId VARCHAR(64), ourReelNo VARCHAR(64), oldWeightKg DECIMAL(14,3), newWeightKg DECIMAL(14,3), reason VARCHAR(255), changedBy VARCHAR(100), changedAt VARCHAR(40))");
+    await conn.beginTransaction();
+    for (const p of plan) {
+      await conn.query("INSERT INTO `reel_opening_fix_log` (id, slipId, ourReelNo, oldWeightKg, newWeightKg, reason, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, 'Opening set to sheet 31-Mar balance', ?, ?)", [crypto.randomUUID(), p.id, p.reel, p.from, p.to, who, now]);
+      await conn.query("UPDATE `material_in_packing_slips` SET weightKg = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [p.to, who, now, p.id]);
+    }
+    await conn.commit();
+    try { publishRealtimeDataChange(["material_in_packing_slips"]); } catch { /* best effort */ }
+    console.log(`[REEL_OPENING_FIX] ${plan.length} reels by ${who}`);
+    return res.json({ applied: true, plan });
+  } catch (error) {
+    try { await conn.rollback(); } catch { /* ignore */ }
+    return res.status(500).json({ error: (error as Error).message });
+  } finally {
+    conn.release();
+  }
+});
+
 app.post("/api/admin/reel-issue-gap-fill", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
