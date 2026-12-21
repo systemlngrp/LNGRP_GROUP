@@ -15158,6 +15158,9 @@ app.get("/api/reports/erp-wise-reel-stock", requireAuth, async (req, res) => {
       const preIssued = num(row.preIssued), preReturned = num(row.preReturned);
       const beforeAsOn = opening || String(row.mrrDate || '').slice(0, 10) < asOn;
       const available = Math.max(0, weight + returned + preReturned - issued - preIssued);
+      // Owner, 21-Dec-2026: by default each ERP is built only from its reels in stock (available > 0), so
+      // Opening + Receipt - Net Issued = Available. ?showZero=1 includes every reel (used / negative too).
+      if (String((req.query as any).showZero || '') !== '1' && available <= 0) continue;
       const line = lines(row.lines).find((x) => String(x?.itemId || '') === String(row.materialId || ''));
       const rate = opening ? num(row.openingRate || row.materialOpeningRate) : num(line?.invoiceRate ?? line?.poRate ?? line?.rate ?? row.materialOpeningRate);
       const current = groups.get(erp) || { materialId: String(row.materialId), erp, itemName: String(row.itemName || ''), size: num(row.size), gsm: num(row.gsm), bf: num(row.bf), color: String(row.color || '').trim(), openingStock: 0, receipts: 0, issued: 0, returned: 0, availableWeight: 0, tallyStock: num(row.tallyStock), valuation: 0, noOfReels: 0 };
