@@ -24135,6 +24135,54 @@ async function scheduleQtyLimits(db, sch) {
 // Owner, 21-Dec-2026: correct the weight of one reel return line (old weight logged first).
 // Owner, 21-Dec-2026: add reel returns that are in the sheet but missing in the app (new rows only).
 // Owner, 21-Dec-2026: correct the weight of one reel issue line to the sheet (old weight logged first).
+// Owner, 21-Dec-2026: delete one reel issue that is not in the sheet. Refused if posted to Tally.
+// The full rows are copied to reel_issue_delete_log first so they can be restored.
+app.post("/api/admin/reel-issue-delete", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Admin only." });
+    const issueNo = String(req.body?.issueNo || "").trim(), apply = req.body?.apply === true;
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database not available" });
+    const conn = await db.getConnection();
+    try {
+        const [hs] = await conn.query("SELECT * FROM `material_issues` WHERE issueNo = ?", [issueNo]);
+        if (hs.length !== 1)
+            return res.status(400).json({ error: `${hs.length} issues found` });
+        const h = hs[0];
+        if (String(h.tallyVoucherNo || "").trim() || /posted/i.test(String(h.tallyPostingStatus || "")) || String(h.consumptionTransactionNo || "").trim())
+            return res.status(400).json({ error: "Issue is posted / has a consumption no; not deleted." });
+        const [rl] = await conn.query("SELECT * FROM `material_issue_reel_lines` WHERE materialIssueId = ?", [h.id]);
+        const [il] = await conn.query("SELECT * FROM `material_issue_lines` WHERE materialIssueId = ?", [h.id]);
+        if (!apply)
+            return res.json({ dryRun: true, header: h, reelLines: rl, lines: il });
+        const now = new Date().toISOString();
+        const who = String(user.name || user.email || "Admin");
+        await conn.query("CREATE TABLE IF NOT EXISTS `reel_issue_delete_log` (id VARCHAR(64) PRIMARY KEY, issueNo VARCHAR(100), data LONGTEXT, deletedBy VARCHAR(100), deletedAt VARCHAR(40))");
+        await conn.beginTransaction();
+        await conn.query("INSERT INTO `reel_issue_delete_log` VALUES (?, ?, ?, ?, ?)", [crypto.randomUUID(), issueNo, JSON.stringify({ header: h, reelLines: rl, lines: il }), who, now]);
+        await conn.query("DELETE FROM `material_issue_reel_lines` WHERE materialIssueId = ?", [h.id]);
+        await conn.query("DELETE FROM `material_issue_lines` WHERE materialIssueId = ?", [h.id]);
+        await conn.query("DELETE FROM `material_issues` WHERE id = ?", [h.id]);
+        await conn.commit();
+        try {
+            publishRealtimeDataChange(["material_issues", "material_issue_lines", "material_issue_reel_lines"]);
+        }
+        catch { /* best effort */ }
+        return res.json({ deleted: true, issueNo });
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { /* ignore */ }
+        return res.status(500).json({ error: error.message });
+    }
+    finally {
+        conn.release();
+    }
+});
 app.post("/api/admin/reel-issue-weight-fix", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
     if (user?.role !== "Admin")
