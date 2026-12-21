@@ -24343,6 +24343,42 @@ async function scheduleQtyLimits(db: any, sch: any) {
 // reel_opening_fix_log first. One connection, one transaction; dry run unless apply=true.
 // Owner, 21-Dec-2026: correct the weight of one reel return line (old weight logged first).
 // Owner, 21-Dec-2026: add reel returns that are in the sheet but missing in the app (new rows only).
+// Owner, 21-Dec-2026: correct the weight of one reel issue line to the sheet (old weight logged first).
+app.post("/api/admin/reel-issue-weight-fix", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
+  const reel = String(req.body?.reel || "").trim(), date = String(req.body?.date || "").slice(0, 10), lineId = String(req.body?.lineId || "").trim();
+  const to = Number(req.body?.to), apply = req.body?.apply === true;
+  if (!reel || !date || !(to >= 0)) return res.status(400).json({ error: "reel, date, to required." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  const conn = await db.getConnection();
+  try {
+    const [rows] = await conn.query(
+      "SELECT l.id, l.materialIssueLineId, l.weightKg, l.jobNo, i.issueNo FROM `material_issue_reel_lines` l JOIN `material_issues` i ON i.id = l.materialIssueId WHERE l.ourReelNo = ? AND LEFT(i.date, 10) = ?",
+      [reel, date],
+    );
+    const line = (rows as any[]).find((x) => x.id === lineId);
+    if (!apply || !line) return res.json({ dryRun: true, rows });
+    const now = new Date().toISOString();
+    const who = String(user.name || user.email || "Admin");
+    await conn.query("CREATE TABLE IF NOT EXISTS `reel_issue_fix_log` (id VARCHAR(64) PRIMARY KEY, reelLineId VARCHAR(64), ourReelNo VARCHAR(64), oldWeightKg DECIMAL(14,3), newWeightKg DECIMAL(14,3), changedBy VARCHAR(100), changedAt VARCHAR(40))");
+    await conn.beginTransaction();
+    await conn.query("INSERT INTO `reel_issue_fix_log` VALUES (?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), line.id, reel, line.weightKg, to, who, now]);
+    await conn.query("UPDATE `material_issue_reel_lines` SET weightKg = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [to, who, now, line.id]);
+    const delta = to - (Number(line.weightKg) || 0);
+    if (line.materialIssueLineId) await conn.query("UPDATE `material_issue_lines` SET qty = qty + ?, amount = amount + ? * rate, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [delta, delta, who, now, line.materialIssueLineId]);
+    await conn.commit();
+    try { publishRealtimeDataChange(["material_issue_reel_lines", "material_issue_lines"]); } catch { /* best effort */ }
+    return res.json({ applied: true, line, to });
+  } catch (error) {
+    try { await conn.rollback(); } catch { /* ignore */ }
+    return res.status(500).json({ error: (error as Error).message });
+  } finally {
+    conn.release();
+  }
+});
+
 app.post("/api/admin/reel-return-gap-fill", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
