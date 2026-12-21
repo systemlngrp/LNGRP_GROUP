@@ -97,6 +97,7 @@ const Machines = lazy(() => import("./pages/Machines").then((module) => ({ defau
 const RapcRangeMaster = lazy(() => import("./pages/RapcRangeMaster").then((module) => ({ default: module.RapcRangeMaster })));
 const NpdMaster = lazy(() => import("./pages/NpdMaster").then((module) => ({ default: module.NpdMaster })));
 const NewSpec = lazy(() => import("./pages/NewSpec").then((module) => ({ default: module.NewSpec })));
+const SpecCardParameters = lazy(() => import("./pages/SpecCardParameters").then((module) => ({ default: module.SpecCardParameters })));
 const PhpItemMaster = lazy(() => import("./pages/PhpItemMaster").then((module) => ({ default: module.PhpItemMaster })));
 const PlateItemMaster = lazy(() => import("./pages/PlateItemMaster").then((module) => ({ default: module.PlateItemMaster })));
 const PhpPlateInOut = lazy(() => import("./pages/PhpPlateInOut").then((module) => ({ default: module.PhpPlateInOut })));
@@ -383,6 +384,7 @@ export default function App() {
           <Route path="masters/machines" element={<Machines />} />
           <Route path="masters/rapc-ranges" element={<RapcRangeMaster />} />
           <Route path="masters/spec" element={<NewSpec />} />
+          <Route path="masters/spec-parameters" element={<SpecCardParameters />} />
           <Route path="masters/npd" element={<NpdMaster />} />
           <Route path="masters/php-item-master" element={<PhpItemMaster />} />
           <Route path="masters/plate-item-master" element={<PlateItemMaster />} />

@@ -1,6 +1,7 @@
 // Owner, 21-Dec-2026: New Spec card laid out exactly like the "NEW SPEC SHEET" tab of the Google Sheet
 // (same 13 columns A–M, merged boxes, colours and relative font sizes).
 import React from "react";
+import { computeSpec, type SpecParams } from "../lib/specFormulas";
 
 type Row = Record<string, any>;
 const txt = (v: unknown) => String(v ?? "").trim();
@@ -18,8 +19,10 @@ const ROWS = [200, 54, 35, 21, 21, 21, 53, 49, 21, 21, 53, 38, 31, 39, 37, 33, 2
 
 type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; bg?: string; fg?: string; fs?: number; al?: "left" | "center" | "right" };
 
-export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl }: { npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
+export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl, params }: { params?: SpecParams; npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
   const erp = pick(npd, "erp");
+  const k = computeSpec(npd, params);
+  const r0 = (x: number) => (x ? fmt(x, 1) : "");
   const reelMm = num(pick(npd, "reelSize", "deckleSize"));
   const reelCm = Number.isFinite(reelMm) && reelMm ? reelMm / 10 : NaN;
   const rate = num(pick(npd, "rate"));
@@ -57,19 +60,19 @@ export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemark
     // Specification
     { r: 6, c: 0, cs: 2, t: "ITEM NAME", bg: L, fs: 15 }, { r: 6, c: 2, cs: 5, t: pick(npd, "itemName", "name"), fs: 16 }, { r: 6, c: 7, t: "PARTY NAME", bg: L, fs: 15 }, { r: 6, c: 8, cs: 5, t: pick(npd, "customerName", "customer"), fs: 20 },
     { r: 7, c: 0, cs: 2, t: "BOX DIMENSION (ID)", bg: L, fs: 15 }, { r: 7, c: 2, t: pick(npd, "lengthId"), fs: 30 }, { r: 7, c: 3, cs: 2, t: pick(npd, "breadthId"), fs: 30 }, { r: 7, c: 5, cs: 2, t: pick(npd, "heightId"), fs: 30 },
-    { r: 7, c: 7, t: "REEL DECKLE SIZE (Inch)", bg: L, fs: 15 }, { r: 7, c: 8, t: fmt(reelCm / 2.54, 2), fs: 30 }, { r: 7, c: 9, cs: 3, t: "REEL DECKLE SIZE (CM)", bg: "#00ff00", fs: 18 }, { r: 7, c: 12, t: fmt(reelCm, 1), bg: "#00ff00", fs: 30 },
-    { r: 8, c: 0, cs: 2, t: "ROTARY DIMENSION (OD)", bg: L, fs: 15 }, { r: 8, c: 2, t: pick(npd, "lengthOd"), fs: 30 }, { r: 8, c: 3, cs: 2, t: pick(npd, "breadthOd"), fs: 30 }, { r: 8, c: 5, cs: 2, t: pick(npd, "heightOd"), fs: 30 },
-    { r: 8, c: 7, t: "CUTTING LENGTH", bg: L, fs: 15 }, { r: 8, c: 8, cs: 3, t: pick(npd, "cuttingSize", "cuttingWithTrimming"), fs: 30 }, { r: 8, c: 11, t: "Required Box Wt.", bg: "#f4cccc", fs: 12 }, { r: 8, c: 12, t: pick(npd, "standardWeightGms", "requiredBoxWeight"), bg: "#f4cccc", fs: 25 },
+    { r: 7, c: 7, t: "REEL DECKLE SIZE (Inch)", bg: L, fs: 15 }, { r: 7, c: 8, t: fmt(k.reelInch, 2), fs: 30 }, { r: 7, c: 9, cs: 3, t: "REEL DECKLE SIZE (CM)", bg: "#00ff00", fs: 18 }, { r: 7, c: 12, t: fmt(k.reelCm, 1), bg: "#00ff00", fs: 30 },
+    { r: 8, c: 0, cs: 2, t: "ROTARY DIMENSION (OD)", bg: L, fs: 15 }, { r: 8, c: 2, t: r0(k.lo), fs: 30 }, { r: 8, c: 3, cs: 2, t: r0(k.bo), fs: 30 }, { r: 8, c: 5, cs: 2, t: r0(k.ho), fs: 30 },
+    { r: 8, c: 7, t: "CUTTING LENGTH", bg: L, fs: 15 }, { r: 8, c: 8, cs: 3, t: r0(k.cutting), fs: 30 }, { r: 8, c: 11, t: "Required Box Wt.", bg: "#f4cccc", fs: 12 }, { r: 8, c: 12, t: k.reqBoxWt.toFixed(3), bg: "#f4cccc", fs: 25 },
     { r: 9, c: 0, cs: 2, t: "NO.OF PLY", bg: L, fs: 15 }, { r: 9, c: 2, cs: 5, t: pick(npd, "ply"), fs: 18 }, { r: 9, c: 7, t: "FLUTING %", bg: L, fs: 15 }, { r: 9, c: 8, t: "B-37%", fs: 12 }, { r: 9, c: 9, t: "A-45%", fs: 12 },
-    { r: 9, c: 10, t: Number.isFinite(rate) && Number.isFinite(boxWt) && boxWt ? fmt(rate / boxWt / 100, 3) : "", fs: 10 }, { r: 9, c: 11, t: "Cal. Sheet Weight", bg: "#f4cccc", fs: 12 }, { r: 9, c: 12, t: pick(npd, "sheetWeight", "calculatedSheetWeight", "calSheetWeight"), bg: "#f4cccc", fs: 13 },
-    { r: 10, c: 0, cs: 2, t: "FLAP", bg: L, fs: 15 }, { r: 10, c: 2, cs: 5, t: pick(npd, "flapSize", "flap"), fs: 25 }, { r: 10, c: 7, t: "CREASING TYPE (M/F)", bg: L, fs: 15 }, { r: 10, c: 8, t: pick(npd, "creasingType") || "M/F", fs: 12 },
-    { r: 10, c: 9, t: "Glue / Stitch", bg: L, fs: 12 }, { r: 10, c: 10, t: pick(npd, "jointType", "glueStitch") || "Gluing", bg: "#00ffff", fs: 13 }, { r: 10, c: 11, t: "Cal. Box Weight", bg: "#f4cccc", fs: 12 }, { r: 10, c: 12, t: pick(npd, "calculatedWeightPerBox"), bg: "#f4cccc", fs: 13 },
-    { r: 11, c: 0, cs: 2, t: "TRIMMING", bg: L, fs: 15 }, { r: 11, c: 2, cs: 5, t: pick(npd, "trimming", "trim") || "18", fs: 25 }, { r: 11, c: 7, t: "PRINTING COLOUR", bg: L, fs: 15 }, { r: 11, c: 8, t: c1, bg: "#ffff00", fs: 15 }, { r: 11, c: 9, t: c2, bg: "#c17aa0", fs: 15 },
+    { r: 9, c: 10, t: Number.isFinite(rate) && k.sheetWt ? (rate / k.sheetWt / 100).toFixed(3) : "", fs: 10 }, { r: 9, c: 11, t: "Cal. Sheet Weight", bg: "#f4cccc", fs: 12 }, { r: 9, c: 12, t: k.sheetWt.toFixed(3), bg: "#f4cccc", fs: 13 },
+    { r: 10, c: 0, cs: 2, t: "FLAP", bg: L, fs: 15 }, { r: 10, c: 2, cs: 5, t: k.flap ? String(Math.round(k.flap)) : "", fs: 25 }, { r: 10, c: 7, t: "CREASING TYPE (M/F)", bg: L, fs: 15 }, { r: 10, c: 8, t: pick(npd, "creasingType") || "M/F", fs: 12 },
+    { r: 10, c: 9, t: "Glue / Stitch", bg: L, fs: 12 }, { r: 10, c: 10, t: pick(npd, "stitchingGluing"), bg: "#00ffff", fs: 13 }, { r: 10, c: 11, t: "Cal. Box Weight", bg: "#f4cccc", fs: 12 }, { r: 10, c: 12, t: k.boxWt.toFixed(3), bg: "#f4cccc", fs: 13 },
+    { r: 11, c: 0, cs: 2, t: "TRIMMING", bg: L, fs: 15 }, { r: 11, c: 2, cs: 5, t: String(params?.trimming ?? 18), fs: 25 }, { r: 11, c: 7, t: "PRINTING COLOUR", bg: L, fs: 15 }, { r: 11, c: 8, t: c1, bg: "#ffff00", fs: 15 }, { r: 11, c: 9, t: c2, bg: "#c17aa0", fs: 15 },
     { r: 11, c: 10, cs: 2, t: "NO.OF COLOUR", bg: "#ead1dc", fs: 15 }, { r: 11, c: 12, t: c2 ? "2" : c1 ? "1" : "", fs: 19 },
-    { r: 12, c: 0, cs: 2, t: "REQUIRED BS", bg: L, fs: 15 }, { r: 12, c: 2, cs: 2, t: pick(npd, "bsKgCm2Std"), fs: 14 }, { r: 12, c: 4, t: "Cal. BS", bg: L, fs: 14 }, { r: 12, c: 5, cs: 2, t: pick(npd, "bsKgCm2Calculated"), fs: 14 },
+    { r: 12, c: 0, cs: 2, t: "REQUIRED BS", bg: L, fs: 15 }, { r: 12, c: 2, cs: 2, t: pick(npd, "bsKgCm2Std"), fs: 14 }, { r: 12, c: 4, t: "Cal. BS", bg: L, fs: 14 }, { r: 12, c: 5, cs: 2, t: fmt(k.calBs, 2), fs: 14 },
     { r: 12, c: 7, rs: 2, t: "FLUTE", bg: L, fs: 15 }, { r: 12, c: 8, rs: 2, cs: 3, t: pick(npd, "fluteType", "flute"), fs: 36 }, { r: 12, c: 11, rs: 2, t: "Box Type", bg: "#cee1f3", fs: 18 }, { r: 12, c: 12, rs: 2, t: pick(npd, "boxType") || "RSC", bg: "#cee1f3", fs: 19 },
-    { r: 13, c: 0, cs: 2, t: "REQUIRED BOARD GSM", bg: L, fs: 15 }, { r: 13, c: 2, cs: 2, t: pick(npd, "standardBGsm"), fs: 14 }, { r: 13, c: 4, t: "Cal. BGSM", bg: L, fs: 14 }, { r: 13, c: 5, cs: 2, t: pick(npd, "calculatedBGsm"), fs: 18 },
-    { r: 14, c: 0, cs: 2, t: "REQUIRED CS", bg: L, fs: 15 }, { r: 14, c: 2, cs: 2, t: pick(npd, "csKgStd"), fs: 25 }, { r: 14, c: 4, t: "TARGET CS", bg: L, fs: 14 }, { r: 14, c: 5, cs: 2, t: pick(npd, "csKgTarget", "rapc"), bg: "#00ff00", fs: 25 },
+    { r: 13, c: 0, cs: 2, t: "REQUIRED BOARD GSM", bg: L, fs: 15 }, { r: 13, c: 2, cs: 2, t: pick(npd, "standardBGsm"), fs: 14 }, { r: 13, c: 4, t: "Cal. BGSM", bg: L, fs: 14 }, { r: 13, c: 5, cs: 2, t: fmt(k.calBgsm, 1), fs: 18 },
+    { r: 14, c: 0, cs: 2, t: "REQUIRED CS", bg: L, fs: 15 }, { r: 14, c: 2, cs: 2, t: pick(npd, "csKgStd"), fs: 25 }, { r: 14, c: 4, t: "TARGET CS", bg: L, fs: 14 }, { r: 14, c: 5, cs: 2, t: fmt(k.targetCs, 1), bg: "#00ff00", fs: 25 },
     { r: 14, c: 7, cs: 2, t: "QTY.PER BUNDLE", bg: L, fs: 12 }, { r: 14, c: 9, t: pick(npd, "qtyPerBundle"), bg: "#ead1dc", fs: 12 }, { r: 14, c: 10, cs: 2, t: "STACK HEIGHT", bg: "#9fc5e7", fs: 14 }, { r: 14, c: 12, t: pick(npd, "stackHeight"), bg: "#ffff00", fs: 14 },
     { r: 15, c: 0, cs: 10, t: "", bg: "#134f5c" }, { r: 15, c: 10, cs: 2, t: "NO OF UPS", bg: L, fs: 20 }, { r: 15, c: 12, t: Number.isFinite(ups) ? String(ups) : "", fs: 20 },
     { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 }, { r: 16, c: 7, t: "" },

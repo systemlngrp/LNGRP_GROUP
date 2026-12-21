@@ -24703,6 +24703,47 @@ app.post("/api/admin/reel-issue-gap-fill", requireAuth, async (req, res) => {
   }
 });
 
+// Owner, 21-Dec-2026: Spec Card Parameters (numbers used by the New Spec card formulas).
+async function ensureSpecParamTables(db: any) {
+  await db.query("CREATE TABLE IF NOT EXISTS `spec_card_parameters` (`paramKey` VARCHAR(64) PRIMARY KEY, `paramValue` DOUBLE NOT NULL, `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(64))");
+  await db.query("CREATE TABLE IF NOT EXISTS `spec_card_parameter_log` (`id` INT AUTO_INCREMENT PRIMARY KEY, `paramKey` VARCHAR(64), `oldValue` DOUBLE NULL, `newValue` DOUBLE, `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(64))");
+}
+app.get("/api/spec-card-parameters", requireAuth, async (_req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  try {
+    await ensureSpecParamTables(db);
+    const [rows] = await db.query("SELECT paramKey, paramValue, updatedBy, updateTimestamp FROM `spec_card_parameters`");
+    const [log] = await db.query("SELECT paramKey, oldValue, newValue, updatedBy, updateTimestamp FROM `spec_card_parameter_log` ORDER BY id DESC LIMIT 50");
+    return res.json({ rows, log });
+  } catch (error) { return res.status(500).json({ error: (error as Error).message }); }
+});
+app.put("/api/spec-card-parameters", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Only Admin can change spec card parameters." });
+  const values = (req.body?.values || {}) as Record<string, unknown>;
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database not available" });
+  try {
+    await ensureSpecParamTables(db);
+    const [rows] = await db.query("SELECT paramKey, paramValue FROM `spec_card_parameters`");
+    const old = new Map((rows as any[]).map((r) => [String(r.paramKey), Number(r.paramValue)]));
+    const who = String((user as any)?.name || (user as any)?.userId || (user as any)?.email || "Admin");
+    const now = new Date().toISOString();
+    let changed = 0;
+    for (const [key, raw] of Object.entries(values)) {
+      if (!/^[A-Za-z0-9_]{1,64}$/.test(key)) continue;
+      const v = Number(raw);
+      if (!Number.isFinite(v)) continue;
+      if (old.has(key) && old.get(key) === v) continue;
+      await db.query("INSERT INTO `spec_card_parameters` (paramKey, paramValue, updatedBy, updateTimestamp) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE paramValue=VALUES(paramValue), updatedBy=VALUES(updatedBy), updateTimestamp=VALUES(updateTimestamp)", [key, v, who, now]);
+      await db.query("INSERT INTO `spec_card_parameter_log` (paramKey, oldValue, newValue, updatedBy, updateTimestamp) VALUES (?,?,?,?,?)", [key, old.has(key) ? old.get(key) : null, v, who, now]);
+      changed++;
+    }
+    return res.json({ ok: true, changed });
+  } catch (error) { return res.status(500).json({ error: (error as Error).message }); }
+});
+
 app.get("/api/orders-schedule/:id/qty-limit", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (user?.role !== "Admin") return res.status(403).json({ error: "Only Admin can edit schedule qty." });

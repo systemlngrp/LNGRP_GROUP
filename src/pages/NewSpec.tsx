@@ -7,6 +7,7 @@ import { Select } from "../components/Select";
 import { findLinkedItemByErp } from "../lib/linkedLoading";
 import { buildNpdCardPdf, getNpdCardPdfFileName } from "../lib/npdCardPdf";
 import { SheetSpecCard } from "../components/SheetSpecCard";
+import { loadSpecParams, type SpecParams } from "../lib/specFormulas";
 import { normalizeOrderCatalogItem } from "../lib/orderItems";
 import { resolveNpdFileNo } from "../lib/npdFileNo";
 import type { QcUpdateRecord, Setting, SpecialRemarkRecord } from "../types";
@@ -43,6 +44,8 @@ export function NewSpec() {
   const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all" });
   const [specialRemarkRecords, , , remarkApi] = useData<SpecialRemarkRecord>("special_remark_records", [], { firmScope: "all" });
   const [sampleNo, setSampleNo] = useState("");
+  const [specParams, setSpecParams] = useState<SpecParams | undefined>();
+  useEffect(() => { void loadSpecParams().then((r) => setSpecParams(r.params)); }, []);
   const [remarkStatus, setRemarkStatus] = useState("");
   const [settings] = useData<Setting>("settings", []);
   const [erp, setErp] = useState("");
@@ -151,7 +154,7 @@ export function NewSpec() {
   return <div className="mx-auto max-w-6xl space-y-5 pb-8 text-black">
     <div className="border-b-2 border-black pb-4"><h2 className="text-xl font-black uppercase tracking-tight">New Spec</h2></div>
     <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={downloadSpec} disabled={!downloadUrl || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}</section>
-    {selected ? <SheetSpecCard npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
+    {selected ? <SheetSpecCard params={specParams} npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
       if (!specialRemarks.trim()) return setRemarkStatus("Type a remark first");
       setRemarkStatus("Saving...");
       try { await remarkApi.addItem({ id: crypto.randomUUID(), npdId: text(selected.id), erpCode: text(selected.erp), itemName: text(selected.itemName || selected.name), specialRemarks: specialRemarks.trim(), emailAddress: "", updatedBy: approvedBy, updateDate: new Date().toISOString().slice(0, 10), updateTimestamp: new Date().toISOString() } as any); setRemarkStatus("Saved"); }
