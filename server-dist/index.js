@@ -990,7 +990,8 @@ function normalizeStringArray(raw) {
 }
 // Owner, 22-Dec-2026: users whose designation is "Driver" sign in as truck drivers
 // (pick any truck, update status, see only their own report card).
-const DRIVER_MENU = ["/truck/status-update", "/truck/report-card"];
+// Owner, 22-Dec-2026: drivers see only the menus ticked for them in Users master.
+const DRIVER_MENU = [];
 // Owner, 22-Dec-2026: truck statuses a user may set (Users master). Empty = all.
 function parseAllowedStatuses(value) { return String(value || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean); }
 function statusAllowed(user, status) { const list = user?.allowedTruckStatuses || []; return user?.role === "Admin" || !list.length || list.includes(String(status).toUpperCase()); }
@@ -18250,6 +18251,9 @@ app.post("/api/public/truck-status", async (req, res) => {
     try {
         const isSecurity = String(req.body?.source || "") === "security";
         let guard = String(req.body?.guardName || "").trim().slice(0, 80);
+        const drvUser = isSecurity ? null : await getRequestUser(req);
+        if (!isSecurity && !drvUser)
+            return res.status(401).json({ error: "Please log in to use the Driver Form." });
         if (isSecurity) {
             const secUser = await getRequestUser(req);
             if (!secUser)
@@ -18292,11 +18296,11 @@ app.post("/api/public/truck-status", async (req, res) => {
         } : {
             truckId,
             liveStatus,
-            statusUpdatedBy: "Driver Public Link",
+            statusUpdatedBy: drvUser ? String(drvUser.userId || drvUser.name) : "Driver Public Link",
             updateSource: "PublicDriver",
-            sourceRefType: "Public Driver Form",
+            sourceRefType: "Driver Form",
             sourceRefId: truckId,
-            driverName: req.body?.driverName,
+            driverName: drvUser ? String(drvUser.name || drvUser.userId) : req.body?.driverName,
         });
         if (!result)
             return res.status(404).json({ error: "Vehicle not found" });
