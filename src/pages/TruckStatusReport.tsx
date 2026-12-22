@@ -248,26 +248,6 @@ export function TruckStatusReport() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Truck Status</h2>
         <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          data-header-action="true"
-          title={`${window.location.origin}/#/driver-status`}
-          onClick={() => void handleCopyDriverFormLink("driver")}
-          className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50"
-        >
-          <Copy size={14} />
-          {copyFeedback && copiedWhich === "driver" ? "Link Copied" : "Copy Driver Form Link"}
-        </button>
-        <button
-          type="button"
-          data-header-action="true"
-          title={`${window.location.origin}/#/security-vehicle`}
-          onClick={() => void handleCopyDriverFormLink("security")}
-          className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50"
-        >
-          <Copy size={14} />
-          {copyFeedback && copiedWhich === "security" ? "Link Copied" : "Copy Security Form Link"}
-        </button>
         <button type="button" data-header-action="true" onClick={downloadPdf} title="Download PDF" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50">
           <Download size={14} /> PDF
         </button>
