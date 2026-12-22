@@ -990,7 +990,7 @@ function normalizeStringArray(raw) {
 }
 // Owner, 22-Dec-2026: users whose designation is "Driver" sign in as truck drivers
 // (pick any truck, update status, see only their own report card).
-const DRIVER_MENU = ["/truck/status-update"];
+const DRIVER_MENU = ["/truck/status-update", "/truck/report-card"];
 // Owner, 22-Dec-2026: truck statuses a user may set (Users master). Empty = all.
 function parseAllowedStatuses(value) { return String(value || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean); }
 function statusAllowed(user, status) { const list = user?.allowedTruckStatuses || []; return user?.role === "Admin" || !list.length || list.includes(String(status).toUpperCase()); }
@@ -18418,7 +18418,9 @@ app.get("/api/truck-dashboard", async (req, res) => {
     const user = await getRequestUser(req);
     if (!user)
         return res.status(401).json({ error: "Unauthorized" });
-    const isDriver = user.role === "TruckDriver" || (!!user.isDriver && !hasPermission(user, "/truck/dashboard"));
+    // My Report Card (self=1): always only the signed-in user's own trips.
+    const selfOnly = String(req.query.self || "") === "1";
+    const isDriver = selfOnly || user.role === "TruckDriver" || (!!user.isDriver && !hasPermission(user, "/truck/dashboard"));
     if (!isDriver && !hasPermission(user, "/truck/dashboard") && !hasPermission(user, "/truck/logs"))
         return res.status(403).json({ error: "Forbidden" });
     const db = await getPool();
