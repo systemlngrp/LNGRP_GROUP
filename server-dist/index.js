@@ -6603,6 +6603,11 @@ function applyAuditFields(record, user, fallback = DEFAULT_SYSTEM_AUDIT_USER) {
         updateTimestamp: new Date().toISOString(),
     };
 }
+// Owner, 22-Dec-2026: security guard assigns a driver to a truck going out = start of a trip;
+// the trip ends when that truck next becomes EMPTY.
+async function ensureDriverAssignments(db) {
+    await db.query("CREATE TABLE IF NOT EXISTS `truck_driver_assignments` (`id` VARCHAR(36) PRIMARY KEY, `truckId` VARCHAR(36), `truckNo` VARCHAR(100), `driverUserId` VARCHAR(36), `driverName` VARCHAR(255), `assignedBy` VARCHAR(255), `assignedAt` VARCHAR(40), `endedAt` VARCHAR(40) NULL, `endedBy` VARCHAR(255) NULL, KEY `idx_tda_truck` (`truckId`), KEY `idx_tda_at` (`assignedAt`))");
+}
 async function applyTruckStatusUpdate(db, input) {
     const truckId = String(input.truckId || "").trim();
     const liveStatus = normalizeTruckLiveStatus(input.liveStatus);
@@ -6624,6 +6629,15 @@ async function applyTruckStatusUpdate(db, input) {
     const logId = crypto.randomUUID();
     await ensureTruckStatusLogTable(db);
     await db.query("INSERT INTO `truck_status_logs` (`id`, `truckId`, `truckNo`, `liveStatus`, `statusUpdatedAt`, `statusUpdatedBy`, `updateSource`, `sourceRefType`, `sourceRefId`, `invoiceNo`, `partyName`, `driverName`, `updatedBy`, `updateTimestamp`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [logId, truckId, truckNo, liveStatus, now, actor, input.updateSource, sourceRefType, sourceRefId, invoiceNo, partyName, driverName, actor, now]);
+    if (liveStatus === "EMPTY") {
+        try {
+            await ensureDriverAssignments(db);
+            await db.query("UPDATE `truck_driver_assignments` SET endedAt = ?, endedBy = ? WHERE truckId = ? AND endedAt IS NULL", [now, actor, truckId]);
+        }
+        catch (error) {
+            console.warn("[TRIP] close failed", error.message);
+        }
+    }
     return { id: logId, truckId, truckNo, liveStatus, statusUpdatedAt: now };
 }
 function parseLoadingSlipLinesForTruckParty(raw) {
@@ -18175,6 +18189,18 @@ app.get("/api/public/trucks", async (_req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
+app.get("/api/public/drivers", async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const [rows] = await db.query("SELECT id, name, userId FROM `users` WHERE LOWER(TRIM(COALESCE(designation, ''))) = 'driver' AND COALESCE(status, 'Active') <> 'Inactive' ORDER BY name");
+        return res.json(rows.map((r) => ({ id: String(r.id), name: String(r.name || r.userId || "") })));
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.post("/api/public/truck-status", async (req, res) => {
     const truckId = String(req.body?.truckId || "").trim();
     const liveStatus = mapPublicDriverStatus(req.body?.status || req.body?.liveStatus);
@@ -18186,6 +18212,28 @@ app.post("/api/public/truck-status", async (req, res) => {
     try {
         const isSecurity = String(req.body?.source || "") === "security";
         const guard = String(req.body?.guardName || "").trim().slice(0, 80);
+        let assignedDriver = "";
+        if (isSecurity && liveStatus === "IN-TRANSIT") {
+            const driverUserId = String(req.body?.driverUserId || "").trim();
+            if (!driverUserId)
+                return res.status(400).json({ error: "Select the driver for this trip." });
+            const [du] = await db.query("SELECT id, name, userId FROM `users` WHERE id = ? AND LOWER(TRIM(COALESCE(designation, ''))) = 'driver' LIMIT 1", [driverUserId]);
+            const drv = du[0];
+            if (!drv)
+                return res.status(400).json({ error: "Driver not found." });
+            await ensureDriverAssignments(db);
+            const [open] = await db.query("SELECT driverName, assignedAt FROM `truck_driver_assignments` WHERE truckId = ? AND endedAt IS NULL ORDER BY assignedAt DESC LIMIT 1", [truckId]);
+            const running = open[0];
+            const now = new Date().toISOString();
+            if (running && !req.body?.force)
+                return res.status(409).json({ error: `Trip already running with ${running.driverName} since ${String(running.assignedAt).slice(0, 16).replace("T", " ")}.`, running: true });
+            if (running)
+                await db.query("UPDATE `truck_driver_assignments` SET endedAt = ?, endedBy = ? WHERE truckId = ? AND endedAt IS NULL", [now, guard ? `Security: ${guard} (reassigned)` : "Security (reassigned)", truckId]);
+            const [tr] = await db.query("SELECT truckNo FROM `trucks` WHERE id = ? LIMIT 1", [truckId]);
+            assignedDriver = String(drv.name || drv.userId || "");
+            await db.query("INSERT INTO `truck_driver_assignments` (id, truckId, truckNo, driverUserId, driverName, assignedBy, assignedAt) VALUES (?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), truckId, String(tr[0]?.truckNo || ""), String(drv.id), assignedDriver, guard ? `Security: ${guard}` : "Security", now]);
+            await db.query("UPDATE `trucks` SET driverName = ? WHERE id = ?", [assignedDriver, truckId]);
+        }
         const result = await applyTruckStatusUpdate(db, isSecurity ? {
             truckId,
             liveStatus,
@@ -18193,6 +18241,7 @@ app.post("/api/public/truck-status", async (req, res) => {
             updateSource: "PublicSecurity",
             sourceRefType: "Public Security Form",
             sourceRefId: truckId,
+            driverName: assignedDriver || undefined,
         } : {
             truckId,
             liveStatus,
@@ -18336,9 +18385,32 @@ app.get("/api/truck-dashboard", async (req, res) => {
         const isMine = (l) => { const d = driverOf(l).toLowerCase(); const b = String(l.statusUpdatedBy || "").trim().toLowerCase(); return !!d && (d === me || b === meId); };
         // trips per truck
         const trips = [];
+        await ensureDriverAssignments(db);
+        const [asg] = await db.query("SELECT * FROM `truck_driver_assignments` WHERE assignedAt < ? AND (endedAt IS NULL OR endedAt >= ?) ORDER BY assignedAt", [`${to}T23:59:59.999Z`, `${from}T00:00:00`]);
+        const [firstAsg] = await db.query("SELECT truckId, MIN(assignedAt) first FROM `truck_driver_assignments` GROUP BY truckId");
+        const firstBy = new Map(firstAsg.map((r) => [String(r.truckId), String(r.first)]));
+        for (const a of asg) {
+            const end = a.endedAt ? String(a.endedAt) : "";
+            const inTrip = logs.filter((l) => String(l.truckId) === String(a.truckId) && l.statusUpdatedAt >= a.assignedAt && (!end || l.statusUpdatedAt <= end));
+            const cur = { truckNo: a.truckNo, start: a.assignedAt, end, parties: new Set(), invoices: new Set(), drivers: new Map([[String(a.driverName || ""), 1e6]]), breakdown: 0, statuses: [], assignedBy: a.assignedBy, driverUserId: String(a.driverUserId || "") };
+            for (const l of inTrip) {
+                const st = String(l.liveStatus || "").toUpperCase();
+                if (l.partyName)
+                    String(l.partyName).split(/\s*,\s*/).forEach((p) => p && cur.parties.add(p));
+                if (l.invoiceNo)
+                    cur.invoices.add(String(l.invoiceNo));
+                if (st === "BREAKDOWN")
+                    cur.breakdown++;
+            }
+            trips.push(cur);
+        }
         const byTruck = new Map();
+        // Older trips (before a truck's first security assignment) still count LOADING → EMPTY.
         for (const l of logs) {
             const k = String(l.truckId);
+            const f = firstBy.get(k);
+            if (f && l.statusUpdatedAt >= f)
+                continue;
             if (!byTruck.has(k))
                 byTruck.set(k, []);
             byTruck.get(k).push(l);
@@ -18373,8 +18445,8 @@ app.get("/api/truck-dashboard", async (req, res) => {
         const outTrips = trips.map((t) => {
             const driver = [...t.drivers.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "";
             const hours = t.end ? (new Date(t.end).getTime() - new Date(t.start).getTime()) / 3600000 : null;
-            return { truckNo: t.truckNo, driver, start: t.start, end: t.end, hours: hours == null ? null : Math.round(hours * 10) / 10, parties: [...t.parties], invoices: [...t.invoices], breakdowns: t.breakdown, complete: !!t.end };
-        }).filter((t) => !isDriver || t.driver.toLowerCase() === me);
+            return { truckNo: t.truckNo, driver, driverUserId: t.driverUserId || "", assignedBy: t.assignedBy || "", start: t.start, end: t.end, hours: hours == null ? null : Math.round(hours * 10) / 10, parties: [...t.parties], invoices: [...t.invoices], breakdowns: t.breakdown, complete: !!t.end };
+        }).filter((t) => !isDriver || t.driver.toLowerCase() === me || (t.driverUserId && t.driverUserId === String(user.id))).sort((a, b) => String(b.start).localeCompare(String(a.start)));
         // working hours per driver per day
         const days = new Map();
         for (const l of logs) {
