@@ -18189,6 +18189,18 @@ app.get("/api/public/trucks", async (_req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
+app.get("/api/public/parties", async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        const [rows] = await db.query("SELECT DISTINCT name FROM `companies` WHERE COALESCE(TRIM(name), '') <> '' ORDER BY name");
+        return res.json(rows.map((r) => String(r.name)));
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.get("/api/public/drivers", async (_req, res) => {
     const db = await getPool();
     if (!db)
@@ -18203,7 +18215,14 @@ app.get("/api/public/drivers", async (_req, res) => {
 });
 app.post("/api/public/truck-status", async (req, res) => {
     const truckId = String(req.body?.truckId || "").trim();
-    const liveStatus = mapPublicDriverStatus(req.body?.status || req.body?.liveStatus);
+    // Owner, 22-Dec-2026: security Vehicle IN = Empty or Rejected (Rejected needs the party).
+    const inResult = String(req.body?.inResult || "").trim().toUpperCase();
+    let liveStatus = mapPublicDriverStatus(req.body?.status || req.body?.liveStatus);
+    if (String(req.body?.source || "") === "security" && liveStatus === "EMPTY" && inResult === "REJECTED")
+        liveStatus = "REJECTED";
+    const rejectParty = String(req.body?.partyName || "").trim().slice(0, 255);
+    if (liveStatus === "REJECTED" && !rejectParty)
+        return res.status(400).json({ error: "Select the party for the rejected vehicle." });
     if (!truckId || !liveStatus)
         return res.status(400).json({ error: "Vehicle and valid status are required" });
     const db = await getPool();
@@ -18242,6 +18261,7 @@ app.post("/api/public/truck-status", async (req, res) => {
             sourceRefType: "Public Security Form",
             sourceRefId: truckId,
             driverName: assignedDriver || undefined,
+            partyName: rejectParty || undefined,
         } : {
             truckId,
             liveStatus,
