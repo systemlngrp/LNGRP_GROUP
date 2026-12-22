@@ -79,7 +79,7 @@ export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemark
     ...([["Top Layer", "psL1", "psL1Bf"], ["Fluting 1", "psF1", "psF1Bf"], ["Backing 1", "psL2", "psL2Bf"], ["Fluting 2", "psF2", "psF2Bf"], ["Backing 2", "psL3", "psL3Bf"]] as const).flatMap(([label, g, b], i) => [
       { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 }, { r: 17 + i, c: 7, t: "" },
     ] as C[]),
-    ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 17, rs: 5, c: 8 + i, t: u === ups ? "●" : "", fs: 60 }) as C),
+    ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 17, rs: 5, c: 8 + i, t: u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : "", fs: 12 }) as C),
     { r: 22, c: 0, cs: 13, t: "" },
     // PHP / Plate
     { r: 23, c: 0, cs: 2, t: "PHP", bg: "#ffff00", fs: 24 }, { r: 23, c: 2, cs: 2, t: "", bg: "#ffff00" }, { r: 23, c: 4, cs: 9, t: "PLATE", bg: "#7f6000", fg: "#ffffff", fs: 24 },
