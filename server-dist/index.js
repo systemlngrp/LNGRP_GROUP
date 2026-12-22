@@ -18195,7 +18195,7 @@ app.get("/api/public/trucks", async (_req, res) => {
     if (!db)
         return res.status(500).json({ error: "DB connection not available" });
     try {
-        const [rows] = await db.query("SELECT id, truckNo, driverName, mobileNo, truckType, liveStatus, statusUpdatedAt FROM `trucks` WHERE COALESCE(NULLIF(TRIM(`truckType`), ''), 'External') = 'Internal' ORDER BY truckNo");
+        const [rows] = await db.query("SELECT t.id, t.truckNo, t.driverName, t.mobileNo, t.truckType, t.liveStatus, t.statusUpdatedAt, c.name AS categoryName FROM `trucks` t LEFT JOIN `truck_categories` c ON c.id = t.categoryId WHERE COALESCE(NULLIF(TRIM(t.`truckType`), ''), 'External') = 'Internal' ORDER BY t.truckNo");
         return res.json(rows);
     }
     catch (error) {
@@ -18373,7 +18373,7 @@ app.get("/api/truck-driver/trucks", async (req, res) => {
     const db = await getPool();
     if (!db)
         return res.status(500).json({ error: "DB connection not available" });
-    const [rows] = await db.query("SELECT id, truckNo, liveStatus, statusUpdatedAt FROM `trucks` ORDER BY truckNo");
+    const [rows] = await db.query("SELECT t.id, t.truckNo, t.liveStatus, t.statusUpdatedAt, c.name AS categoryName FROM `trucks` t LEFT JOIN `truck_categories` c ON c.id = t.categoryId ORDER BY t.truckNo");
     return res.json({ trucks: rows });
 });
 app.get("/api/truck-driver/status", async (req, res) => {
@@ -18556,6 +18556,14 @@ app.get("/api/truck-dashboard", async (req, res) => {
             const lastBy = new Map(last.map((r) => [String(r.truckId), r]));
             fleet = tr.map((t) => ({ truckNo: t.truckNo, status: String(t.liveStatus || "EMPTY").toUpperCase(), since: t.statusUpdatedAt || "", type: t.truckType || "", lastDriver: lastBy.get(String(t.id))?.driverName || "", party: lastBy.get(String(t.id))?.partyName || "" }));
         }
+        // Truck shown as "TRUCK NO - CATEGORY".
+        const [catRows] = await db.query("SELECT t.truckNo, c.name FROM `trucks` t LEFT JOIN `truck_categories` c ON c.id = t.categoryId");
+        const catOf = new Map(catRows.map((r) => [String(r.truckNo || "").trim(), String(r.name || "").trim()]));
+        const lab = (no) => { const c = catOf.get(String(no || "").trim()); return c ? `${no} - ${c}` : no; };
+        outTrips.forEach((t) => { t.truckNo = lab(t.truckNo); });
+        outDays.forEach((d) => { d.trucks = d.trucks.map(lab); });
+        drivers.forEach((d) => { d.trucks = d.trucks.map(lab); });
+        fleet.forEach((f) => { f.truckNo = lab(f.truckNo); });
         return res.json({ self: isDriver ? (user.name || user.userId) : null, drivers, trips: outTrips, days: outDays, fleet });
     }
     catch (error) {
