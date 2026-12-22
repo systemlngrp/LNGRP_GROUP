@@ -98,7 +98,7 @@ export function NewSpec() {
       const qc = [...qcUpdates].filter((r: any) => (text(r.npdId) && text(r.npdId) === text(npdRow.id)) || text(r.erpNo).toLowerCase() === normalizedErp.toLowerCase())
         .sort((a: any, b: any) => text(b.updateTimestamp || b.updatedAt).localeCompare(text(a.updateTimestamp || a.updatedAt)))[0] as any;
       const zone = text(qc?.zoneNo);
-      const nextFileNo = [zone, text(qc?.indexNo)].filter(Boolean).join(" - ") || resolveNpdFileNo(npdRow, qcUpdates);
+      const nextFileNo = [text(qc?.fileNo) || resolveNpdFileNo(npdRow, qcUpdates), text(qc?.indexNo)].filter(Boolean).join(" - ");
       setSampleNo([zone, text(qc?.sampleNo)].filter(Boolean).join(" - "));
       setRemarkStatus("");
       const normalizedErpKey = normalizedErp.toLowerCase();
