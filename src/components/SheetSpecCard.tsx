@@ -21,6 +21,7 @@ type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; 
 
 export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGapChange, preparedBy, captureRef, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl, params }: { params?: SpecParams; phps?: Row[]; plates?: Row[]; flapGap?: string; onFlapGapChange?: (v: string) => void; preparedBy?: string; captureRef?: React.Ref<HTMLDivElement>; npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
   const erp = pick(npd, "erp");
+  const linkCell = (label: string, url: string) => url ? <a href={url} target="_blank" rel="noreferrer" data-pdf-link={url} className="text-blue-700 underline">{label}</a> : <span className="text-slate-400">{label}: -</span>;
   const k = computeSpec({ ...npd, flapGap: flapGap ?? "" }, params);
   const r0 = (x: number) => (x ? fmt(x, 1) : "");
   const reelMm = num(pick(npd, "reelSize", "deckleSize"));
@@ -48,7 +49,7 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     // Header
     { r: 1, c: 0, t: "FILE NO.-", bg: "#fff1cc", fs: 27 },
     { r: 1, c: 1, t: fileNo || "-", bg: "#d9ead3", fg: "#0000ff", fs: 32 },
-    { r: 1, c: 2, cs: 6, t: <div className="flex flex-col items-center gap-2">{logoUrl ? <img src={logoUrl} alt="" className="max-h-24 object-contain" /> : null}<span>LAXMINARAYAN CORRUGATED BOARDS LLP.</span></div>, fs: 15 },
+    { r: 1, c: 2, cs: 6, t: <div className="flex flex-col items-center gap-2">{logoUrl ? <img src={logoUrl} alt="" className="max-h-24 object-contain" /> : null}<span>LAXMINARAYAN CORRUGATED BOARDS LLP.</span></div>, fs: 30 },
     { r: 1, c: 8, t: "Special Remarks", bg: "#fff1cc", fs: 18 },
     { r: 1, c: 9, cs: 4, t: <div className="flex h-full w-full flex-col gap-1"><textarea value={specialRemarks} onChange={(e) => onRemarksChange(e.target.value)} placeholder="Type special remarks" className="min-h-20 w-full flex-1 resize-y rounded border border-slate-400 p-1 text-sm font-bold" /><div data-no-pdf="1" className="flex items-center justify-end gap-2 text-xs"><span className="font-semibold text-slate-600">{remarksStatus}</span><button type="button" onClick={onRemarksSave} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save</button></div></div>, fs: 14 },
     { r: 2, c: 0, cs: 4, t: <span>Sample No.- <span style={{ color: "#0000ff" }}>{sampleNo || "-"}</span></span>, bg: "#fff1cc", fs: 21, al: "left" },
@@ -56,9 +57,9 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 2, c: 5, cs: 3, t: erp, fg: "#000000", fs: 48 },
     { r: 2, c: 8, t: "ISSUE DATE :", bg: "#fff1cc", fs: 15 },
     { r: 2, c: 9, cs: 4, t: issueDate, bg: "#fff1cc", fs: 18 },
-    { r: 3, c: 0, cs: 2, t: "" },
+    { r: 3, c: 0, cs: 2, t: linkCell("Artwork", pick(npd, "artwork", "artworkUpload")), fs: 18 },
     { r: 3, c: 2, t: pick(npd, "status", "active") || "Active", bg: "#00ff00", fs: 16 },
-    { r: 3, c: 3, cs: 5, t: "" },
+    { r: 3, c: 3, cs: 5, t: linkCell("Spec Card", pick(npd, "url", "spec")), fs: 18 },
     { r: 3, c: 8, cs: 4, t: "Rev.No/Date - 01/25.02.26", fs: 14, al: "right" },
     { r: 3, c: 12, t: "" },
     { r: 4, c: 0, cs: 13, t: "" },
@@ -123,7 +124,7 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 44, c: 0, cs: 7, t: "PREPARED BY", fg: "#37761c", fs: 20 }, { r: 44, c: 7, cs: 6, t: "APPROVED BY", fg: "#37761c", fs: 20 },
   ];
 
-  const scale = 0.75; // sheet pt → screen px
+  const scale = 0.85; // sheet pt → screen px
   return (
     <div className="overflow-x-auto rounded border-2 border-black bg-white">
       <div ref={captureRef} className="grid min-w-[1200px] bg-white" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${i === 0 ? 120 : i === 3 || i === 21 || i === 37 ? 16 : 40}px, auto)`).join(" ") }}>

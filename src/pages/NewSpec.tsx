@@ -174,6 +174,12 @@ export function NewSpec() {
       const pw = 200, ph = 287; let w = pw, h = (canvas.height * pw) / canvas.width;
       if (h > ph) { h = ph; w = (canvas.width * ph) / canvas.height; }
       pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", (210 - w) / 2, 5, w, h);
+      // Artwork / Spec Card links stay clickable in the PDF.
+      const box = el.getBoundingClientRect(); const k = w / el.scrollWidth;
+      el.querySelectorAll<HTMLAnchorElement>("a[data-pdf-link]").forEach((link) => {
+        const r = link.getBoundingClientRect();
+        pdf.link((210 - w) / 2 + (r.left - box.left) * k, 5 + (r.top - box.top) * k, r.width * k, r.height * k, { url: link.dataset.pdfLink || link.href });
+      });
       pdf.save(downloadName);
     } catch (e) { console.error(e); setMessage("Unable to make the PDF."); } finally { setStatus("idle"); }
   };
