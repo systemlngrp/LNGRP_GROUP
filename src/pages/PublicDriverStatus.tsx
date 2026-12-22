@@ -116,6 +116,13 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
   const isIn = isSecurity && status === "VEHICLE IN";
   useEffect(() => { if (isSecurity) void fetch("/api/public/parties").then((r) => (r.ok ? r.json() : [])).then((d) => setParties(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
   const tripDriverId = drivers.find((d) => normalizeText(d.name) === normalizeText(tripDriver))?.id || "";
+  // Guard name comes from the signed-in user (if any).
+  useEffect(() => {
+    if (!isSecurity) return;
+    const t = window.localStorage.getItem("authToken") || "";
+    if (!t) return;
+    void fetch("/api/auth/me", { headers: { Authorization: `Bearer ${t}` } }).then((r) => (r.ok ? r.json() : null)).then((u) => { const n = String(u?.name || u?.userId || "").trim(); if (n) setDriverName(n); }).catch(() => undefined);
+  }, [isSecurity]);
   useEffect(() => { if (isSecurity) void fetch("/api/public/drivers").then((r) => (r.ok ? r.json() : [])).then((d) => setDrivers(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
 
   const driverOptions = useMemo<SearchableOption[]>(() => {
@@ -156,6 +163,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
     setTruckId(value);
     const truck = trucks.find((row) => row.id === value);
     if (!isSecurity) setDriverName(truck?.driverName || "");
+    if (isSecurity) setTripDriver(String(truck?.driverName || "").trim());
   };
 
   const handleSubmit = async (force = false) => {
@@ -253,6 +261,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               <span className={LABEL}>Vehicle No. *</span>
               <SearchableDropdown label="" value={vehicleText} placeholder="Choose vehicle / type to search" options={vehicleOptions} onChange={pickVehicle} />
               {vehicleText && !truckId ? <div className="text-xs font-bold text-red-600">Pick a vehicle from the list.</div> : null}
+              {isSecurity && truckId ? <div className="rounded border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-bold uppercase text-indigo-900">Assigned driver: {String(trucks.find((t) => t.id === truckId)?.driverName || "").trim() || "None"}</div> : null}
             </div>
 
             <div className="block space-y-2">
