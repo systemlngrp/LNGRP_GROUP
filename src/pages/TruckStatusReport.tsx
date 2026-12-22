@@ -4,7 +4,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { useData } from "../hooks/useData";
 import type { Company, DispatchPlan, LoadingSlip, Order, Truck, TruckStatusLog } from "../types";
-import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES } from "../lib/truckStatus";
+import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES, truckRowColor } from "../lib/truckStatus";
 import { Select } from "../components/Select";
 import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
@@ -338,7 +338,7 @@ export function TruckStatusReport() {
                 const duration = formatTruckDuration(truck.statusUpdatedAt, now);
                 const longDuration = duration !== "-" && Number(duration.split(":")[0]) >= 24;
                 return (
-                  <tr key={truck.id} className="hover:bg-slate-50">
+                  <tr key={truck.id} style={{ background: truckRowColor(truck.liveStatus) || undefined }}>
                     <td className={`${TD} whitespace-nowrap font-black uppercase text-blue-800`}>{truck.truckNo}</td>
                     <td className={`${TD} text-center`}>{badge(liveStatus)}</td>
                     <td className={`${TD} whitespace-nowrap font-semibold`}>{formatTruckDateTime(truck.statusUpdatedAt)}</td>

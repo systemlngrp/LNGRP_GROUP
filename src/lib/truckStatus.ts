@@ -50,7 +50,8 @@ export function formatTruckDateTime(iso?: string | null) {
 
 // Owner, 22-Dec-2026: whole-row colour by truck status (EMPTY green, BREAKDOWN red).
 export const TRUCK_ROW_COLORS: Record<string, string> = {
-  "EMPTY": "#bbf7d0", "LOADING": "#fef08a", "IN-TRANSIT": "#bfdbfe", "REPORTED TO PARTY": "#e9d5ff", "UNLOADING": "#fed7aa",
-  "RETURNING": "#a5f3fc", "BILL PENDING": "#fbcfe8", "NOT UNLOADED": "#fde68a", "REJECTED": "#fca5a5", "BREAKDOWN": "#f87171",
+  // Light shade of each Live Status colour (same colour family as the status badge).
+  "EMPTY": "#d9f99d", "LOADING": "#fef08a", "IN-TRANSIT": "#ddd6fe", "REPORTED TO PARTY": "#cffafe", "UNLOADING": "#cbd5e1",
+  "RETURNING": "#bbf7d0", "BILL PENDING": "#fecaca", "NOT UNLOADED": "#a5f3fc", "REJECTED": "#fca5a5", "BREAKDOWN": "#fdba74",
 };
 export function truckRowColor(status?: string | null) { return TRUCK_ROW_COLORS[String(status || "").trim().toUpperCase()] || ""; }
