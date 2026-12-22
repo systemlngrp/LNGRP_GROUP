@@ -38,7 +38,7 @@ function Bars({ title, items, color = "#0369a1" }: { title: string; items: Array
 export function TruckDashboard({ reportCard = false }: { reportCard?: boolean }) {
   const { user } = useAuth();
   const { hasAccess } = useAuth() as any;
-  const isDriver = user?.role === "TruckDriver" || (!!(user as any)?.isDriver && !(typeof hasAccess === "function" && hasAccess("/truck/dashboard")) && (user as any)?.role !== "Admin");
+  const isDriver = reportCard || user?.role === "TruckDriver" || (!!(user as any)?.isDriver && !(typeof hasAccess === "function" && hasAccess("/truck/dashboard")) && (user as any)?.role !== "Admin");
   const [from, setFrom] = useState(() => iso(new Date(Date.now() - 30 * 864e5)));
   const [to, setTo] = useState(() => iso(new Date()));
   const [driver, setDriver] = useState("");
@@ -53,7 +53,7 @@ export function TruckDashboard({ reportCard = false }: { reportCard?: boolean })
     setLoading(true); setError("");
     try {
       const t = localStorage.getItem("authToken") || "";
-      const r = await fetch(`/api/truck-dashboard?from=${from}&to=${to}`, { headers: t ? { Authorization: `Bearer ${t}` } : {} });
+      const r = await fetch(`/api/truck-dashboard?from=${from}&to=${to}${reportCard ? "&self=1" : ""}`, { headers: t ? { Authorization: `Bearer ${t}` } : {} });
       const j = await r.json(); if (!r.ok) throw new Error(j.error || "Could not load");
       setData(j);
     } catch (e) { setError((e as Error).message); } finally { setLoading(false); }

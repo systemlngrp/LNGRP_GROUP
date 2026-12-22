@@ -18804,7 +18804,9 @@ app.post("/api/truck-driver/status", async (req, res) => {
 app.get("/api/truck-dashboard", async (req, res) => {
   const user = await getRequestUser(req);
   if (!user) return res.status(401).json({ error: "Unauthorized" });
-  const isDriver = user.role === "TruckDriver" || (!!user.isDriver && !hasPermission(user, "/truck/dashboard"));
+  // My Report Card (self=1): always only the signed-in user's own trips.
+  const selfOnly = String(req.query.self || "") === "1";
+  const isDriver = selfOnly || user.role === "TruckDriver" || (!!user.isDriver && !hasPermission(user, "/truck/dashboard"));
   if (!isDriver && !hasPermission(user, "/truck/dashboard") && !hasPermission(user, "/truck/logs")) return res.status(403).json({ error: "Forbidden" });
   const db = await getPool();
   if (!db) return res.status(500).json({ error: "DB connection not available" });
