@@ -209,6 +209,17 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
     } catch { /* no saved values */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trucks]);
+  // Driver: start with the truck security last assigned to this driver.
+  useEffect(() => {
+    if (isSecurity || !trucks.length) return;
+    const t = window.localStorage.getItem("authToken") || "";
+    if (!t) return;
+    void fetch("/api/driver/last-truck", { headers: { Authorization: `Bearer ${t}` } }).then((r) => (r.ok ? r.json() : null)).then((a) => {
+      const hit = a && trucks.find((row) => row.id === a.truckId || normalizeText(row.truckNo) === normalizeText(String(a.truckNo || "")));
+      if (hit) { setTruckId(hit.id); setVehicleText(hit.truckNo); }
+    }).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trucks, isSecurity]);
   const pickVehicle = (text: string) => {
     setVehicleText(text);
     const t = trucks.find((row) => normalizeText(row.truckNo) === normalizeText(text));
