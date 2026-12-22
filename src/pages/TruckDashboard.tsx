@@ -1,5 +1,5 @@
 // Owner, 22-Dec-2026: Logistics dashboard (Admin: all drivers / trucks) and Driver Report Card (driver: only themselves).
-// Trip = LOADING until the truck is EMPTY again; working hours = first to last status update a driver made that day.
+// Trip = security assigns a driver (vehicle OUT) until the truck is EMPTY again (older trips: LOADING → EMPTY); working hours = first to last status update a driver made that day.
 import { useEffect, useMemo, useState } from "react";
 import { Eye, EyeOff, FileSpreadsheet, FileText, RefreshCw, Search } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -7,7 +7,7 @@ import { Select } from "../components/Select";
 import { truckRowColor } from "../lib/truckStatus";
 
 type DriverSum = { driver: string; trips: number; openTrips: number; destinations: string[]; hours: number; days: number; trucks: string[]; breakdowns: number };
-type Trip = { truckNo: string; driver: string; start: string; end: string; hours: number | null; parties: string[]; invoices: string[]; breakdowns: number; complete: boolean };
+type Trip = { truckNo: string; driver: string; assignedBy?: string; start: string; end: string; hours: number | null; parties: string[]; invoices: string[]; breakdowns: number; complete: boolean };
 type Day = { driver: string; day: string; first: string; last: string; hours: number; updates: number; trucks: string[] };
 type Fleet = { truckNo: string; status: string; since: string; type: string; lastDriver: string; party: string };
 
@@ -167,8 +167,8 @@ export function TruckDashboard({ reportCard = false }: { reportCard?: boolean })
 
       <h2 className="pt-2 text-base font-bold">{isDriver ? "My trips" : "Trips"}</h2>
       <div className="overflow-x-auto rounded-md border border-slate-400 bg-white">
-        <table className="w-full border-collapse text-sm"><thead className="bg-sky-800 text-xs uppercase text-white"><tr>{[...(isDriver ? [] : ["Driver"]), "Truck", "Start (Loading)", "End (Empty)", "Hours", "Destination", "Invoices", "Breakdowns"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
-          <tbody>{trips.length ? trips.map((t, i) => <tr key={i} style={{ background: t.breakdowns ? "#fecaca" : t.complete ? "#dcfce7" : "#fef9c3" }}>{!isDriver && <td className={`${td} font-bold`}>{t.driver || "-"}</td>}<td className={td}>{t.truckNo}</td><td className={td}>{dt(t.start)}</td><td className={td}>{t.end ? dt(t.end) : "Running"}</td><td className={td}>{t.hours ?? "-"}</td><td className={td}>{t.parties.join(", ") || "-"}</td><td className={td}>{t.invoices.join(", ") || "-"}</td><td className={td}>{t.breakdowns || "-"}</td></tr>) : <tr><td colSpan={8} className={`${td} text-center text-slate-500`}>No trips.</td></tr>}</tbody></table>
+        <table className="w-full border-collapse text-sm"><thead className="bg-sky-800 text-xs uppercase text-white"><tr>{[...(isDriver ? [] : ["Driver"]), "Truck", "Start (Out)", "End (Empty)", "Hours", "Destination", "Invoices", "Assigned by", "Breakdowns"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
+          <tbody>{trips.length ? trips.map((t, i) => <tr key={i} style={{ background: t.breakdowns ? "#fecaca" : t.complete ? "#dcfce7" : "#fef9c3" }}>{!isDriver && <td className={`${td} font-bold`}>{t.driver || "-"}</td>}<td className={td}>{t.truckNo}</td><td className={td}>{dt(t.start)}</td><td className={td}>{t.end ? dt(t.end) : "Running"}</td><td className={td}>{t.hours ?? "-"}</td><td className={td}>{t.parties.join(", ") || "-"}</td><td className={td}>{t.invoices.join(", ") || "-"}</td><td className={td}>{t.assignedBy || "-"}</td><td className={td}>{t.breakdowns || "-"}</td></tr>) : <tr><td colSpan={9} className={`${td} text-center text-slate-500`}>No trips.</td></tr>}</tbody></table>
       </div>
       <h2 className="pt-2 text-base font-bold">{isDriver ? "My working days" : "Working hours"}</h2>
       <div className="overflow-x-auto rounded-md border border-slate-400 bg-white">

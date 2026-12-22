@@ -105,6 +105,13 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  // Owner, 22-Dec-2026: security assigns the driver when the vehicle goes OUT (trip start).
+  const [drivers, setDrivers] = useState<Array<{ id: string; name: string }>>([]);
+  const [tripDriver, setTripDriver] = useState("");
+  const [runningWarn, setRunningWarn] = useState("");
+  const needDriver = isSecurity && status === "VEHICLE OUT";
+  const tripDriverId = drivers.find((d) => normalizeText(d.name) === normalizeText(tripDriver))?.id || "";
+  useEffect(() => { if (isSecurity) void fetch("/api/public/drivers").then((r) => (r.ok ? r.json() : [])).then((d) => setDrivers(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
 
   const driverOptions = useMemo<SearchableOption[]>(() => {
     const names = new Map<string, string>();
@@ -146,7 +153,8 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
     if (!isSecurity) setDriverName(truck?.driverName || "");
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (force = false) => {
+    if (needDriver && !tripDriverId) { setError("Select the driver from the list."); return; }
     if (!truckId || !driverName || !status) {
       setError(isSecurity ? "Select vehicle, guard name and In / Out." : "Select vehicle, driver name and status.");
       return;
@@ -158,10 +166,12 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
       const response = await fetch("/api/public/truck-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(isSecurity ? { truckId, guardName: driverName, status, source: "security" } : { truckId, driverName, status }),
+        body: JSON.stringify(isSecurity ? { truckId, guardName: driverName, status, source: "security", driverUserId: needDriver ? tripDriverId : undefined, force } : { truckId, driverName, status }),
       });
       const data = await response.json().catch(() => ({}));
+      if (response.status === 409 && data.running) { setRunningWarn(data.error || "Trip already running."); return; }
       if (!response.ok) throw new Error(data.error || "Unable to update status.");
+      setRunningWarn("");
       setLastSaved(statusOptions.find((o) => o.value === status)?.label || status);
       setMessage("Vehicle status updated successfully.");
       setStatus("");
@@ -222,6 +232,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               <div>Vehicle: {vehicleText}</div>
               <div>{isSecurity ? "In / Out" : "Status"}: {lastSaved}</div>
               <div>{isSecurity ? "Guard" : "Driver"}: {driverName}</div>
+              {isSecurity && tripDriver && lastSaved.toUpperCase().includes("OUT") ? <div>Trip driver: {tripDriver}</div> : null}
             </div>
             <button type="button" onClick={() => { setDone(false); setMessage(""); setStatus(""); }} className="w-full rounded border-2 border-black bg-indigo-700 px-4 py-3 text-base font-black uppercase text-white hover:bg-indigo-800">New Entry</button>
           </div>
@@ -251,10 +262,23 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               </select>
             </label>
 
+            {needDriver && (
+              <div className="block space-y-2">
+                <span className={LABEL}>Driver for this trip *</span>
+                <SearchableDropdown label="" value={tripDriver} placeholder="Type to search driver" options={drivers.map((d) => ({ value: d.name, label: d.name }))} onChange={(v) => { setTripDriver(v); setRunningWarn(""); }} />
+                {tripDriver && !tripDriverId ? <div className="text-xs font-bold text-red-600">Pick a driver from the list.</div> : null}
+              </div>
+            )}
+            {runningWarn ? (
+              <div className="space-y-2 rounded border border-amber-600 bg-amber-50 p-3 text-sm font-bold text-amber-900">
+                <div>{runningWarn}</div>
+                <button type="button" onClick={() => void handleSubmit(true)} className="w-full rounded border-2 border-black bg-amber-500 px-3 py-2 font-black uppercase">Close old trip and assign</button>
+              </div>
+            ) : null}
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={saving || !truckId || !driverName || !status}
+              disabled={saving || !truckId || !driverName || !status || (needDriver && !tripDriverId)}
               className="flex w-full items-center justify-center gap-2 rounded border-2 border-black bg-indigo-700 px-4 py-4 text-lg font-black uppercase text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? <Spinner size={18} className="text-white" /> : null}
