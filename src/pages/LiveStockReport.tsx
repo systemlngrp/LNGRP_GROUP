@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { Columns3, Download, FileText, RefreshCw, Search, X } from "lucide-react";
+import { Columns3, FileSpreadsheet, FileText, Minus, Plus, RefreshCw, Search, X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
+import { Select } from "../components/Select";
 
 type Movement = { entity: string; id: string; date: string; kind: string; qty: number; ref?: string };
 type LiveRow = {
@@ -59,6 +60,8 @@ export function LiveStockReport() {
   const [stockFilter, setStockFilter] = useState<"all" | "in" | "zero" | "neg">("all");
   const [sort, setSort] = useState<{ key: ColKey; dir: 1 | -1 } | null>(null);
   const [showCols, setShowCols] = useState(false);
+  const [pageSize, setPageSize] = useState(50);
+  const [page, setPage] = useState(1);
   const [hidden, setHidden] = useState<ColKey[]>(() => { try { return JSON.parse(localStorage.getItem(HIDE_KEY) || "[]"); } catch { return []; } });
   const toggleCol = (k: ColKey) => setHidden((h) => { const n = h.includes(k) ? h.filter((x) => x !== k) : [...h, k]; try { localStorage.setItem(HIDE_KEY, JSON.stringify(n)); } catch { /* ignore */ } return n; });
   const cols = COLS.filter((c) => !hidden.includes(c.key));
@@ -95,6 +98,9 @@ export function LiveStockReport() {
     if (sort) { const c = COLS.find((x) => x.key === sort.key)!; return list.sort((a, b) => { const x = c.get(a), y = c.get(b); return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sort.dir; }); }
     return list.sort((a, b) => (a.live < 0 ? -1 : 0) - (b.live < 0 ? -1 : 0) || a.itemName.localeCompare(b.itemName));
   }, [data, tab, query, erpQ, party, stockFilter, onlyMoved, sort]);
+  useEffect(() => { setPage(1); }, [tab, query, erpQ, party, stockFilter, onlyMoved, sort, pageSize]);
+  const pages = pageSize ? Math.max(1, Math.ceil(rows.length / pageSize)) : 1;
+  const pageRows = pageSize ? rows.slice((page - 1) * pageSize, page * pageSize) : rows;
   const parties = useMemo(() => Array.from(new Set((data?.rows || []).filter((r) => r.itemType === tab).map((r) => r.company || "").filter(Boolean))).sort(), [data, tab]);
   const totalFor = (k: ColKey) => rows.reduce((t, r) => t + Number(COLS.find((c) => c.key === k)!.get(r) || 0), 0);
   const tabLabel = TABS.find((t) => t.key === tab)?.label || tab;
@@ -136,90 +142,86 @@ export function LiveStockReport() {
     [rows],
   );
 
+  const th = "border border-slate-400 px-2 py-2";
+  const td = "border border-slate-300 px-2 py-1.5";
   return (
-    <div className="space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-800">Live FG / PHP / Plate Stock</h1>
-          <p className="text-sm text-slate-500">
-            {data?.cutoff ? `FG: jobs from 17-Nov = printed − loaded − loading wastage; Opening = older stock from the physical count as on ${data.cutoff.asOn}, less what is loaded from it since.` : "No physical count cutoff has been set yet."}
-          </p>
+    <div className="space-y-3 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="mr-auto text-xl font-bold text-slate-800">Live FG / PHP / Plate Stock</h1>
+        <button onClick={() => void exportExcel()} className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700"><FileSpreadsheet className="h-4 w-4" /> Excel</button>
+        <button onClick={() => void exportPdf()} className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-rose-700"><FileText className="h-4 w-4" /> PDF</button>
+        <div className="relative">
+          <button onClick={() => setShowCols((v) => !v)} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50"><Columns3 className="h-4 w-4" /> Columns</button>
+          {showCols && <div className="absolute right-0 z-30 mt-1 w-52 rounded-md border border-slate-300 bg-white p-2 shadow-lg">{COLS.map((c) => <label key={c.key} className="flex items-center gap-2 py-0.5 text-sm"><input type="checkbox" checked={!hidden.includes(c.key)} onChange={() => toggleCol(c.key)} /> {c.label}</label>)}</div>}
         </div>
-        <a href="#/reports/live-stock/job-wise" className="ml-auto mr-2 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700">Job-wise FG Stock →</a>
-        <button onClick={() => void load()} className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50" disabled={loading}>
+        <a href="#/reports/live-stock/job-wise" className="rounded-md bg-sky-700 px-3 py-1.5 text-sm font-bold text-white hover:bg-sky-800">Job-wise FG</a>
+        <button onClick={() => void load()} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50" disabled={loading}>
           <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap gap-2">
         {TABS.map((item) => (
-          <button key={item.key} onClick={() => setTab(item.key)} className={`rounded-md px-3 py-1.5 text-sm font-medium ${tab === item.key ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
-            {item.label}
-          </button>
+          <button key={item.key} onClick={() => setTab(item.key)} className={`rounded-md px-4 py-1.5 text-sm font-bold ${tab === item.key ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{item.label}</button>
         ))}
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <button onClick={() => void exportExcel()} className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700"><Download className="h-4 w-4" /> Excel</button>
-          <button onClick={() => void exportPdf()} className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-rose-700"><FileText className="h-4 w-4" /> PDF</button>
-          <div className="relative">
-            <button onClick={() => setShowCols((v) => !v)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50"><Columns3 className="h-4 w-4" /> Columns</button>
-            {showCols && <div className="absolute right-0 z-20 mt-1 w-52 rounded-md border border-slate-300 bg-white p-2 shadow-lg">{COLS.map((c) => <label key={c.key} className="flex items-center gap-2 py-0.5 text-sm"><input type="checkbox" checked={!hidden.includes(c.key)} onChange={() => toggleCol(c.key)} /> {c.label}</label>)}</div>}
-          </div>
-        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-2">
-        <input value={erpQ} onChange={(event) => setErpQ(event.target.value)} placeholder="ERP" className="w-32 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
-        <div className="relative">
-          <Search className="absolute left-2 top-2 h-4 w-4 text-slate-400" />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Item name" className="rounded-md border border-slate-300 py-1.5 pl-8 pr-3 text-sm" />
-        </div>
-        <select value={party} onChange={(event) => setParty(event.target.value)} className="max-w-xs rounded-md border border-slate-300 px-2 py-1.5 text-sm"><option value="">All parties</option>{parties.map((p) => <option key={p} value={p}>{p}</option>)}</select>
-        <select value={stockFilter} onChange={(event) => setStockFilter(event.target.value as any)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"><option value="all">All stock</option><option value="in">In stock (&gt; 0)</option><option value="zero">Zero stock</option><option value="neg">Negative</option></select>
-        <label className="flex items-center gap-1 text-sm text-slate-600">
-          <input type="checkbox" checked={onlyMoved} onChange={(event) => setOnlyMoved(event.target.checked)} /> Only items with movement
-        </label>
-        <button onClick={clearFilters} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm hover:bg-slate-100"><X className="h-4 w-4" /> Clear filters</button>
+
+      <div className="grid grid-cols-1 items-center gap-2 rounded-md border border-slate-300 bg-slate-50 p-2 md:grid-cols-[130px_1fr_1.4fr_150px_auto_auto]">
+        <input value={erpQ} onChange={(event) => setErpQ(event.target.value)} placeholder="ERP" className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+        <div className="relative"><Search className="absolute left-2 top-2 h-4 w-4 text-slate-400" /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Item" className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-2 text-sm" /></div>
+        <Select compact value={party} onChange={setParty} options={[{ value: "", label: "All parties" }, ...parties.map((p) => ({ value: p, label: p }))]} placeholder="Party" />
+        <select value={stockFilter} onChange={(event) => setStockFilter(event.target.value as any)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"><option value="all">All stock</option><option value="in">In stock</option><option value="zero">Zero</option><option value="neg">Negative</option></select>
+        <label className="flex items-center gap-1 whitespace-nowrap text-sm text-slate-700"><input type="checkbox" checked={onlyMoved} onChange={(event) => setOnlyMoved(event.target.checked)} /> Only movement</label>
+        <button onClick={clearFilters} className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm hover:bg-slate-100"><X className="h-4 w-4" /> Clear</button>
       </div>
 
       {error && <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{error}</div>}
-      {totals.negative > 0 && <div className="rounded-md bg-red-50 p-2 text-sm text-red-700">{totals.negative} item(s) below zero — needs reconciliation (add an adjustment row in the physical count).</div>}
 
-      <div className="overflow-auto rounded-lg border border-slate-200 bg-white">
-        <table className="min-w-full text-sm">
-          <thead className="sticky top-0 bg-sky-700 text-left text-xs uppercase text-white">
+      <div className="overflow-x-auto rounded-md border border-slate-400 bg-white">
+        <table className="w-full min-w-[1100px] border-collapse text-sm">
+          <thead className="sticky top-0 z-10 bg-sky-800 text-left text-xs uppercase text-white">
             <tr>
-              {cols.map((c) => <th key={c.key} onClick={() => setSort((cur) => (cur?.key === c.key ? (cur.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 }))} className={`cursor-pointer select-none px-3 py-2 ${c.num ? "text-right" : ""}`}>{c.label}{sort?.key === c.key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</th>)}
+              <th className={`${th} w-12 text-center`}>#</th>
+              {cols.map((c) => <th key={c.key} onClick={() => setSort((cur) => (cur?.key === c.key ? (cur.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 }))} className={`${th} cursor-pointer select-none whitespace-nowrap ${c.num ? "text-right" : ""}`}>{c.label}{sort?.key === c.key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</th>)}
+              <th className={`${th} w-14 text-center`}>View</th>
             </tr>
           </thead>
           <tbody>
-            <tr className="border-b bg-indigo-50 font-semibold">
-              {cols.map((c, i) => <td key={c.key} className={`px-3 py-2 ${c.num ? "text-right" : ""}`}>{c.num ? fmt(totalFor(c.key)) : i === 0 ? `Total (${rows.length} items)` : ""}</td>)}
+            <tr className="bg-indigo-50 font-bold">
+              <td className={td} />
+              {cols.map((c, i) => <td key={c.key} className={`${td} ${c.num ? "text-right" : ""}`}>{c.num ? fmt(totalFor(c.key)) : i === 0 ? `Total (${rows.length})` : ""}</td>)}
+              <td className={td} />
             </tr>
-            {rows.map((row) => {
+            {pageRows.map((row, idx) => {
               const key = `${row.itemType}|${row.erp}`;
               const negative = row.live < 0;
+              const isOpen = open === key;
               return (
                 <Fragment key={key}>
-                  <tr className={`cursor-pointer border-b hover:bg-slate-50 ${negative ? "bg-red-50" : ""}`} onClick={() => setOpen(open === key ? "" : key)}>
+                  <tr className={`${negative ? "bg-red-50" : idx % 2 ? "bg-slate-50" : "bg-white"} hover:bg-sky-50`}>
+                    <td className={`${td} text-center text-slate-500`}>{(page - 1) * (pageSize || 0) + idx + 1}</td>
                     {cols.map((c) => {
                       const v = c.get(row);
-                      if (c.key === "live") return <td key={c.key} className={`px-3 py-1.5 text-right font-semibold ${negative ? "text-red-700" : "text-slate-800"}`}>{row.live.toLocaleString("en-IN", { maximumFractionDigits: 2 })}{negative && <span className="ml-1 text-xs font-normal">needs reconciliation</span>}</td>;
-                      return <td key={c.key} className={`px-3 py-1.5 ${c.num ? "text-right" : ""} ${c.key === "erp" ? "font-mono" : ""}`}>{c.num ? fmt(v as number) : (v as string) || (c.key === "erp" ? "(no ERP)" : "-")}</td>;
+                      if (c.key === "live") return <td key={c.key} className={`${td} text-right font-bold ${negative ? "text-red-700" : "text-slate-900"}`}>{row.live.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</td>;
+                      return <td key={c.key} className={`${td} ${c.num ? "text-right" : ""} ${c.key === "erp" ? "whitespace-nowrap font-mono font-bold" : ""}`}>{c.num ? fmt(v as number) : (v as string) || "-"}</td>;
                     })}
+                    <td className={`${td} text-center`}>
+                      <button onClick={() => setOpen(isOpen ? "" : key)} title={isOpen ? "Hide details" : "Show details"} className={`inline-flex h-7 w-7 items-center justify-center rounded border ${isOpen ? "border-rose-500 bg-rose-50 text-rose-700" : "border-sky-600 bg-sky-50 text-sky-700"}`}>{isOpen ? <Minus className="h-4 w-4" /> : <Plus className="h-4 w-4" />}</button>
+                    </td>
                   </tr>
-                  {open === key && (
-                    <tr className="border-b bg-slate-50">
-                      <td colSpan={cols.length} className="px-6 py-2">
-                        {row.movements.length === 0 ? (
-                          <span className="text-xs text-slate-500">No movement since the count.</span>
-                        ) : (
-                          <table className="text-xs">
+                  {isOpen && (
+                    <tr>
+                      <td colSpan={cols.length + 2} className="border border-slate-300 bg-slate-50 px-6 py-2">
+                        {row.movements.length === 0 ? <span className="text-xs text-slate-500">No movement.</span> : (
+                          <table className="border-collapse text-xs">
+                            <thead><tr className="bg-slate-200">{["Date", "Type", "Slip / Job", "Qty"].map((h) => <th key={h} className="border border-slate-300 px-2 py-1 text-left">{h}</th>)}</tr></thead>
                             <tbody>
                               {row.movements.map((movement, index) => (
                                 <tr key={`${movement.id}-${index}`}>
-                                  <td className="pr-4">{movement.date}</td>
-                                  <td className="pr-4">{KIND_LABEL[movement.kind] || movement.kind}</td>
-                                  <td className="pr-4">{movement.ref}</td>
-                                  <td className="text-right">{movement.kind === "dispatched" || movement.kind === "loadingWastage" ? "−" : "+"}{fmt(movement.qty)}</td>
+                                  <td className="border border-slate-300 px-2 py-1">{movement.date}</td>
+                                  <td className="border border-slate-300 px-2 py-1">{KIND_LABEL[movement.kind] || movement.kind}</td>
+                                  <td className="border border-slate-300 px-2 py-1">{movement.ref}</td>
+                                  <td className="border border-slate-300 px-2 py-1 text-right">{movement.kind === "dispatched" || movement.kind === "loadingWastage" ? "−" : "+"}{fmt(movement.qty)}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -233,6 +235,17 @@ export function LiveStockReport() {
             })}
           </tbody>
         </table>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-slate-600">Rows</span>
+        <select value={pageSize} onChange={(event) => setPageSize(Number(event.target.value))} className="rounded-md border border-slate-300 px-2 py-1">{[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}<option value={0}>All</option></select>
+        <span className="text-slate-600">{rows.length ? `${(page - 1) * (pageSize || rows.length) + 1}–${pageSize ? Math.min(page * pageSize, rows.length) : rows.length} of ${rows.length}` : "0 items"}</span>
+        <div className="ml-auto flex items-center gap-1">
+          <button disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded border border-slate-300 bg-white px-2 py-1 disabled:opacity-40">Prev</button>
+          {Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - page) <= 2).map((n, i, arr) => <Fragment key={n}>{i > 0 && n - arr[i - 1] > 1 ? <span className="px-1">…</span> : null}<button onClick={() => setPage(n)} className={`rounded border px-2 py-1 ${n === page ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white"}`}>{n}</button></Fragment>)}
+          <button disabled={page >= pages} onClick={() => setPage(page + 1)} className="rounded border border-slate-300 bg-white px-2 py-1 disabled:opacity-40">Next</button>
+        </div>
       </div>
     </div>
   );
