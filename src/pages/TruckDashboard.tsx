@@ -37,7 +37,8 @@ function Bars({ title, items, color = "#0369a1" }: { title: string; items: Array
 
 export function TruckDashboard({ reportCard = false }: { reportCard?: boolean }) {
   const { user } = useAuth();
-  const isDriver = user?.role === "TruckDriver";
+  const { hasAccess } = useAuth() as any;
+  const isDriver = user?.role === "TruckDriver" || (!!(user as any)?.isDriver && !(typeof hasAccess === "function" && hasAccess("/truck/dashboard")) && (user as any)?.role !== "Admin");
   const [from, setFrom] = useState(() => iso(new Date(Date.now() - 30 * 864e5)));
   const [to, setTo] = useState(() => iso(new Date()));
   const [driver, setDriver] = useState("");
