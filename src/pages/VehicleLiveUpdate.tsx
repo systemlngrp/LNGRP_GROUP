@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { CheckCircle, ChevronDown, RotateCcw } from "lucide-react";
 import { useData } from "../hooks/useData";
 import type { Company, Truck, TruckLiveStatus } from "../types";
-import { TRUCK_LIVE_STATUSES } from "../lib/truckStatus";
+import { TRUCK_LIVE_STATUSES, allowedStatusesFor } from "../lib/truckStatus";
+import { useAuth } from "../auth/AuthContext";
 import { Spinner } from "../components/Spinner";
 import { Select } from "../components/Select";
 
@@ -84,6 +85,7 @@ function SearchableDropdown({ label, value, placeholder, options, onChange }: Se
 }
 
 export function VehicleLiveUpdate() {
+  const { user: authUser } = useAuth();
   const [trucks] = useData<Truck>("trucks", []);
   const [companies] = useData<Company>("companies", []);
   const [truckId, setTruckId] = useState("");
@@ -195,7 +197,7 @@ export function VehicleLiveUpdate() {
               className="w-full rounded border-2 border-black bg-white px-4 py-4 text-base font-black uppercase focus:outline-none focus:ring-2 focus:ring-indigo-600"
             >
               <option value="">Select status</option>
-              {TRUCK_LIVE_STATUSES.map((status) => <option key={status} value={status}>{status}</option>)}
+              {allowedStatusesFor(authUser as any, TRUCK_LIVE_STATUSES).map((status) => <option key={status} value={status}>{status}</option>)}
             </select>
           </label>
 

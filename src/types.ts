@@ -922,6 +922,8 @@ export interface User {
   email?: string;
   password?: string;
   designation?: string;
+  /** Comma list of truck statuses this user may set (blank = all). */
+  allowedTruckStatuses?: string | null;
   role?: string;
   status?: "Active" | "Inactive";
   menuAccess?: string[];

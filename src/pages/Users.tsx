@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { TRUCK_LIVE_STATUSES } from "../lib/truckStatus";
 import { SPECIAL_PERMISSIONS, isSpecialPermissionKey } from "../lib/specialPermissions";
 import { useData } from "../hooks/useData";
 import { SALES_ADMIN_ONLY, SALES_ANALYSIS_PATH, useAuth } from "../auth/AuthContext";
@@ -129,6 +130,7 @@ export function Users() {
     role: SystemRole;
     status: "Active" | "Inactive";
     menuAccess: string[];
+    allowedTruckStatuses: string[];
   }>({
     userId: "",
     name: "",
@@ -140,6 +142,7 @@ export function Users() {
     role: "Employee",
     status: "Active",
     menuAccess: ["/"],
+    allowedTruckStatuses: [],
   });
 
   useEffect(() => {
@@ -151,7 +154,7 @@ export function Users() {
     setModalMode("create");
     setEditingId(null);
     setShowPassword(false);
-    setFormData({ userId: "", name: "", mobile: "", email: "", password: "", designation: "", dealingPerson: "", role: roleOptions[0] || "Employee", status: "Active", menuAccess: ["/"] });
+    setFormData({ userId: "", name: "", mobile: "", email: "", password: "", designation: "", dealingPerson: "", role: roleOptions[0] || "Employee", status: "Active", menuAccess: ["/"], allowedTruckStatuses: [] });
     setSelectedMachineIds([]);
     setIsFormOpen(true);
   };
@@ -213,6 +216,7 @@ export function Users() {
       role: user.role || "Employee",
       status: user.status || "Active",
       menuAccess: Array.isArray(user.menuAccess) ? user.menuAccess : ["/"],
+      allowedTruckStatuses: String((user as any).allowedTruckStatuses || "").split(",").map((x) => x.trim()).filter(Boolean),
     });
     setIsFormOpen(true);
   };
@@ -283,6 +287,7 @@ export function Users() {
         designation: formData.designation.trim() || null,
         dealingPerson: formData.role === "Admin" ? null : formData.dealingPerson.trim().toUpperCase() || null,
         menuAccess: formData.menuAccess,
+        allowedTruckStatuses: formData.allowedTruckStatuses.join(",") || null,
       };
       if (editingId && !String(payload.password || "").trim()) {
         delete payload.password;
@@ -557,6 +562,17 @@ export function Users() {
                 </select>
               </div>
             </div>
+
+            {formData.role !== "Admin" ? (
+              <div className="flex flex-col space-y-1 md:col-span-2">
+                <label className="font-bold text-black text-sm">Allowed Truck Statuses</label>
+                <div className="flex flex-wrap gap-2 rounded border-2 border-black p-2">
+                  <label className="flex items-center gap-1 text-xs font-bold"><input type="checkbox" disabled={isViewMode} checked={formData.allowedTruckStatuses.length === TRUCK_LIVE_STATUSES.length} onChange={(e) => setFormData({ ...formData, allowedTruckStatuses: e.target.checked ? [...TRUCK_LIVE_STATUSES] : [] })} /> Select all</label>
+                  {TRUCK_LIVE_STATUSES.map((st) => <label key={st} className="flex items-center gap-1 text-xs font-bold"><input type="checkbox" disabled={isViewMode} checked={formData.allowedTruckStatuses.includes(st)} onChange={(e) => setFormData({ ...formData, allowedTruckStatuses: e.target.checked ? [...formData.allowedTruckStatuses, st] : formData.allowedTruckStatuses.filter((x) => x !== st) })} /> {st}</label>)}
+                </div>
+                <p className="text-[11px] font-semibold text-slate-700">Only these appear in this user's truck Status drop-downs. None ticked = all statuses.</p>
+              </div>
+            ) : null}
 
             {formData.role !== "Admin" ? (
               <div className="flex flex-col space-y-1">

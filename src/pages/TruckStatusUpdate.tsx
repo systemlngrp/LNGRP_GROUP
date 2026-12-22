@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Building2, CheckCircle, Clock, Truck as TruckIcon, User } from "lucide-react";
 import type { Truck, TruckLiveStatus } from "../types";
-import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_DRIVER_UPDATE_STATUSES, TRUCK_STATUS_STYLES } from "../lib/truckStatus";
+import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_DRIVER_UPDATE_STATUSES, TRUCK_STATUS_STYLES, allowedStatusesFor } from "../lib/truckStatus";
 import { Spinner } from "../components/Spinner";
 import { useTrackPageLoading } from "../components/DataLoadingBoundary";
 import { useAuth } from "../auth/AuthContext";
@@ -113,7 +113,7 @@ export function TruckStatusUpdate() {
           <span className="text-xs font-black uppercase text-slate-600">Status</span>
           <select value={selectedStatus} onChange={(e) => { setSelectedStatus(e.target.value as TruckLiveStatus | ""); setMessage(""); }} disabled={!truckId} className="mt-1 w-full rounded border-2 border-black px-3 py-3 text-lg font-bold disabled:bg-slate-100">
             <option value="">-- Select status --</option>
-            {TRUCK_DRIVER_UPDATE_STATUSES.map((option) => <option key={option} value={option}>{option}</option>)}
+            {allowedStatusesFor(user as any, TRUCK_DRIVER_UPDATE_STATUSES).map((option) => <option key={option} value={option}>{option}</option>)}
           </select>
         </label>
         <button type="button" onClick={() => void handleSave()} disabled={!truckId || !selectedStatus || saving} className="w-full rounded border-2 border-black bg-blue-700 px-4 py-3 text-lg font-black uppercase text-white disabled:opacity-50">{saving ? "Saving..." : "Save"}</button>

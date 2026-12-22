@@ -55,3 +55,10 @@ export const TRUCK_ROW_COLORS: Record<string, string> = {
   "RETURNING": "#bbf7d0", "BILL PENDING": "#fecaca", "NOT UNLOADED": "#a5f3fc", "REJECTED": "#fca5a5", "BREAKDOWN": "#fdba74",
 };
 export function truckRowColor(status?: string | null) { return TRUCK_ROW_COLORS[String(status || "").trim().toUpperCase()] || ""; }
+
+/** Statuses this user may pick (Users master → Allowed truck statuses; empty = all). */
+export function allowedStatusesFor<T extends string>(user: { role?: string; allowedTruckStatuses?: string[] } | null | undefined, all: T[]): T[] {
+  const list = (user?.allowedTruckStatuses || []).map((x) => String(x).toUpperCase());
+  if (user?.role === "Admin" || !list.length) return all;
+  return all.filter((s) => list.includes(String(s).toUpperCase()));
+}

@@ -10,6 +10,8 @@ export type AuthUser = {
   status: "Active" | "Inactive";
   menuAccess: string[];
   truckId?: string | null;
+  isDriver?: boolean;
+  allowedTruckStatuses?: string[];
 };
 
 export type ActiveFirm = {
