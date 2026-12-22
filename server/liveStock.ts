@@ -157,8 +157,8 @@ export async function buildLiveStock(db: mysql.Pool) {
 
   // Item masters: ERP and names by id.
   const [npdRows] = await db.query("SELECT * FROM `npd`");
-  const [phpRows] = await db.query("SELECT id, itemId, erpItemCode, itemName FROM `php_item_master`");
-  const [plateRows] = await db.query("SELECT id, itemId, erpItemCode, itemName FROM `plate_item_master`");
+  const [phpRows] = await db.query("SELECT id, itemId, erpItemCode, itemName, masterItemNameErpCode FROM `php_item_master`");
+  const [plateRows] = await db.query("SELECT id, itemId, erpItemCode, itemName, masterItemNameErpCode FROM `plate_item_master`");
   const npdById = new Map<string, { erp: string; name: string }>();
   const companyByErp = new Map<string, string>();
   for (const row of npdRows as any[]) {
@@ -310,7 +310,14 @@ export async function buildLiveStock(db: mysql.Pool) {
   }
 
   const rows = computeLiveStock({ cutoff, openings, movements, jobOutputs, itemNames })
-    .map((row) => (row.itemType === "FG" ? { ...row, company: companyByErp.get(row.erp) || "" } : row));
+    .map((row) => {
+      if (row.itemType === "FG") return { ...row, company: companyByErp.get(row.erp) || "" };
+      // PHP / Plate: party of the box (master ERP) they belong to.
+      const master = (row.itemType === "PHP" ? phpRows : plateRows) as any[];
+      const hit = master.find((m) => s(m.erpItemCode) === row.erp);
+      const boxErp = (s(hit?.masterItemNameErpCode).match(/\d{8}/) || [""])[0];
+      return { ...row, company: boxErp ? companyByErp.get(boxErp) || "" : "" };
+    });
   return { cutoff: { asOn: cutoff.asOn, cutoffDate: cutoff.cutoffDate }, rows, context: { cutoff, erpFor, npdById, jobErp } };
 }
 

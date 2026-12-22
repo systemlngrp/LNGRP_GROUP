@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import { Columns3, Download, FileText, RefreshCw, Search, X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 
 type Movement = { entity: string; id: string; date: string; kind: string; qty: number; ref?: string };
@@ -7,6 +7,7 @@ type LiveRow = {
   itemType: "FG" | "PHP" | "PLATE";
   erp: string;
   itemName: string;
+  company?: string;
   opening: number;
   production: number;
   receiptPurchase: number;
@@ -30,6 +31,19 @@ const KIND_LABEL: Record<string, string> = {
   dispatched: "Loaded",
   loadingWastage: "Loading wastage",
 };
+type ColKey = "erp" | "party" | "item" | "opening" | "production" | "receipts" | "loaded" | "wastage" | "live";
+const COLS: Array<{ key: ColKey; label: string; num?: boolean; get: (r: LiveRow) => string | number }> = [
+  { key: "erp", label: "ERP", get: (r) => r.erp },
+  { key: "party", label: "Party Name", get: (r) => r.company || "" },
+  { key: "item", label: "Item", get: (r) => r.itemName },
+  { key: "opening", label: "Opening", num: true, get: (r) => r.opening },
+  { key: "production", label: "Production", num: true, get: (r) => r.production },
+  { key: "receipts", label: "Receipts", num: true, get: (r) => r.receiptPurchase + r.receiptRejection },
+  { key: "loaded", label: "Loaded", num: true, get: (r) => r.dispatched },
+  { key: "wastage", label: "Loading Wastage", num: true, get: (r) => r.loadingWastage },
+  { key: "live", label: "Live Stock", num: true, get: (r) => r.live },
+];
+const HIDE_KEY = "live-stock-hidden-cols";
 const fmt = (value: number) => (value ? value.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "-");
 
 export function LiveStockReport() {
@@ -40,6 +54,15 @@ export function LiveStockReport() {
   const [query, setQuery] = useState("");
   const [onlyMoved, setOnlyMoved] = useState(false);
   const [open, setOpen] = useState<string>("");
+  const [party, setParty] = useState("");
+  const [erpQ, setErpQ] = useState("");
+  const [stockFilter, setStockFilter] = useState<"all" | "in" | "zero" | "neg">("all");
+  const [sort, setSort] = useState<{ key: ColKey; dir: 1 | -1 } | null>(null);
+  const [showCols, setShowCols] = useState(false);
+  const [hidden, setHidden] = useState<ColKey[]>(() => { try { return JSON.parse(localStorage.getItem(HIDE_KEY) || "[]"); } catch { return []; } });
+  const toggleCol = (k: ColKey) => setHidden((h) => { const n = h.includes(k) ? h.filter((x) => x !== k) : [...h, k]; try { localStorage.setItem(HIDE_KEY, JSON.stringify(n)); } catch { /* ignore */ } return n; });
+  const cols = COLS.filter((c) => !hidden.includes(c.key));
+  const clearFilters = () => { setQuery(""); setErpQ(""); setParty(""); setStockFilter("all"); setOnlyMoved(false); setSort(null); };
 
   const load = async () => {
     setLoading(true);
@@ -61,12 +84,41 @@ export function LiveStockReport() {
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (data?.rows || [])
+    const e = erpQ.trim().toLowerCase();
+    const list = (data?.rows || [])
       .filter((row) => row.itemType === tab)
       .filter((row) => !onlyMoved || row.movements.length > 0)
-      .filter((row) => !q || row.erp.toLowerCase().includes(q) || row.itemName.toLowerCase().includes(q))
-      .sort((a, b) => (a.live < 0 ? -1 : 0) - (b.live < 0 ? -1 : 0) || a.itemName.localeCompare(b.itemName));
-  }, [data, tab, query, onlyMoved]);
+      .filter((row) => !q || row.itemName.toLowerCase().includes(q))
+      .filter((row) => !e || row.erp.toLowerCase().includes(e))
+      .filter((row) => !party || (row.company || "") === party)
+      .filter((row) => stockFilter === "all" || (stockFilter === "in" ? row.live > 0 : stockFilter === "zero" ? Math.abs(row.live) < 0.0001 : row.live < 0));
+    if (sort) { const c = COLS.find((x) => x.key === sort.key)!; return list.sort((a, b) => { const x = c.get(a), y = c.get(b); return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sort.dir; }); }
+    return list.sort((a, b) => (a.live < 0 ? -1 : 0) - (b.live < 0 ? -1 : 0) || a.itemName.localeCompare(b.itemName));
+  }, [data, tab, query, erpQ, party, stockFilter, onlyMoved, sort]);
+  const parties = useMemo(() => Array.from(new Set((data?.rows || []).filter((r) => r.itemType === tab).map((r) => r.company || "").filter(Boolean))).sort(), [data, tab]);
+  const totalFor = (k: ColKey) => rows.reduce((t, r) => t + Number(COLS.find((c) => c.key === k)!.get(r) || 0), 0);
+  const tabLabel = TABS.find((t) => t.key === tab)?.label || tab;
+  const stamp = () => new Date().toLocaleString("en-GB");
+  const exportExcel = async () => {
+    const XLSX = await import("xlsx");
+    const aoa: (string | number)[][] = [cols.map((c) => c.label)];
+    aoa.push(cols.map((c, i) => (c.num ? Math.round(totalFor(c.key) * 100) / 100 : i === 0 ? `TOTAL (${rows.length} items)` : "")));
+    for (const r of rows) aoa.push(cols.map((c) => c.get(r)));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = cols.map((c) => ({ wch: c.key === "item" || c.key === "party" ? 40 : 14 }));
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, tab);
+    XLSX.writeFile(wb, `Live_Stock_${tab}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+  const exportPdf = async () => {
+    const [{ default: JsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+    const doc = new JsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(13); doc.text(`Live Stock – ${tabLabel}`, 10, 12);
+    doc.setFontSize(8); doc.text(`Printed ${stamp()}  ·  ${rows.length} items`, 10, 17);
+    const total = cols.map((c, i) => (c.num ? fmt(totalFor(c.key)) : i === 0 ? "TOTAL" : ""));
+    autoTable(doc, { startY: 20, head: [cols.map((c) => c.label)], body: [total, ...rows.map((r) => cols.map((c) => { const v = c.get(r); return typeof v === "number" ? fmt(v) : v; }))], styles: { fontSize: 7, cellPadding: 1.2 }, headStyles: { fillColor: [3, 105, 161] },
+      columnStyles: Object.fromEntries(cols.map((c, i) => [i, { halign: c.num ? "right" : "left" }])), didParseCell: (d) => { if (d.section === "body" && d.row.index === 0) { d.cell.styles.fontStyle = "bold"; d.cell.styles.fillColor = [224, 231, 255]; } } });
+    doc.save(`Live_Stock_${tab}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  };
   const totals = useMemo(
     () =>
       rows.reduce(
@@ -105,13 +157,27 @@ export function LiveStockReport() {
             {item.label}
           </button>
         ))}
-        <div className="relative ml-auto">
-          <Search className="absolute left-2 top-2 h-4 w-4 text-slate-400" />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ERP or item" className="rounded-md border border-slate-300 py-1.5 pl-8 pr-3 text-sm" />
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <button onClick={() => void exportExcel()} className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700"><Download className="h-4 w-4" /> Excel</button>
+          <button onClick={() => void exportPdf()} className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-rose-700"><FileText className="h-4 w-4" /> PDF</button>
+          <div className="relative">
+            <button onClick={() => setShowCols((v) => !v)} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm hover:bg-slate-50"><Columns3 className="h-4 w-4" /> Columns</button>
+            {showCols && <div className="absolute right-0 z-20 mt-1 w-52 rounded-md border border-slate-300 bg-white p-2 shadow-lg">{COLS.map((c) => <label key={c.key} className="flex items-center gap-2 py-0.5 text-sm"><input type="checkbox" checked={!hidden.includes(c.key)} onChange={() => toggleCol(c.key)} /> {c.label}</label>)}</div>}
+          </div>
         </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-2">
+        <input value={erpQ} onChange={(event) => setErpQ(event.target.value)} placeholder="ERP" className="w-32 rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
+        <div className="relative">
+          <Search className="absolute left-2 top-2 h-4 w-4 text-slate-400" />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Item name" className="rounded-md border border-slate-300 py-1.5 pl-8 pr-3 text-sm" />
+        </div>
+        <select value={party} onChange={(event) => setParty(event.target.value)} className="max-w-xs rounded-md border border-slate-300 px-2 py-1.5 text-sm"><option value="">All parties</option>{parties.map((p) => <option key={p} value={p}>{p}</option>)}</select>
+        <select value={stockFilter} onChange={(event) => setStockFilter(event.target.value as any)} className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"><option value="all">All stock</option><option value="in">In stock (&gt; 0)</option><option value="zero">Zero stock</option><option value="neg">Negative</option></select>
         <label className="flex items-center gap-1 text-sm text-slate-600">
           <input type="checkbox" checked={onlyMoved} onChange={(event) => setOnlyMoved(event.target.checked)} /> Only items with movement
         </label>
+        <button onClick={clearFilters} className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm hover:bg-slate-100"><X className="h-4 w-4" /> Clear filters</button>
       </div>
 
       {error && <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{error}</div>}
@@ -119,27 +185,14 @@ export function LiveStockReport() {
 
       <div className="overflow-auto rounded-lg border border-slate-200 bg-white">
         <table className="min-w-full text-sm">
-          <thead className="sticky top-0 bg-slate-50 text-left text-xs uppercase text-slate-500">
+          <thead className="sticky top-0 bg-sky-700 text-left text-xs uppercase text-white">
             <tr>
-              <th className="px-3 py-2">ERP</th>
-              <th className="px-3 py-2">Item</th>
-              <th className="px-3 py-2 text-right">Opening</th>
-              <th className="px-3 py-2 text-right">Production</th>
-              <th className="px-3 py-2 text-right">Receipts</th>
-              <th className="px-3 py-2 text-right">Loaded</th>
-              <th className="px-3 py-2 text-right">Loading Wastage</th>
-              <th className="px-3 py-2 text-right">Live Stock</th>
+              {cols.map((c) => <th key={c.key} onClick={() => setSort((cur) => (cur?.key === c.key ? (cur.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 }))} className={`cursor-pointer select-none px-3 py-2 ${c.num ? "text-right" : ""}`}>{c.label}{sort?.key === c.key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</th>)}
             </tr>
           </thead>
           <tbody>
             <tr className="border-b bg-indigo-50 font-semibold">
-              <td className="px-3 py-2" colSpan={2}>Total ({rows.length} items)</td>
-              <td className="px-3 py-2 text-right">{fmt(totals.opening)}</td>
-              <td className="px-3 py-2 text-right">{fmt(totals.production)}</td>
-              <td className="px-3 py-2 text-right">{fmt(totals.receipt)}</td>
-              <td className="px-3 py-2 text-right">{fmt(totals.dispatched)}</td>
-              <td className="px-3 py-2 text-right">{fmt(totals.wastage)}</td>
-              <td className="px-3 py-2 text-right">{fmt(totals.live)}</td>
+              {cols.map((c, i) => <td key={c.key} className={`px-3 py-2 ${c.num ? "text-right" : ""}`}>{c.num ? fmt(totalFor(c.key)) : i === 0 ? `Total (${rows.length} items)` : ""}</td>)}
             </tr>
             {rows.map((row) => {
               const key = `${row.itemType}|${row.erp}`;
@@ -147,21 +200,15 @@ export function LiveStockReport() {
               return (
                 <Fragment key={key}>
                   <tr className={`cursor-pointer border-b hover:bg-slate-50 ${negative ? "bg-red-50" : ""}`} onClick={() => setOpen(open === key ? "" : key)}>
-                    <td className="px-3 py-1.5 font-mono">{row.erp || "(no ERP)"}</td>
-                    <td className="px-3 py-1.5">{row.itemName}</td>
-                    <td className="px-3 py-1.5 text-right">{fmt(row.opening)}</td>
-                    <td className="px-3 py-1.5 text-right">{fmt(row.production)}</td>
-                    <td className="px-3 py-1.5 text-right">{fmt(row.receiptPurchase + row.receiptRejection)}</td>
-                    <td className="px-3 py-1.5 text-right">{fmt(row.dispatched)}</td>
-                    <td className="px-3 py-1.5 text-right">{fmt(row.loadingWastage)}</td>
-                    <td className={`px-3 py-1.5 text-right font-semibold ${negative ? "text-red-700" : "text-slate-800"}`}>
-                      {row.live.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
-                      {negative && <span className="ml-1 text-xs font-normal">needs reconciliation</span>}
-                    </td>
+                    {cols.map((c) => {
+                      const v = c.get(row);
+                      if (c.key === "live") return <td key={c.key} className={`px-3 py-1.5 text-right font-semibold ${negative ? "text-red-700" : "text-slate-800"}`}>{row.live.toLocaleString("en-IN", { maximumFractionDigits: 2 })}{negative && <span className="ml-1 text-xs font-normal">needs reconciliation</span>}</td>;
+                      return <td key={c.key} className={`px-3 py-1.5 ${c.num ? "text-right" : ""} ${c.key === "erp" ? "font-mono" : ""}`}>{c.num ? fmt(v as number) : (v as string) || (c.key === "erp" ? "(no ERP)" : "-")}</td>;
+                    })}
                   </tr>
                   {open === key && (
                     <tr className="border-b bg-slate-50">
-                      <td colSpan={8} className="px-6 py-2">
+                      <td colSpan={cols.length} className="px-6 py-2">
                         {row.movements.length === 0 ? (
                           <span className="text-xs text-slate-500">No movement since the count.</span>
                         ) : (
