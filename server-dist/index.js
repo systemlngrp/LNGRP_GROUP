@@ -18194,7 +18194,10 @@ app.get("/api/public/trucks", async (_req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
-app.get("/api/public/parties", async (_req, res) => {
+app.get("/api/public/parties", async (req, res) => {
+    const reqUser = await getRequestUser(req);
+    if (!reqUser)
+        return res.status(401).json({ error: "Unauthorized" });
     const db = await getPool();
     if (!db)
         return res.status(500).json({ error: "DB connection not available" });
@@ -18206,7 +18209,10 @@ app.get("/api/public/parties", async (_req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
-app.get("/api/public/drivers", async (_req, res) => {
+app.get("/api/public/drivers", async (req, res) => {
+    const reqUser = await getRequestUser(req);
+    if (!reqUser)
+        return res.status(401).json({ error: "Unauthorized" });
     const db = await getPool();
     if (!db)
         return res.status(500).json({ error: "DB connection not available" });
@@ -18235,7 +18241,15 @@ app.post("/api/public/truck-status", async (req, res) => {
         return res.status(500).json({ error: "DB connection not available" });
     try {
         const isSecurity = String(req.body?.source || "") === "security";
-        const guard = String(req.body?.guardName || "").trim().slice(0, 80);
+        let guard = String(req.body?.guardName || "").trim().slice(0, 80);
+        if (isSecurity) {
+            const secUser = await getRequestUser(req);
+            if (!secUser)
+                return res.status(401).json({ error: "Please log in to use the Security Form." });
+            if (!hasPermission(secUser, "/security-vehicle"))
+                return res.status(403).json({ error: "You do not have access to the Security Form." });
+            guard = String(secUser.name || secUser.userId || guard).slice(0, 80);
+        }
         let assignedDriver = "";
         if (isSecurity && liveStatus === "IN-TRANSIT") {
             const driverUserId = String(req.body?.driverUserId || "").trim();
