@@ -991,6 +991,9 @@ function normalizeStringArray(raw) {
 // Owner, 22-Dec-2026: users whose designation is "Driver" sign in as truck drivers
 // (pick any truck, update status, see only their own report card).
 const DRIVER_MENU = ["/truck/status-update", "/truck/report-card"];
+// Owner, 22-Dec-2026: truck statuses a user may set (Users master). Empty = all.
+function parseAllowedStatuses(value) { return String(value || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean); }
+function statusAllowed(user, status) { const list = user?.allowedTruckStatuses || []; return user?.role === "Admin" || !list.length || list.includes(String(status).toUpperCase()); }
 function isDriverDesignation(value) { return String(value || "").trim().toLowerCase() === "driver"; }
 function normalizeUserRole(raw) {
     const role = String(raw || "Employee").trim();
@@ -1300,6 +1303,7 @@ app.post("/api/auth/login", async (req, res) => {
             // Owner, 22-Dec-2026: drivers keep every menu ticked in Users master, plus the driver pages.
             menuAccess: isDriverDesignation(row.designation) ? Array.from(new Set([...normalizeMenuAccess(row.menuAccess), ...DRIVER_MENU])) : normalizeMenuAccess(row.menuAccess),
             isDriver: isDriverDesignation(row.designation),
+            allowedTruckStatuses: parseAllowedStatuses(row.allowedTruckStatuses),
         };
         const token = signToken({ uid: user.id });
         setAuthCookie(res, token);
@@ -1315,6 +1319,7 @@ app.post("/api/auth/login", async (req, res) => {
                 menuAccess: user.menuAccess,
                 truckId: user.truckId,
                 isDriver: user.isDriver || false,
+                allowedTruckStatuses: user.allowedTruckStatuses || [],
             },
         });
     }
@@ -1339,6 +1344,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
             menuAccess: user.menuAccess,
             truckId: user.truckId,
             isDriver: user.isDriver || false,
+            allowedTruckStatuses: user.allowedTruckStatuses || [],
         });
     }
     catch (error) {
@@ -7128,6 +7134,7 @@ async function loadAuthUserByIdOnce(userId) {
         status: String(row.status || "Active") === "Inactive" ? "Inactive" : "Active",
         menuAccess: isDriverDesignation(row.designation) ? Array.from(new Set([...normalizeMenuAccess(row.menuAccess), ...DRIVER_MENU])) : normalizeMenuAccess(row.menuAccess),
         isDriver: isDriverDesignation(row.designation),
+        allowedTruckStatuses: parseAllowedStatuses(row.allowedTruckStatuses),
         dealingPerson: row.dealingPerson ? String(row.dealingPerson) : null,
         truckId: null,
     };
@@ -11545,6 +11552,7 @@ async function initDb(retries = 5) {
                 { table: "users", column: "email", type: "VARCHAR(255)" },
                 { table: "users", column: "password", type: "VARCHAR(255)" },
                 { table: "users", column: "designation", type: "VARCHAR(255)" },
+                { table: "users", column: "allowedTruckStatuses", type: "TEXT" },
                 { table: "users", column: "dealingPerson", type: "VARCHAR(50)" },
                 { table: "companies", column: "deviationAllowed", type: "DECIMAL(10,2)" },
                 { table: "companies", column: "toleranceAllowed", type: "DECIMAL(10,2)" },
@@ -18311,6 +18319,8 @@ app.post("/api/truck-live-update", async (req, res) => {
     const liveStatus = normalizeTruckLiveStatus(req.body?.liveStatus);
     if (!truckId || !liveStatus)
         return res.status(400).json({ error: "Vehicle and valid status are required" });
+    if (!statusAllowed(user, liveStatus))
+        return res.status(403).json({ error: `You are not allowed to set ${liveStatus}.` });
     const db = await getPool();
     if (!db)
         return res.status(500).json({ error: "DB connection not available" });
@@ -18377,6 +18387,8 @@ app.post("/api/truck-driver/status", async (req, res) => {
     if (!liveStatus) {
         return res.status(400).json({ error: "Invalid truck status" });
     }
+    if (!statusAllowed(user, liveStatus))
+        return res.status(403).json({ error: `You are not allowed to set ${liveStatus}.` });
     const db = await getPool();
     if (!db)
         return res.status(500).json({ error: "DB connection not available" });
