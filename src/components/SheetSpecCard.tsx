@@ -123,12 +123,12 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 44, c: 0, cs: 7, t: "PREPARED BY", fg: "#37761c", fs: 20 }, { r: 44, c: 7, cs: 6, t: "APPROVED BY", fg: "#37761c", fs: 20 },
   ];
 
-  const scale = 0.62; // sheet pt → screen px
+  const scale = 0.75; // sheet pt → screen px
   return (
     <div className="overflow-x-auto rounded border-2 border-black bg-white">
-      <div ref={captureRef} className="grid min-w-[1100px] bg-white" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${Math.max(14, Math.round(h * (i === 0 ? 0.6 : 0.85)))}px, auto)`).join(" ") }}>
+      <div ref={captureRef} className="grid min-w-[1200px] bg-white" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${i === 0 ? 120 : i === 3 || i === 21 || i === 37 ? 16 : 40}px, auto)`).join(" ") }}>
         {cells.map((cell, i) => (
-          <div key={i} className="flex items-center overflow-hidden border border-black px-1 py-0.5 font-bold leading-tight"
+          <div key={i} className="flex items-center overflow-hidden border border-black px-2 py-1.5 font-bold leading-tight"
             style={{ gridRow: `${cell.r} / span ${cell.rs || 1}`, gridColumn: `${cell.c + 1} / span ${cell.cs || 1}`, background: cell.bg || "#ffffff", color: cell.fg || "#000000", fontSize: `${Math.round((cell.fs || 12) * scale)}px`, justifyContent: cell.al === "left" ? "flex-start" : cell.al === "right" ? "flex-end" : "center", textAlign: cell.al || "center" }}>
             <span className="break-words">{cell.t}</span>
           </div>
