@@ -34,7 +34,8 @@ export function computeSpec(row: Record<string, any>, p0?: Partial<SpecParams>) 
   const add = ply === 3 ? p.odAdd3 : p.odAddOther;
   const L = n(row.lengthId), B = n(row.breadthId), H = n(row.heightId);
   const lo = L ? L + add : 0, bo = B ? B + add : 0, ho = H ? H + add : 0;
-  const flap = ply === 3 ? bo / 2 : bo / 2 + p.flapExtraOther;
+  // Flap gap (manual): positive gap reduces the flap, negative adds (sheet: flap − gap/2).
+  const flap = (ply === 3 ? bo / 2 : bo / 2 + p.flapExtraOther) - n(row.flapGap) / 2;
   const ups = n(row.ups || row.noOfUps);
   const reelInch = ((flap * 2 + ho) * ups + p.trimming) / 25.4;
   const reelCm = reelInch * 2.54;

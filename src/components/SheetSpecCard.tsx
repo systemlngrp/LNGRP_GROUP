@@ -19,9 +19,9 @@ const ROWS = [200, 54, 35, 21, 21, 21, 53, 49, 21, 21, 53, 38, 31, 39, 37, 33, 2
 
 type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; bg?: string; fg?: string; fs?: number; al?: "left" | "center" | "right" };
 
-export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl, params }: { params?: SpecParams; npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
+export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGapChange, preparedBy, captureRef, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl, params }: { params?: SpecParams; phps?: Row[]; plates?: Row[]; flapGap?: string; onFlapGapChange?: (v: string) => void; preparedBy?: string; captureRef?: React.Ref<HTMLDivElement>; npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
   const erp = pick(npd, "erp");
-  const k = computeSpec(npd, params);
+  const k = computeSpec({ ...npd, flapGap: flapGap ?? "" }, params);
   const r0 = (x: number) => (x ? fmt(x, 1) : "");
   const reelMm = num(pick(npd, "reelSize", "deckleSize"));
   const reelCm = Number.isFinite(reelMm) && reelMm ? reelMm / 10 : NaN;
@@ -29,11 +29,18 @@ export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemark
   const boxWt = num(pick(npd, "calculatedWeightPerBox", "standardWeightGms"));
   const ups = num(pick(npd, "ups", "noOfUps"));
   const c1 = pick(npd, "printingColour1"), c2 = pick(npd, "printingColour2");
-  const plateType = pick(plate, "typeOfPlate").toUpperCase();
-  const plateRows = ["V PLATE", "H PLATE", "Z PLATE", "U PLATE", "C PLATE", "GAP FILLER", "2 PLY LINER"];
-  const plateRowIdx = plateRows.findIndex((p) => plateType && (p.startsWith(plateType) || plateType.startsWith(p.split(" ")[0])));
-  const creaseCol = ["Z PLATE", "U PLATE", "O PLATE"].findIndex((p) => plateType && p.startsWith(plateType.split(" ")[0]));
-  const crCol = creaseCol >= 0 ? creaseCol : 0;
+  const plateList = (plates && plates.length ? plates : plate ? [plate] : []) as Row[];
+  const phpList = (phps && phps.length ? phps : php ? [php] : []) as Row[];
+  const slots: Array<{ label: string; p: Row | null }> = ["V PLATE", "H PLATE", "Z PLATE", "U PLATE", "C PLATE", "GAP FILLER", "2 PLY LINER"].map((label) => ({ label, p: null }));
+  const typeOf = (p: Row) => pick(p, "typeOfPlate").toUpperCase();
+  const extra: Row[] = [];
+  for (const p of plateList) {
+    const t = typeOf(p);
+    const slot = t ? slots.find((x) => !x.p && (x.label === t || x.label.startsWith(t.split(" ")[0] + " ") || x.label === t + " PLATE")) : undefined;
+    if (slot) slot.p = p; else extra.push(p);
+  }
+  for (const p of extra) { const slot = slots.find((x) => !x.p); if (slot) { slot.p = p; slot.label = typeOf(p) || "PLATE"; } else slots.push({ label: typeOf(p) || "PLATE", p }); }
+  const creaserPlate = (name: string) => plateList.find((p) => typeOf(p).startsWith(name)) || null;
   const issueDate = new Date().toLocaleDateString("en-GB");
 
   const L = "#d9d1e9"; // label lilac
@@ -43,10 +50,10 @@ export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemark
     { r: 1, c: 1, t: fileNo || "-", bg: "#d9ead3", fg: "#0000ff", fs: 32 },
     { r: 1, c: 2, cs: 6, t: <div className="flex flex-col items-center gap-2">{logoUrl ? <img src={logoUrl} alt="" className="max-h-24 object-contain" /> : null}<span>LAXMINARAYAN CORRUGATED BOARDS LLP.</span></div>, fs: 15 },
     { r: 1, c: 8, t: "Special Remarks", bg: "#fff1cc", fs: 18 },
-    { r: 1, c: 9, cs: 4, t: <div className="flex h-full w-full flex-col gap-1"><textarea value={specialRemarks} onChange={(e) => onRemarksChange(e.target.value)} placeholder="Type special remarks" className="min-h-20 w-full flex-1 resize-y rounded border border-slate-400 p-1 text-sm font-bold" /><div className="flex items-center justify-end gap-2 text-xs"><span className="font-semibold text-slate-600">{remarksStatus}</span><button type="button" onClick={onRemarksSave} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save</button></div></div>, fs: 14 },
+    { r: 1, c: 9, cs: 4, t: <div className="flex h-full w-full flex-col gap-1"><textarea value={specialRemarks} onChange={(e) => onRemarksChange(e.target.value)} placeholder="Type special remarks" className="min-h-20 w-full flex-1 resize-y rounded border border-slate-400 p-1 text-sm font-bold" /><div data-no-pdf="1" className="flex items-center justify-end gap-2 text-xs"><span className="font-semibold text-slate-600">{remarksStatus}</span><button type="button" onClick={onRemarksSave} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save</button></div></div>, fs: 14 },
     { r: 2, c: 0, cs: 4, t: <span>Sample No.- <span style={{ color: "#0000ff" }}>{sampleNo || "-"}</span></span>, bg: "#fff1cc", fs: 21, al: "left" },
     { r: 2, c: 4, t: "ERP-", fs: 32 },
-    { r: 2, c: 5, cs: 3, t: erp, fg: "#3c4043", fs: 32 },
+    { r: 2, c: 5, cs: 3, t: erp, fg: "#000000", fs: 48 },
     { r: 2, c: 8, t: "ISSUE DATE :", bg: "#fff1cc", fs: 15 },
     { r: 2, c: 9, cs: 4, t: issueDate, bg: "#fff1cc", fs: 18 },
     { r: 3, c: 0, cs: 2, t: "" },
@@ -85,42 +92,41 @@ export function SheetSpecCard({ npd, php, plate, fileNo, sampleNo, specialRemark
     { r: 23, c: 0, cs: 2, t: "PHP", bg: "#ffff00", fs: 24 }, { r: 23, c: 2, cs: 2, t: "", bg: "#ffff00" }, { r: 23, c: 4, cs: 9, t: "PLATE", bg: "#7f6000", fg: "#ffffff", fs: 24 },
     { r: 24, c: 0, t: "LENGTH", bg: "#a2c4c9", fs: 20 }, { r: 24, c: 1, t: "WIDTH", bg: "#a2c4c9", fs: 20 }, { r: 24, c: 2, cs: 2, t: "HEIGHT", bg: "#a2c4c9", fs: 20 },
     ...(["PLATE TYPE", "ERP", "LENGTH", "WIDTH", "PLY", "FLUTE", "BS", "QTY/BOX"] as const).map((h, i) => ({ r: 24, c: i === 0 ? 4 : i === 1 ? 5 : i + 5, cs: i === 1 ? 2 : 1, t: h, bg: "#f1c131", fs: i < 2 ? 14 : 20 }) as C),
-    { r: 25, rs: 2, c: 0, t: pick(php, "length"), fs: 20 }, { r: 25, rs: 2, c: 1, t: pick(php, "breadth", "width"), fs: 20 }, { r: 25, rs: 2, c: 2, cs: 2, t: pick(php, "height"), fs: 20 },
-    ...plateRows.map((p, i) => {
+    { r: 25, rs: 2, c: 0, t: pick(phpList[0], "length"), fs: 20 }, { r: 25, rs: 2, c: 1, t: pick(phpList[0], "breadth", "width"), fs: 20 }, { r: 25, rs: 2, c: 2, cs: 2, t: pick(phpList[0], "height"), fs: 20 },
+    ...slots.slice(0, 7).map(({ label, p: pl }, i) => {
       const r = 25 + i;
-      const own = i === plateRowIdx;
       return [
-        { r, c: 4, t: p, bg: "#ffd966", fs: 15 },
-        { r, c: 5, cs: 2, t: own ? pick(plate, "erpItemCode", "erp") : "", bg: "#d9d9d9", fs: 15 },
-        ...[pick(plate, "length"), pick(plate, "breadth", "width"), pick(plate, "noOfPly"), pick(plate, "fluteType"), pick(plate, "brustingStrengthReq"), pick(plate, "numberOfSetsPerBox")].map((v, j) => ({ r, c: 7 + j, t: own ? v : "", fs: 15 }) as C),
+        { r, c: 4, t: label, bg: "#ffd966", fs: 15 },
+        { r, c: 5, cs: 2, t: pick(pl, "erpItemCode", "erp"), bg: "#d9d9d9", fs: 20 },
+        ...[pick(pl, "length"), pick(pl, "breadth", "width"), pick(pl, "noOfPly"), pick(pl, "fluteType"), pick(pl, "brustingStrengthReq"), pick(pl, "numberOfSetsPerBox")].map((v, j) => ({ r, c: 7 + j, t: v, fs: 15 }) as C),
       ] as C[];
     }).flat(),
-    { r: 27, c: 0, cs: 4, t: "", bg: "#76a5ae" },
-    { r: 28, c: 0, cs: 2, t: "NO.OF PLY", bg: "#a2c4c9", fs: 18 }, { r: 28, c: 2, cs: 2, t: pick(php, "noOfPly"), fs: 18 },
-    { r: 29, c: 0, cs: 2, t: "BS(BURSTING STRENGTH)", bg: "#a2c4c9", fs: 18 }, { r: 29, c: 2, cs: 2, t: pick(php, "brustingStrengthReq"), fs: 18 },
-    { r: 30, rs: 2, c: 0, cs: 2, t: "HOLES (LENGTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 30, rs: 2, c: 2, cs: 2, t: pick(php, "holesOrientationL", "numberOfHolesInPhp"), fs: 18 },
-    { r: 32, c: 0, cs: 2, t: "HOLES (WIDTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 32, c: 2, cs: 2, t: pick(php, "holesOrientationW"), fs: 18 }, { r: 32, c: 4, cs: 9, t: "CREASER", bg: "#d4a6bd", fs: 20 },
-    { r: 33, c: 0, cs: 2, t: "QTY/BOX", bg: "#a2c4c9", fs: 18 }, { r: 33, c: 2, cs: 2, t: pick(php, "numberOfSetsPerBox"), fs: 18 },
+    { r: 27, c: 0, cs: 4, t: phpList.length ? `PHP ERP: ${phpList.map((x) => pick(x, "erpItemCode", "erp")).filter(Boolean).join(", ")}` : "", bg: "#76a5ae", fs: 20 },
+    { r: 28, c: 0, cs: 2, t: "NO.OF PLY", bg: "#a2c4c9", fs: 18 }, { r: 28, c: 2, cs: 2, t: pick(phpList[0], "noOfPly"), fs: 18 },
+    { r: 29, c: 0, cs: 2, t: "BS(BURSTING STRENGTH)", bg: "#a2c4c9", fs: 18 }, { r: 29, c: 2, cs: 2, t: pick(phpList[0], "brustingStrengthReq"), fs: 18 },
+    { r: 30, rs: 2, c: 0, cs: 2, t: "HOLES (LENGTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 30, rs: 2, c: 2, cs: 2, t: pick(phpList[0], "holesOrientationL", "numberOfHolesInPhp"), fs: 18 },
+    { r: 32, c: 0, cs: 2, t: "HOLES (WIDTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 32, c: 2, cs: 2, t: pick(phpList[0], "holesOrientationW"), fs: 18 }, { r: 32, c: 4, cs: 9, t: "CREASER", bg: "#d4a6bd", fs: 20 },
+    { r: 33, c: 0, cs: 2, t: "QTY/BOX", bg: "#a2c4c9", fs: 18 }, { r: 33, c: 2, cs: 2, t: pick(phpList[0], "numberOfSetsPerBox"), fs: 18 },
     { r: 33, c: 4, cs: 3, t: "CREASING POINT", bg: "#ead1dc", fs: 20 }, { r: 33, c: 7, cs: 2, t: "Z PLATE", bg: "#ead1dc", fs: 20 }, { r: 33, c: 9, cs: 2, t: "U PLATE", bg: "#ead1dc", fs: 20 }, { r: 33, c: 11, cs: 2, t: "O PLATE", bg: "#ead1dc", fs: 20 },
-    ...([["FLUTE TYPE", pick(php, "fluteType"), "1st CREASING AT", "creasor1"], ["FLUTE DIRECTION", pick(php, "fluteDirection"), "2nd CREASING AT", "creasor2"], ["REMARKS", pick(php, "remarks"), "3rd CREASING AT", "creasor3"]] as const).flatMap(([l, v, cl, ck], i) => [
+    ...([["FLUTE TYPE", pick(phpList[0], "fluteType"), "1st CREASING AT", "creasor1"], ["FLUTE DIRECTION", pick(phpList[0], "fluteDirection"), "2nd CREASING AT", "creasor2"], ["REMARKS", pick(phpList[0], "remarks"), "3rd CREASING AT", "creasor3"]] as const).flatMap(([l, v, cl, ck], i) => [
       { r: 34 + i, c: 0, cs: 2, t: l, bg: "#a2c4c9", fs: 18 }, { r: 34 + i, c: 2, cs: 2, t: v, fs: 18 }, { r: 34 + i, c: 4, cs: 3, t: cl, bg: "#ead1dc", fs: 20 },
-      ...[0, 1, 2].map((k) => ({ r: 34 + i, c: 7 + k * 2, cs: 2, t: k === crCol ? pick(plate, ck) : "", fs: 18 }) as C),
+      ...[0, 1, 2].map((k) => ({ r: 34 + i, c: 7 + k * 2, cs: 2, t: pick(creaserPlate(["Z", "U", "O"][k]), ck), fs: 18 }) as C),
     ] as C[]),
     { r: 37, c: 0, cs: 13, t: "PHP DIAGRAM", fs: 20 },
     { r: 38, c: 0, cs: 13, t: "" },
     // Footer
-    { r: 39, c: 0, cs: 2, t: "REMARK", fs: 27 }, { r: 39, c: 2, cs: 9, t: <span className="whitespace-pre-wrap">{pick(npd, "remarks", "remark")}</span>, fs: 15, al: "left" }, { r: 39, c: 11, t: "FLAP GAP", bg: "#ffff00", fg: "#0000ff", fs: 14 }, { r: 39, c: 12, t: pick(npd, "flapGap"), bg: "#00ffff", fg: "#0000ff", fs: 14 },
+    { r: 39, c: 0, cs: 2, t: "REMARK", fs: 27 }, { r: 39, c: 2, cs: 9, t: <span className="whitespace-pre-wrap">{pick(npd, "remarks", "remark")}</span>, fs: 15, al: "left" }, { r: 39, c: 11, t: "FLAP GAP", bg: "#ffff00", fg: "#0000ff", fs: 14 }, { r: 39, c: 12, t: <input value={flapGap ?? ""} onChange={(e) => onFlapGapChange?.(e.target.value)} placeholder="0" inputMode="decimal" className="w-full bg-transparent text-center font-bold outline-none" />, bg: "#00ffff", fg: "#0000ff", fs: 18 },
     { r: 40, c: 0, cs: 2, t: "Revision", fs: 18 }, { r: 40, rs: 2, c: 2, cs: 5, t: "Description of revision", fs: 20 }, { r: 40, rs: 2, c: 7, cs: 6, t: "Reason for Revision", fs: 20 },
     { r: 41, c: 0, t: "No.", fs: 18 }, { r: 41, c: 1, t: "Date", fs: 18 },
     { r: 42, c: 0, t: "4", fs: 15 }, { r: 42, c: 1, t: "25/02/2026", fs: 15 }, { r: 42, c: 2, cs: 5, t: "Auto calculated sheet weight, BS, B.Gsm added", fs: 15, al: "left" }, { r: 42, c: 7, cs: 6, t: "For better accuracy.", fs: 15 },
-    { r: 43, c: 0, cs: 2, t: "" }, { r: 43, c: 2, cs: 5, t: "" }, { r: 43, c: 7, cs: 6, t: approvedBy, fg: "#0070c0", fs: 15 },
-    { r: 44, c: 0, cs: 2, t: "PREPARED BY", fs: 20 }, { r: 44, c: 2, cs: 5, t: "" }, { r: 44, c: 7, cs: 6, t: "APPROVED BY", fg: "#37761c", fs: 20 },
+    { r: 43, c: 0, cs: 7, t: preparedBy || pick(npd, "preparedBy") || "Atwa Rahman", fg: "#0070c0", fs: 18 }, { r: 43, c: 7, cs: 6, t: "Pinaki Ghosh", fg: "#0070c0", fs: 18 },
+    { r: 44, c: 0, cs: 7, t: "PREPARED BY", fg: "#37761c", fs: 20 }, { r: 44, c: 7, cs: 6, t: "APPROVED BY", fg: "#37761c", fs: 20 },
   ];
 
   const scale = 0.62; // sheet pt → screen px
   return (
     <div className="overflow-x-auto rounded border-2 border-black bg-white">
-      <div className="grid min-w-[1100px]" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${Math.max(14, Math.round(h * (i === 0 ? 0.6 : 0.85)))}px, auto)`).join(" ") }}>
+      <div ref={captureRef} className="grid min-w-[1100px] bg-white" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${Math.max(14, Math.round(h * (i === 0 ? 0.6 : 0.85)))}px, auto)`).join(" ") }}>
         {cells.map((cell, i) => (
           <div key={i} className="flex items-center overflow-hidden border border-black px-1 py-0.5 font-bold leading-tight"
             style={{ gridRow: `${cell.r} / span ${cell.rs || 1}`, gridColumn: `${cell.c + 1} / span ${cell.cs || 1}`, background: cell.bg || "#ffffff", color: cell.fg || "#000000", fontSize: `${Math.round((cell.fs || 12) * scale)}px`, justifyContent: cell.al === "left" ? "flex-start" : cell.al === "right" ? "flex-end" : "center", textAlign: cell.al || "center" }}>

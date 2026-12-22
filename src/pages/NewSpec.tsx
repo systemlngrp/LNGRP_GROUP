@@ -44,6 +44,10 @@ export function NewSpec() {
   const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all" });
   const [specialRemarkRecords, , , remarkApi] = useData<SpecialRemarkRecord>("special_remark_records", [], { firmScope: "all" });
   const [sampleNo, setSampleNo] = useState("");
+  const [flapGap, setFlapGap] = useState("");
+  const [phpList, setPhpList] = useState<Row[]>([]);
+  const [plateList, setPlateList] = useState<Row[]>([]);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const [specParams, setSpecParams] = useState<SpecParams | undefined>();
   useEffect(() => { void loadSpecParams().then((r) => setSpecParams(r.params)); }, []);
   const [remarkStatus, setRemarkStatus] = useState("");
@@ -95,6 +99,12 @@ export function NewSpec() {
       const npdRow = item as unknown as Row;
       const nextPhp = (findLinkedItemByErp(phpItems as any, normalizedErp)?.raw || null) as Row | null;
       const nextPlate = (findLinkedItemByErp(plateItems as any, normalizedErp)?.raw || null) as Row | null;
+      const master8 = (v: unknown) => String(v ?? "").match(/\d{8}/)?.[0] || "";
+      const linked = (rows: any[]) => rows.filter((r) => master8(r.masterItemNameErpCode) === normalizedErp || text(r.masterErp) === normalizedErp);
+      const allPhp = linked(phpRows); const allPlate = linked(plateRows);
+      setPhpList(allPhp.length ? allPhp : nextPhp ? [nextPhp] : []);
+      setPlateList(allPlate.length ? allPlate : nextPlate ? [nextPlate] : []);
+      setFlapGap("");
       const qc = [...qcUpdates].filter((r: any) => (text(r.npdId) && text(r.npdId) === text(npdRow.id)) || text(r.erpNo).toLowerCase() === normalizedErp.toLowerCase())
         .sort((a: any, b: any) => text(b.updateTimestamp || b.updatedAt).localeCompare(text(a.updateTimestamp || a.updatedAt)))[0] as any;
       const zone = text(qc?.zoneNo);
@@ -140,7 +150,20 @@ export function NewSpec() {
     void showSpec(matchedErp, true);
   }, [authLoading, npdItems, queryErp]);
 
-  const downloadSpec = () => { if (!downloadUrl) return; const link = document.createElement("a"); link.href = downloadUrl; link.download = downloadName; link.click(); };
+  const downloadSpec = async () => {
+    const el = cardRef.current;
+    if (!el) { if (!downloadUrl) return; const link = document.createElement("a"); link.href = downloadUrl; link.download = downloadName; link.click(); return; }
+    setStatus("generating");
+    try {
+      const [{ default: html2canvas }, { default: JsPDF }] = await Promise.all([import("html2canvas"), import("jspdf")]);
+      const canvas = await html2canvas(el, { scale: 2, backgroundColor: "#ffffff", ignoreElements: (node) => (node as HTMLElement).dataset?.noPdf === "1", windowWidth: Math.max(1100, el.scrollWidth) });
+      const pdf = new JsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+      const pw = 200, ph = 287; let w = pw, h = (canvas.height * pw) / canvas.width;
+      if (h > ph) { h = ph; w = (canvas.width * ph) / canvas.height; }
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.92), "JPEG", (210 - w) / 2, 5, w, h);
+      pdf.save(downloadName);
+    } catch (e) { console.error(e); setMessage("Unable to make the PDF."); } finally { setStatus("idle"); }
+  };
   const issueDate = new Date().toLocaleDateString("en-GB");
   const colours = selected ? [value(selected, "printingColour1"), value(selected, "printingColour2")].filter((item) => item !== "-").join(" / ") || "-" : "-";
   const layerRows = selected ? [
@@ -153,8 +176,8 @@ export function NewSpec() {
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-8 text-black">
     <div className="border-b-2 border-black pb-4"><h2 className="text-xl font-black uppercase tracking-tight">New Spec</h2></div>
-    <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={downloadSpec} disabled={!downloadUrl || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}</section>
-    {selected ? <SheetSpecCard params={specParams} npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
+    <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={() => void downloadSpec()} disabled={!downloadUrl || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}</section>
+    {selected ? <SheetSpecCard captureRef={cardRef} phps={phpList} plates={plateList} flapGap={flapGap} onFlapGapChange={setFlapGap} params={specParams} npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
       if (!specialRemarks.trim()) return setRemarkStatus("Type a remark first");
       setRemarkStatus("Saving...");
       try { await remarkApi.addItem({ id: crypto.randomUUID(), npdId: text(selected.id), erpCode: text(selected.erp), itemName: text(selected.itemName || selected.name), specialRemarks: specialRemarks.trim(), emailAddress: "", updatedBy: approvedBy, updateDate: new Date().toISOString().slice(0, 10), updateTimestamp: new Date().toISOString() } as any); setRemarkStatus("Saved"); }
