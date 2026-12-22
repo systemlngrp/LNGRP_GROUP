@@ -377,6 +377,7 @@ const truckItems: NavItem[] = [
   { name: "Truck Status", href: "/reports/truck-status", icon: Truck },
   { name: "Vehicle Live Update", href: "/truck/live-update", icon: Activity },
   { name: "Driver Form", href: "/driver-status", icon: ClipboardList },
+  { name: "Truck Dashboard", href: "/truck/dashboard", icon: FileText },
   { name: "Truck Logs", href: "/truck/logs", icon: FileText },
 ];
 const securityGatePassItems: NavItem[] = [
@@ -638,7 +639,7 @@ export function Sidebar({ isOpen, onClose, isCollapsed }: SidebarProps) {
         {
           section: "Truck",
           color: "bg-blue-700",
-          items: [{ name: "Truck Status Update", href: "/truck/status-update", icon: Truck }],
+          items: [{ name: "Truck Status Update", href: "/truck/status-update", icon: Truck }, { name: "My Report Card", href: "/truck/report-card", icon: FileText }],
         },
       ];
     }

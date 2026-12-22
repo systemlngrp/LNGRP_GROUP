@@ -1025,6 +1025,11 @@ function normalizeStringArray(raw: unknown): string[] {
   return [];
 }
 
+// Owner, 22-Dec-2026: users whose designation is "Driver" sign in as truck drivers
+// (pick any truck, update status, see only their own report card).
+const DRIVER_MENU = ["/truck/status-update", "/truck/report-card"];
+function isDriverDesignation(value: unknown) { return String(value || "").trim().toLowerCase() === "driver"; }
+
 function normalizeUserRole(raw: unknown): AuthUser["role"] {
   const role = String(raw || "Employee").trim();
   if (!role) return "Employee";
@@ -1118,7 +1123,7 @@ async function pendingClosurePlanDateError(db: any, data: any): Promise<string> 
 function hasPermission(user: AuthUser, required: string) {
   if (user.role === "Admin") return true;
   if (user.status !== "Active") return false;
-  if (user.role === "TruckDriver") return required === "/truck/status-update";
+  if (user.role === "TruckDriver") return DRIVER_MENU.includes(required);
   const list = user.menuAccess || [];
   if (list.includes("*")) return true;
   if (required === "/material-movement/reel-transfer" && list.includes("/material-movement/issue")) return true;
@@ -1328,9 +1333,9 @@ app.post("/api/auth/login", async (req, res) => {
       userId: String(row.userId || ""),
       name: String(row.name || ""),
       email: row.email ? String(row.email) : null,
-      role: normalizeUserRole(row.role),
+      role: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? "TruckDriver" : normalizeUserRole(row.role),
       status,
-      menuAccess: normalizeMenuAccess(row.menuAccess),
+      menuAccess: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? DRIVER_MENU : normalizeMenuAccess(row.menuAccess),
     };
 
     const token = signToken({ uid: user.id });
@@ -7273,9 +7278,9 @@ async function loadAuthUserByIdOnce(userId: string): Promise<AuthUser | null> {
     userId: String(row.userId || ""),
     name: String(row.name || ""),
     email: row.email ? String(row.email) : null,
-    role: normalizeUserRole(row.role),
+    role: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? "TruckDriver" : normalizeUserRole(row.role),
     status: String(row.status || "Active") === "Inactive" ? "Inactive" : "Active",
-    menuAccess: normalizeMenuAccess(row.menuAccess),
+    menuAccess: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? DRIVER_MENU : normalizeMenuAccess(row.menuAccess),
     dealingPerson: row.dealingPerson ? String(row.dealingPerson) : null,
     truckId: null,
   };
@@ -18651,8 +18656,17 @@ app.post("/api/truck-live-update", async (req, res) => {
     return res.status(500).json({ error: (error as Error).message });
   }
 });
+app.get("/api/truck-driver/trucks", async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user || user.role !== "TruckDriver") return res.status(403).json({ error: "Forbidden" });
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  const [rows] = await db.query("SELECT id, truckNo, liveStatus, statusUpdatedAt FROM `trucks` ORDER BY truckNo");
+  return res.json({ trucks: rows });
+});
 app.get("/api/truck-driver/status", async (req, res) => {
   const user = await getRequestUser(req);
+  if (user && user.role === "TruckDriver" && !user.truckId) user.truckId = String(req.query.truckId || "").trim() || null;
   if (!user || user.role !== "TruckDriver" || !user.truckId) return res.status(403).json({ error: "Forbidden" });
 
   const db = await getPool();
@@ -18675,6 +18689,7 @@ app.get("/api/truck-driver/status", async (req, res) => {
 
 app.post("/api/truck-driver/status", async (req, res) => {
   const user = await getRequestUser(req);
+  if (user && user.role === "TruckDriver" && !user.truckId) user.truckId = String(req.body?.truckId || "").trim() || null;
   if (!user || user.role !== "TruckDriver" || !user.truckId) return res.status(403).json({ error: "Forbidden" });
 
   const liveStatus = normalizeTruckLiveStatus(req.body?.liveStatus);
@@ -18690,6 +18705,7 @@ app.post("/api/truck-driver/status", async (req, res) => {
       truckId: user.truckId,
       liveStatus,
       statusUpdatedBy: user.userId || user.name || "Truck Driver",
+      driverName: user.name || user.userId || "",
       updateSource: "TruckDriver",
       sourceRefType: "Truck Driver Update",
       sourceRefId: user.truckId,
@@ -18705,6 +18721,69 @@ app.post("/api/truck-driver/status", async (req, res) => {
     console.error("[TRUCK_DRIVER] status update failed:", error);
     return res.status(500).json({ error: (error as Error).message });
   }
+});
+// Owner, 22-Dec-2026: Truck dashboard / driver report card. Trip = LOADING … until the truck is EMPTY again.
+// Working hours = first to last status update a driver made on a day. A driver only ever gets their own data.
+app.get("/api/truck-dashboard", async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user) return res.status(401).json({ error: "Unauthorized" });
+  const isDriver = user.role === "TruckDriver";
+  if (!isDriver && !hasPermission(user, "/truck/dashboard") && !hasPermission(user, "/truck/logs")) return res.status(403).json({ error: "Forbidden" });
+  const db = await getPool();
+  if (!db) return res.status(500).json({ error: "DB connection not available" });
+  try {
+    await ensureTruckStatusLogTable(db);
+    const from = String(req.query.from || "").slice(0, 10) || "2000-01-01";
+    const to = String(req.query.to || "").slice(0, 10) || "2999-12-31";
+    const [rows] = await db.query("SELECT truckId, truckNo, liveStatus, statusUpdatedAt, statusUpdatedBy, updateSource, invoiceNo, partyName, driverName FROM `truck_status_logs` WHERE statusUpdatedAt >= ? AND statusUpdatedAt < ? ORDER BY truckId, statusUpdatedAt", [`${from}T00:00:00`, `${to}T23:59:59.999Z`]);
+    const logs = rows as any[];
+    const me = isDriver ? String(user.name || user.userId || "").trim().toLowerCase() : "";
+    const meId = isDriver ? String(user.userId || "").trim().toLowerCase() : "";
+    const driverOf = (l: any) => String(l.updateSource === "TruckDriver" ? (l.driverName || l.statusUpdatedBy) : (l.driverName || "")).trim();
+    const isMine = (l: any) => { const d = driverOf(l).toLowerCase(); const b = String(l.statusUpdatedBy || "").trim().toLowerCase(); return !!d && (d === me || b === meId); };
+    // trips per truck
+    const trips: any[] = [];
+    const byTruck = new Map<string, any[]>();
+    for (const l of logs) { const k = String(l.truckId); if (!byTruck.has(k)) byTruck.set(k, []); byTruck.get(k)!.push(l); }
+    for (const list of byTruck.values()) {
+      let cur: any = null;
+      for (const l of list) {
+        const st = String(l.liveStatus || "").toUpperCase();
+        if (st === "LOADING" && !cur) cur = { truckNo: l.truckNo, start: l.statusUpdatedAt, end: "", parties: new Set<string>(), invoices: new Set<string>(), drivers: new Map<string, number>(), breakdown: 0, statuses: [] as string[] };
+        if (!cur) continue;
+        cur.statuses.push(st);
+        if (l.partyName) String(l.partyName).split(/\s*,\s*/).forEach((p: string) => p && cur.parties.add(p));
+        if (l.invoiceNo) cur.invoices.add(String(l.invoiceNo));
+        const d = driverOf(l); if (d) cur.drivers.set(d, (cur.drivers.get(d) || 0) + 1);
+        if (st === "BREAKDOWN") cur.breakdown++;
+        if (st === "EMPTY") { cur.end = l.statusUpdatedAt; trips.push(cur); cur = null; }
+      }
+      if (cur) trips.push(cur);
+    }
+    const outTrips = trips.map((t) => {
+      const driver = [...t.drivers.entries()].sort((a: any, b: any) => b[1] - a[1])[0]?.[0] || "";
+      const hours = t.end ? (new Date(t.end).getTime() - new Date(t.start).getTime()) / 3600000 : null;
+      return { truckNo: t.truckNo, driver, start: t.start, end: t.end, hours: hours == null ? null : Math.round(hours * 10) / 10, parties: [...t.parties], invoices: [...t.invoices], breakdowns: t.breakdown, complete: !!t.end };
+    }).filter((t) => !isDriver || t.driver.toLowerCase() === me);
+    // working hours per driver per day
+    const days = new Map<string, { driver: string; day: string; first: string; last: string; updates: number; trucks: Set<string> }>();
+    for (const l of logs) {
+      if (l.updateSource !== "TruckDriver") continue;
+      if (isDriver && !isMine(l)) continue;
+      const d = driverOf(l); if (!d) continue;
+      const day = String(l.statusUpdatedAt).slice(0, 10); const k = `${d}|${day}`;
+      const e = days.get(k) || { driver: d, day, first: l.statusUpdatedAt, last: l.statusUpdatedAt, updates: 0, trucks: new Set<string>() };
+      if (l.statusUpdatedAt < e.first) e.first = l.statusUpdatedAt; if (l.statusUpdatedAt > e.last) e.last = l.statusUpdatedAt;
+      e.updates++; e.trucks.add(String(l.truckNo)); days.set(k, e);
+    }
+    const outDays = [...days.values()].map((e) => ({ driver: e.driver, day: e.day, first: e.first, last: e.last, hours: Math.round(((new Date(e.last).getTime() - new Date(e.first).getTime()) / 3600000) * 10) / 10, updates: e.updates, trucks: [...e.trucks] }));
+    const names = new Set<string>([...outTrips.map((t) => t.driver), ...outDays.map((d) => d.driver)].filter(Boolean));
+    const drivers = [...names].map((name) => {
+      const tr = outTrips.filter((t) => t.driver === name); const dy = outDays.filter((d) => d.driver === name);
+      return { driver: name, trips: tr.filter((t) => t.complete).length, openTrips: tr.filter((t) => !t.complete).length, destinations: [...new Set(tr.flatMap((t) => t.parties))], hours: Math.round(dy.reduce((a, d) => a + d.hours, 0) * 10) / 10, days: dy.length, trucks: [...new Set([...tr.map((t) => t.truckNo), ...dy.flatMap((d) => d.trucks)])], breakdowns: tr.reduce((a, t) => a + t.breakdowns, 0) };
+    }).sort((a, b) => b.trips - a.trips);
+    return res.json({ self: isDriver ? (user.name || user.userId) : null, drivers, trips: outTrips, days: outDays });
+  } catch (error) { return res.status(500).json({ error: (error as Error).message }); }
 });
 app.get("/api/truck-status-logs", async (req, res) => {
   const user = await getRequestUser(req);

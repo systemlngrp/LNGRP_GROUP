@@ -271,6 +271,7 @@ const PhysicalStockSessions = lazy(() => import("./pages/PhysicalStockSessions")
 const PhysicalStockExcessReport = lazy(() => import("./pages/PhysicalStockVarianceReports").then((module) => ({ default: module.PhysicalStockExcessReport })));
 const PhysicalStockShortageReport = lazy(() => import("./pages/PhysicalStockVarianceReports").then((module) => ({ default: module.PhysicalStockShortageReport })));
 const TruckStatusUpdate = lazy(() => import("./pages/TruckStatusUpdate").then((module) => ({ default: module.TruckStatusUpdate })));
+const TruckDashboard = lazy(() => import("./pages/TruckDashboard").then((module) => ({ default: module.TruckDashboard })));
 const TruckLogs = lazy(() => import("./pages/TruckLogs").then((module) => ({ default: module.TruckLogs })));
 import { PublicDriverStatus } from "./pages/PublicDriverStatus";
 const VehicleLiveUpdate = lazy(() => import("./pages/VehicleLiveUpdate").then((module) => ({ default: module.VehicleLiveUpdate })));
@@ -334,6 +335,8 @@ export default function App() {
           <Route index element={<HomeRedirect />} />
           <Route path="plant-head" element={<PlantHeadUnified />} />
           <Route path="truck/status-update" element={<TruckStatusUpdate />} />
+          <Route path="truck/dashboard" element={<TruckDashboard />} />
+          <Route path="truck/report-card" element={<TruckDashboard reportCard />} />
           <Route path="truck/live-update" element={<VehicleLiveUpdate />} />
           <Route path="truck/logs" element={<TruckLogs />} />
           

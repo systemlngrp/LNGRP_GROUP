@@ -47,3 +47,10 @@ export function formatTruckDuration(iso?: string | null, nowMs = Date.now()) {
 export function formatTruckDateTime(iso?: string | null) {
   return formatDate(iso);
 }
+
+// Owner, 22-Dec-2026: whole-row colour by truck status (EMPTY green, BREAKDOWN red).
+export const TRUCK_ROW_COLORS: Record<string, string> = {
+  "EMPTY": "#bbf7d0", "LOADING": "#fef08a", "IN-TRANSIT": "#bfdbfe", "REPORTED TO PARTY": "#e9d5ff", "UNLOADING": "#fed7aa",
+  "RETURNING": "#a5f3fc", "BILL PENDING": "#fbcfe8", "NOT UNLOADED": "#fde68a", "REJECTED": "#fca5a5", "BREAKDOWN": "#f87171",
+};
+export function truckRowColor(status?: string | null) { return TRUCK_ROW_COLORS[String(status || "").trim().toUpperCase()] || ""; }

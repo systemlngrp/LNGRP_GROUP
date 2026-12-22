@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Building2, CheckCircle, Clock, Phone, Truck as TruckIcon, User } from "lucide-react";
+import { Building2, CheckCircle, Clock, Truck as TruckIcon, User } from "lucide-react";
 import type { Truck, TruckLiveStatus } from "../types";
 import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_DRIVER_UPDATE_STATUSES, TRUCK_STATUS_STYLES } from "../lib/truckStatus";
 import { Spinner } from "../components/Spinner";
 import { useTrackPageLoading } from "../components/DataLoadingBoundary";
+import { useAuth } from "../auth/AuthContext";
 
 function getDriverSelectableStatus(value?: string | null): TruckLiveStatus | "" {
   const status = normalizeTruckStatus(value);
@@ -13,6 +14,7 @@ function getDriverSelectableStatus(value?: string | null): TruckLiveStatus | "" 
 const PARTY_VISIBLE_STATUSES = new Set<TruckLiveStatus>(["LOADING", "IN-TRANSIT", "REPORTED TO PARTY", "UNLOADING"]);
 
 export function TruckStatusUpdate() {
+  const { user } = useAuth();
   const [truck, setTruck] = useState<Truck | null>(null);
   const [selectedStatus, setSelectedStatus] = useState<TruckLiveStatus | "">("");
   const [loading, setLoading] = useState(true);
@@ -20,6 +22,10 @@ export function TruckStatusUpdate() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [now, setNow] = useState(Date.now());
+  // Drivers (users with designation "Driver") pick the truck they are running.
+  const [truckId, setTruckId] = useState<string>(() => { try { return localStorage.getItem("driver-truck-id") || ""; } catch { return ""; } });
+  const [trucks, setTrucks] = useState<Array<{ id: string; truckNo: string; liveStatus?: string }>>([]);
+  const chooseTruck = (id: string) => { setTruckId(id); try { localStorage.setItem("driver-truck-id", id); } catch { /* ignore */ } };
 
   const authHeaders = useMemo(() => {
     const token = window.localStorage.getItem("authToken") || "";
@@ -29,7 +35,8 @@ export function TruckStatusUpdate() {
   const fetchStatus = async (background = false) => {
     try {
       if (!background) setLoading(true);
-      const response = await fetch("/api/truck-driver/status", { headers: authHeaders });
+      if (!truckId) { setTruck(null); return; }
+      const response = await fetch(`/api/truck-driver/status?truckId=${encodeURIComponent(truckId)}`, { headers: authHeaders });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
         throw new Error(data.error || "Unable to load truck status.");
@@ -49,6 +56,9 @@ export function TruckStatusUpdate() {
   useTrackPageLoading(loading, error || null, () => void fetchStatus());
 
   useEffect(() => {
+    void fetch("/api/truck-driver/trucks", { headers: authHeaders }).then((r) => (r.ok ? r.json() : { trucks: [] })).then((d) => setTrucks(d.trucks || [])).catch(() => undefined);
+  }, []);
+  useEffect(() => {
     void fetchStatus();
     const refreshId = window.setInterval(() => void fetchStatus(true), 30000);
     const tickId = window.setInterval(() => setNow(Date.now()), 1000);
@@ -56,7 +66,7 @@ export function TruckStatusUpdate() {
       window.clearInterval(refreshId);
       window.clearInterval(tickId);
     };
-  }, []);
+  }, [truckId]);
 
   const handleSave = async () => {
     if (!selectedStatus) return;
@@ -67,7 +77,7 @@ export function TruckStatusUpdate() {
       const response = await fetch("/api/truck-driver/status", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ liveStatus: selectedStatus }),
+        body: JSON.stringify({ liveStatus: selectedStatus, truckId }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Unable to update truck status.");
@@ -98,6 +108,16 @@ export function TruckStatusUpdate() {
           <h2 className="text-xl font-black uppercase tracking-tight text-black">Truck Status Update</h2>
         </div>
       </div>
+      {trucks.length > 0 && (
+        <label className="block rounded border-2 border-black bg-white p-3">
+          <span className="text-xs font-black uppercase text-slate-600">Select your truck</span>
+          <select value={truckId} onChange={(e) => chooseTruck(e.target.value)} className="mt-1 w-full rounded border-2 border-black px-3 py-3 text-lg font-bold">
+            <option value="">-- Select truck --</option>
+            {trucks.map((t) => <option key={t.id} value={t.id}>{t.truckNo}{t.liveStatus ? ` (${t.liveStatus})` : ""}</option>)}
+          </select>
+        </label>
+      )}
+      {!truckId ? <div className="rounded border border-amber-500 bg-amber-50 p-3 font-bold text-amber-800">Select a truck to update its status.</div> : null}
 
       {error ? <div className="rounded border border-red-700 bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</div> : null}
       {message ? <div className="rounded border border-emerald-700 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{message}</div> : null}
@@ -110,8 +130,7 @@ export function TruckStatusUpdate() {
 
         <div className="grid grid-cols-1 gap-0 divide-y divide-black md:grid-cols-2 md:divide-x md:divide-y-0">
           <Info label="Vehicle No." value={truck?.truckNo || "-"} icon={<TruckIcon size={18} />} />
-          <Info label="Driver" value={truck?.driverName || "-"} icon={<User size={18} />} />
-          <Info label="Mobile" value={truck?.mobileNo || "-"} icon={<Phone size={18} />} />
+          <Info label="Driver" value={user?.name || user?.userId || "-"} icon={<User size={18} />} />
           <Info label="Duration" value={formatTruckDuration(truck?.statusUpdatedAt, now)} icon={<Clock size={18} />} />
         </div>
 

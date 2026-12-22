@@ -9,7 +9,7 @@ import { useClientPagination } from "../hooks/useClientPagination";
 import type { Truck, TruckStatusLog } from "../types";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { matchesTableSearch, rowSearchText, searchWords } from "../lib/tableSearch";
-import { normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES } from "../lib/truckStatus";
+import { normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES, truckRowColor } from "../lib/truckStatus";
 
 const SOURCE_OPTIONS = [
   { value: "TruckDriver", label: "Truck Login" },
@@ -253,7 +253,7 @@ export function TruckLogs() {
                   <td colSpan={isAdmin ? 9 : 8} className="px-6 py-8 text-center text-sm font-bold text-slate-500">{loading ? "Loading..." : "No status logs found."}</td>
                 </tr>
               ) : paginatedItems.map(({ log, status, when, source }) => (
-                <tr key={log.id} className="hover:bg-slate-50">
+                <tr key={log.id} style={{ background: truckRowColor(status) || undefined }}>
                   <td className={`${TD} whitespace-nowrap font-black uppercase text-blue-800`}>{log.truckNo}</td>
                   <td className={`${TD} text-center`}>{badge(status)}</td>
                   <td className={`${TD} whitespace-nowrap font-semibold`}>{when.text}</td>

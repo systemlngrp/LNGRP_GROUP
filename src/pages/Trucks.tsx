@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { truckRowColor } from "../lib/truckStatus";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
@@ -48,7 +49,7 @@ export function Trucks() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!truckNo.trim() || !driverName.trim()) return;
+    if (!truckNo.trim()) return;
     if (!categoryId) {
       alert("Select the Truck Category.");
       return;
@@ -201,33 +202,6 @@ export function Trucks() {
               />
             </div>
             <div className="flex flex-col space-y-1">
-              <label htmlFor="driverName" className="font-bold text-black text-sm uppercase">
-                Driver Name <span className="text-red-500">*</span>
-              </label>
-              <input
-                id="driverName"
-                type="text"
-                value={driverName}
-                onChange={(e) => setDriverName(e.target.value)}
-                required
-                className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
-              />
-            </div>
-            <div className="flex flex-col space-y-1">
-              <label htmlFor="mobileNo" className="font-bold text-black text-sm uppercase">
-                Mobile No.
-              </label>
-              <input
-                id="mobileNo"
-                type="tel"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                value={mobileNo}
-                onChange={(e) => setMobileNo(e.target.value.replace(/\D/g, ""))}
-                className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
-              />
-            </div>
-            <div className="flex flex-col space-y-1">
               <label htmlFor="gpsLink" className="font-bold text-black text-sm uppercase">
                 GPS Link
               </label>
@@ -300,7 +274,6 @@ export function Trucks() {
       <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || typeFilter || driverFilter || categoryFilter)} onClear={() => { setSearchTerm(""); setTypeFilter(""); setDriverFilter(""); setCategoryFilter(""); }}>
         <SelectFilter label="Truck Type" value={typeFilter} onChange={setTypeFilter} options={[{ value: "Internal", label: "Internal" }, { value: "External", label: "External" }]} />
         <SelectFilter label="Category" value={categoryFilter} onChange={setCategoryFilter} options={[...categories.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).map((category) => ({ value: category.id, label: category.name })), { value: "__none", label: "No category" }]} />
-        <SelectFilter label="Driver" value={driverFilter} onChange={setDriverFilter} options={toFilterOptions(trucks.map((truck) => String(truck.driverName || "").trim().toUpperCase()))} />
       </ReportFilterBox>
 
       {deleteError ? (
@@ -321,8 +294,7 @@ export function Trucks() {
                     <div className="flex justify-between items-start">
                         <div className="space-y-1">
                             <div className="text-sm font-bold text-indigo-600">{truck.truckNo}</div>
-                            <div className="text-sm font-bold">{truck.driverName.toUpperCase()}</div>
-                            <div className="text-xs text-slate-600">{truck.mobileNo || "-"}</div>
+
                             <div className="text-xs font-bold text-black">Type: {truck.truckType || "External"}</div>
                             <div className="text-xs font-bold text-black">Category: {categoryName(truck.categoryId) || "Not set"}</div>
                             <div className="text-xs font-bold text-black">Loadings: {loadingCount}</div>
@@ -355,8 +327,7 @@ export function Trucks() {
             <tr className="divide-x divide-black">
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black">SL No</th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Truck No" sortKey="truckNo" sort={sort} onToggle={toggleSort} align="left" /></th>
-              <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Driver Name" sortKey="driverName" sort={sort} onToggle={toggleSort} align="left" /></th>
-              <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Mobile No." sortKey="mobileNo" sort={sort} onToggle={toggleSort} align="left" /></th>
+              <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black">Status</th>
               <th className="px-6 py-3 text-center text-sm font-bold text-black uppercase border border-black">GPS Link</th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Truck Type" sortKey="truckType" sort={sort} onToggle={toggleSort} align="left" /></th>
               <th className="px-6 py-3 text-left text-sm font-bold text-black uppercase border border-black"><SortHeader label="Category" sortKey="category" sort={sort} onToggle={toggleSort} align="left" /></th>
@@ -367,7 +338,7 @@ export function Trucks() {
           <tbody className="divide-y divide-black bg-white">
             {filteredTrucks.length === 0 ? (
               <tr>
-                <td colSpan={9} className="px-6 py-8 text-center text-black font-medium tracking-wide">
+                <td colSpan={8} className="px-6 py-8 text-center text-black font-medium tracking-wide">
                   {isLoading ? <div className="flex justify-center"><Spinner /></div> : 'No trucks found. Click "Add New Truck" to create one.'}
                 </td>
               </tr>
@@ -375,11 +346,10 @@ export function Trucks() {
               sortedTruckRows.map((truck, index) => {
                 const loadingCount = loadingCountByTruckId.get(truck.id) || 0;
                 return (
-                <tr key={truck.id} className="hover:bg-slate-50 transition-colors divide-x divide-black">
+                <tr key={truck.id} style={{ background: truckRowColor(truck.liveStatus) || undefined }} className="transition-colors divide-x divide-black">
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{index + 1}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.truckNo}</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-black border border-black">{truck.driverName.toUpperCase()}</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-black border border-black">{truck.mobileNo || "-"}</td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.liveStatus || "EMPTY"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-center text-sm border border-black">{truck.gpsLink ? <a href={truck.gpsLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700">Open GPS</a> : "-"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.truckType || "External"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-black border border-black">{categoryName(truck.categoryId) || <span className="font-bold text-amber-700">Not set</span>}</td>
