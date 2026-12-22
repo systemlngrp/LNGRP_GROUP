@@ -343,6 +343,7 @@ export default function App() {
           <Route path="plant-head" element={<PlantHeadUnified />} />
           <Route path="truck/status-update" element={<TruckStatusUpdate />} />
           <Route path="truck/dashboard" element={<TruckDashboard />} />
+          <Route path="truck/report-card" element={<TruckDashboard reportCard />} />
           <Route path="truck/live-update" element={<VehicleLiveUpdate />} />
           <Route path="truck/logs" element={<TruckLogs />} />
           

@@ -38,7 +38,7 @@ type AuthContextValue = {
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-const TRUCK_DRIVER_ALLOWED_PATHS = ["/truck/status-update"];
+const TRUCK_DRIVER_ALLOWED_PATHS = ["/truck/status-update", "/truck/report-card"];
 const ACTIVE_FIRM_STORAGE_KEY = "activeFirm";
 
 function normalizeActiveFirm(raw: unknown): ActiveFirm | null {
