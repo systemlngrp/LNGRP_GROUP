@@ -18218,6 +18218,23 @@ app.get("/api/public/parties", async (req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
+// Owner, 22-Dec-2026: the truck last assigned (by security) to the signed-in driver.
+app.get("/api/driver/last-truck", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        await ensureDriverAssignments(db);
+        const [rows] = await db.query("SELECT truckId, truckNo, assignedAt, endedAt FROM `truck_driver_assignments` WHERE driverUserId = ? OR LOWER(TRIM(driverName)) = LOWER(TRIM(?)) ORDER BY assignedAt DESC LIMIT 1", [user.id, user.name || ""]);
+        return res.json(rows[0] || null);
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.get("/api/public/drivers", async (req, res) => {
     const reqUser = await getRequestUser(req);
     if (!reqUser)
