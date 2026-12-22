@@ -990,7 +990,7 @@ function normalizeStringArray(raw) {
 }
 // Owner, 22-Dec-2026: users whose designation is "Driver" sign in as truck drivers
 // (pick any truck, update status, see only their own report card).
-const DRIVER_MENU = ["/truck/status-update", "/truck/report-card"];
+const DRIVER_MENU = ["/truck/status-update"];
 // Owner, 22-Dec-2026: truck statuses a user may set (Users master). Empty = all.
 function parseAllowedStatuses(value) { return String(value || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean); }
 function statusAllowed(user, status) { const list = user?.allowedTruckStatuses || []; return user?.role === "Admin" || !list.length || list.includes(String(status).toUpperCase()); }
