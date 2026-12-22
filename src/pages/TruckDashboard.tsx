@@ -1,7 +1,7 @@
 // Owner, 22-Dec-2026: Logistics dashboard (Admin: all drivers / trucks) and Driver Report Card (driver: only themselves).
 // Trip = LOADING until the truck is EMPTY again; working hours = first to last status update a driver made that day.
 import { useEffect, useMemo, useState } from "react";
-import { FileSpreadsheet, FileText, RefreshCw, Search } from "lucide-react";
+import { Eye, EyeOff, FileSpreadsheet, FileText, RefreshCw, Search } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { Select } from "../components/Select";
 import { truckRowColor } from "../lib/truckStatus";
@@ -43,6 +43,8 @@ export function TruckDashboard({ reportCard = false }: { reportCard?: boolean })
   const [driver, setDriver] = useState("");
   const [truck, setTruck] = useState("");
   const [q, setQ] = useState("");
+  const [showTiles, setShowTiles] = useState(() => { try { return localStorage.getItem("truck-dash-tiles") !== "0"; } catch { return true; } });
+  const toggleTiles = () => setShowTiles((v) => { try { localStorage.setItem("truck-dash-tiles", v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   const [data, setData] = useState<{ drivers: DriverSum[]; trips: Trip[]; days: Day[]; fleet?: Fleet[]; self: string | null } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -120,12 +122,14 @@ export function TruckDashboard({ reportCard = false }: { reportCard?: boolean })
         <div style={{ minWidth: 180 }}><Select compact value={truck} onChange={setTruck} options={truckOptions} placeholder="Truck No." /></div>
         <div className="relative"><Search className="absolute left-2 top-2 h-4 w-4 text-slate-400" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Party / invoice" className="rounded border border-slate-300 py-1.5 pl-8 pr-2 text-sm" /></div>
         <span style={{ flex: 1 }} />
+        <button onClick={toggleTiles} title={showTiles ? "Hide tiles" : "Show tiles"} style={{ width: "auto" }} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold">{showTiles ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />} {showTiles ? "Hide tiles" : "Show tiles"}</button>
         <button onClick={() => void exportExcel()} style={{ width: "auto" }} className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white"><FileSpreadsheet className="h-4 w-4" /> Excel</button>
         <button onClick={() => void exportPdf()} style={{ width: "auto" }} className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-sm font-bold text-white"><FileText className="h-4 w-4" /> PDF</button>
         <button onClick={() => void load()} style={{ width: "auto" }} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh</button>
       </div>
       {error && <div className="rounded bg-red-50 p-3 text-sm text-red-700">{error}</div>}
 
+      {showTiles && (<>
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
         {card("Trips done", kpi.trips, "bg-emerald-50")}
         {card("Running now", kpi.running, "bg-yellow-50")}
@@ -151,6 +155,7 @@ export function TruckDashboard({ reportCard = false }: { reportCard?: boolean })
         {!isDriver ? <Bars title="Trips by driver" items={byDriver} color="#4f46e5" /> : <Bars title="My hours per day" items={days.slice().sort((a, b) => a.day.localeCompare(b.day)).slice(-14).map((d) => [d.day.slice(5), d.hours] as [string, number])} color="#4f46e5" />}
         <Bars title="Top destinations" items={byDest} color="#059669" />
       </div>
+      </>)}
 
       {!isDriver && (<>
         <h2 className="pt-2 text-base font-bold">Driver ranking</h2>
