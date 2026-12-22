@@ -1295,9 +1295,11 @@ app.post("/api/auth/login", async (req, res) => {
             userId: String(row.userId || ""),
             name: String(row.name || ""),
             email: row.email ? String(row.email) : null,
-            role: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? "TruckDriver" : normalizeUserRole(row.role),
+            role: normalizeUserRole(row.role),
             status,
-            menuAccess: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? DRIVER_MENU : normalizeMenuAccess(row.menuAccess),
+            // Owner, 22-Dec-2026: drivers keep every menu ticked in Users master, plus the driver pages.
+            menuAccess: isDriverDesignation(row.designation) ? Array.from(new Set([...normalizeMenuAccess(row.menuAccess), ...DRIVER_MENU])) : normalizeMenuAccess(row.menuAccess),
+            isDriver: isDriverDesignation(row.designation),
         };
         const token = signToken({ uid: user.id });
         setAuthCookie(res, token);
@@ -1312,6 +1314,7 @@ app.post("/api/auth/login", async (req, res) => {
                 status: user.status,
                 menuAccess: user.menuAccess,
                 truckId: user.truckId,
+                isDriver: user.isDriver || false,
             },
         });
     }
@@ -1335,6 +1338,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
             status: user.status,
             menuAccess: user.menuAccess,
             truckId: user.truckId,
+            isDriver: user.isDriver || false,
         });
     }
     catch (error) {
@@ -7120,9 +7124,10 @@ async function loadAuthUserByIdOnce(userId) {
         userId: String(row.userId || ""),
         name: String(row.name || ""),
         email: row.email ? String(row.email) : null,
-        role: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? "TruckDriver" : normalizeUserRole(row.role),
+        role: normalizeUserRole(row.role),
         status: String(row.status || "Active") === "Inactive" ? "Inactive" : "Active",
-        menuAccess: isDriverDesignation(row.designation) && normalizeUserRole(row.role) !== "Admin" ? DRIVER_MENU : normalizeMenuAccess(row.menuAccess),
+        menuAccess: isDriverDesignation(row.designation) ? Array.from(new Set([...normalizeMenuAccess(row.menuAccess), ...DRIVER_MENU])) : normalizeMenuAccess(row.menuAccess),
+        isDriver: isDriverDesignation(row.designation),
         dealingPerson: row.dealingPerson ? String(row.dealingPerson) : null,
         truckId: null,
     };
@@ -18318,7 +18323,7 @@ app.post("/api/truck-live-update", async (req, res) => {
 });
 app.get("/api/truck-driver/trucks", async (req, res) => {
     const user = await getRequestUser(req);
-    if (!user || user.role !== "TruckDriver")
+    if (!user || !(user.role === "TruckDriver" || user.isDriver))
         return res.status(403).json({ error: "Forbidden" });
     const db = await getPool();
     if (!db)
@@ -18328,9 +18333,9 @@ app.get("/api/truck-driver/trucks", async (req, res) => {
 });
 app.get("/api/truck-driver/status", async (req, res) => {
     const user = await getRequestUser(req);
-    if (user && user.role === "TruckDriver" && !user.truckId)
+    if (user && (user.role === "TruckDriver" || user.isDriver) && !user.truckId)
         user.truckId = String(req.query.truckId || "").trim() || null;
-    if (!user || user.role !== "TruckDriver" || !user.truckId)
+    if (!user || !(user.role === "TruckDriver" || user.isDriver) || !user.truckId)
         return res.status(403).json({ error: "Forbidden" });
     const db = await getPool();
     if (!db)
@@ -18350,9 +18355,9 @@ app.get("/api/truck-driver/status", async (req, res) => {
 });
 app.post("/api/truck-driver/status", async (req, res) => {
     const user = await getRequestUser(req);
-    if (user && user.role === "TruckDriver" && !user.truckId)
+    if (user && (user.role === "TruckDriver" || user.isDriver) && !user.truckId)
         user.truckId = String(req.body?.truckId || "").trim() || null;
-    if (!user || user.role !== "TruckDriver" || !user.truckId)
+    if (!user || !(user.role === "TruckDriver" || user.isDriver) || !user.truckId)
         return res.status(403).json({ error: "Forbidden" });
     const liveStatus = normalizeTruckLiveStatus(req.body?.liveStatus);
     if (!liveStatus) {
@@ -18387,7 +18392,7 @@ app.get("/api/truck-dashboard", async (req, res) => {
     const user = await getRequestUser(req);
     if (!user)
         return res.status(401).json({ error: "Unauthorized" });
-    const isDriver = user.role === "TruckDriver";
+    const isDriver = user.role === "TruckDriver" || (!!user.isDriver && !hasPermission(user, "/truck/dashboard"));
     if (!isDriver && !hasPermission(user, "/truck/dashboard") && !hasPermission(user, "/truck/logs"))
         return res.status(403).json({ error: "Forbidden" });
     const db = await getPool();
