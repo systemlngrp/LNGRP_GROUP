@@ -177,17 +177,32 @@ export function TruckStatusReport() {
   };
 
   // Owner, 15-Dec-2026: PDF of the list as shown (filters, search and sort applied).
+  // Owner, 22-Dec-2026: status tiles on top and the same colours as the screen.
   const downloadPdf = () => {
+    const hex = (h: string): [number, number, number] => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+    const TILE: Record<string, [string, string]> = {
+      "EMPTY": ["#84cc16", "#000000"], "LOADING": ["#fde047", "#000000"], "IN-TRANSIT": ["#6d28d9", "#ffffff"], "REPORTED TO PARTY": ["#67e8f9", "#000000"], "UNLOADING": ["#000000", "#ffffff"],
+      "RETURNING": ["#15803d", "#ffffff"], "BILL PENDING": ["#dc2626", "#ffffff"], "NOT UNLOADED": ["#67e8f9", "#dc2626"], "REJECTED": ["#dc2626", "#ffffff"], "BREAKDOWN": ["#ea580c", "#ffffff"],
+    };
     const doc = new jsPDF("l", "mm", "a4");
     const stamp = new Date();
     doc.setFont("helvetica", "bold"); doc.setFontSize(14);
-    doc.text("TRUCK STATUS", 14, 14);
+    doc.text("TRUCK STATUS", 14, 13);
     doc.setFont("helvetica", "normal"); doc.setFontSize(9);
-    doc.text(`As on ${stamp.toLocaleString("en-IN")}  ·  ${sortedRows.length} truck(s)`, 14, 20);
-    const summary = TRUCK_LIVE_STATUSES.map((s) => `${s}: ${counts.get(s) || 0}`).join("   ");
-    doc.text(doc.splitTextToSize(summary, 268) as string[], 14, 25);
+    doc.text(`As on ${stamp.toLocaleString("en-IN")}  ·  ${sortedRows.length} truck(s)`, 14, 18);
+    const tw = 268 / 5, thh = 12;
+    TRUCK_LIVE_STATUSES.forEach((st, i) => {
+      const x = 14 + (i % 5) * tw, y = 22 + Math.floor(i / 5) * (thh + 2);
+      const [bg, fg] = TILE[st] || ["#e2e8f0", "#000000"];
+      doc.setFillColor(...hex(bg)); doc.setDrawColor(0); doc.rect(x, y, tw - 2, thh, "FD");
+      doc.setTextColor(...hex(fg)); doc.setFont("helvetica", "bold");
+      doc.setFontSize(7); doc.text(st, x + (tw - 2) / 2, y + 4.5, { align: "center" });
+      doc.setFontSize(12); doc.text(String(counts.get(st) || 0), x + (tw - 2) / 2, y + 10, { align: "center" });
+    });
+    doc.setTextColor(0);
+    const statuses: string[] = sortedRows.map((r: any) => String(r.liveStatus || "").toUpperCase());
     autoTable(doc, {
-      startY: 31,
+      startY: 22 + 2 * (thh + 2) + 2,
       head: [["Sl", "Vehicle No.", "Live Status", "Date & Time", "Party", "Duration", "Driver Name", "Driver Number"]],
       body: sortedRows.map(({ truck, liveStatus, party }: any, i: number) => [
         String(i + 1), truck.truckNo, liveStatus, formatTruckDateTime(truck.statusUpdatedAt) || "-", party || "-",
@@ -196,7 +211,14 @@ export function TruckStatusReport() {
       theme: "grid",
       styles: { fontSize: 8, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.15, textColor: 0 },
       headStyles: { fillColor: [29, 78, 216], textColor: 255, fontStyle: "bold" },
-      columnStyles: { 0: { cellWidth: 10 }, 1: { fontStyle: "bold" }, 2: { fontStyle: "bold" } },
+      columnStyles: { 0: { cellWidth: 10 }, 1: { fontStyle: "bold" }, 2: { fontStyle: "bold", halign: "center" } },
+      didParseCell: (d) => {
+        if (d.section !== "body") return;
+        const st = statuses[d.row.index];
+        if (d.column.index === 2 && TILE[st]) { d.cell.styles.fillColor = hex(TILE[st][0]); d.cell.styles.textColor = hex(TILE[st][1]); return; }
+        const tint = truckRowColor(st);
+        if (tint) d.cell.styles.fillColor = hex(tint);
+      },
     });
     doc.save(`Truck_Status_${stamp.toISOString().slice(0, 10)}.pdf`);
   };
