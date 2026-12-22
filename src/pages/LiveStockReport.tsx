@@ -60,8 +60,7 @@ export function LiveStockReport() {
   const [stockFilter, setStockFilter] = useState<"all" | "in" | "zero" | "neg">("all");
   const [sort, setSort] = useState<{ key: ColKey; dir: 1 | -1 } | null>(null);
   const [showCols, setShowCols] = useState(false);
-  const [pageSize, setPageSize] = useState(50);
-  const [page, setPage] = useState(1);
+
   const [hidden, setHidden] = useState<ColKey[]>(() => { try { return JSON.parse(localStorage.getItem(HIDE_KEY) || "[]"); } catch { return []; } });
   const toggleCol = (k: ColKey) => setHidden((h) => { const n = h.includes(k) ? h.filter((x) => x !== k) : [...h, k]; try { localStorage.setItem(HIDE_KEY, JSON.stringify(n)); } catch { /* ignore */ } return n; });
   const cols = COLS.filter((c) => !hidden.includes(c.key));
@@ -98,9 +97,6 @@ export function LiveStockReport() {
     if (sort) { const c = COLS.find((x) => x.key === sort.key)!; return list.sort((a, b) => { const x = c.get(a), y = c.get(b); return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true })) * sort.dir; }); }
     return list.sort((a, b) => (a.live < 0 ? -1 : 0) - (b.live < 0 ? -1 : 0) || a.itemName.localeCompare(b.itemName));
   }, [data, tab, query, erpQ, party, stockFilter, onlyMoved, sort]);
-  useEffect(() => { setPage(1); }, [tab, query, erpQ, party, stockFilter, onlyMoved, sort, pageSize]);
-  const pages = pageSize ? Math.max(1, Math.ceil(rows.length / pageSize)) : 1;
-  const pageRows = pageSize ? rows.slice((page - 1) * pageSize, page * pageSize) : rows;
   const parties = useMemo(() => Array.from(new Set((data?.rows || []).filter((r) => r.itemType === tab).map((r) => r.company || "").filter(Boolean))).sort(), [data, tab]);
   const totalFor = (k: ColKey) => rows.reduce((t, r) => t + Number(COLS.find((c) => c.key === k)!.get(r) || 0), 0);
   const tabLabel = TABS.find((t) => t.key === tab)?.label || tab;
@@ -146,25 +142,24 @@ export function LiveStockReport() {
   const td = "border border-slate-300 px-2 py-1.5";
   return (
     <div className="space-y-3 p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h1 className="mr-auto text-xl font-bold text-slate-800">Live FG / PHP / Plate Stock</h1>
+      <h1 className="text-xl font-bold text-slate-800">Live FG / PHP / Plate Stock</h1>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        {TABS.map((item) => (
+          <button key={item.key} onClick={() => setTab(item.key)} style={{ width: "auto" }} className={`rounded-md px-4 py-1.5 text-sm font-bold ${tab === item.key ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{item.label}</button>
+        ))}
+        <span style={{ flex: 1 }} />
         <button onClick={() => void exportExcel()} className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-emerald-700"><FileSpreadsheet className="h-4 w-4" /> Excel</button>
         <button onClick={() => void exportPdf()} className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1.5 text-sm font-bold text-white hover:bg-rose-700"><FileText className="h-4 w-4" /> PDF</button>
         <div className="relative">
-          <button onClick={() => setShowCols((v) => !v)} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50"><Columns3 className="h-4 w-4" /> Columns</button>
+          <button onClick={() => setShowCols((v) => !v)} style={{ width: "auto" }} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50"><Columns3 className="h-4 w-4" /> Columns</button>
           {showCols && <div className="absolute right-0 z-30 mt-1 w-52 rounded-md border border-slate-300 bg-white p-2 shadow-lg">{COLS.map((c) => <label key={c.key} className="flex items-center gap-2 py-0.5 text-sm"><input type="checkbox" checked={!hidden.includes(c.key)} onChange={() => toggleCol(c.key)} /> {c.label}</label>)}</div>}
         </div>
-        <a href="#/reports/live-stock/job-wise" className="rounded-md bg-sky-700 px-3 py-1.5 text-sm font-bold text-white hover:bg-sky-800">Job-wise FG</a>
-        <button onClick={() => void load()} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50" disabled={loading}>
+        <a href="#/reports/live-stock/job-wise" style={{ width: "auto" }} className="rounded-md bg-sky-700 px-3 py-1.5 text-sm font-bold text-white hover:bg-sky-800">Job-wise FG</a>
+        <button onClick={() => void load()} style={{ width: "auto" }} className="inline-flex items-center gap-1 rounded-md border border-slate-400 bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50" disabled={loading}>
           <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {TABS.map((item) => (
-          <button key={item.key} onClick={() => setTab(item.key)} className={`rounded-md px-4 py-1.5 text-sm font-bold ${tab === item.key ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>{item.label}</button>
-        ))}
-      </div>
 
       <div className="grid grid-cols-1 items-center gap-2 rounded-md border border-slate-300 bg-slate-50 p-2 md:grid-cols-[130px_1fr_1.4fr_150px_auto_auto]">
         <input value={erpQ} onChange={(event) => setErpQ(event.target.value)} placeholder="ERP" className="rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
@@ -192,14 +187,14 @@ export function LiveStockReport() {
               {cols.map((c, i) => <td key={c.key} className={`${td} ${c.num ? "text-right" : ""}`}>{c.num ? fmt(totalFor(c.key)) : i === 0 ? `Total (${rows.length})` : ""}</td>)}
               <td className={td} />
             </tr>
-            {pageRows.map((row, idx) => {
+            {rows.map((row, idx) => {
               const key = `${row.itemType}|${row.erp}`;
               const negative = row.live < 0;
               const isOpen = open === key;
               return (
                 <Fragment key={key}>
                   <tr className={`${negative ? "bg-red-50" : idx % 2 ? "bg-slate-50" : "bg-white"} hover:bg-sky-50`}>
-                    <td className={`${td} text-center text-slate-500`}>{(page - 1) * (pageSize || 0) + idx + 1}</td>
+                    <td className={`${td} text-center text-slate-500`}>{idx + 1}</td>
                     {cols.map((c) => {
                       const v = c.get(row);
                       if (c.key === "live") return <td key={c.key} className={`${td} text-right font-bold ${negative ? "text-red-700" : "text-slate-900"}`}>{row.live.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</td>;
@@ -237,16 +232,6 @@ export function LiveStockReport() {
         </table>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="text-slate-600">Rows</span>
-        <select value={pageSize} onChange={(event) => setPageSize(Number(event.target.value))} className="rounded-md border border-slate-300 px-2 py-1">{[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}<option value={0}>All</option></select>
-        <span className="text-slate-600">{rows.length ? `${(page - 1) * (pageSize || rows.length) + 1}–${pageSize ? Math.min(page * pageSize, rows.length) : rows.length} of ${rows.length}` : "0 items"}</span>
-        <div className="ml-auto flex items-center gap-1">
-          <button disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded border border-slate-300 bg-white px-2 py-1 disabled:opacity-40">Prev</button>
-          {Array.from({ length: pages }, (_, i) => i + 1).filter((n) => n === 1 || n === pages || Math.abs(n - page) <= 2).map((n, i, arr) => <Fragment key={n}>{i > 0 && n - arr[i - 1] > 1 ? <span className="px-1">…</span> : null}<button onClick={() => setPage(n)} className={`rounded border px-2 py-1 ${n === page ? "border-indigo-600 bg-indigo-600 text-white" : "border-slate-300 bg-white"}`}>{n}</button></Fragment>)}
-          <button disabled={page >= pages} onClick={() => setPage(page + 1)} className="rounded border border-slate-300 bg-white px-2 py-1 disabled:opacity-40">Next</button>
-        </div>
-      </div>
     </div>
   );
 }
