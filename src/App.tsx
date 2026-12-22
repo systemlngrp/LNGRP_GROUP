@@ -315,6 +315,13 @@ function HashRouteSync() {
   return null;
 }
 
+// Owner, 22-Dec-2026: Security Form needs login and the "Security Form" menu ticked in Users master.
+function SecurityFormGate() {
+  const { hasAccess } = useAuth();
+  if (!hasAccess("/security-vehicle")) return <Navigate to="/unauthorized" replace />;
+  return <PublicDriverStatus mode="security" />;
+}
+
 export default function App() {
   return (
     <HashRouter>
@@ -323,7 +330,7 @@ export default function App() {
         <Route path="/login" element={<LoginPage />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
         <Route path="/driver-status" element={<PublicDriverStatus />} />
-        <Route path="/security-vehicle" element={<PublicDriverStatus mode="security" />} />
+        <Route path="/security-vehicle" element={<RequireAuth><SecurityFormGate /></RequireAuth>} />
         <Route
           path="/"
           element={
