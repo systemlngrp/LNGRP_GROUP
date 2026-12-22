@@ -101,72 +101,26 @@ export function TruckStatusUpdate() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-4 px-2 sm:space-y-6 sm:px-0">
-      <div className="border-b border-black pb-4">
-        <div className="flex items-center gap-3 text-indigo-700">
-          <TruckIcon size={28} />
-          <h2 className="text-xl font-black uppercase tracking-tight text-black">Truck Status Update</h2>
-        </div>
-      </div>
-      {trucks.length > 0 && (
-        <label className="block rounded border-2 border-black bg-white p-3">
-          <span className="text-xs font-black uppercase text-slate-600">Select your truck</span>
-          <select value={truckId} onChange={(e) => chooseTruck(e.target.value)} className="mt-1 w-full rounded border-2 border-black px-3 py-3 text-lg font-bold">
+    <div className="mx-auto w-full max-w-xl space-y-4 px-2 sm:px-0">
+      <h2 className="border-b border-black pb-3 text-xl font-black uppercase text-black">Truck Status Update</h2>
+      <div className="space-y-4 rounded border-2 border-black bg-white p-4">
+        <label className="block">
+          <span className="text-xs font-black uppercase text-slate-600">Truck</span>
+          <select value={truckId} onChange={(e) => { chooseTruck(e.target.value); setMessage(""); }} className="mt-1 w-full rounded border-2 border-black px-3 py-3 text-lg font-bold">
             <option value="">-- Select truck --</option>
-            {trucks.map((t) => <option key={t.id} value={t.id}>{t.truckNo}{t.liveStatus ? ` (${t.liveStatus})` : ""}</option>)}
+            {trucks.map((t) => <option key={t.id} value={t.id}>{t.truckNo}</option>)}
           </select>
         </label>
-      )}
-      {!truckId ? <div className="rounded border border-amber-500 bg-amber-50 p-3 font-bold text-amber-800">Select a truck to update its status.</div> : null}
-
-      {error ? <div className="rounded border border-red-700 bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</div> : null}
-      {message ? <div className="rounded border border-emerald-700 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{message}</div> : null}
-
-      <div className="bg-white border-2 border-black rounded shadow-sm overflow-hidden">
-        <div className={`${style.tile} border-b-2 border-black px-5 py-5`}>
-          <div className="text-xs font-black uppercase tracking-wide opacity-80">Current Live Status</div>
-          <div className="mt-1 break-words text-2xl font-black uppercase tracking-tight sm:text-3xl">{status}</div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-0 divide-y divide-black md:grid-cols-2 md:divide-x md:divide-y-0">
-          <Info label="Vehicle No." value={truck?.truckNo || "-"} icon={<TruckIcon size={18} />} />
-          <Info label="Driver" value={user?.name || user?.userId || "-"} icon={<User size={18} />} />
-          <Info label="Duration" value={formatTruckDuration(truck?.statusUpdatedAt, now)} icon={<Clock size={18} />} />
-        </div>
-
-        {showPartyName ? (
-          <div className="border-t-2 border-black">
-            <Info label="Party Name" value={partyName} icon={<Building2 size={18} />} wide />
-          </div>
-        ) : null}
-
-        <div className="border-t-2 border-black p-3 space-y-4 sm:p-5">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-[1fr_auto] md:items-end">
-            <label className="space-y-1">
-              <span className="text-xs font-black uppercase text-slate-600">Update Status</span>
-              <select
-                value={selectedStatus}
-                onChange={(e) => setSelectedStatus(e.target.value as TruckLiveStatus)}
-                className="w-full rounded border-2 border-black bg-white px-4 py-3 text-base font-black uppercase focus:outline-none focus:ring-2 focus:ring-indigo-600 sm:text-sm"
-              >
-                <option value="">Select status</option>
-                {TRUCK_DRIVER_UPDATE_STATUSES.map((option) => (
-                  <option key={option} value={option}>{option}</option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              disabled={!selectedStatus || saving}
-              className="inline-flex w-full items-center justify-center gap-2 rounded border-2 border-black bg-emerald-600 px-6 py-3 text-sm font-black uppercase text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50 md:w-auto"
-            >
-              {saving ? <Spinner size={18} className="text-white" /> : <CheckCircle size={18} />}
-              Save Status
-            </button>
-          </div>
-          <div className="text-xs font-bold text-slate-600">Last updated: {formatTruckDateTime(truck?.statusUpdatedAt)}</div>
-        </div>
+        <label className="block">
+          <span className="text-xs font-black uppercase text-slate-600">Status</span>
+          <select value={selectedStatus} onChange={(e) => { setSelectedStatus(e.target.value as TruckLiveStatus | ""); setMessage(""); }} disabled={!truckId} className="mt-1 w-full rounded border-2 border-black px-3 py-3 text-lg font-bold disabled:bg-slate-100">
+            <option value="">-- Select status --</option>
+            {TRUCK_DRIVER_UPDATE_STATUSES.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+        </label>
+        <button type="button" onClick={() => void handleSave()} disabled={!truckId || !selectedStatus || saving} className="w-full rounded border-2 border-black bg-blue-700 px-4 py-3 text-lg font-black uppercase text-white disabled:opacity-50">{saving ? "Saving..." : "Save"}</button>
+        {message ? <div className="rounded border border-emerald-600 bg-emerald-50 p-3 font-bold text-emerald-800">{message}</div> : null}
+        {error && truckId ? <div className="rounded border border-red-600 bg-red-50 p-3 font-bold text-red-700">{error}</div> : null}
       </div>
     </div>
   );
