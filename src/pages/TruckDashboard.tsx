@@ -152,12 +152,7 @@ export function TruckDashboard({ reportCard = false }: { reportCard?: boolean })
         <Bars title="Top destinations" items={byDest} color="#059669" />
       </div>
 
-      {!isDriver && fleet.length > 0 && (<>
-        <h2 className="pt-2 text-base font-bold">Live fleet</h2>
-        <div className="overflow-x-auto rounded-md border border-slate-400 bg-white">
-          <table className="w-full border-collapse text-sm"><thead className="bg-sky-800 text-xs uppercase text-white"><tr>{["Truck", "Status", "Since", "Last driver", "Party"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
-            <tbody>{fleet.map((f) => <tr key={f.truckNo} style={{ background: truckRowColor(f.status) || undefined }}><td className={`${td} font-bold`}>{f.truckNo}</td><td className={`${td} font-bold`}>{f.status}</td><td className={td}>{since(f.since)}</td><td className={td}>{f.lastDriver || "-"}</td><td className={td}>{f.party || "-"}</td></tr>)}</tbody></table>
-        </div>
+      {!isDriver && (<>
         <h2 className="pt-2 text-base font-bold">Driver ranking</h2>
         <div className="overflow-x-auto rounded-md border border-slate-400 bg-white">
           <table className="w-full border-collapse text-sm"><thead className="bg-sky-800 text-xs uppercase text-white"><tr>{["#", "Driver", "Trips", "Running", "Working hrs", "Avg trip hrs", "Breakdowns", "Destinations", "Trucks"].map((h) => <th key={h} className={th}>{h}</th>)}</tr></thead>
