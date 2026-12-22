@@ -18403,7 +18403,14 @@ app.get("/api/truck-dashboard", async (req, res) => {
             const dy = outDays.filter((d) => d.driver === name);
             return { driver: name, trips: tr.filter((t) => t.complete).length, openTrips: tr.filter((t) => !t.complete).length, destinations: [...new Set(tr.flatMap((t) => t.parties))], hours: Math.round(dy.reduce((a, d) => a + d.hours, 0) * 10) / 10, days: dy.length, trucks: [...new Set([...tr.map((t) => t.truckNo), ...dy.flatMap((d) => d.trucks)])], breakdowns: tr.reduce((a, t) => a + t.breakdowns, 0) };
         }).sort((a, b) => b.trips - a.trips);
-        return res.json({ self: isDriver ? (user.name || user.userId) : null, drivers, trips: outTrips, days: outDays });
+        let fleet = [];
+        if (!isDriver) {
+            const [tr] = await db.query("SELECT id, truckNo, liveStatus, statusUpdatedAt, truckType FROM `trucks` ORDER BY truckNo");
+            const [last] = await db.query("SELECT l.truckId, l.driverName, l.statusUpdatedBy, l.partyName FROM `truck_status_logs` l JOIN (SELECT truckId, MAX(statusUpdatedAt) m FROM `truck_status_logs` WHERE COALESCE(driverName,'') <> '' GROUP BY truckId) x ON x.truckId = l.truckId AND x.m = l.statusUpdatedAt");
+            const lastBy = new Map(last.map((r) => [String(r.truckId), r]));
+            fleet = tr.map((t) => ({ truckNo: t.truckNo, status: String(t.liveStatus || "EMPTY").toUpperCase(), since: t.statusUpdatedAt || "", type: t.truckType || "", lastDriver: lastBy.get(String(t.id))?.driverName || "", party: lastBy.get(String(t.id))?.partyName || "" }));
+        }
+        return res.json({ self: isDriver ? (user.name || user.userId) : null, drivers, trips: outTrips, days: outDays, fleet });
     }
     catch (error) {
         return res.status(500).json({ error: error.message });
