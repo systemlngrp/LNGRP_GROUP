@@ -258,7 +258,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               <div>{isSecurity ? "In / Out" : "Status"}: {lastSaved}</div>
               <div>{isSecurity ? "Guard" : "Driver"}: {driverName}</div>
               {isSecurity && tripDriver && lastSaved.toUpperCase().includes("OUT") ? <div>Trip driver: {tripDriver}</div> : null}
-              {isSecurity && inResult && lastSaved.toUpperCase().includes(" IN") ? <div>Vehicle: {inResult}{inResult === "REJECTED" ? ` – ${party}` : ""}</div> : null}
+              {isSecurity && inResult && lastSaved.toUpperCase().includes(" IN") ? <div>Vehicle: {inResult}{inResult === "REJECTED" ? ` – ${party}` : " – PLANT"}</div> : null}
             </div>
             <button type="button" onClick={() => { setDone(false); setMessage(""); setStatus(""); }} className="w-full rounded border-2 border-black bg-indigo-700 px-4 py-3 text-base font-black uppercase text-white hover:bg-indigo-800">New Entry</button>
           </div>
