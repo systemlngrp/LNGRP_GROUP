@@ -18309,7 +18309,7 @@ app.post("/api/public/truck-status", async (req, res) => {
             sourceRefType: "Public Security Form",
             sourceRefId: truckId,
             driverName: assignedDriver || undefined,
-            partyName: rejectParty || undefined,
+            partyName: rejectParty || (liveStatus === "EMPTY" ? "PLANT" : undefined),
         } : {
             truckId,
             liveStatus,
