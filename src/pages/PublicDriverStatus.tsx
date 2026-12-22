@@ -116,13 +116,12 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
   const isIn = isSecurity && status === "VEHICLE IN";
   useEffect(() => { if (isSecurity) void fetch("/api/public/parties", { headers: secAuth() }).then((r) => (r.ok ? r.json() : [])).then((d) => setParties(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
   const tripDriverId = drivers.find((d) => normalizeText(d.name) === normalizeText(tripDriver))?.id || "";
-  // Guard name comes from the signed-in user (if any).
+  // Guard / driver name comes from the signed-in user.
   useEffect(() => {
-    if (!isSecurity) return;
     const t = window.localStorage.getItem("authToken") || "";
     if (!t) return;
     void fetch("/api/auth/me", { headers: { Authorization: `Bearer ${t}` } }).then((r) => (r.ok ? r.json() : null)).then((u) => { const n = String(u?.name || u?.userId || "").trim(); if (n) setDriverName(n); }).catch(() => undefined);
-  }, [isSecurity]);
+  }, []);
   const secAuth = (): Record<string, string> => { const t = window.localStorage.getItem("authToken") || ""; return t ? { Authorization: `Bearer ${t}` } : {}; };
   useEffect(() => { if (isSecurity) void fetch("/api/public/drivers", { headers: secAuth() }).then((r) => (r.ok ? r.json() : [])).then((d) => setDrivers(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
 
@@ -163,7 +162,6 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
   const handleTruckChange = (value: string) => {
     setTruckId(value);
     const truck = trucks.find((row) => row.id === value);
-    if (!isSecurity) setDriverName(truck?.driverName || "");
     if (isSecurity) setTripDriver(String(truck?.driverName || "").trim());
   };
 
@@ -181,7 +179,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
     try {
       const response = await fetch("/api/public/truck-status", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(isSecurity ? secAuth() : {}) },
+        headers: { "Content-Type": "application/json", ...secAuth() },
         body: JSON.stringify(isSecurity ? { truckId, guardName: driverName, status, source: "security", driverUserId: needDriver ? tripDriverId : undefined, inResult: isIn ? inResult : undefined, partyName: isIn && inResult === "REJECTED" ? party : undefined, force } : { truckId, driverName, status }),
       });
       const data = await response.json().catch(() => ({}));
@@ -207,7 +205,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
     try {
       const last = JSON.parse(window.localStorage.getItem(storeKey) || "{}");
       const t = trucks.find((row) => row.id === last.truckId);
-      if (t && !truckId) { setTruckId(t.id); setVehicleText(t.truckNo); setDriverName(last.driverName || (isSecurity ? "" : t.driverName || "")); }
+      if (t && !truckId) { setTruckId(t.id); setVehicleText(t.truckNo);  }
     } catch { /* no saved values */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trucks]);
@@ -269,7 +267,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               <span className={LABEL}>{isSecurity ? "Guard Name *" : "Driver Name *"}</span>
               {isSecurity
                 ? <input value={driverName} readOnly placeholder="Loading your name…" className={`${INPUT} bg-slate-100`} />
-                : <SearchableDropdown label="" value={driverName} placeholder="Type to search or enter name" options={driverOptions} onChange={setDriverName} />}
+                : <input value={driverName} readOnly placeholder="Loading your name…" className={`${INPUT} bg-slate-100`} />}
             </div>
 
             <label className="block space-y-2">

@@ -322,6 +322,13 @@ function SecurityFormGate() {
   return <PublicDriverStatus mode="security" />;
 }
 
+// Owner, 22-Dec-2026: Driver Form needs login; the driver is the signed-in user.
+function DriverFormGate() {
+  const { hasAccess } = useAuth();
+  if (!hasAccess("/driver-status")) return <Navigate to="/unauthorized" replace />;
+  return <PublicDriverStatus />;
+}
+
 export default function App() {
   return (
     <HashRouter>
@@ -329,7 +336,7 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/unauthorized" element={<UnauthorizedPage />} />
-        <Route path="/driver-status" element={<PublicDriverStatus />} />
+        <Route path="/driver-status" element={<RequireAuth><DriverFormGate /></RequireAuth>} />
         <Route path="/security-vehicle" element={<RequireAuth><SecurityFormGate /></RequireAuth>} />
         <Route
           path="/"
