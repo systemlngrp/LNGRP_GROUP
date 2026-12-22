@@ -110,6 +110,11 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
   const [tripDriver, setTripDriver] = useState("");
   const [runningWarn, setRunningWarn] = useState("");
   const needDriver = isSecurity && status === "VEHICLE OUT";
+  const [inResult, setInResult] = useState<"" | "EMPTY" | "REJECTED">("");
+  const [party, setParty] = useState("");
+  const [parties, setParties] = useState<string[]>([]);
+  const isIn = isSecurity && status === "VEHICLE IN";
+  useEffect(() => { if (isSecurity) void fetch("/api/public/parties").then((r) => (r.ok ? r.json() : [])).then((d) => setParties(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
   const tripDriverId = drivers.find((d) => normalizeText(d.name) === normalizeText(tripDriver))?.id || "";
   useEffect(() => { if (isSecurity) void fetch("/api/public/drivers").then((r) => (r.ok ? r.json() : [])).then((d) => setDrivers(Array.isArray(d) ? d : [])).catch(() => undefined); }, [isSecurity]);
 
@@ -155,6 +160,8 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
 
   const handleSubmit = async (force = false) => {
     if (needDriver && !tripDriverId) { setError("Select the driver from the list."); return; }
+    if (isIn && !inResult) { setError("Select Empty or Rejected."); return; }
+    if (isIn && inResult === "REJECTED" && !parties.includes(party)) { setError("Select the party from the list."); return; }
     if (!truckId || !driverName || !status) {
       setError(isSecurity ? "Select vehicle, guard name and In / Out." : "Select vehicle, driver name and status.");
       return;
@@ -166,7 +173,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
       const response = await fetch("/api/public/truck-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(isSecurity ? { truckId, guardName: driverName, status, source: "security", driverUserId: needDriver ? tripDriverId : undefined, force } : { truckId, driverName, status }),
+        body: JSON.stringify(isSecurity ? { truckId, guardName: driverName, status, source: "security", driverUserId: needDriver ? tripDriverId : undefined, inResult: isIn ? inResult : undefined, partyName: isIn && inResult === "REJECTED" ? party : undefined, force } : { truckId, driverName, status }),
       });
       const data = await response.json().catch(() => ({}));
       if (response.status === 409 && data.running) { setRunningWarn(data.error || "Trip already running."); return; }
@@ -233,6 +240,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               <div>{isSecurity ? "In / Out" : "Status"}: {lastSaved}</div>
               <div>{isSecurity ? "Guard" : "Driver"}: {driverName}</div>
               {isSecurity && tripDriver && lastSaved.toUpperCase().includes("OUT") ? <div>Trip driver: {tripDriver}</div> : null}
+              {isSecurity && inResult && lastSaved.toUpperCase().includes(" IN") ? <div>Vehicle: {inResult}{inResult === "REJECTED" ? ` – ${party}` : ""}</div> : null}
             </div>
             <button type="button" onClick={() => { setDone(false); setMessage(""); setStatus(""); }} className="w-full rounded border-2 border-black bg-indigo-700 px-4 py-3 text-base font-black uppercase text-white hover:bg-indigo-800">New Entry</button>
           </div>
@@ -262,6 +270,21 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
               </select>
             </label>
 
+            {isIn && (
+              <div className="block space-y-2">
+                <span className={LABEL}>Vehicle is *</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(["EMPTY", "REJECTED"] as const).map((v) => <button key={v} type="button" onClick={() => setInResult(v)} className={`rounded border-2 border-black px-3 py-3 text-base font-black uppercase ${inResult === v ? (v === "EMPTY" ? "bg-lime-500 text-black" : "bg-red-600 text-white") : "bg-white"}`}>{v === "EMPTY" ? "Empty" : "Rejected"}</button>)}
+                </div>
+              </div>
+            )}
+            {isIn && inResult === "REJECTED" && (
+              <div className="block space-y-2">
+                <span className={LABEL}>Party (rejected by) *</span>
+                <SearchableDropdown label="" value={party} placeholder="Type to search party" options={parties.map((p) => ({ value: p, label: p }))} onChange={setParty} />
+                {party && !parties.includes(party) ? <div className="text-xs font-bold text-red-600">Pick a party from the list.</div> : null}
+              </div>
+            )}
             {needDriver && (
               <div className="block space-y-2">
                 <span className={LABEL}>Driver for this trip *</span>
@@ -278,7 +301,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
             <button
               type="button"
               onClick={() => void submit()}
-              disabled={saving || !truckId || !driverName || !status || (needDriver && !tripDriverId)}
+              disabled={saving || !truckId || !driverName || !status || (needDriver && !tripDriverId) || (isIn && (!inResult || (inResult === "REJECTED" && !parties.includes(party))))}
               className="flex w-full items-center justify-center gap-2 rounded border-2 border-black bg-indigo-700 px-4 py-4 text-lg font-black uppercase text-white hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {saving ? <Spinner size={18} className="text-white" /> : null}
