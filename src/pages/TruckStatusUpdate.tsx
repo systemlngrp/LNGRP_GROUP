@@ -5,6 +5,7 @@ import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_D
 import { Spinner } from "../components/Spinner";
 import { useTrackPageLoading } from "../components/DataLoadingBoundary";
 import { useAuth } from "../auth/AuthContext";
+import { Select } from "../components/Select";
 
 function getDriverSelectableStatus(value?: string | null): TruckLiveStatus | "" {
   const status = normalizeTruckStatus(value);
@@ -106,10 +107,7 @@ export function TruckStatusUpdate() {
       <div className="space-y-4 rounded border-2 border-black bg-white p-4">
         <label className="block">
           <span className="text-xs font-black uppercase text-slate-600">Truck</span>
-          <select value={truckId} onChange={(e) => { chooseTruck(e.target.value); setMessage(""); }} className="mt-1 w-full rounded border-2 border-black px-3 py-3 text-lg font-bold">
-            <option value="">-- Select truck --</option>
-            {trucks.map((t) => <option key={t.id} value={t.id}>{t.truckNo}</option>)}
-          </select>
+          <div className="mt-1"><Select value={truckId} onChange={(v) => { chooseTruck(v); setMessage(""); }} options={trucks.map((t) => ({ value: t.id, label: t.truckNo }))} placeholder="Type truck number" noOptionsMessage="No truck found" /></div>
         </label>
         <label className="block">
           <span className="text-xs font-black uppercase text-slate-600">Status</span>
