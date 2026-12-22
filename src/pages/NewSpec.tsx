@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Download, Search } from "lucide-react";
+import { Download, Printer, Search } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { useData } from "../hooks/useData";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
@@ -150,14 +150,14 @@ export function NewSpec() {
     const t = window.setTimeout(() => void downloadSpec(), 600);
     return () => window.clearTimeout(t);
   }, [pendingAutoPdf, selected]);
-  const downloadSpec = async () => {
+  const downloadSpec = async (mode: "download" | "print" = "download") => {
     const el = cardRef.current;
     if (!el) { if (!downloadUrl) return; const link = document.createElement("a"); link.href = downloadUrl; link.download = downloadName; link.click(); return; }
     setStatus("generating");
     try {
-      const [{ default: html2canvas }, { default: JsPDF }] = await Promise.all([import("html2canvas"), import("jspdf")]);
+      const [{ default: html2canvas }, { default: JsPDF }] = await Promise.all([import("html2canvas-pro"), import("jspdf")]);
       const canvas = await html2canvas(el, {
-        scale: 2, backgroundColor: "#ffffff", width: el.scrollWidth, height: el.scrollHeight, windowWidth: Math.max(1200, el.scrollWidth),
+        scale: 2, useCORS: true, backgroundColor: "#ffffff", width: el.scrollWidth, height: el.scrollHeight, windowWidth: Math.max(1200, el.scrollWidth),
         ignoreElements: (node) => (node as HTMLElement).dataset?.noPdf === "1",
         onclone: (doc) => {
           // Typed values (remarks, flap gap) print as plain text, wrapped like the card.
@@ -180,8 +180,13 @@ export function NewSpec() {
         const r = link.getBoundingClientRect();
         pdf.link((210 - w) / 2 + (r.left - box.left) * k, 5 + (r.top - box.top) * k, r.width * k, r.height * k, { url: link.dataset.pdfLink || link.href });
       });
-      pdf.save(downloadName);
-    } catch (e) { console.error(e); setMessage("Unable to make the PDF."); } finally { setStatus("idle"); }
+      if (mode === "print") {
+        pdf.autoPrint();
+        const url = URL.createObjectURL(pdf.output("blob"));
+        const win = window.open(url, "_blank");
+        if (!win) { const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.click(); }
+      } else pdf.save(downloadName);
+    } catch (e) { console.error(e); setMessage(`Unable to make the PDF: ${(e as Error)?.message || e}`); } finally { setStatus("idle"); }
   };
   const issueDate = new Date().toLocaleDateString("en-GB");
   const colours = selected ? [value(selected, "printingColour1"), value(selected, "printingColour2")].filter((item) => item !== "-").join(" / ") || "-" : "-";
@@ -195,7 +200,7 @@ export function NewSpec() {
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-8 text-black">
     <div className="border-b-2 border-black pb-4"><h2 className="text-xl font-black uppercase tracking-tight">New Spec</h2></div>
-    <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={() => void downloadSpec()} disabled={!selected || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}</section>
+    <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={() => void downloadSpec()} disabled={!selected || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button><button type="button" onClick={() => void downloadSpec("print")} disabled={!selected || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-indigo-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Printer size={17} />Print</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}</section>
     {selected ? <SheetSpecCard captureRef={cardRef} phps={phpList} plates={plateList} flapGap={flapGap} onFlapGapChange={setFlapGap} params={specParams} npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
       if (!specialRemarks.trim()) return setRemarkStatus("Type a remark first");
       setRemarkStatus("Saving...");
