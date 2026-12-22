@@ -1,4 +1,5 @@
 import { normalizeMachineName } from "../lib/productionMachineNames";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import React, { useEffect, useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
 import {
@@ -120,6 +121,7 @@ function createEmptyPackingRows(): PackingDetail[] {
 }
 
 export function PendingLoading() {
+  const truckLabel = useTruckLabel();
   const phpPlateReceipts = usePhpPlateReceipts();
   // Qty of each job still at a job worker (Job Work gate pass) cannot be loaded.
   const atJobWorkerByJobId = useQtyAtJobWorker();
@@ -1230,7 +1232,7 @@ export function PendingLoading() {
                   />
                   <datalist id="pending-loading-truck-options">
                     {availableTrucks.map((truck) => (
-                      <option key={truck.id} value={truck.truckNo} />
+                      <option key={truck.id} value={truck.truckNo} label={truckLabel(truck.truckNo, truck.id)} />
                     ))}
                   </datalist>
                 </div>

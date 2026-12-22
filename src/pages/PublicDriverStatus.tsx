@@ -197,7 +197,7 @@ export function PublicDriverStatus({ mode = "driver" }: { mode?: "driver" | "sec
   };
 
   // Owner, 15-Dec-2026: Google-Form style, no login. Remembers this phone's last vehicle and driver.
-  const vehicleOptions = useMemo<SearchableOption[]>(() => trucks.map((t) => ({ value: t.truckNo, label: t.truckNo })), [trucks]);
+  const vehicleOptions = useMemo<SearchableOption[]>(() => trucks.map((t) => ({ value: t.truckNo, label: (t as any).categoryName ? `${t.truckNo} - ${(t as any).categoryName}` : t.truckNo })), [trucks]);
   const [vehicleText, setVehicleText] = useState("");
   const [done, setDone] = useState(false);
   useEffect(() => {

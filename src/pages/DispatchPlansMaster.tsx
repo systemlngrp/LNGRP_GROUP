@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 
 import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
@@ -16,6 +17,7 @@ import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 
 export function DispatchPlansMaster() {
+  const truckLabel = useTruckLabel();
   const { user, setActiveFirm } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const [searchTerm, setSearchTerm] = useState('');
@@ -444,7 +446,7 @@ export function DispatchPlansMaster() {
                   <option value="">Select truck</option>
                   {trucks.map((truck) => (
                     <option key={truck.id} value={truck.id}>
-                      {truck.truckNo}
+                      {truckLabel(truck.truckNo, truck.id)}
                     </option>
                   ))}
                 </select>

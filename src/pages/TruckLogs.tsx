@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import { Pencil, Search, Trash2 } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { useData } from "../hooks/useData";
@@ -39,6 +40,7 @@ const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase";
 const TD = "border border-black px-2 py-2 text-xs text-black";
 
 export function TruckLogs() {
+  const truckLabel = useTruckLabel();
   const [trucks] = useData<Truck>("trucks", []);
   const [truckFilter, setTruckFilter] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
@@ -254,7 +256,7 @@ export function TruckLogs() {
                 </tr>
               ) : paginatedItems.map(({ log, status, when, source }) => (
                 <tr key={log.id} style={{ background: truckRowColor(status) || undefined }}>
-                  <td className={`${TD} whitespace-nowrap font-black uppercase text-blue-800`}>{log.truckNo}</td>
+                  <td className={`${TD} whitespace-nowrap font-black uppercase text-blue-800`}>{truckLabel(log.truckNo, log.truckId)}</td>
                   <td className={`${TD} text-center`}>{badge(status)}</td>
                   <td className={`${TD} whitespace-nowrap font-semibold`}>{when.text}</td>
                   <td className={`${TD} whitespace-nowrap font-bold uppercase`}>{source}</td>

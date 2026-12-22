@@ -1,4 +1,5 @@
 import { displayJobNo } from "../lib/jobNumber";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import React, { useMemo, useState } from "react";
 import { useData } from "../hooks/useData";
 import { DispatchPlan, LoadingSlip, LoadingSlipAllocation, OrderItemSource, Production, Truck } from "../types";
@@ -28,6 +29,7 @@ type PendingStandalonePlan = {
 };
 
 export function StandaloneLoadingForm({ source }: StandaloneLoadingFormProps) {
+  const truckLabel = useTruckLabel();
   const [dispatchPlans, setDispatchPlans] = useData<DispatchPlan>(getDispatchEntityName(source), []);
   const [loadingSlips, setLoadingSlips] = useData<LoadingSlip>(getLoadingEntityName(source), []);
   const [productions] = useData<Production>(getJobMasterEntityName(source), []);
@@ -203,7 +205,7 @@ export function StandaloneLoadingForm({ source }: StandaloneLoadingFormProps) {
                       <option value="">Select Truck</option>
                       {trucks.map((truck) => (
                         <option key={truck.id} value={truck.id}>
-                          {truck.truckNo}
+                          {truckLabel(truck.truckNo, truck.id)}
                         </option>
                       ))}
                     </select>

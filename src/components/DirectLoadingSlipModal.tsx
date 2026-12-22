@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import type { Company, DispatchPlan, Firm, LoadingSlip, Order, PackingDetail, Truck } from "../types";
 import type { OrderCatalogItem } from "../lib/orderItems";
 import { buildLinkedLoadingDetailsFromSlip } from "../lib/linkedLoading";
@@ -155,11 +156,12 @@ export function DirectLoadingSlipModal({
 
   // Truck Number: searchable list of the available trucks, plus "Use <typed>" for a truck
   // that is not in the Truck master (saved in capitals, as before).
+  const truckLabel = useTruckLabel();
   const [truckSearch, setTruckSearch] = useState("");
   const truckOptions = useMemo(() => {
     const options = availableTrucks.map((truck) => ({
       value: truck.id,
-      label: [truck.truckNo, truck.truckType, truck.driverName].map((part) => String(part || "").trim()).filter(Boolean).join(" · "),
+      label: [truckLabel(truck.truckNo, truck.id), truck.truckType, truck.driverName].map((part) => String(part || "").trim()).filter(Boolean).join(" · "),
       searchText: `${truck.truckNo} ${String(truck.truckNo || "").replace(/\s+/g, "")} ${truck.driverName || ""} ${truck.truckType || ""}`,
     }));
     const typed = truckSearch.trim().toUpperCase().replace(/\s+/g, "");

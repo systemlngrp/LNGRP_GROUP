@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import { truckRowColor } from "../lib/truckStatus";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
@@ -21,6 +22,7 @@ function normalizeGpsLink(value: string) {
 }
 
 export function Trucks() {
+  const truckLabel = useTruckLabel();
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const [searchTerm, setSearchTerm] = useState('');
@@ -293,7 +295,7 @@ export function Trucks() {
                 <div key={truck.id} className="bg-white border-2 border-black p-4 space-y-3 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
                     <div className="flex justify-between items-start">
                         <div className="space-y-1">
-                            <div className="text-sm font-bold text-indigo-600">{truck.truckNo}</div>
+                            <div className="text-sm font-bold text-indigo-600">{truckLabel(truck.truckNo, truck.id)}</div>
 
                             <div className="text-xs font-bold text-black">Type: {truck.truckType || "External"}</div>
                             <div className="text-xs font-bold text-black">Category: {categoryName(truck.categoryId) || "Not set"}</div>
@@ -348,7 +350,7 @@ export function Trucks() {
                 return (
                 <tr key={truck.id} style={{ background: truckRowColor(truck.liveStatus) || undefined }} className="transition-colors divide-x divide-black">
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{index + 1}</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.truckNo}</td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truckLabel(truck.truckNo, truck.id)}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.liveStatus || "EMPTY"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-center text-sm border border-black">{truck.gpsLink ? <a href={truck.gpsLink} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-xs font-bold text-white hover:bg-emerald-700">Open GPS</a> : "-"}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-black border border-black">{truck.truckType || "External"}</td>

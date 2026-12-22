@@ -1,4 +1,5 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Select } from "../components/Select";
@@ -39,6 +40,7 @@ function createBlankLine(): GatePassLine {
 }
 
 export function GatePassForm() {
+  const truckLabel = useTruckLabel();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const editId = searchParams.get("id") || "";
@@ -391,7 +393,7 @@ export function GatePassForm() {
                   <Field label="Truck">
                     <select value={selectedTruckId} onChange={(e) => setSelectedTruckId(e.target.value)} className="w-full rounded border border-black px-3 py-2 text-sm">
                       <option value="">Select Truck</option>
-                      {trucks.map((truck) => <option key={truck.id} value={truck.id}>{truck.truckNo}</option>)}
+                      {trucks.map((truck) => <option key={truck.id} value={truck.id}>{truckLabel(truck.truckNo, truck.id)}</option>)}
                     </select>
                   </Field>
                 </>
@@ -409,7 +411,7 @@ export function GatePassForm() {
                   <Field label="Truck">
                     <select value={selectedTruckId} onChange={(e) => setSelectedTruckId(e.target.value)} className="w-full rounded border border-black px-3 py-2 text-sm">
                       <option value="">Auto-select from loading slips</option>
-                      {truckOptions.map((truck) => <option key={truck.id} value={truck.id}>{truck.truckNo}</option>)}
+                      {truckOptions.map((truck) => <option key={truck.id} value={truck.id}>{truckLabel(truck.truckNo, truck.id)}</option>)}
                     </select>
                   </Field>
                 </>

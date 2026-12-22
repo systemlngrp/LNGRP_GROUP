@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import { CheckCircle, ChevronDown, RotateCcw } from "lucide-react";
 import { useData } from "../hooks/useData";
 import type { Company, Truck, TruckLiveStatus } from "../types";
@@ -86,6 +87,7 @@ function SearchableDropdown({ label, value, placeholder, options, onChange }: Se
 
 export function VehicleLiveUpdate() {
   const { user: authUser } = useAuth();
+  const truckLabel = useTruckLabel();
   const [trucks] = useData<Truck>("trucks", []);
   const [companies] = useData<Company>("companies", []);
   const [truckId, setTruckId] = useState("");
@@ -182,7 +184,7 @@ export function VehicleLiveUpdate() {
             <span className="text-xs font-black uppercase text-slate-600">Vehicle No. *</span>
             {/* Owner, 15-Dec-2026: searchable vehicle no. */}
             <Select
-              options={internalTrucks.map((truck) => ({ value: truck.id, label: truck.truckNo }))}
+              options={internalTrucks.map((truck) => ({ value: truck.id, label: truckLabel(truck.truckNo, truck.id) }))}
               value={truckId}
               onChange={(value) => handleTruckChange(value)}
               placeholder="Choose vehicle / type to search"

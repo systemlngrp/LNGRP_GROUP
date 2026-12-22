@@ -107,7 +107,7 @@ export function TruckStatusUpdate() {
       <div className="space-y-4 rounded border-2 border-black bg-white p-4">
         <label className="block">
           <span className="text-xs font-black uppercase text-slate-600">Truck</span>
-          <div className="mt-1"><Select value={truckId} onChange={(v) => { chooseTruck(v); setMessage(""); }} options={trucks.map((t) => ({ value: t.id, label: t.truckNo }))} placeholder="Type truck number" noOptionsMessage="No truck found" /></div>
+          <div className="mt-1"><Select value={truckId} onChange={(v) => { chooseTruck(v); setMessage(""); }} options={trucks.map((t: any) => ({ value: t.id, label: t.categoryName ? `${t.truckNo} - ${t.categoryName}` : t.truckNo }))} placeholder="Type truck number" noOptionsMessage="No truck found" /></div>
         </label>
         <label className="block">
           <span className="text-xs font-black uppercase text-slate-600">Status</span>

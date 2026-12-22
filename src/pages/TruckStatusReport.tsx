@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useTruckLabel } from "../hooks/useTruckLabel";
 import { Copy, Download, MapPin, Search } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -27,6 +28,7 @@ function gpsButton(link?: string) {
 }
 
 export function TruckStatusReport() {
+  const truckLabel = useTruckLabel();
   const [trucks] = useData<Truck>("trucks", []);
   const [loadingSlips] = useData<LoadingSlip>("loading_slips", []);
   const [dispatchPlans] = useData<DispatchPlan>("dispatch_plans", []);
@@ -113,7 +115,7 @@ export function TruckStatusReport() {
     () => [
       ...Array.from(new Set(baseRows.map((row) => String(row.truck.truckNo || "").trim()).filter(Boolean)))
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
-        .map((truckNo) => ({ value: truckNo, label: truckNo, searchText: truckNo })),
+        .map((truckNo) => ({ value: truckNo, label: truckLabel(truckNo), searchText: truckLabel(truckNo) })),
     ],
     [baseRows]
   );
@@ -205,7 +207,7 @@ export function TruckStatusReport() {
       startY: 22 + 2 * (thh + 2) + 2,
       head: [["Sl", "Vehicle No.", "Live Status", "Date & Time", "Party", "Duration", "Driver Name", "Driver Number"]],
       body: sortedRows.map(({ truck, liveStatus, party }: any, i: number) => [
-        String(i + 1), truck.truckNo, liveStatus, formatTruckDateTime(truck.statusUpdatedAt) || "-", party || "-",
+        String(i + 1), truckLabel(truck.truckNo, truck.id), liveStatus, formatTruckDateTime(truck.statusUpdatedAt) || "-", party || "-",
         formatTruckDuration(truck.statusUpdatedAt, now) || "-", truck.driverName || "-", truck.mobileNo || "-",
       ]),
       theme: "grid",
@@ -297,7 +299,7 @@ export function TruckStatusReport() {
           return (
             <div key={truck.id} className="rounded-lg border-2 border-black bg-white p-3 text-black">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-black uppercase text-blue-800">{truck.truckNo}</span>
+                <span className="text-sm font-black uppercase text-blue-800">{truckLabel(truck.truckNo, truck.id)}</span>
                 <span className="flex items-center gap-2">{gpsButton(truck.gpsLink)}{badge(liveStatus)}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
@@ -341,7 +343,7 @@ export function TruckStatusReport() {
                 const longDuration = duration !== "-" && Number(duration.split(":")[0]) >= 24;
                 return (
                   <tr key={truck.id} style={{ background: truckRowColor(truck.liveStatus) || undefined }}>
-                    <td className={`${TD} whitespace-nowrap font-black uppercase text-blue-800`}>{truck.truckNo}</td>
+                    <td className={`${TD} whitespace-nowrap font-black uppercase text-blue-800`}>{truckLabel(truck.truckNo, truck.id)}</td>
                     <td className={`${TD} text-center`}>{badge(liveStatus)}</td>
                     <td className={`${TD} whitespace-nowrap font-semibold`}>{formatTruckDateTime(truck.statusUpdatedAt)}</td>
                     <td className={`${TD} uppercase`}>{party}</td>
