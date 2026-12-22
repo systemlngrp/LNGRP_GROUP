@@ -627,6 +627,95 @@ export function registerLiveStock(
     }
   });
 
+  // Owner, 22-Dec-2026: Admin edit from the Live Stock page — counted opening of one item,
+  // and loading wastage of one slip/job (or Summary Sheet wastage). Every change is logged.
+  const ensureEditLog = (db: any) => db.query("CREATE TABLE IF NOT EXISTS `live_stock_edit_log` (`id` INT AUTO_INCREMENT PRIMARY KEY, `kind` VARCHAR(30), `itemType` VARCHAR(10), `erp` VARCHAR(50), `ref` VARCHAR(255), `oldQty` DOUBLE, `newQty` DOUBLE, `reason` VARCHAR(500), `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(64))");
+  const who = (user: any) => s(user?.name || user?.userId || user?.email || "Admin");
+
+  app.get("/api/live-stock/edit-info", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (!isAdmin(user)) return res.status(403).json({ error: "Admin only" });
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    try {
+      await ensureTables(db); await ensureEditLog(db);
+      const cutoff = await loadCutoff(db);
+      const itemType = s(req.query.itemType).toUpperCase(); const erp = s(req.query.erp);
+      const [rows] = cutoff ? await db.query("SELECT qty FROM `physical_stock_openings` WHERE asOn = ? AND itemType = ? AND erp = ?", [cutoff.asOn, itemType, erp]) : [[]];
+      const counted = (rows as any[]).reduce((t, r) => t + n(r.qty), 0);
+      const [log] = await db.query("SELECT kind, ref, oldQty, newQty, reason, updatedBy, updateTimestamp FROM `live_stock_edit_log` WHERE itemType = ? AND erp = ? ORDER BY id DESC LIMIT 20", [itemType, erp]);
+      return res.json({ asOn: cutoff?.asOn || "", counted, log });
+    } catch (error) { return res.status(500).json({ error: (error as Error).message }); }
+  });
+
+  app.post("/api/live-stock/edit-opening", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (!isAdmin(user)) return res.status(403).json({ error: "Admin only" });
+    const itemType = s(req.body?.itemType).toUpperCase(); const erp = s(req.body?.erp); const qty = Number(req.body?.qty); const reason = s(req.body?.reason);
+    if (!["FG", "PHP", "PLATE"].includes(itemType) || !erp) return res.status(400).json({ error: "Item is required." });
+    if (!Number.isFinite(qty) || qty < 0) return res.status(400).json({ error: "Enter a qty of 0 or more." });
+    if (reason.length < 3) return res.status(400).json({ error: "Please give a reason." });
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureTables(db); await ensureEditLog(db);
+    const cutoff = await loadCutoff(db);
+    if (!cutoff) return res.status(400).json({ error: "No physical count is set." });
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.query("SELECT id, qty FROM `physical_stock_openings` WHERE asOn = ? AND itemType = ? AND erp = ? FOR UPDATE", [cutoff.asOn, itemType, erp]);
+      const list = rows as any[]; const old = list.reduce((t, r) => t + n(r.qty), 0);
+      const now = new Date().toISOString(); const by = who(user);
+      if (list.length) {
+        await conn.query("UPDATE `physical_stock_openings` SET qty = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [qty, by, now, list[0].id]);
+        if (list.length > 1) await conn.query("UPDATE `physical_stock_openings` SET qty = 0, updatedBy = ?, updateTimestamp = ? WHERE id IN (?)", [by, now, list.slice(1).map((r) => r.id)]);
+      } else {
+        await conn.query("INSERT INTO `physical_stock_openings` (id, itemType, erp, itemName, qty, asOn, sourceSheet, sourceRow, remarks, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, 'Edited on Live Stock', '', ?, ?, ?)", [itemType, erp, s(req.body?.itemName).slice(0, 500), qty, cutoff.asOn, reason.slice(0, 255), by, now]);
+      }
+      await conn.query("INSERT INTO `live_stock_edit_log` (kind, itemType, erp, ref, oldQty, newQty, reason, updatedBy, updateTimestamp) VALUES ('opening', ?, ?, ?, ?, ?, ?, ?, ?)", [itemType, erp, `Count ${cutoff.asOn}`, old, qty, reason.slice(0, 500), by, now]);
+      await conn.commit();
+      return res.json({ ok: true, old, qty });
+    } catch (error) { await conn.rollback(); return res.status(500).json({ error: (error as Error).message }); } finally { conn.release(); }
+  });
+
+  app.post("/api/live-stock/edit-wastage", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user) return res.status(401).json({ error: "Unauthorized" });
+    if (!isAdmin(user)) return res.status(403).json({ error: "Admin only" });
+    const entity = s(req.body?.entity); const id = s(req.body?.id); const jobNo = s(req.body?.jobNo); const erp = s(req.body?.erp); const qty = Number(req.body?.qty); const reason = s(req.body?.reason);
+    if (!id || !["loading_slips", "productions"].includes(entity)) return res.status(400).json({ error: "Wastage entry is required." });
+    if (!Number.isFinite(qty) || qty < 0) return res.status(400).json({ error: "Enter a qty of 0 or more." });
+    if (reason.length < 3) return res.status(400).json({ error: "Please give a reason." });
+    const db = await getPool();
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    await ensureEditLog(db);
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const now = new Date().toISOString(); const by = who(user);
+      let old = 0; let ref = "";
+      if (entity === "productions") {
+        const [rows] = await conn.query("SELECT summaryWastage, transactionNo FROM `productions` WHERE id = ? FOR UPDATE", [id]);
+        const row = (rows as any[])[0]; if (!row) throw new Error("Production not found.");
+        old = n(row.summaryWastage); ref = `Summary Sheet ${s(row.transactionNo)}`;
+        await conn.query("UPDATE `productions` SET summaryWastage = ? WHERE id = ?", [qty, id]);
+      } else {
+        const [rows] = await conn.query("SELECT slipNo, jobWastage FROM `loading_slips` WHERE id = ? FOR UPDATE", [id]);
+        const row = (rows as any[])[0]; if (!row) throw new Error("Loading slip not found.");
+        let list: any[] = []; try { list = typeof row.jobWastage === "string" ? JSON.parse(row.jobWastage || "[]") : (row.jobWastage || []); } catch { list = []; }
+        const idx = list.findIndex((w) => s(w.jobNo) === jobNo);
+        if (idx < 0) throw new Error(`Job ${jobNo} not found on this slip.`);
+        old = n(list[idx].qty); list[idx] = { ...list[idx], qty }; ref = `${s(row.slipNo)} (${jobNo})`;
+        await conn.query("UPDATE `loading_slips` SET jobWastage = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [JSON.stringify(list), by, now, id]);
+      }
+      await conn.query("INSERT INTO `live_stock_edit_log` (kind, itemType, erp, ref, oldQty, newQty, reason, updatedBy, updateTimestamp) VALUES ('wastage', 'FG', ?, ?, ?, ?, ?, ?, ?)", [erp, ref, old, qty, reason.slice(0, 500), by, now]);
+      await conn.commit();
+      return res.json({ ok: true, old, qty });
+    } catch (error) { await conn.rollback(); return res.status(500).json({ error: (error as Error).message }); } finally { conn.release(); }
+  });
+
   // Admin: replace the opening rows of the given item types for one count (asOn).
   app.post("/api/live-stock/openings", async (req, res) => {
     const user = await getRequestUser(req);

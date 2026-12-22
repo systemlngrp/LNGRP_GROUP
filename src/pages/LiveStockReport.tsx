@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { Columns3, FileSpreadsheet, FileText, Minus, Plus, RefreshCw, Search, X } from "lucide-react";
+import { Pencil, Columns3, FileSpreadsheet, FileText, Minus, Plus, RefreshCw, Search, X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { Select } from "../components/Select";
+import { useAuth } from "../auth/AuthContext";
 
 type Movement = { entity: string; id: string; date: string; kind: string; qty: number; ref?: string };
 type LiveRow = {
@@ -55,6 +56,32 @@ export function LiveStockReport() {
   const [query, setQuery] = useState("");
   const [onlyMoved, setOnlyMoved] = useState(false);
   const [open, setOpen] = useState<string>("");
+  const { user } = useAuth();
+  const isAdmin = (user as any)?.role === "Admin";
+  const [edit, setEdit] = useState<LiveRow | null>(null);
+  const [info, setInfo] = useState<{ asOn: string; counted: number; log: any[] } | null>(null);
+  const [newOpening, setNewOpening] = useState("");
+  const [reason, setReason] = useState("");
+  const [wq, setWq] = useState<Record<string, string>>({});
+  const [editMsg, setEditMsg] = useState("");
+  const auth = () => ({ ...(getDataAuthHeaders(false) as Record<string, string>), "Content-Type": "application/json" });
+  const openEdit = async (row: LiveRow) => {
+    setEdit(row); setInfo(null); setReason(""); setEditMsg(""); setWq({});
+    const r = await fetch(`/api/live-stock/edit-info?itemType=${row.itemType}&erp=${encodeURIComponent(row.erp)}`, { headers: auth() });
+    const j = await r.json(); if (!r.ok) return setEditMsg(j.error || "Could not load");
+    setInfo(j); setNewOpening(String(j.counted));
+  };
+  const post = async (url: string, body: any) => {
+    if (reason.trim().length < 3) return setEditMsg("Please give a reason.");
+    setEditMsg("Saving...");
+    const r = await fetch(url, { method: "POST", headers: auth(), body: JSON.stringify({ ...body, reason }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return setEditMsg(j.error || "Save failed");
+    setEditMsg(`Saved: ${j.old} → ${j.qty}`);
+    await load();
+    if (edit) { const r2 = await fetch(`/api/live-stock/edit-info?itemType=${edit.itemType}&erp=${encodeURIComponent(edit.erp)}`, { headers: auth() }); if (r2.ok) setInfo(await r2.json()); }
+  };
+  const jobOf = (ref?: string) => (String(ref || "").match(/\(([^()]*)\)\s*$/) || [])[1] || "";
   const [party, setParty] = useState("");
   const [erpQ, setErpQ] = useState("");
   const [stockFilter, setStockFilter] = useState<"all" | "in" | "zero" | "neg">("all");
@@ -178,7 +205,7 @@ export function LiveStockReport() {
             <tr>
               <th className={`${th} w-12 text-center`}>#</th>
               {cols.map((c) => <th key={c.key} onClick={() => setSort((cur) => (cur?.key === c.key ? (cur.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 }))} className={`${th} cursor-pointer select-none whitespace-nowrap ${c.num ? "text-right" : ""}`}>{c.label}{sort?.key === c.key ? (sort.dir === 1 ? " ▲" : " ▼") : ""}</th>)}
-              <th className={`${th} w-14 text-center`}>View</th>
+              <th className={`${th} w-24 text-center`}>View</th>
             </tr>
           </thead>
           <tbody>
@@ -201,6 +228,7 @@ export function LiveStockReport() {
                       return <td key={c.key} className={`${td} ${c.num ? "text-right" : ""} ${c.key === "erp" ? "whitespace-nowrap font-mono font-bold" : ""}`}>{c.num ? fmt(v as number) : (v as string) || "-"}</td>;
                     })}
                     <td className={`${td} text-center`}>
+                      {isAdmin && <button onClick={() => void openEdit(row)} title="Edit opening / wastage" style={{ width: "auto" }} className="mr-1 inline-flex h-7 w-7 items-center justify-center rounded border border-amber-600 bg-amber-50 text-amber-700"><Pencil className="h-4 w-4" /></button>}
                       <button onClick={() => setOpen(isOpen ? "" : key)} title={isOpen ? "Hide details" : "Show details"} className={`inline-flex h-7 w-7 items-center justify-center rounded border ${isOpen ? "border-rose-500 bg-rose-50 text-rose-700" : "border-sky-600 bg-sky-50 text-sky-700"}`}>{isOpen ? <Minus className="h-4 w-4" /> : <Plus className="h-4 w-4" />}</button>
                     </td>
                   </tr>
@@ -232,6 +260,41 @@ export function LiveStockReport() {
         </table>
       </div>
 
+
+      {edit && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded border-2 border-black bg-white p-4">
+            <div className="mb-3 flex items-center justify-between border-b-2 border-black pb-2">
+              <h3 className="text-lg font-bold">Edit – {edit.erp} {edit.itemName}</h3>
+              <button onClick={() => setEdit(null)} style={{ width: "auto" }} className="rounded border border-black p-1"><X className="h-4 w-4" /></button>
+            </div>
+            <label className="mb-3 block text-sm font-bold">Reason (needed for every change)<input value={reason} onChange={(e) => setReason(e.target.value)} className="mt-1 w-full rounded border border-slate-400 px-2 py-1.5 font-normal" /></label>
+            <div className="mb-4 rounded border border-slate-300 p-3">
+              <div className="mb-2 font-bold">Opening (physical count {info?.asOn || "…"})</div>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span>Counted: <b>{info ? fmt(info.counted) || "0" : "…"}</b></span>
+                <span>New counted qty</span>
+                <input value={newOpening} onChange={(e) => setNewOpening(e.target.value)} inputMode="decimal" className="w-28 rounded border border-slate-400 px-2 py-1" />
+                <button onClick={() => void post("/api/live-stock/edit-opening", { itemType: edit.itemType, erp: edit.erp, itemName: edit.itemName, qty: Number(newOpening) })} style={{ width: "auto" }} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save opening</button>
+              </div>
+            </div>
+            {edit.itemType === "FG" && (
+              <div className="mb-3 rounded border border-slate-300 p-3">
+                <div className="mb-2 font-bold">Loading wastage</div>
+                {(data?.rows.find((r) => r.itemType === edit.itemType && r.erp === edit.erp)?.movements || []).filter((m) => m.kind === "loadingWastage").length === 0 ? <div className="text-sm text-slate-500">No wastage entries.</div> : (
+                  <table className="w-full border-collapse text-sm"><thead><tr className="bg-slate-100">{["Date", "Slip / Job", "Qty", "New qty", ""].map((h) => <th key={h} className="border border-slate-300 px-2 py-1 text-left">{h}</th>)}</tr></thead>
+                    <tbody>{(data?.rows.find((r) => r.itemType === edit.itemType && r.erp === edit.erp)?.movements || []).filter((m) => m.kind === "loadingWastage").map((m, i) => { const k = `${m.entity}|${m.id}|${m.ref}`; return (
+                      <tr key={k + i}><td className="border border-slate-300 px-2 py-1">{m.date}</td><td className="border border-slate-300 px-2 py-1">{m.ref}</td><td className="border border-slate-300 px-2 py-1 text-right">{fmt(m.qty)}</td>
+                        <td className="border border-slate-300 px-2 py-1"><input value={wq[k] ?? String(m.qty)} onChange={(e) => setWq({ ...wq, [k]: e.target.value })} inputMode="decimal" className="w-24 rounded border border-slate-400 px-2 py-0.5" /></td>
+                        <td className="border border-slate-300 px-2 py-1"><button onClick={() => void post("/api/live-stock/edit-wastage", { entity: m.entity, id: m.id, jobNo: jobOf(m.ref), erp: edit.erp, qty: Number(wq[k] ?? m.qty) })} style={{ width: "auto" }} className="rounded bg-cyan-700 px-2 py-0.5 font-bold text-white">Save</button></td></tr>); })}</tbody></table>
+                )}
+              </div>
+            )}
+            {editMsg && <div className="mb-2 font-bold text-cyan-800">{editMsg}</div>}
+            {info?.log?.length ? <div className="text-xs"><div className="mb-1 font-bold">Recent changes</div>{info.log.map((l: any, i: number) => <div key={i}>{String(l.updateTimestamp).slice(0, 16).replace("T", " ")} · {l.updatedBy} · {l.kind} {l.ref}: {l.oldQty} → {l.newQty} ({l.reason})</div>)}</div> : null}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
