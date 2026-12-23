@@ -12,6 +12,7 @@ export type AuthUser = {
   truckId?: string | null;
   isDriver?: boolean;
   allowedTruckStatuses?: string[];
+  mrrApprovalStages?: string[];
 };
 
 export type ActiveFirm = {

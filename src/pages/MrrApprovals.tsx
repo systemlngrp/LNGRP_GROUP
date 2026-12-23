@@ -94,14 +94,16 @@ export function MrrApprovals() {
     return getFirmDisplayNameById(mrr.firmId || mrr.destinationFirmId, firms, mrr.firmName);
   };
 
+  // Owner, 23-Dec-2026: tabs by designation (Plant Head / Accountant / MD, CFO, CEO = all / super admin = all).
+  const allowedKeys = (user as any)?.mrrApprovalStages as string[] | undefined;
+  const keyOf: Record<string, string> = { "Pending PH": "PH", "Pending Accounts": "ACCOUNTS", "Pending MD": "MD" };
+  const approvalStatuses: Stage[] = (["Pending PH", "Pending Accounts", "Pending MD"] as Stage[]).filter((st) => !allowedKeys || allowedKeys.includes(keyOf[st]));
   const stages: { label: string; value: Stage }[] = [
-    { label: "All Approval", value: "All Approval" },
-    { label: "Plant Head", value: "Pending PH" },
-    { label: "Accounts", value: "Pending Accounts" },
-    { label: "MD Approval", value: "Pending MD" },
+    ...(approvalStatuses.length === 3 ? [{ label: "All Approval", value: "All Approval" as Stage }] : []),
+    ...([{ label: "Plant Head", value: "Pending PH" }, { label: "Accounts", value: "Pending Accounts" }, { label: "MD Approval", value: "Pending MD" }] as { label: string; value: Stage }[]).filter((s) => approvalStatuses.includes(s.value)),
   ];
-
-  const approvalStatuses: Stage[] = ["Pending PH", "Pending Accounts", "Pending MD"];
+  const stageKey = stages.map((x) => x.value).join("|");
+  useEffect(() => { if (stages.length && !stages.some((x) => x.value === activeStage)) setActiveStage(stages[0].value); }, [stageKey]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
@@ -116,7 +118,7 @@ export function MrrApprovals() {
   const filteredList = useMemo(() => {
     const words = searchWords(searchTerm);
     return materialIn
-      .filter(m => activeStage === "All Approval" ? approvalStatuses.includes(m.status as Stage) : m.status === activeStage)
+      .filter(m => stages.length > 0 && (activeStage === "All Approval" ? approvalStatuses.includes(m.status as Stage) : m.status === activeStage && approvalStatuses.includes(m.status as Stage)))
       .filter(m => !firmFilter || String(m.firmId || m.destinationFirmId || "") === firmFilter)
       .filter(m => !supplierFilter || getSupplierName(m.supplierId) === supplierFilter)
       .filter(m => (!fromDate || m.date >= fromDate) && (!toDate || m.date <= toDate))
@@ -643,6 +645,7 @@ export function MrrApprovals() {
       </div>
 
       {/* Stage tabs */}
+      {stages.length === 0 ? <div className="rounded border-2 border-amber-500 bg-amber-50 p-4 font-bold text-amber-900">No approval access for your designation. Plant Head, Accountant, MD, CFO or CEO can approve MRRs.</div> : null}
       <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Approval stage">
         {stages.map((s) => (
           <button

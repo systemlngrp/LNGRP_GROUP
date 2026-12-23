@@ -301,6 +301,7 @@ type AuthUser = {
   dealingPerson?: string | null;
   truckId?: string | null;
   isDriver?: boolean;
+  designation?: string;
   allowedTruckStatuses?: string[];
 };
 
@@ -1027,6 +1028,19 @@ function normalizeStringArray(raw: unknown): string[] {
   return [];
 }
 
+// Owner, 23-Dec-2026: MRR approval stages by designation. PLANT HEAD = Plant Head, ACCOUNTANT = Accounts,
+// MD / CFO / CEO = every stage, super admin (system.lngrp.in) = everything. Anyone else: none.
+const MRR_STAGE_KEYS = ["PH", "ACCOUNTS", "MD"] as const;
+function mrrApprovalStages(user: any, designation: unknown): string[] {
+  const id = [user?.userId, user?.email].map((v) => String(v || "").trim().toLowerCase());
+  if (user?.role === "Admin" && (id.includes("system.lngrp.in") || id.includes("system@lngrp.in"))) return [...MRR_STAGE_KEYS];
+  const d = String(designation || "").trim().toUpperCase().replace(/\s+/g, " ");
+  if (["MD", "CFO", "CEO"].includes(d)) return [...MRR_STAGE_KEYS];
+  if (d === "PLANT HEAD") return ["PH"];
+  if (d === "ACCOUNTANT" || d === "ACCOUNTS") return ["ACCOUNTS"];
+  return [];
+}
+
 // Owner, 22-Dec-2026: users whose designation is "Driver" sign in as truck drivers
 // (pick any truck, update status, see only their own report card).
 // Owner, 22-Dec-2026: drivers see only the menus ticked for them in Users master.
@@ -1344,6 +1358,7 @@ app.post("/api/auth/login", async (req, res) => {
       // Owner, 22-Dec-2026: drivers keep every menu ticked in Users master, plus the driver pages.
       menuAccess: isDriverDesignation(row.designation) ? Array.from(new Set([...normalizeMenuAccess(row.menuAccess), ...DRIVER_MENU])) : normalizeMenuAccess(row.menuAccess),
       isDriver: isDriverDesignation(row.designation),
+      designation: String(row.designation || ""),
       allowedTruckStatuses: parseAllowedStatuses(row.allowedTruckStatuses),
     };
 
@@ -1361,6 +1376,7 @@ app.post("/api/auth/login", async (req, res) => {
         menuAccess: user.menuAccess,
         truckId: user.truckId,
         isDriver: user.isDriver || false,
+        mrrApprovalStages: mrrApprovalStages(user, (user as any).designation),
         allowedTruckStatuses: user.allowedTruckStatuses || [],
       },
     });
@@ -1385,6 +1401,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
       menuAccess: user.menuAccess,
       truckId: user.truckId,
       isDriver: user.isDriver || false,
+      mrrApprovalStages: mrrApprovalStages(user, (user as any).designation),
       allowedTruckStatuses: user.allowedTruckStatuses || [],
     });
   } catch (error) {
@@ -7304,6 +7321,7 @@ async function loadAuthUserByIdOnce(userId: string): Promise<AuthUser | null> {
     status: String(row.status || "Active") === "Inactive" ? "Inactive" : "Active",
     menuAccess: isDriverDesignation(row.designation) ? Array.from(new Set([...normalizeMenuAccess(row.menuAccess), ...DRIVER_MENU])) : normalizeMenuAccess(row.menuAccess),
     isDriver: isDriverDesignation(row.designation),
+    designation: String(row.designation || ""),
     allowedTruckStatuses: parseAllowedStatuses(row.allowedTruckStatuses),
     dealingPerson: row.dealingPerson ? String(row.dealingPerson) : null,
     truckId: null,
@@ -26187,6 +26205,23 @@ entities.forEach(entity => {
         return res.status(401).json({ error: "Unauthorized" });
       }
       if (user.role === "TruckDriver") return res.status(403).json({ error: "Forbidden" });
+
+      if (entity === "material_in" && req.method === "POST" && req.body?.id) {
+        const db = await getPool();
+        if (db) {
+          const [old] = await db.query("SELECT status, phTimestamp, accTimestamp, mdTimestamp, plant_head_remark, accounts_remark, md_approval_remark FROM `material_in` WHERE id = ? LIMIT 1", [String(req.body.id)]);
+          const prev = (old as any[])[0];
+          if (prev && ["Pending PH", "Pending Accounts", "Pending MD"].includes(String(prev.status || ""))) {
+            const b = req.body || {};
+            const changed = (k: string) => k in b && String(b[k] ?? "") !== String(prev[k] ?? "");
+            const stage = String(prev.status) === "Pending PH" ? "PH" : String(prev.status) === "Pending Accounts" ? "ACCOUNTS" : "MD";
+            const acting = (stage === "PH" && (changed("phTimestamp") || changed("plant_head_remark"))) || (stage === "ACCOUNTS" && (changed("accTimestamp") || changed("accounts_remark"))) || (stage === "MD" && (changed("mdTimestamp") || changed("md_approval_remark"))) || (changed("status") && String(b.status) !== String(prev.status));
+            if (acting && !mrrApprovalStages(user, (user as any).designation).includes(stage)) {
+              return res.status(403).json({ error: `Your designation cannot approve or reject at the ${stage === "PH" ? "Plant Head" : stage === "ACCOUNTS" ? "Accounts" : "MD"} stage.` });
+            }
+          }
+        }
+      }
 
       if (entity === "users") {
         if (req.method === "GET") return next();
