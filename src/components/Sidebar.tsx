@@ -502,6 +502,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Top 30 Companies", href: "/sales-analysis/top-companies", icon: Trophy },
       { name: "Item-wise Sales", href: "/sales-analysis/items", icon: Package },
       { name: "Weekly Targets", href: "/sales-analysis/weekly-targets", icon: CalendarRange },
+      { name: "Total Pending PO", href: "/sales-analysis/pending-po", icon: AlertTriangle },
       { name: "Overdue List", href: "/sales-analysis/overdues", icon: AlertTriangle },
       { name: "Upcoming Payments", href: "/sales-analysis/upcoming-payments", icon: HandCoins },
       { name: "All Company Details", href: "/sales-analysis/companies", icon: BookUser },

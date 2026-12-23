@@ -152,7 +152,7 @@ export function computeSummarySheetSections(
       title: "Orders & Dispatch",
       tiles: [
         // Owner's tiles (5-Dec-2026); each follows the page's From / To dates when chosen.
-        { id: "totalPendingPoValue", label: "Total Pending PO Value", value: ordersTile(extras?.pendingPo), format: "money", tone: "bg-[#e06666] text-white", note: "From 17-11-2026 to today. Order value not yet planned into jobs: (order qty − cancelled − qty in jobs) × rate, by order date", href: "/production/pending" },
+        { id: "totalPendingPoValue", label: "Total Pending PO Value", value: ordersTile(extras?.pendingPo), format: "money", tone: "bg-[#e06666] text-white", note: "From 17-11-2026 to today. Order value not yet planned into jobs: (order qty − cancelled − qty in jobs) × rate, by order date", href: "/sales-analysis/pending-po" },
         { id: "pendingSchedulingValue", label: "Due Total Value for Scheduling", value: ordersTile(ready ? extras.pendingScheduling : undefined), format: "money", tone: "bg-[#ff0000] text-white", note: "From 17-11-2026 to today. Orders waiting for scheduling: (order qty − scheduled qty) × rate, by order date", href: "/orders/pending-scheduling" },
         { id: "missedScheduledValue", label: "Missed Scheduled Value", value: ordersTile(extras?.missedScheduled?.filter(([date]) => Boolean(date) && date >= MISSED_SCHEDULE_FROM && date < today)), format: "money", tone: "bg-[#ff0000] text-white", note: "Schedules from 01-12-2026 to yesterday with no job planned: (schedule qty − cancelled − qty in jobs) × rate, by schedule date (today and future left out)", href: "/production/pending" },
         { id: "pendingDispatchPlanValue", label: "Pending Dispatch Plan", value: ordersTile(extras?.pendingDispatchPlan), format: "money", tone: "bg-[#fce5cd] text-slate-950", note: "From 17-11-2026 to today. Not yet on a dispatch plan: (schedule qty − cancelled − already planned) × rate, by schedule date", href: "/dispatch/pending-planning" },
@@ -617,4 +617,48 @@ export function filterExtraRecords(records: ExtraRecord[] | undefined, filters: 
     if (range && (!date || date < range.from || date > range.to)) return false;
     return true;
   });
+}
+
+/** Owner, 23-Dec-2026: Total Pending PO page — one row per order behind the "Total Pending PO Value"
+ *  tile: pending = order qty − cancelled − qty in jobs (same rule as the tile); value = pending × rate. */
+export type PendingPoDetailRow = {
+  orderId: string; orderNo: string; orderDate: string; firm: string; company: string; erp: string; item: string;
+  poNumber: string; poType: string; qty: number; cancelled: number; inJobs: number; pending: number; rate: number; value: number;
+};
+export function computePendingPoDetail(lists: Record<string, any[]>, npdItems: any[]): PendingPoDetailRow[] {
+  const firmName = new Map((lists.firms || []).map((firm) => [String(firm.id), s(firm.firmName)]));
+  const companyName = new Map((lists.companies || []).map((company) => [String(company.id), s(company.name || company.companyName)]));
+  const itemById = new Map(npdItems.map((item) => [String(item.id), { name: s(item.name || item.itemName), erp: s(item.erp || item.erpCode) }]));
+  const orders = (lists.orders || []).filter((order) => !isCancelled(order));
+  const scheduleById = new Map((lists.schedules || []).map((schedule) => [String(schedule.id), schedule]));
+  const linkedSchedule = new Map<string, string>();
+  [...(lists.phpJobs || []), ...(lists.plateJobs || [])].forEach((job) => { if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim()); });
+  const orderSourceById = new Map((lists.orders || []).map((order: any) => [String(order.id), String(order.itemSource || "FG")]));
+  const jobQtyByOrder = new Map<string, number>();
+  (lists.productions || []).forEach((job) => {
+    if (job.status === "Cancelled" || job.cancelTimestamp) return;
+    const scheduleId = String(job.scheduleId || "").trim() || linkedSchedule.get(String(job.phpScheduledJobId || "").trim()) || linkedSchedule.get(String(job.plateScheduledJobId || "").trim()) || "";
+    const orderId = String(scheduleById.get(scheduleId)?.orderId || job.orderId || "").trim();
+    if (isSecondaryLinkedJob(job, orderSourceById.get(orderId))) return;
+    if (orderId) jobQtyByOrder.set(orderId, (jobQtyByOrder.get(orderId) || 0) + n(job.qty));
+  });
+  const cancelByOrder = new Map<string, number>();
+  (lists.schedules || []).forEach((schedule) => cancelByOrder.set(String(schedule.orderId), (cancelByOrder.get(String(schedule.orderId)) || 0) + n(schedule.canceledQty)));
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const rows: PendingPoDetailRow[] = [];
+  orders.forEach((order: any) => {
+    const id = String(order.id);
+    const cancelled = cancelByOrder.get(id) || 0;
+    const inJobs = jobQtyByOrder.get(id) || 0;
+    const pending = Math.max(0, n(order.qty) - cancelled - inJobs);
+    if (pending <= 0) return;
+    const item = itemById.get(String(order.npdId || order.itemId)) || { name: s(order.itemName), erp: s(order.erpCode) };
+    rows.push({
+      orderId: id, orderNo: s(order.orderNo), orderDate: isoDateText(order.orderDate),
+      firm: s(order.firmName) || firmName.get(String(order.firmId)) || "", company: s(order.companyName) || companyName.get(String(order.companyId)) || "",
+      erp: item.erp || s(order.erpCode), item: item.name || s(order.itemName), poNumber: s(order.poNumber), poType: s(order.poType),
+      qty: n(order.qty), cancelled, inJobs, pending, rate: n(order.rate), value: round(pending * n(order.rate)),
+    });
+  });
+  return rows.sort((a, b) => b.orderDate.localeCompare(a.orderDate));
 }

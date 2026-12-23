@@ -8,7 +8,7 @@ import { normalizeNpdItem } from "../npdItems";
 import { computeJobwiseReelConsumptionRows } from "./jobwiseReelConsumption";
 import { computeConversionCostMonthWise } from "./conversionCostMonthWise";
 import { computeSummarySheetRows } from "./summarySheet";
-import { computeSummarySheetExtras } from "./summarySheetTiles";
+import { computePendingPoDetail, computeSummarySheetExtras } from "./summarySheetTiles";
 import { computeConversionCostBase } from "./conversionCostDetails";
 import { computeAuditDashboard } from "./auditDashboard";
 import { computeQcViewRows, toQcItems } from "./qcView";
@@ -210,6 +210,21 @@ REPORT_DEFINITIONS["summary-sheet-tiles"] = {
     { key: "reelReturnLines", entity: "material_return_reel_lines", scope: "all" },
   ],
   compute: (lists, _params, helpers) => computeSummarySheetExtras(lists, (helpers.npdItems || []).map(normalizeNpdItem)),
+};
+
+REPORT_DEFINITIONS["pending-po-detail"] = {
+  permission: "/sales-analysis/pending-po",
+  npdItems: true,
+  lists: [
+    { key: "orders", entity: "orders", scope: "all" },
+    { key: "schedules", entity: "orders_schedule", scope: "all" },
+    { key: "productions", entity: "productions", scope: "all" },
+    { key: "phpJobs", entity: "php_job_master", scope: "all" },
+    { key: "plateJobs", entity: "plate_job_master", scope: "all" },
+    { key: "companies", entity: "companies", scope: "all" },
+    { key: "firms", entity: "firms", scope: "all" },
+  ],
+  compute: (lists, _params, helpers) => computePendingPoDetail(lists, (helpers.npdItems || []).map(normalizeNpdItem)),
 };
 
 REPORT_DEFINITIONS["conversion-cost-details"] = {

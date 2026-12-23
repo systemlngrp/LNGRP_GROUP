@@ -68,6 +68,7 @@ const CompanyTargets = lazy(() => import("./pages/CompanyTargets").then((module)
 const SalesReport = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.SalesReport })));
 const SalesPerformance = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.SalesPerformance })));
 const TopCompanies = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.TopCompanies })));
+const TotalPendingPo = lazy(() => import("./pages/TotalPendingPo"));
 const OverdueList = lazy(() => import("./pages/SalesReport").then((module) => ({ default: module.OverdueList })));
 const ItemSales = lazy(() => import("./pages/ItemSales").then((module) => ({ default: module.ItemSales })));
 const SalesTracker = lazy(() => import("./pages/SalesTracker").then((module) => ({ default: module.SalesTracker })));
@@ -378,6 +379,7 @@ export default function App() {
           <Route path="sales-analysis/performance" element={<SalesPerformance />} />
           <Route path="sales-analysis/top-companies" element={<TopCompanies />} />
           <Route path="sales-analysis/overdues" element={<OverdueList />} />
+          <Route path="sales-analysis/pending-po" element={<TotalPendingPo />} />
           <Route path="sales-analysis/items" element={<ItemSales />} />
           <Route path="sales-analysis/tracker" element={<SalesTracker />} />
           <Route path="sales-analysis/insights" element={<SalesInsights />} />
