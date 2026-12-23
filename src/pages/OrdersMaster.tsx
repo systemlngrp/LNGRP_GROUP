@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Pencil, Plus, Search } from "lucide-react";
+import { Eye, EyeOff, Pencil, Plus, Search } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import Select from "react-select";
 import { useData } from "../hooks/useData";
@@ -95,6 +95,9 @@ export function OrdersMaster() {
   const [poEdit, setPoEdit] = useState<{ order: Order; poType: "Verbal" | "Ref No."; poNumber: string } | null>(null);
   const [poSaving, setPoSaving] = useState(false);
   const [poError, setPoError] = useState("");
+  const [showTiles, setShowTiles] = useState(() => { try { return localStorage.getItem("om-tiles") !== "0"; } catch { return true; } });
+  const [showFilters, setShowFilters] = useState(() => { try { return localStorage.getItem("om-filters") !== "0"; } catch { return true; } });
+  const flipView = (key: string, set: (f: (v: boolean) => boolean) => void) => set((v) => { try { localStorage.setItem(key, v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   const [poOverrides, setPoOverrides] = useState<Record<string, { poType: string; poNumber: string }>>({});
   // Additional Qty (owner, 7-Dec-2026): request extra qty on an open order; Admin approves
   // in Pending Qty Approval (a request by Admin is approved at once).
@@ -471,6 +474,8 @@ export function OrdersMaster() {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 border-b border-black pb-3">
         <h2 className="mr-auto text-xl font-bold uppercase tracking-tight text-black">Orders Master</h2>
+        <button type="button" onClick={() => flipView("om-tiles", setShowTiles)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50">{showTiles ? <EyeOff size={15} /> : <Eye size={15} />} Tiles</button>
+        <button type="button" onClick={() => flipView("om-filters", setShowFilters)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50">{showFilters ? <EyeOff size={15} /> : <Eye size={15} />} Filters</button>
         <button type="button" onClick={() => void exportOrders("xlsx")} className="rounded border border-emerald-700 bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Excel</button>
         <button type="button" onClick={() => void exportOrders("pdf")} className="rounded border border-rose-700 bg-rose-600 px-3 py-2 text-sm font-bold text-white">PDF</button>
         <button
@@ -481,7 +486,7 @@ export function OrdersMaster() {
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      {showTiles && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <div className="rounded-lg border-2 border-black bg-indigo-50 p-3 text-indigo-900">
           <div className="text-[11px] font-black uppercase">Orders</div>
           <div className="text-xl font-black tabular-nums">{summary.totalOrders}</div>
@@ -498,9 +503,9 @@ export function OrdersMaster() {
           <div className="text-[11px] font-black uppercase">Pending Order Value</div>
           <div className="text-xl font-black tabular-nums">{formatAmount(summary.pendingValue)}</div>
         </div>
-      </div>
+      </div>}
 
-      <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
+      {showFilters && <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
         <div className="relative w-full">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
           <input
@@ -584,7 +589,7 @@ export function OrdersMaster() {
           ) : null}
           <button type="button" data-mf-apply="true" className="h-[34px] rounded border-2 border-indigo-700 bg-indigo-700 px-4 text-xs font-bold text-white md:hidden">Apply</button>
         </div>
-      </div>
+      </div>}
 
       <div className="overflow-x-auto rounded border border-black bg-white">
         <table className="min-w-full border-collapse border border-black text-sm">
