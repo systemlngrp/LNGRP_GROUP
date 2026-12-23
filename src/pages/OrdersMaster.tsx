@@ -357,6 +357,32 @@ export function OrdersMaster() {
     }
   });
 
+
+  // Owner, 23-Dec-2026: Excel / PDF of the filtered, sorted orders.
+  const exportOrders = async (kind: "xlsx" | "pdf") => {
+    const head = ["SL No", "Order No", "Order Date", "Firm", "Company", "ERP", "Item", "PO Number", "PO Type", "Qty", "Rate", "Order Amount", "Invoiced Qty", "Canceled Qty", "Cancel Remarks", "Pending Qty", "Order By", "Status"];
+    const body = sortedRows.map((row: any, i: number) => [
+      i + 1, row.order.orderNo || "", formatDate(row.order.orderDate), row.firmName || "", row.companyName || "", row.order.erpCode || "", row.itemName || "",
+      String(poOverrides[row.order.id]?.poNumber ?? row.order.poNumber ?? "").trim(), poOverrides[row.order.id]?.poType ?? row.order.poType ?? "",
+      toNumber(row.order.qty), toNumber(row.order.rate), toNumber(row.orderAmount), toNumber(row.invoicedQty), toNumber(row.canceledQty),
+      (cancelRemarksByOrderId.get(row.order.id) || []).join("; "), toNumber(row.pendingQty), row.orderByName || (row.order.orderBy === "AI" ? "AI" : ""), row.order.status || "",
+    ]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (kind === "xlsx") {
+      const XLSX = await import("xlsx");
+      const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
+      ws["!cols"] = head.map((h) => ({ wch: ["Company", "Item", "Cancel Remarks"].includes(h) ? 40 : 14 }));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Orders");
+      XLSX.writeFile(wb, `Orders_Master_${stamp}.xlsx`);
+      return;
+    }
+    const [{ default: JsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+    const doc = new JsPDF({ orientation: "landscape", unit: "mm", format: "a3" });
+    doc.setFontSize(13); doc.text("ORDERS MASTER", 10, 12);
+    doc.setFontSize(8); doc.text(`Printed ${new Date().toLocaleString("en-IN")}  ·  ${body.length} orders  ·  Order value ${summary.orderValue.toFixed(2)}  ·  Pending qty ${summary.pendingQuantity.toFixed(2)}  ·  Pending value ${summary.pendingValue.toFixed(2)}`, 10, 17);
+    autoTable(doc, { startY: 20, head: [head], body: body.map((r) => r.map((v) => String(v))), theme: "grid", styles: { fontSize: 6.5, cellPadding: 1, lineColor: [0, 0, 0], lineWidth: 0.1 }, headStyles: { fillColor: [77, 124, 15], textColor: 255 } });
+    doc.save(`Orders_Master_${stamp}.pdf`);
+  };
   const firmOptions = useMemo(() => firms.map((firm) => ({ value: firm.id, label: getFirmDisplayName(firm) })).sort((a, b) => a.label.localeCompare(b.label)), [firms]);
 
   const availableCompanies = useMemo(() => {
@@ -444,7 +470,9 @@ export function OrdersMaster() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Orders Master</h2>
+        <h2 className="mr-auto text-xl font-bold uppercase tracking-tight text-black">Orders Master</h2>
+        <button type="button" onClick={() => void exportOrders("xlsx")} className="rounded border border-emerald-700 bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Excel</button>
+        <button type="button" onClick={() => void exportOrders("pdf")} className="rounded border border-rose-700 bg-rose-600 px-3 py-2 text-sm font-bold text-white">PDF</button>
         <button
           onClick={() => navigate("/orders/form")}
           className="flex items-center gap-2 rounded bg-indigo-600 px-3 py-2 text-sm font-bold whitespace-nowrap text-white shadow transition hover:bg-indigo-700"
