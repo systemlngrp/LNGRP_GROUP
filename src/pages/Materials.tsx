@@ -4,7 +4,7 @@ import { MasterHeader } from "../components/MasterHeader";
 import { DateRangeFilter, ReportFilterBox, SelectFilter } from "../components/ReportFilterBox";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Edit, Plus, Trash2, Search, Upload, Download, CheckCircle, Package, Disc } from "lucide-react";
+import { Edit, Plus, Trash2, Search, Upload, Download, CheckCircle, Package, Disc, Eye, EyeOff } from "lucide-react";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
@@ -216,6 +216,9 @@ export function Materials() {
   const [gsmFilter, setGsmFilter] = useState("All");
   const [colorFilter, setColorFilter] = useState("All");
   // Owner, 23-Dec-2026: Tally ID / Tally Posted / Sync Remark columns and an Already Posted / Not Posted filter.
+  const [showTiles, setShowTiles] = useState(() => { try { return localStorage.getItem("mm-tiles") !== "0"; } catch { return true; } });
+  const [showFilters, setShowFilters] = useState(() => { try { return localStorage.getItem("mm-filters") !== "0"; } catch { return true; } });
+  const flip = (key: string, set: (f: (v: boolean) => boolean) => void) => set((v) => { try { localStorage.setItem(key, v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   const [tallyFilter, setTallyFilter] = useState<"All" | "Posted" | "Not Posted">("All");
   const isTallyPosted = (m: any) => Boolean(String(m?.tallyMaterialId || "").trim() || String(m?.tallyTimestamp || "").trim());
   const [groupFilter, setGroupFilter] = useState("All");
@@ -2406,11 +2409,12 @@ export function Materials() {
             <button type="button" onClick={downloadMaterialMasterExcel} className="inline-flex items-center gap-2 rounded border border-emerald-700 bg-emerald-50 px-3 py-1.5 text-xs font-bold uppercase text-emerald-800 hover:bg-emerald-100">
               <Download size={14} /> Excel
             </button>
-
+            <button type="button" onClick={() => flip("mm-tiles", setShowTiles)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-slate-50">{showTiles ? <EyeOff size={14} /> : <Eye size={14} />} Tiles</button>
+            <button type="button" onClick={() => flip("mm-filters", setShowFilters)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-slate-50">{showFilters ? <EyeOff size={14} /> : <Eye size={14} />} Filters</button>
           </MasterHeader>
 
             {/* Colorful Metrics */}
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-4">
+            {showTiles && <div className="grid grid-cols-2 gap-2 md:grid-cols-4 md:gap-4">
               <div className="bg-gradient-to-br from-indigo-500 to-indigo-700 rounded-xl border-2 border-black p-3 text-white md:p-4">
                 <div className="text-[10px] font-black uppercase opacity-80 tracking-widest">Opening</div>
                 <div className="text-xl font-black md:text-3xl">{metrics.openingQtyTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
@@ -2431,10 +2435,10 @@ export function Materials() {
                 <div className="text-xl font-black md:text-3xl">{metrics.closingQtyTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
                 <div className="text-xs font-bold mt-1 opacity-95">Value {metrics.closingValueTotal.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
               </div>
-            </div>
+            </div>}
 
 
-          <ReportFilterBox
+          {showFilters && <ReportFilterBox
             search={searchTerm}
             onSearch={setSearchTerm}
             hasFilters={Boolean(searchTerm.trim() || typeFilter !== "Reel" || sizeFilter !== "All" || gsmFilter !== "All" || colorFilter !== "All" || groupFilter !== "All" || fromDate || toDate)}
@@ -2447,7 +2451,7 @@ export function Materials() {
             <SelectFilter label="Tally Status" value={tallyFilter === "All" ? "" : tallyFilter} onChange={(value) => setTallyFilter((value || "All") as any)} options={[{ value: "Posted", label: "Already Posted" }, { value: "Not Posted", label: "Not Posted" }]} />
             {typeFilter !== "Other" ? <SelectFilter label="Color" value={colorFilter === "All" ? "" : colorFilter} onChange={(value) => setColorFilter(value || "All")} options={colorFilterOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             <DateRangeFilter from={fromDate} to={toDate} onFrom={setFromDate} onTo={setToDate} />
-          </ReportFilterBox>
+          </ReportFilterBox>}
 
           <div className="bg-white rounded shadow-sm border border-black overflow-x-auto">
             <div className="table-sticky-scroll">
