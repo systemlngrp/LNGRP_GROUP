@@ -32,6 +32,8 @@ export function OrdersPendingScheduling() {
   const [itemFilter, setItemFilter] = useState('');
   const [scheduledFilter, setScheduledFilter] = useState<"" | "never" | "partly">('');
   const [groupByCompany, setGroupByCompany] = useState(false);
+  // Owner, 23-Dec-2026: company groups by Total Amount (high to low) or A-Z.
+  const [groupByAmount, setGroupByAmount] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const { user } = useAuth();
   const canCancel = hasSpecialPermission(user as any, PERMISSION_CANCEL_ORDER_QTY);
@@ -144,11 +146,17 @@ export function OrdersPendingScheduling() {
   // Group by Company: companies A-Z, rows inside each company keep the chosen sort.
   const displayRows = useMemo(() => {
     if (!groupByCompany) return sortedPending;
+    const amountByCompany = new Map<string, number>();
+    sortedPending.forEach((row) => { const key = String(row.companyName || ""); amountByCompany.set(key, (amountByCompany.get(key) || 0) + amountOf(row)); });
     return sortedPending
       .map((row, index) => ({ row, index }))
-      .sort((a, b) => String(a.row.companyName || "").localeCompare(String(b.row.companyName || "")) || a.index - b.index)
+      .sort((a, b) => {
+        const ka = String(a.row.companyName || ""), kb = String(b.row.companyName || "");
+        if (groupByAmount && ka !== kb) return (amountByCompany.get(kb) || 0) - (amountByCompany.get(ka) || 0) || ka.localeCompare(kb);
+        return ka.localeCompare(kb) || a.index - b.index;
+      })
       .map(({ row }) => row);
-  }, [groupByCompany, sortedPending]);
+  }, [groupByCompany, groupByAmount, sortedPending]);
   const companyTotals = useMemo(() => {
     const totals = new Map<string, { orders: number; pending: number; amount: number }>();
     sortedPending.forEach((row) => {
@@ -507,6 +515,7 @@ export function OrdersPendingScheduling() {
           {/* Downloads cover every row that matches the search and filters, in the table's order. */}
           <div className="flex items-end gap-2">
             <label className="flex h-[34px] cursor-pointer items-center gap-2 whitespace-nowrap rounded border-2 border-black bg-white px-3 text-xs font-bold"><input type="checkbox" checked={groupByCompany} onChange={(event) => setGroupByCompany(event.target.checked)} /> Group by Company</label>
+            <button type="button" onClick={() => { setGroupByCompany(true); setGroupByAmount((v) => !v); }} className={`h-[34px] whitespace-nowrap rounded border-2 border-black px-3 text-xs font-bold ${groupByCompany && groupByAmount ? "bg-indigo-600 text-white" : "bg-white text-black"}`}>{groupByCompany && groupByAmount ? "Sorted by Total Amount ▼" : "Sort by Total Amount"}</button>
             <button type="button" onClick={handleExportExcel} disabled={sortedPending.length === 0} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold disabled:opacity-40">Excel</button>
             <button type="button" onClick={handleExportPDF} disabled={sortedPending.length === 0} className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold disabled:opacity-40">PDF</button>
           </div>
