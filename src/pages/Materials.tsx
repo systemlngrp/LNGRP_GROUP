@@ -215,6 +215,9 @@ export function Materials() {
   const [sizeFilter, setSizeFilter] = useState("All");
   const [gsmFilter, setGsmFilter] = useState("All");
   const [colorFilter, setColorFilter] = useState("All");
+  // Owner, 23-Dec-2026: Tally ID / Tally Posted / Sync Remark columns and an Already Posted / Not Posted filter.
+  const [tallyFilter, setTallyFilter] = useState<"All" | "Posted" | "Not Posted">("All");
+  const isTallyPosted = (m: any) => Boolean(String(m?.tallyMaterialId || "").trim() || String(m?.tallyTimestamp || "").trim());
   const [groupFilter, setGroupFilter] = useState("All");
   const [sortKey, setSortKey] = useState<MaterialSortKey>("updated");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
@@ -451,7 +454,8 @@ export function Materials() {
           colorFilter === "All" ||
           (colorFilter === "Blank" ? normalizedColor === "" : normalizedColor === colorFilter);
         const matchesGroup = groupFilter === "All" || String(material.materialGroupId || "") === groupFilter;
-        return matchesType && matchesSize && matchesGsm && matchesColor && matchesGroup;
+        const matchesTally = tallyFilter === "All" || (tallyFilter === "Posted" ? isTallyPosted(material) : !isTallyPosted(material));
+        return matchesType && matchesSize && matchesGsm && matchesColor && matchesGroup && matchesTally;
       })
       .sort((a, b) => {
         let compare = 0;
@@ -473,7 +477,7 @@ export function Materials() {
 
         return sortDirection === "asc" ? compare : -compare;
       });
-  }, [colorFilter, gsmFilter, groupFilter, materialDisplayRows, sizeFilter, sortDirection, sortKey, typeFilter]);
+  }, [colorFilter, gsmFilter, groupFilter, materialDisplayRows, sizeFilter, sortDirection, sortKey, typeFilter, tallyFilter]);
 
   const getMaterialStockValues = (material: MaterialDisplayRow, firmId?: string) => {
     const movement = movementSummaryMap.get(`${material.id}::${String(firmId || "")}`) || { openingQty: 0, openingRate: 0, openingValue: 0, receipts: 0, receiptValue: 0, issues: 0, issueValue: 0, returns: 0, returnValue: 0 };
@@ -838,7 +842,7 @@ export function Materials() {
 
   useEffect(() => {
     setPage(1);
-  }, [colorFilter, gsmFilter, groupFilter, searchTerm, setPage, sizeFilter, sortDirection, sortKey, typeFilter]);
+  }, [colorFilter, gsmFilter, groupFilter, searchTerm, setPage, sizeFilter, sortDirection, sortKey, typeFilter, tallyFilter]);
 
   function resetForm(nextMaterials = materials, nextReelGroupId = reelGroup?.id || "") {
     setFormData(createInitialFormState(nextMaterials, nextReelGroupId, reelErpStartNumber));
@@ -1754,6 +1758,10 @@ export function Materials() {
         "HSN/SAC": material.hsnCode || "",
         UOM: material.uom || "-",
         Active: material.active || "Yes",
+        "Tally ID": String((material as any).tallyMaterialId || ""),
+        "Tally Posted": isTallyPosted(material) ? "Yes" : "No",
+        "Tally Posted At": String((material as any).tallyTimestamp || ""),
+        "Sync Remark": String((material as any).tallySyncRemark || ""),
       };
       if (material.type === "Reel") {
         row.Size = material.size ?? "-";
@@ -2398,9 +2406,7 @@ export function Materials() {
             <button type="button" onClick={downloadMaterialMasterExcel} className="inline-flex items-center gap-2 rounded border border-emerald-700 bg-emerald-50 px-3 py-1.5 text-xs font-bold uppercase text-emerald-800 hover:bg-emerald-100">
               <Download size={14} /> Excel
             </button>
-            <button type="button" onClick={() => setShowTemplateModal(true)} className="hidden items-center gap-2 rounded border border-black bg-white px-3 py-1.5 text-xs font-bold text-black hover:bg-slate-50 md:inline-flex">
-              <Download size={14} /> Template
-            </button>
+
           </MasterHeader>
 
             {/* Colorful Metrics */}
@@ -2438,6 +2444,7 @@ export function Materials() {
             {typeFilter !== "Reel" ? <SelectFilter label="Group" value={groupFilter === "All" ? "" : groupFilter} onChange={(value) => setGroupFilter(value || "All")} options={groupFilterOptions} /> : null}
             {typeFilter !== "Other" ? <SelectFilter label="Size" value={sizeFilter === "All" ? "" : sizeFilter} onChange={(value) => setSizeFilter(value || "All")} options={sizeOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             {typeFilter !== "Other" ? <SelectFilter label="GSM" value={gsmFilter === "All" ? "" : gsmFilter} onChange={(value) => setGsmFilter(value || "All")} options={gsmOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
+            <SelectFilter label="Tally Status" value={tallyFilter === "All" ? "" : tallyFilter} onChange={(value) => setTallyFilter((value || "All") as any)} options={[{ value: "Posted", label: "Already Posted" }, { value: "Not Posted", label: "Not Posted" }]} />
             {typeFilter !== "Other" ? <SelectFilter label="Color" value={colorFilter === "All" ? "" : colorFilter} onChange={(value) => setColorFilter(value || "All")} options={colorFilterOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             <DateRangeFilter from={fromDate} to={toDate} onFrom={setFromDate} onTo={setToDate} />
           </ReportFilterBox>
@@ -2464,6 +2471,7 @@ export function Materials() {
                     {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Color" sortKey="color" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
                     {displayFirms.map((firm) => <th key={`firm-head-${firm.id}`} colSpan={firmColumnCount} className="sticky top-0 z-20 bg-indigo-700 px-4 py-2 text-center text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{firm.firmName}</th>)}
                     <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="UOM" sortKey="uom" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
+                    {["Tally ID", "Tally Posted", "Sync Remark"].map((h) => <th key={h} rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{h}</th>)}
                     <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">Actions</th>
                   </tr>
                   <tr className="bg-indigo-600 text-white divide-x divide-indigo-800">
@@ -2473,7 +2481,7 @@ export function Materials() {
                 <tbody className="divide-y divide-black">
                   {filteredMaterials.length === 0 ? (
                     <tr>
-                      <td colSpan={leadingColumnCount + 2 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
+                      <td colSpan={leadingColumnCount + 5 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
                         No materials matching your search criteria.
                       </td>
                     </tr>
@@ -2498,6 +2506,9 @@ export function Materials() {
                             {[firmValues.openingQty, firmValues.openingRate, firmValues.receiptQty, firmValues.issueQty, ...(showReturnsColumn ? [firmValues.returnQty] : []), firmValues.balance, firmValues.closingValue].map((value, fieldIndex) => <td key={fieldIndex} className={`px-4 py-3 text-xs font-bold whitespace-nowrap ${fieldIndex === 0 ? "bg-slate-50" : fieldIndex === 1 ? "text-cyan-700 bg-cyan-50/30" : fieldIndex === 2 ? "text-emerald-700 bg-emerald-50/30" : fieldIndex === 3 ? "text-rose-700 bg-rose-50/30" : fieldIndex === 4 && showReturnsColumn ? "text-indigo-700 bg-indigo-50/30" : fieldIndex === (showReturnsColumn ? 5 : 4) ? "text-slate-900 bg-amber-50/50" : "text-violet-700 bg-violet-50/30"}`}>{Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: fieldIndex === 1 || fieldIndex >= (showReturnsColumn ? 5 : 4) ? 2 : 0, maximumFractionDigits: 2 })}</td>)}
                           </React.Fragment>)}
                           <td className="px-4 py-3 text-black text-[10px] font-black uppercase">{material.uom || "-"}</td>
+                          <td className="px-4 py-3 text-xs font-bold text-black whitespace-nowrap">{String((material as any).tallyMaterialId || "").trim() || "-"}</td>
+                          <td className="px-4 py-3 text-xs whitespace-nowrap">{isTallyPosted(material) ? <span className="font-black text-emerald-700">Yes{(material as any).tallyTimestamp ? <span className="block text-[10px] font-semibold text-slate-500">{String((material as any).tallyTimestamp).slice(0, 16).replace("T", " ")}</span> : null}</span> : <span className="font-black text-red-600">No</span>}</td>
+                          <td className={`px-4 py-3 text-xs ${String((material as any).tallySyncRemark || "").trim() ? "font-semibold text-red-700" : "text-slate-400"}`}>{String((material as any).tallySyncRemark || "").trim() || "-"}</td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             {isVirtualReceiptItem ? (
                               <span className="rounded border border-slate-400 bg-slate-50 px-2 py-1 text-[9px] font-black uppercase text-slate-600">
