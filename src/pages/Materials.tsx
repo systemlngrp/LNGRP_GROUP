@@ -1765,6 +1765,8 @@ export function Materials() {
         "Tally Posted": isTallyPosted(material) ? "Yes" : "No",
         "Tally Posted At": String((material as any).tallyTimestamp || ""),
         "Sync Remark": String((material as any).tallySyncRemark || ""),
+        "Created Date": String((material as any).createdAt || "").slice(0, 10),
+        "Created By": String((material as any).createdBy || ""),
       };
       if (material.type === "Reel") {
         row.Size = material.size ?? "-";
@@ -2475,7 +2477,7 @@ export function Materials() {
                     {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Color" sortKey="color" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
                     {displayFirms.map((firm) => <th key={`firm-head-${firm.id}`} colSpan={firmColumnCount} className="sticky top-0 z-20 bg-indigo-700 px-4 py-2 text-center text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{firm.firmName}</th>)}
                     <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="UOM" sortKey="uom" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    {["Tally ID", "Tally Posted", "Sync Remark"].map((h) => <th key={h} rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{h}</th>)}
+                    {["Tally ID", "Tally Posted", "Sync Remark", "Created Date", "Created By"].map((h) => <th key={h} rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{h}</th>)}
                     <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">Actions</th>
                   </tr>
                   <tr className="bg-indigo-600 text-white divide-x divide-indigo-800">
@@ -2485,7 +2487,7 @@ export function Materials() {
                 <tbody className="divide-y divide-black">
                   {filteredMaterials.length === 0 ? (
                     <tr>
-                      <td colSpan={leadingColumnCount + 5 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
+                      <td colSpan={leadingColumnCount + 7 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
                         No materials matching your search criteria.
                       </td>
                     </tr>
@@ -2513,6 +2515,8 @@ export function Materials() {
                           <td className="px-4 py-3 text-xs font-bold text-black whitespace-nowrap">{String((material as any).tallyMaterialId || "").trim() || "-"}</td>
                           <td className="px-4 py-3 text-xs whitespace-nowrap">{isTallyPosted(material) ? <span className="font-black text-emerald-700">Yes{(material as any).tallyTimestamp ? <span className="block text-[10px] font-semibold text-slate-500">{String((material as any).tallyTimestamp).slice(0, 16).replace("T", " ")}</span> : null}</span> : <span className="font-black text-red-600">No</span>}</td>
                           <td className={`px-4 py-3 text-xs ${String((material as any).tallySyncRemark || "").trim() ? "font-semibold text-red-700" : "text-slate-400"}`}>{String((material as any).tallySyncRemark || "").trim() || "-"}</td>
+                          <td className="px-4 py-3 text-xs whitespace-nowrap">{(material as any).createdAt ? (() => { const v = String((material as any).createdAt); const d = v.slice(0, 10).split("-"); return `${d[2]}-${d[1]}-${d[0]}${v.length > 10 ? " " + v.slice(11, 16) : ""}`; })() : "-"}</td>
+                          <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">{String((material as any).createdBy || "").trim() || "-"}</td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             {isVirtualReceiptItem ? (
                               <span className="rounded border border-slate-400 bg-slate-50 px-2 py-1 text-[9px] font-black uppercase text-slate-600">

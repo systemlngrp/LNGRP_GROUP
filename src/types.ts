@@ -44,6 +44,8 @@ export interface Material {
   tallyTimestamp?: string;
   tallyMaterialId?: string;
   tallySyncRemark?: string;
+  createdAt?: string | null;
+  createdBy?: string | null;
   updatedBy?: string;
   updateTimestamp?: string;
 }
