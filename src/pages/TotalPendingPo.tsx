@@ -98,22 +98,27 @@ export default function TotalPendingPo() {
       </select>
     </label>
   );
-  const btn = "inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50";
+  const btn = "w-auto shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50";
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2 border-b border-black pb-3">
-        <h2 className="mr-auto text-xl font-bold uppercase tracking-tight text-black">Total Pending PO</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
+        <div>
+          <h2 className="text-xl font-bold uppercase tracking-tight text-black">Total Pending PO</h2>
+          <div className="text-xs font-semibold text-slate-600">Order value not yet planned into jobs · (order qty − cancelled − in jobs) × rate</div>
+        </div>
+        <div className="flex w-auto flex-nowrap items-center gap-2">
         <button type="button" className={btn} onClick={() => setShowTiles((v) => { save("tpp-tiles", v ? "0" : "1"); return !v; })}>{showTiles ? <EyeOff size={15} /> : <Eye size={15} />} Tiles</button>
         <button type="button" className={btn} onClick={() => setShowFilters((v) => { save("tpp-filters", v ? "0" : "1"); return !v; })}>{showFilters ? <EyeOff size={15} /> : <Eye size={15} />} Filters</button>
-        <div className="relative">
+        <div className="relative w-auto shrink-0">
           <button type="button" className={btn} onClick={() => setShowCols((v) => !v)}><Columns3 size={15} /> Columns</button>
           {showCols && <div className="absolute right-0 z-20 mt-1 w-48 rounded border border-black bg-white p-2 shadow">
             {COLS.map((c) => <label key={c.key} className="flex items-center gap-2 py-0.5 text-sm"><input type="checkbox" checked={!hidden.includes(c.key)} onChange={() => toggleCol(c.key)} /> {c.label}</label>)}
           </div>}
         </div>
-        <button type="button" onClick={() => void exportRows("xlsx")} className="rounded border border-emerald-700 bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Excel</button>
-        <button type="button" onClick={() => void exportRows("pdf")} className="rounded border border-rose-700 bg-rose-600 px-3 py-2 text-sm font-bold text-white">PDF</button>
+        <button type="button" onClick={() => void exportRows("xlsx")} title="Download Excel" className="w-auto shrink-0 rounded border border-emerald-700 bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Excel</button>
+        <button type="button" onClick={() => void exportRows("pdf")} title="Download PDF" className="w-auto shrink-0 rounded border border-rose-700 bg-rose-600 px-3 py-2 text-sm font-bold text-white">PDF</button>
+        </div>
       </div>
 
       {showTiles && <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -135,11 +140,11 @@ export default function TotalPendingPo() {
         <button type="button" onClick={() => { setSearch(""); setFirm(""); setCompany(""); setItem(""); setPo(""); setFrom(ORDERS_TILES_FROM); setTo(today()); }} className="text-xs font-bold text-indigo-700 underline">Reset filters</button>
       </div>}
 
-      <div className="overflow-x-auto rounded border border-black bg-white">
+      <div className="max-h-[70vh] overflow-auto rounded border border-black bg-white">
         {loading && !result ? <div className="p-6 text-center text-sm font-bold text-slate-600">Loading…</div>
           : failed ? <div className="p-6 text-center text-sm font-bold text-red-700">Could not load the report. Please refresh.</div>
           : <table className="min-w-full border-collapse text-sm">
-            <thead className="bg-[#4d7c0f] text-white">
+            <thead className="sticky top-0 z-10 bg-[#4d7c0f] text-white">
               <tr>
                 <th className="border border-black px-2 py-2">SL</th>
                 {cols.map((c) => <th key={c.key} onClick={() => sortBy(c.key)} className="cursor-pointer select-none whitespace-nowrap border border-black px-2 py-2">{c.label}{sortKey === c.key ? (asc ? " ▲" : " ▼") : ""}</th>)}
@@ -147,7 +152,7 @@ export default function TotalPendingPo() {
             </thead>
             <tbody>
               {filtered.map((r, i) => (
-                <tr key={r.orderId} className="hover:bg-slate-50">
+                <tr key={r.orderId} className={`${i % 2 ? "bg-slate-50" : "bg-white"} hover:bg-amber-50`}>
                   <td className="border border-black px-2 py-1.5 text-center">{i + 1}</td>
                   {cols.map((c) => { const v = c.get(r); return <td key={c.key} className={`border border-black px-2 py-1.5 ${c.num ? "text-right tabular-nums" : ""} ${c.key === "value" ? "font-bold" : ""}`}>{typeof v === "number" ? money(v) : v}</td>; })}
                 </tr>
