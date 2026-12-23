@@ -158,7 +158,7 @@ function createInitialFormState(materials: Material[], reelGroupId = "", reelSta
   };
 }
 
-const TALLY_PORTS = ["9001", "9002", "9003", "9004"];
+const TALLY_PORTS = ["9001", "9002", "9003"];
 export function Materials() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
@@ -2521,7 +2521,7 @@ export function Materials() {
                 <tbody className="divide-y divide-black">
                   {filteredMaterials.length === 0 ? (
                     <tr>
-                      <td colSpan={leadingColumnCount + 11 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
+                      <td colSpan={leadingColumnCount + 10 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
                         No materials matching your search criteria.
                       </td>
                     </tr>
