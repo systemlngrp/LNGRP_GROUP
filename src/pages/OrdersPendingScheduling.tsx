@@ -21,7 +21,7 @@ import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
 
 const amountOf = (row: { order: any; pendingQty: number }) => Math.round(row.pendingQty * Number(row.order.rate || 0) * 100) / 100;
-const formatAmountInr = (v: number) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatAmountInr = (v: number) => Math.round(v).toLocaleString("en-IN", { maximumFractionDigits: 0 });
 // Order rate with 2 decimals; blank when there is no rate. (Module level: used by the search filter above the exports.)
 const formatRate = (value: unknown) => (value === null || value === undefined || value === "" ? "" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
@@ -182,7 +182,7 @@ export function OrdersPendingScheduling() {
     scheduledQty,
     cancelledQty,
     pendingQty,
-    amountOf({ order, pendingQty }),
+    Math.round(amountOf({ order, pendingQty })),
     item?.uom || "",
     String(order.approvedEmail || ""),
     String(order.approvalReason || ""),
@@ -203,7 +203,7 @@ export function OrdersPendingScheduling() {
       [`Date: ${formatDate(exportFileDate)}`],
       exportHeaders,
       ...exportRows(),
-      ["TOTAL", "", "", "", "", "", "", "", "", totals.qty, totals.scheduled, totals.cancelled, totals.pending, totals.amount, "", "", ""],
+      ["TOTAL", "", "", "", "", "", "", "", "", totals.qty, totals.scheduled, totals.cancelled, totals.pending, Math.round(totals.amount), "", "", ""],
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } }, { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } }];
