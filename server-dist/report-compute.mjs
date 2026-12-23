@@ -2070,6 +2070,56 @@ function computeSummarySheetExtras(lists, npdItems) {
   const netSales = invoiceRows.filter((invoice) => !isInterFirm(invoice)).map((invoice) => [isoDateText(invoice.date), firmName.get(String(invoice.firmId || invoice.orderFirmId)) || "", s(invoice.companyName) || companyName.get(String(invoice.companyId)) || "", "", "", round(n(invoice.totalBeforeGst))]);
   return { version: 2, reelUsage, netSales, scrapSales, fgStockQty, pendingOrders, pendingScheduling, pendingPo, missedScheduled, pendingDispatchPlan, pendingLoadingSlip, pendingInvoicing, loadingSlips, invoices, interFirmInvoices, fgStock, storeStocks: computeStoreStocks(lists), phpPlate: computePhpPlateCounts(lists) };
 }
+function computePendingPoDetail(lists, npdItems) {
+  const firmName = new Map((lists.firms || []).map((firm) => [String(firm.id), s(firm.firmName)]));
+  const companyName = new Map((lists.companies || []).map((company) => [String(company.id), s(company.name || company.companyName)]));
+  const itemById = new Map(npdItems.map((item) => [String(item.id), { name: s(item.name || item.itemName), erp: s(item.erp || item.erpCode) }]));
+  const orders = (lists.orders || []).filter((order) => !isCancelled(order));
+  const scheduleById = new Map((lists.schedules || []).map((schedule) => [String(schedule.id), schedule]));
+  const linkedSchedule = /* @__PURE__ */ new Map();
+  [...lists.phpJobs || [], ...lists.plateJobs || []].forEach((job) => {
+    if (job.id && job.scheduleId) linkedSchedule.set(String(job.id).trim(), String(job.scheduleId).trim());
+  });
+  const orderSourceById = new Map((lists.orders || []).map((order) => [String(order.id), String(order.itemSource || "FG")]));
+  const jobQtyByOrder = /* @__PURE__ */ new Map();
+  (lists.productions || []).forEach((job) => {
+    if (job.status === "Cancelled" || job.cancelTimestamp) return;
+    const scheduleId = String(job.scheduleId || "").trim() || linkedSchedule.get(String(job.phpScheduledJobId || "").trim()) || linkedSchedule.get(String(job.plateScheduledJobId || "").trim()) || "";
+    const orderId = String(scheduleById.get(scheduleId)?.orderId || job.orderId || "").trim();
+    if (isSecondaryLinkedJob(job, orderSourceById.get(orderId))) return;
+    if (orderId) jobQtyByOrder.set(orderId, (jobQtyByOrder.get(orderId) || 0) + n(job.qty));
+  });
+  const cancelByOrder = /* @__PURE__ */ new Map();
+  (lists.schedules || []).forEach((schedule) => cancelByOrder.set(String(schedule.orderId), (cancelByOrder.get(String(schedule.orderId)) || 0) + n(schedule.canceledQty)));
+  const round = (value) => Math.round(value * 100) / 100;
+  const rows2 = [];
+  orders.forEach((order) => {
+    const id = String(order.id);
+    const cancelled = cancelByOrder.get(id) || 0;
+    const inJobs = jobQtyByOrder.get(id) || 0;
+    const pending = Math.max(0, n(order.qty) - cancelled - inJobs);
+    if (pending <= 0) return;
+    const item = itemById.get(String(order.npdId || order.itemId)) || { name: s(order.itemName), erp: s(order.erpCode) };
+    rows2.push({
+      orderId: id,
+      orderNo: s(order.orderNo),
+      orderDate: isoDateText(order.orderDate),
+      firm: s(order.firmName) || firmName.get(String(order.firmId)) || "",
+      company: s(order.companyName) || companyName.get(String(order.companyId)) || "",
+      erp: item.erp || s(order.erpCode),
+      item: item.name || s(order.itemName),
+      poNumber: s(order.poNumber),
+      poType: s(order.poType),
+      qty: n(order.qty),
+      cancelled,
+      inJobs,
+      pending,
+      rate: n(order.rate),
+      value: round(pending * n(order.rate))
+    });
+  });
+  return rows2.sort((a, b) => b.orderDate.localeCompare(a.orderDate));
+}
 
 // src/lib/reports/conversionCostDetails.ts
 var factoryBuckets = [
@@ -4461,6 +4511,20 @@ REPORT_DEFINITIONS["summary-sheet-tiles"] = {
     { key: "reelReturnLines", entity: "material_return_reel_lines", scope: "all" }
   ],
   compute: (lists, _params, helpers) => computeSummarySheetExtras(lists, (helpers.npdItems || []).map(normalizeNpdItem))
+};
+REPORT_DEFINITIONS["pending-po-detail"] = {
+  permission: "/sales-analysis/pending-po",
+  npdItems: true,
+  lists: [
+    { key: "orders", entity: "orders", scope: "all" },
+    { key: "schedules", entity: "orders_schedule", scope: "all" },
+    { key: "productions", entity: "productions", scope: "all" },
+    { key: "phpJobs", entity: "php_job_master", scope: "all" },
+    { key: "plateJobs", entity: "plate_job_master", scope: "all" },
+    { key: "companies", entity: "companies", scope: "all" },
+    { key: "firms", entity: "firms", scope: "all" }
+  ],
+  compute: (lists, _params, helpers) => computePendingPoDetail(lists, (helpers.npdItems || []).map(normalizeNpdItem))
 };
 REPORT_DEFINITIONS["conversion-cost-details"] = {
   permission: "/reports/conversion-cost-details",
