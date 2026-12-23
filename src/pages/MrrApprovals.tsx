@@ -55,6 +55,18 @@ export function MrrApprovals() {
   const [supplierFilter, setSupplierFilter] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
+  // Owner, 23-Dec-2026: more filters, show/hide columns, age and totals.
+  const [typeFilter, setTypeFilter] = useState("");
+  const [minValue, setMinValue] = useState("");
+  const [maxValue, setMaxValue] = useState("");
+  const [dnOnly, setDnOnly] = useState(false);
+  const [showCols, setShowCols] = useState(false);
+  const OPT_COLS = ["GE No", "Date", "Age", "Firm", "Party", "Party Inv No", "Type", "Status", "MRR Qty", "Inv Qty", "Item Value"] as const;
+  const [hiddenCols, setHiddenCols] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem("mrr-approvals-hidden") || "[]"); } catch { return []; } });
+  const show = (c: string) => !hiddenCols.includes(c);
+  const toggleCol = (c: string) => setHiddenCols((h) => { const n = h.includes(c) ? h.filter((x) => x !== c) : [...h, c]; try { localStorage.setItem("mrr-approvals-hidden", JSON.stringify(n)); } catch { /* ignore */ } return n; });
+  const ageDays = (m: MaterialIn) => { const d = new Date(String(m.date || "").slice(0, 10)); return Number.isNaN(d.getTime()) ? 0 : Math.max(0, Math.floor((Date.now() - d.getTime()) / 864e5)); };
+  const quickRange = (k: "today" | "7" | "month") => { const now = new Date(); const iso = (d: Date) => d.toISOString().slice(0, 10); setToDate(iso(now)); setFromDate(k === "today" ? iso(now) : k === "7" ? iso(new Date(Date.now() - 6 * 864e5)) : iso(new Date(now.getFullYear(), now.getMonth(), 1))); };
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [remarks, setRemarks] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState<string | null>(null);
@@ -122,6 +134,9 @@ export function MrrApprovals() {
       .filter(m => !firmFilter || String(m.firmId || m.destinationFirmId || "") === firmFilter)
       .filter(m => !supplierFilter || getSupplierName(m.supplierId) === supplierFilter)
       .filter(m => (!fromDate || m.date >= fromDate) && (!toDate || m.date <= toDate))
+      .filter(m => !typeFilter || (mrrTypeLabel(m.mrrType) || "-") === typeFilter)
+      .filter(m => { const v = getItemValue(m); return (!minValue || v >= Number(minValue)) && (!maxValue || v <= Number(maxValue)); })
+      .filter(m => !dnOnly || (m.status === "Pending Accounts" && mrrNeedsDebitNote(m)))
       .filter(m => {
         if (!words.length) return true;
         // Search box: the table columns (MRR No, GE No, Date, Firm, Party, Type, Status, MRR Qty, Inv Qty, Item Value).
@@ -160,7 +175,7 @@ export function MrrApprovals() {
 
         return sortDirection === "asc" ? comparison : -comparison;
       });
-  }, [materialIn, activeStage, searchTerm, suppliers, companies, firms, firmFilter, supplierFilter, fromDate, toDate, sortField, sortDirection]);
+  }, [materialIn, activeStage, searchTerm, suppliers, companies, firms, firmFilter, supplierFilter, fromDate, toDate, sortField, sortDirection, typeFilter, minValue, maxValue, dnOnly, stageKey]);
 
   const firmOptions = useMemo(() => firms.filter((firm) => materialIn.some((m) => m.firmId === firm.id || m.destinationFirmId === firm.id)).map((firm) => ({ value: firm.id, label: getFirmDisplayName(firm) })), [firms, materialIn]);
   const supplierOptions = useMemo(() => Array.from(new Set(materialIn.map((m) => getSupplierName(m.supplierId)).filter(Boolean))).sort().map((name) => ({ value: name, label: name })), [materialIn, suppliers, companies]);
@@ -390,7 +405,7 @@ export function MrrApprovals() {
   };
 
   const isActionable = (mrr: MaterialIn) => ACTIONABLE_STATUSES.includes(mrr.status || "");
-  const filtersActive = Boolean(searchTerm || firmFilter || supplierFilter || fromDate || toDate);
+  const filtersActive = Boolean(typeFilter || minValue || maxValue || dnOnly) || Boolean(searchTerm || firmFilter || supplierFilter || fromDate || toDate);
   const pagination = useClientPagination(filteredList, 25);
   const { setPage } = pagination;
   // Any stage, search or filter change starts again from page 1.
@@ -691,12 +706,26 @@ export function MrrApprovals() {
         {filtersActive ? (
           <button
             type="button"
-            onClick={() => { setSearchTerm(""); setFirmFilter(""); setSupplierFilter(""); setFromDate(""); setToDate(""); }}
+            onClick={() => { setSearchTerm(""); setFirmFilter(""); setSupplierFilter(""); setFromDate(""); setToDate(""); setTypeFilter(""); setMinValue(""); setMaxValue(""); setDnOnly(false); }}
             className="rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50"
           >
             Clear Filters
           </button>
         ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 rounded border border-slate-300 bg-slate-50 px-3 py-2 text-sm">
+        {([["today", "Today"], ["7", "7 days"], ["month", "This month"]] as const).map(([k, l]) => <button key={k} type="button" onClick={() => quickRange(k)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold hover:bg-indigo-50">{l}</button>)}
+        <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold"><option value="">All types</option>{Array.from(new Set(materialIn.filter((m) => approvalStatuses.includes(m.status as Stage)).map((m) => mrrTypeLabel(m.mrrType) || "-"))).sort().map((t) => <option key={t} value={t}>{t}</option>)}</select>
+        <span className="text-xs font-bold text-slate-600">Value</span>
+        <input value={minValue} onChange={(e) => setMinValue(e.target.value)} inputMode="decimal" placeholder="Min" className="w-20 rounded border border-slate-400 px-2 py-1 text-xs" />
+        <input value={maxValue} onChange={(e) => setMaxValue(e.target.value)} inputMode="decimal" placeholder="Max" className="w-20 rounded border border-slate-400 px-2 py-1 text-xs" />
+        {approvalStatuses.includes("Pending Accounts") ? <label className="flex items-center gap-1 text-xs font-bold"><input type="checkbox" checked={dnOnly} onChange={(e) => setDnOnly(e.target.checked)} /> Needs Debit Note</label> : null}
+        <span className="ml-auto text-xs font-black text-slate-700">{filteredList.length} of {stages.find((x) => x.value === activeStage) ? counts[activeStage] || 0 : 0} MRRs</span>
+        <div className="relative">
+          <button type="button" onClick={() => setShowCols((v) => !v)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold hover:bg-slate-100">Columns</button>
+          {showCols ? <div className="absolute right-0 z-30 mt-1 w-48 rounded border border-slate-300 bg-white p-2 shadow-lg">{OPT_COLS.map((c) => <label key={c} className="flex items-center gap-2 py-0.5 text-xs"><input type="checkbox" checked={show(c)} onChange={() => toggleCol(c)} /> {c}</label>)}</div> : null}
+        </div>
       </div>
 
       {/* Bulk approval: shown once something is selected */}
@@ -722,30 +751,31 @@ export function MrrApprovals() {
       {/* Desktop table */}
       <div className={cn("overflow-x-auto rounded border border-black bg-white", filteredList.length === 0 ? "block" : "hidden md:block")}>
         <table className="min-w-full border-collapse text-sm">
-          <thead className="bg-slate-100 text-xs font-bold uppercase text-black">
+          <thead className="sticky top-0 z-10 bg-slate-800 text-xs font-bold uppercase text-white">
             <tr>
               <th className="w-10 border border-black px-2 py-3" aria-label="Details" />
               <th className="w-10 border border-black px-2 py-3">
                 <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="h-4 w-4 accent-indigo-600" aria-label="Select all" />
               </th>
               <th className="border border-black px-3 py-3 text-left">{sortHeader("MRR No", "transactionNo")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("GE No", "gateEntryNo")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("Date", "date")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("Firm", "firm")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("Party", "party")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("Party Inv No", "invoiceNo")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("Type", "type")}</th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("Status", "status")}</th>
-              <th className="border border-black px-3 py-3 text-right">{sortHeader("MRR Qty", "mrrQty", "right")}</th>
-              <th className="border border-black px-3 py-3 text-right">{sortHeader("Inv Qty", "invQty", "right")}</th>
-              <th className="border border-black px-3 py-3 text-right">{sortHeader("Item Value", "value", "right")}</th>
+              {show("GE No") && <th className="border border-black px-3 py-3 text-left">{sortHeader("GE No", "gateEntryNo")}</th>}
+              {show("Date") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Date", "date")}</th>}
+              {show("Age") && <th className="border border-black px-3 py-3 text-left">Age</th>}
+              {show("Firm") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Firm", "firm")}</th>}
+              {show("Party") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Party", "party")}</th>}
+              {show("Party Inv No") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Party Inv No", "invoiceNo")}</th>}
+              {show("Type") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Type", "type")}</th>}
+              {show("Status") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Status", "status")}</th>}
+              {show("MRR Qty") && <th className="border border-black px-3 py-3 text-right">{sortHeader("MRR Qty", "mrrQty", "right")}</th>}
+              {show("Inv Qty") && <th className="border border-black px-3 py-3 text-right">{sortHeader("Inv Qty", "invQty", "right")}</th>}
+              {show("Item Value") && <th className="border border-black px-3 py-3 text-right">{sortHeader("Item Value", "value", "right")}</th>}
               <th className="border border-black px-3 py-3 text-center">Actions</th>
             </tr>
           </thead>
           <tbody>
             {filteredList.length === 0 ? (
               <tr>
-                <td colSpan={14} className="h-16" aria-label="No records" />
+                <td colSpan={15} className="h-16" aria-label="No records" />
               </tr>
             ) : (
               pagination.paginatedItems.map((m) => {
@@ -754,7 +784,7 @@ export function MrrApprovals() {
                 const invQty = m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0);
                 return (
                   <Fragment key={m.id}>
-                    <tr className={cn("align-middle hover:bg-slate-50", selectedIds.includes(m.id) && "bg-indigo-50/60")}>
+                    <tr className={cn("align-middle odd:bg-white even:bg-slate-50 hover:bg-sky-50", selectedIds.includes(m.id) && "bg-indigo-50/60")}>
                       <td className="border border-black px-2 py-2 text-center">
                         <button
                           type="button"
@@ -770,16 +800,17 @@ export function MrrApprovals() {
                         <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={() => toggleSelect(m.id)} className="h-4 w-4 accent-indigo-600" aria-label={`Select ${m.transactionNo}`} />
                       </td>
                       <td className="border border-black px-3 py-2 font-bold">{m.transactionNo}</td>
-                      <td className="border border-black px-3 py-2">{m.gateEntryNo || "-"}</td>
-                      <td className="border border-black px-3 py-2">{formatDate(m.date)}</td>
-                      <td className="border border-black px-3 py-2 font-semibold">{getFirmName(m)}</td>
-                      <td className="border border-black px-3 py-2">{getSupplierName(m.supplierId)}</td>
-                      <td className="border border-black px-3 py-2 whitespace-nowrap">{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>
-                      <td className="border border-black px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>
-                      <td className="border border-black px-3 py-2"><StatusBadge status={m.status} /></td>
-                      <td className="border border-black px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>
-                      <td className="border border-black px-3 py-2 text-right tabular-nums">{invQty.toFixed(2)}</td>
-                      <td className="border border-black px-3 py-2 text-right font-black tabular-nums">{getItemValue(m).toFixed(2)}</td>
+                      {show("GE No") && <td className="border border-black px-3 py-2">{m.gateEntryNo || "-"}</td>}
+                      {show("Date") && <td className="border border-black px-3 py-2">{formatDate(m.date)}</td>}
+                      {show("Age") && <td className="border border-black px-3 py-2"><span className={cn("rounded px-1.5 py-0.5 text-[11px] font-black", ageDays(m) > 7 ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700")}>{ageDays(m)}d</span></td>}
+                      {show("Firm") && <td className="border border-black px-3 py-2 font-semibold">{getFirmName(m)}</td>}
+                      {show("Party") && <td className="border border-black px-3 py-2">{getSupplierName(m.supplierId)}</td>}
+                      {show("Party Inv No") && <td className="border border-black px-3 py-2 whitespace-nowrap">{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>}
+                      {show("Type") && <td className="border border-black px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>}
+                      {show("Status") && <td className="border border-black px-3 py-2"><StatusBadge status={m.status} /></td>}
+                      {show("MRR Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>}
+                      {show("Inv Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{invQty.toFixed(2)}</td>}
+                      {show("Item Value") && <td className="border border-black px-3 py-2 text-right font-black tabular-nums">{getItemValue(m).toFixed(2)}</td>}
                       <td className="border border-black px-3 py-2">
                         {renderActions(m, "sm")}
                         {openRemarkId === m.id ? <div className="mt-2 min-w-[220px]">{renderRemarkBox(m)}</div> : null}
@@ -787,13 +818,23 @@ export function MrrApprovals() {
                     </tr>
                     {isExpanded ? (
                       <tr className="bg-slate-50">
-                        <td colSpan={14} className="border border-black px-4 py-3">{renderDetails(m)}</td>
+                        <td colSpan={15} className="border border-black px-4 py-3">{renderDetails(m)}</td>
                       </tr>
                     ) : null}
                   </Fragment>
                 );
               })
             )}
+            {filteredList.length > 0 ? (
+              <tr className="bg-indigo-50 font-black">
+                <td className="border border-black px-2 py-2" colSpan={3}>TOTAL ({filteredList.length})</td>
+                {OPT_COLS.filter((c) => show(c) && !["MRR Qty", "Inv Qty", "Item Value"].includes(c)).map((c) => <td key={c} className="border border-black" />)}
+                {show("MRR Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + m.lines.reduce((s2, l) => s2 + (l.actualQty || l.qty || 0), 0), 0).toFixed(2)}</td>}
+                {show("Inv Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + m.lines.reduce((s2, l) => s2 + (l.invoiceQty || 0), 0), 0).toFixed(2)}</td>}
+                {show("Item Value") && <td className="border border-black px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + getItemValue(m), 0).toFixed(2)}</td>}
+                <td className="border border-black" />
+              </tr>
+            ) : null}
           </tbody>
         </table>
       </div>
