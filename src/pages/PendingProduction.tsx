@@ -215,6 +215,30 @@ export function PendingProduction() {
     totalItems,
     paginatedItems: paginatedRows,
   } = useClientPagination(sortedRows, 25);
+  // Owner, 23-Dec-2026: Excel / PDF of the list as shown (filters and sort applied, all pages).
+  const exportRows = async (kind: "xlsx" | "pdf") => {
+    const head = ["SL No", "Order No", "Schedule No", "PO Number", "Schedule Date", "Company", "Firm", "ERP", "Item", "Box Type", "Scheduled Qty", "Planned Qty", "Actual FFG", "Loaded from Stock", "Canceled Qty", "Pending Qty"];
+    const body = sortedRows.map(({ schedule, order, item, company, firm, pendingQty, plannedQty, actualProducedQty, loadedFromOtherQty }: any, i: number) => [
+      i + 1, order?.orderNo || "", schedule.scheduleNo || "", String(order?.poNumber || "").trim(), formatDate(schedule.scheduledDate), company?.name || "", firm || "",
+      getPendingProductionErp(item, order), item?.name || order?.itemDescription || "", normalizeOrderItemSource(order?.itemSource) === "FG" ? String(item?.boxType || "").trim() : "",
+      Number(schedule.qty || 0), Number(plannedQty || 0), Number(actualProducedQty || 0), Number(loadedFromOtherQty || 0), Number((schedule as any).canceledQty || 0), Number(pendingQty || 0),
+    ]);
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (kind === "xlsx") {
+      const XLSX = await import("xlsx");
+      const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
+      ws["!cols"] = head.map((h) => ({ wch: h === "Company" || h === "Item" ? 40 : 14 }));
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Pending Production");
+      XLSX.writeFile(wb, `Pending_Production_Plan_${stamp}.xlsx`);
+      return;
+    }
+    const [{ default: JsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+    const doc = new JsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    doc.setFontSize(13); doc.text("PENDING PRODUCTION PLAN", 10, 12);
+    doc.setFontSize(8); doc.text(`Printed ${new Date().toLocaleString("en-IN")}  ·  ${body.length} schedules`, 10, 17);
+    autoTable(doc, { startY: 20, head: [head], body: body.map((r) => r.map((v) => String(v))), theme: "grid", styles: { fontSize: 6.5, cellPadding: 1, lineColor: [0, 0, 0], lineWidth: 0.1 }, headStyles: { fillColor: [4, 120, 87], textColor: 255 }, columnStyles: { 5: { cellWidth: 38 }, 8: { cellWidth: 42 } } });
+    doc.save(`Pending_Production_Plan_${stamp}.pdf`);
+  };
   React.useEffect(() => { setPage(1); }, [searchTerm, firmFilter, companyFilter, itemFilter, boxTypeFilter, fromDateFilter, toDateFilter, setPage]);
 
   const handleCancelQty = async (schedule: OrderSchedule) => {
@@ -264,8 +288,10 @@ export function PendingProduction() {
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Production Plan</h2>
+      <div className="flex flex-wrap items-center gap-2 border-b border-black pb-3">
+        <h2 className="mr-auto text-xl font-bold uppercase tracking-tight text-black">Pending Production Plan</h2>
+        <button type="button" onClick={() => void exportRows("xlsx")} className="inline-flex items-center gap-1 rounded border border-emerald-700 bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white">Excel</button>
+        <button type="button" onClick={() => void exportRows("pdf")} className="inline-flex items-center gap-1 rounded border border-rose-700 bg-rose-600 px-3 py-1.5 text-xs font-bold text-white">PDF</button>
       </div>
       {successMessage && <div role="status" className="rounded border-2 border-emerald-700 bg-emerald-100 px-4 py-3 text-sm font-bold text-emerald-900">{successMessage}</div>}
 
