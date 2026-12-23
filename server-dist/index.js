@@ -6887,6 +6887,45 @@ async function migrateItemMasterLinksToNpd(db, database) {
     }
     await migrateMaterialInLinesToNpd(db, itemToNpdId);
 }
+// One-time fill of Created Date / By for older materials: first MRR date, else last update; by = last updater or "Migrated".
+async function backfillMaterialCreated(db) {
+    try {
+        const [cols] = await db.query("SHOW COLUMNS FROM `materials` LIKE 'createdAt'");
+        if (!cols.length)
+            return;
+        const [todo] = await db.query("SELECT id, updateTimestamp, updatedBy FROM `materials` WHERE createdAt IS NULL OR createdAt = ''");
+        const list = todo;
+        if (!list.length)
+            return;
+        const firstMrr = new Map();
+        const [mrrs] = await db.query("SELECT `date`, `lines` FROM `material_in` WHERE `date` IS NOT NULL");
+        for (const m of mrrs) {
+            let lines = [];
+            try {
+                lines = typeof m.lines === "string" ? JSON.parse(m.lines) : (m.lines || []);
+            }
+            catch {
+                lines = [];
+            }
+            const d = String(m.date || "").slice(0, 10);
+            if (!d)
+                continue;
+            for (const l of Array.isArray(lines) ? lines : []) {
+                const id = String(l?.materialId || "").trim();
+                if (id && (!firstMrr.has(id) || d < firstMrr.get(id)))
+                    firstMrr.set(id, d);
+            }
+        }
+        for (const row of list) {
+            const at = firstMrr.get(String(row.id)) || String(row.updateTimestamp || "").slice(0, 19) || null;
+            await db.query("UPDATE `materials` SET createdAt = ?, createdBy = ? WHERE id = ? AND (createdAt IS NULL OR createdAt = '')", [at, String(row.updatedBy || "").trim() || "Migrated", row.id]);
+        }
+        console.log(`[DB] materials: filled created date/by for ${list.length} items`);
+    }
+    catch (error) {
+        console.warn("[DB] materials created backfill skipped", error.message);
+    }
+}
 const INDIA_STATES_AND_UNION_TERRITORIES = [
     "Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh", "Goa", "Gujarat", "Haryana",
     "Himachal Pradesh", "Jharkhand", "Karnataka", "Kerala", "Madhya Pradesh", "Maharashtra", "Manipur",
@@ -11186,6 +11225,8 @@ async function initDb(retries = 5) {
                 { table: "materials", column: "tallyTimestamp", type: "VARCHAR(255)" },
                 { table: "materials", column: "tallyMaterialId", type: "VARCHAR(255)" },
                 { table: "materials", column: "tallySyncRemark", type: "TEXT" },
+                { table: "materials", column: "createdAt", type: "VARCHAR(40)" },
+                { table: "materials", column: "createdBy", type: "VARCHAR(255)" },
                 { table: "materials", column: "hsnCode", type: "VARCHAR(20)" },
                 { table: "materials", column: "approvalRequired", type: "VARCHAR(10) DEFAULT 'No'" },
                 { table: "materials", column: "approvedVendors", type: "LONGTEXT" },
@@ -26384,6 +26425,24 @@ entities.forEach(entity => {
             // Keep create, update, and delete operations protected by the view permission.
             if (req.method === "GET")
                 return next();
+            // Owner, 23-Dec-2026: materials keep who created them and when (set once on first save, never overwritten).
+            if (entity === "materials" && req.method === "POST" && req.body && typeof req.body === "object") {
+                const db = await getPool();
+                const id = String(req.body.id || "").trim();
+                let exists = false;
+                if (db && id) {
+                    const [r] = await db.query("SELECT id FROM `materials` WHERE id = ? LIMIT 1", [id]);
+                    exists = Boolean(r[0]);
+                }
+                if (exists) {
+                    delete req.body.createdAt;
+                    delete req.body.createdBy;
+                }
+                else {
+                    req.body.createdAt = new Date().toISOString();
+                    req.body.createdBy = String(user.name || user.userId || "");
+                }
+            }
             if (MASTER_RECORD_ENTITIES.has(entity)) {
                 let isExistingRecordUpdate = req.method === "DELETE";
                 if (req.method === "POST") {
@@ -27273,6 +27332,7 @@ async function startServer() {
             void runQcScoreWhatsappSchedules();
         }, 60_000);
         void retryPrintingShiftReports();
+        setTimeout(() => { void getPool().then((db) => (db ? backfillMaterialCreated(db) : undefined)); }, 45_000);
         void getPool().then((db) => (db ? ensureSalesAnalysisTable(db) : undefined)).catch((error) => console.warn("[SALES ANALYSIS] Creating the table failed:", error.message));
         void getPool().then((db) => (db ? markOldOrdersVerbalOnce(db) : undefined)).catch((error) => console.warn("[ORDERS] Marking old orders Verbal failed:", error.message));
         // Unlinked Schedules whose PO now has its one order are linked by themselves (owner, 11-Dec-2026).
