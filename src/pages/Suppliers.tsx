@@ -140,6 +140,20 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
     return "Successful";
   };
   const inTallyAt = (supplierId: string, port: string) => tallyCell(supplierId, port).status === "Successful";
+  // Owner, 23-Dec-2026: statuses as Tally reports them (checked live): Already in Tally, In Tally with a difference
+  // (group differs / GSTIN blank in Tally), Not in Tally, Name differs, Similar ledger, Tally group blank in ERP, Not checked.
+  const statusCat = (supplierId: string, port: string) => {
+    const c = tallySync[supplierId]?.[port];
+    if (!c) return "unchecked";
+    const r = String(c.remark || "").toLowerCase();
+    if (c.status === "Successful") return r === "already in tally" || r === "created" || !r ? "in" : "in-diff";
+    if (r.startsWith("name differs")) return "name-diff";
+    if (r.includes("similar ledger")) return "similar";
+    if (r.includes("tally group blank")) return "group-blank";
+    if (c.status === "Failed") return "failed";
+    return "not";
+  };
+  const matchesCat = (supplierId: string, cat: string) => (portFilter ? [portFilter] : [...TALLY_SYNC_PORTS]).some((p) => statusCat(supplierId, p) === cat || (cat === "any-in" && ["in", "in-diff"].includes(statusCat(supplierId, p))) || (cat === "any-not" && !["in", "in-diff"].includes(statusCat(supplierId, p))));
   const inTally = (supplierId: string) => portFilter ? inTallyAt(supplierId, portFilter) : TALLY_SYNC_PORTS.some((p) => inTallyAt(supplierId, p));
   const syncRemark = (supplierId: string) => TALLY_SYNC_PORTS.map((p) => { const c = tallySync[supplierId]?.[p]; const r = String(c?.remark || "").trim(); return c && r && !["Already in Tally", "Created"].includes(r) ? `${p}: ${r}` : ""; }).filter(Boolean).join(" | ");
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -188,7 +202,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
           (!activeFilter || (supplier.active || "Yes") === activeFilter) &&
           (!tallyGroupFilter || (supplier.tallyGroup || "") === tallyGroupFilter) &&
           (!tallySyncFilter || tallySyncState(supplier.id) === tallySyncFilter) &&
-          (!inTallyFilter || (inTallyFilter === "in" ? inTally(supplier.id) : !inTally(supplier.id))) &&
+          (!inTallyFilter || matchesCat(supplier.id, inTallyFilter)) &&
           (view === "all" || (view === "approved") === (splitApprovers(supplier.approvedBy).length > 0))
         )
         .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { sensitivity: "base" })),
@@ -751,7 +765,18 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
             <SelectFilter label="Active" value={activeFilter} onChange={setActiveFilter} options={[{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }]} />
             <SelectFilter label="Tally Sync" value={tallySyncFilter} onChange={setTallySyncFilter} options={[{ value: "Successful", label: "Successful in all ports" }, { value: "Pending", label: "Pending in a port" }, { value: "Failed", label: "Failed in a port" }]} />
             <SelectFilter label="Tally Port" value={portFilter} onChange={setPortFilter} options={TALLY_SYNC_PORTS.map((p) => ({ value: p, label: `Tally ${p}` }))} />
-            <SelectFilter label="In Tally" value={inTallyFilter} onChange={setInTallyFilter} options={[{ value: "in", label: "Already in Tally" }, { value: "not", label: "Not in Tally" }]} />
+            <SelectFilter label="Tally Status" value={inTallyFilter} onChange={setInTallyFilter} wide options={[
+              { value: "any-in", label: "Already in Tally (all)" },
+              { value: "in", label: "In Tally – matching" },
+              { value: "in-diff", label: "In Tally – group / GSTIN differs" },
+              { value: "any-not", label: "Not in Tally (all)" },
+              { value: "not", label: "Not in Tally" },
+              { value: "name-diff", label: "Name differs (GSTIN found)" },
+              { value: "similar", label: "Similar ledger in Tally" },
+              { value: "group-blank", label: "Tally group blank in ERP" },
+              { value: "failed", label: "Failed" },
+              { value: "unchecked", label: "Not checked yet" },
+            ]} />
           </ReportFilterBox>}
 
           <div className="text-xs font-bold text-slate-700">{filteredSuppliers.length.toLocaleString()} {filteredSuppliers.length === 1 ? "supplier" : "suppliers"}</div>
