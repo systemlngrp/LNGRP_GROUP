@@ -1867,6 +1867,29 @@ app.get("/api/supplier-tally-sync", requireAuth, async (req, res) => {
         res.status(500).json({ error: error instanceof Error ? error.message : "Could not read vendor Tally sync status." });
     }
 });
+// Material -> Tally stock item status per port (owner, 23-Dec-2026), same shape as supplier_tally_sync.
+// To be written by the Tally sync script (one row per material per port 9001-9004). No row = Not checked.
+let materialTallySyncTableReady = false;
+app.get("/api/material-tally-sync", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    const user = await getRequestUser(req);
+    if (!user || !hasPermission(user, "/masters/materials"))
+        return res.status(403).json({ error: "Not allowed." });
+    try {
+        if (!materialTallySyncTableReady) {
+            await db.query("CREATE TABLE IF NOT EXISTS `material_tally_sync` (materialId VARCHAR(64) NOT NULL, port VARCHAR(8) NOT NULL, status VARCHAR(20) NOT NULL, remark VARCHAR(500) NULL, tallyItemName VARCHAR(255) NULL, syncedAt VARCHAR(40) NULL, PRIMARY KEY (materialId, port))");
+            materialTallySyncTableReady = true;
+        }
+        const [rows] = await db.query("SELECT materialId, port, status, remark, tallyItemName, syncedAt FROM `material_tally_sync`");
+        res.setHeader("Cache-Control", "no-store");
+        res.json(rows);
+    }
+    catch (error) {
+        res.status(500).json({ error: error instanceof Error ? error.message : "Could not read material Tally sync status." });
+    }
+});
 app.get("/api/coa-edit-rights", requireAuth, async (req, res) => {
     const db = await getPool();
     if (!db)

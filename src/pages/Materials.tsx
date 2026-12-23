@@ -158,6 +158,7 @@ function createInitialFormState(materials: Material[], reelGroupId = "", reelSta
   };
 }
 
+const TALLY_PORTS = ["9001", "9002", "9003", "9004"];
 export function Materials() {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
@@ -221,6 +222,36 @@ export function Materials() {
   const flip = (key: string, set: (f: (v: boolean) => boolean) => void) => set((v) => { try { localStorage.setItem(key, v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   const [tallyFilter, setTallyFilter] = useState<"All" | "Posted" | "Not Posted">("All");
   const isTallyPosted = (m: any) => Boolean(String(m?.tallyMaterialId || "").trim() || String(m?.tallyTimestamp || "").trim());
+  // Owner, 23-Dec-2026: Tally status per port (9001-9004), from material_tally_sync. No row = Not checked.
+  const [portSync, setPortSync] = useState<Record<string, Record<string, { status: string; remark: string; tallyItemName: string }>>>({});
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/material-tally-sync", { headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` } })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const next: Record<string, Record<string, { status: string; remark: string; tallyItemName: string }>> = {};
+        rows.forEach((row: any) => { const id = String(row?.materialId || ""); if (id) (next[id] ||= {})[String(row.port || "")] = { status: String(row.status || ""), remark: String(row.remark || ""), tallyItemName: String(row.tallyItemName || "") }; });
+        setPortSync(next);
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+  const portCat = (id: string, port: string) => {
+    const c = portSync[id]?.[port];
+    if (!c) return "unchecked";
+    const r = c.remark.toLowerCase();
+    if (c.status === "Successful") return r === "already in tally" || r === "created" || !r ? "in" : "in-diff";
+    if (r.startsWith("name differs")) return "name-diff";
+    if (r.includes("similar")) return "similar";
+    if (c.status === "Failed") return "failed";
+    return "not";
+  };
+  const PORT_LABEL: Record<string, string> = { in: "In Tally", "in-diff": "In Tally – differs", "name-diff": "Name differs", similar: "Similar item", failed: "Failed", not: "Not in Tally", unchecked: "Not checked" };
+  const PORT_TONE: Record<string, string> = { in: "text-emerald-700", "in-diff": "text-amber-700", "name-diff": "text-orange-700", similar: "text-orange-700", failed: "text-red-700", not: "text-red-600", unchecked: "text-slate-400" };
+  const [portFilter, setPortFilter] = useState("");
+  const [portStatusFilter, setPortStatusFilter] = useState("");
+  const matchesPort = (id: string) => !portStatusFilter || (portFilter ? [portFilter] : TALLY_PORTS).some((p) => { const c = portCat(id, p); return portStatusFilter === "any-in" ? c === "in" || c === "in-diff" : portStatusFilter === "any-not" ? c !== "in" && c !== "in-diff" : c === portStatusFilter; });
   const [groupFilter, setGroupFilter] = useState("All");
   const [sortKey, setSortKey] = useState<MaterialSortKey>("updated");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
@@ -457,7 +488,7 @@ export function Materials() {
           colorFilter === "All" ||
           (colorFilter === "Blank" ? normalizedColor === "" : normalizedColor === colorFilter);
         const matchesGroup = groupFilter === "All" || String(material.materialGroupId || "") === groupFilter;
-        const matchesTally = tallyFilter === "All" || (tallyFilter === "Posted" ? isTallyPosted(material) : !isTallyPosted(material));
+        const matchesTally = (tallyFilter === "All" || (tallyFilter === "Posted" ? isTallyPosted(material) : !isTallyPosted(material))) && matchesPort(String(material.id));
         return matchesType && matchesSize && matchesGsm && matchesColor && matchesGroup && matchesTally;
       })
       .sort((a, b) => {
@@ -480,7 +511,7 @@ export function Materials() {
 
         return sortDirection === "asc" ? compare : -compare;
       });
-  }, [colorFilter, gsmFilter, groupFilter, materialDisplayRows, sizeFilter, sortDirection, sortKey, typeFilter, tallyFilter]);
+  }, [colorFilter, gsmFilter, groupFilter, materialDisplayRows, sizeFilter, sortDirection, sortKey, typeFilter, tallyFilter, portFilter, portStatusFilter, portSync]);
 
   const getMaterialStockValues = (material: MaterialDisplayRow, firmId?: string) => {
     const movement = movementSummaryMap.get(`${material.id}::${String(firmId || "")}`) || { openingQty: 0, openingRate: 0, openingValue: 0, receipts: 0, receiptValue: 0, issues: 0, issueValue: 0, returns: 0, returnValue: 0 };
@@ -845,7 +876,7 @@ export function Materials() {
 
   useEffect(() => {
     setPage(1);
-  }, [colorFilter, gsmFilter, groupFilter, searchTerm, setPage, sizeFilter, sortDirection, sortKey, typeFilter, tallyFilter]);
+  }, [colorFilter, gsmFilter, groupFilter, searchTerm, setPage, sizeFilter, sortDirection, sortKey, typeFilter, tallyFilter, portFilter, portStatusFilter]);
 
   function resetForm(nextMaterials = materials, nextReelGroupId = reelGroup?.id || "") {
     setFormData(createInitialFormState(nextMaterials, nextReelGroupId, reelErpStartNumber));
@@ -1765,6 +1796,7 @@ export function Materials() {
         "Tally Posted": isTallyPosted(material) ? "Yes" : "No",
         "Tally Posted At": String((material as any).tallyTimestamp || ""),
         "Sync Remark": String((material as any).tallySyncRemark || ""),
+        ...Object.fromEntries(TALLY_PORTS.map((p) => [`Port ${p}`, PORT_LABEL[portCat(String(material.id), p)]])),
         "Created Date": String((material as any).createdAt || "").slice(0, 10),
         "Created By": String((material as any).createdBy || ""),
       };
@@ -2451,6 +2483,8 @@ export function Materials() {
             {typeFilter !== "Other" ? <SelectFilter label="Size" value={sizeFilter === "All" ? "" : sizeFilter} onChange={(value) => setSizeFilter(value || "All")} options={sizeOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             {typeFilter !== "Other" ? <SelectFilter label="GSM" value={gsmFilter === "All" ? "" : gsmFilter} onChange={(value) => setGsmFilter(value || "All")} options={gsmOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             <SelectFilter label="Tally Status" value={tallyFilter === "All" ? "" : tallyFilter} onChange={(value) => setTallyFilter((value || "All") as any)} options={[{ value: "Posted", label: "Already Posted" }, { value: "Not Posted", label: "Not Posted" }]} />
+            <SelectFilter label="Tally Port" value={portFilter} onChange={(value) => setPortFilter(value || "")} options={TALLY_PORTS.map((p) => ({ value: p, label: `Port ${p}` }))} />
+            <SelectFilter label="Port Status" value={portStatusFilter} onChange={(value) => setPortStatusFilter(value || "")} options={[{ value: "any-in", label: "In Tally (any)" }, { value: "in", label: "In Tally – exact" }, { value: "in-diff", label: "In Tally – differs" }, { value: "any-not", label: "Not in Tally (any)" }, { value: "not", label: "Not in Tally" }, { value: "name-diff", label: "Name differs" }, { value: "similar", label: "Similar item" }, { value: "failed", label: "Failed" }, { value: "unchecked", label: "Not checked" }]} />
             {typeFilter !== "Other" ? <SelectFilter label="Color" value={colorFilter === "All" ? "" : colorFilter} onChange={(value) => setColorFilter(value || "All")} options={colorFilterOptions.map((value) => ({ value: String(value), label: String(value) }))} /> : null}
             <DateRangeFilter from={fromDate} to={toDate} onFrom={setFromDate} onTo={setToDate} />
           </ReportFilterBox>}
@@ -2477,7 +2511,7 @@ export function Materials() {
                     {typeFilter !== "Other" && <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="Color" sortKey="color" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>}
                     {displayFirms.map((firm) => <th key={`firm-head-${firm.id}`} colSpan={firmColumnCount} className="sticky top-0 z-20 bg-indigo-700 px-4 py-2 text-center text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{firm.firmName}</th>)}
                     <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap"><SortHeader label="UOM" sortKey="uom" sort={materialSort} onToggle={toggleMaterialSort} align="left" /></th>
-                    {["Tally ID", "Tally Posted", "Sync Remark", "Created Date", "Created By"].map((h) => <th key={h} rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{h}</th>)}
+                    {["Tally ID", "Tally Posted", "Sync Remark", ...TALLY_PORTS.map((p) => `Port ${p}`), "Created Date", "Created By"].map((h) => <th key={h} rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">{h}</th>)}
                     <th rowSpan={2} className="sticky top-0 z-20 bg-indigo-700 px-4 py-3 text-left text-[11px] font-black uppercase tracking-wider border-b-2 border-black whitespace-nowrap">Actions</th>
                   </tr>
                   <tr className="bg-indigo-600 text-white divide-x divide-indigo-800">
@@ -2487,7 +2521,7 @@ export function Materials() {
                 <tbody className="divide-y divide-black">
                   {filteredMaterials.length === 0 ? (
                     <tr>
-                      <td colSpan={leadingColumnCount + 7 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
+                      <td colSpan={leadingColumnCount + 11 + displayFirms.length * firmColumnCount} className="px-6 py-10 text-center text-slate-500 font-medium italic">
                         No materials matching your search criteria.
                       </td>
                     </tr>
@@ -2515,6 +2549,7 @@ export function Materials() {
                           <td className="px-4 py-3 text-xs font-bold text-black whitespace-nowrap">{String((material as any).tallyMaterialId || "").trim() || "-"}</td>
                           <td className="px-4 py-3 text-xs whitespace-nowrap">{isTallyPosted(material) ? <span className="font-black text-emerald-700">Yes{(material as any).tallyTimestamp ? <span className="block text-[10px] font-semibold text-slate-500">{String((material as any).tallyTimestamp).slice(0, 16).replace("T", " ")}</span> : null}</span> : <span className="font-black text-red-600">No</span>}</td>
                           <td className={`px-4 py-3 text-xs ${String((material as any).tallySyncRemark || "").trim() ? "font-semibold text-red-700" : "text-slate-400"}`}>{String((material as any).tallySyncRemark || "").trim() || "-"}</td>
+                          {TALLY_PORTS.map((p) => { const c = portCat(String(material.id), p); const remark = portSync[String(material.id)]?.[p]?.remark || ""; return <td key={p} title={remark} className={`px-4 py-3 text-xs font-bold whitespace-nowrap ${PORT_TONE[c]}`}>{PORT_LABEL[c]}</td>; })}
                           <td className="px-4 py-3 text-xs whitespace-nowrap">{(material as any).createdAt ? (() => { const v = String((material as any).createdAt); const d = v.slice(0, 10).split("-"); return `${d[2]}-${d[1]}-${d[0]}${v.length > 10 ? " " + v.slice(11, 16) : ""}`; })() : "-"}</td>
                           <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">{String((material as any).createdBy || "").trim() || "-"}</td>
                           <td className="px-4 py-3 whitespace-nowrap">
