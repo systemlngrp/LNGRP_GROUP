@@ -20,6 +20,8 @@ import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { ORDER_APPROVAL_COLUMN_COUNT, OrderApprovalCells, OrderApprovalHeaders } from "../components/OrderApprovalColumns";
 
+const amountOf = (row: { order: any; pendingQty: number }) => Math.round(row.pendingQty * Number(row.order.rate || 0) * 100) / 100;
+const formatAmountInr = (v: number) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // Order rate with 2 decimals; blank when there is no rate. (Module level: used by the search filter above the exports.)
 const formatRate = (value: unknown) => (value === null || value === undefined || value === "" ? "" : Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
@@ -133,6 +135,7 @@ export function OrdersPendingScheduling() {
       case "scheduled": return row.scheduledQty;
       case "cancelled": return row.cancelledQty;
       case "pending": return row.pendingQty;
+      case "amount": return amountOf(row);
       case "uom": return row.item?.uom;
       default: return "";
     }
@@ -147,16 +150,16 @@ export function OrdersPendingScheduling() {
       .map(({ row }) => row);
   }, [groupByCompany, sortedPending]);
   const companyTotals = useMemo(() => {
-    const totals = new Map<string, { orders: number; pending: number }>();
+    const totals = new Map<string, { orders: number; pending: number; amount: number }>();
     sortedPending.forEach((row) => {
       const key = String(row.companyName || "");
-      const current = totals.get(key) || { orders: 0, pending: 0 };
-      totals.set(key, { orders: current.orders + 1, pending: current.pending + row.pendingQty });
+      const current = totals.get(key) || { orders: 0, pending: 0, amount: 0 };
+      totals.set(key, { orders: current.orders + 1, pending: current.pending + row.pendingQty, amount: current.amount + amountOf(row) });
     });
     return totals;
   }, [sortedPending]);
 
-  const exportHeaders = ["S.No", "Order No", "PO Number", "Order Rate", "Order Date", "Firm", "Company", "Item", "ERP", "Order Qty", "Scheduled Qty", "Cancelled Qty", "Pending Scheduling", "Unit", "Approved By", "Approval Reason"];
+  const exportHeaders = ["S.No", "Order No", "PO Number", "Order Rate", "Order Date", "Firm", "Company", "Item", "ERP", "Order Qty", "Scheduled Qty", "Cancelled Qty", "Pending Scheduling", "Amount", "Unit", "Approved By", "Approval Reason"];
   const exportRows = () => sortedPending.map(({ order, item, firmName, companyName, scheduledQty, cancelledQty, pendingQty }, index) => [
     index + 1,
     order.orderNo || "",
@@ -171,13 +174,14 @@ export function OrdersPendingScheduling() {
     scheduledQty,
     cancelledQty,
     pendingQty,
+    amountOf({ order, pendingQty }),
     item?.uom || "",
     String(order.approvedEmail || ""),
     String(order.approvalReason || ""),
   ]);
   const exportTotals = () => sortedPending.reduce(
-    (sum, row) => ({ qty: sum.qty + Number(row.order.qty || 0), scheduled: sum.scheduled + row.scheduledQty, cancelled: sum.cancelled + row.cancelledQty, pending: sum.pending + row.pendingQty }),
-    { qty: 0, scheduled: 0, cancelled: 0, pending: 0 },
+    (sum, row) => ({ qty: sum.qty + Number(row.order.qty || 0), scheduled: sum.scheduled + row.scheduledQty, cancelled: sum.cancelled + row.cancelledQty, pending: sum.pending + row.pendingQty, amount: sum.amount + amountOf(row) }),
+    { qty: 0, scheduled: 0, cancelled: 0, pending: 0, amount: 0 },
   );
   const exportFileDate = new Date().toISOString().slice(0, 10);
 
@@ -191,7 +195,7 @@ export function OrdersPendingScheduling() {
       [`Date: ${formatDate(exportFileDate)}`],
       exportHeaders,
       ...exportRows(),
-      ["TOTAL", "", "", "", "", "", "", "", "", totals.qty, totals.scheduled, totals.cancelled, totals.pending, "", "", ""],
+      ["TOTAL", "", "", "", "", "", "", "", "", totals.qty, totals.scheduled, totals.cancelled, totals.pending, totals.amount, "", "", ""],
     ];
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: lastCol } }, { s: { r: 1, c: 0 }, e: { r: 1, c: lastCol } }];
@@ -226,9 +230,9 @@ export function OrdersPendingScheduling() {
     doc.text(`Date: ${formatDate(exportFileDate)}   ·   ${sortedPending.length} ${sortedPending.length === 1 ? "order" : "orders"}`, pageWidth / 2, 18, { align: "center" });
     const qty = (value: number) => formatQty(value);
     autoTable(doc, {
-      head: [exportHeaders.slice(0, 14)],
-      body: exportRows().map((row) => [...row.slice(0, 3), formatRate(row[3]), ...row.slice(4, 9), qty(row[9] as number), qty(row[10] as number), qty(row[11] as number), qty(row[12] as number), row[13]].map(String)),
-      foot: [[{ content: "TOTAL", colSpan: 9, styles: { halign: "right" } }, { content: qty(totals.qty), styles: { halign: "right" } }, { content: qty(totals.scheduled), styles: { halign: "right" } }, { content: qty(totals.cancelled), styles: { halign: "right" } }, { content: qty(totals.pending), styles: { halign: "right" } }, ""]],
+      head: [exportHeaders.slice(0, 15)],
+      body: exportRows().map((row) => [...row.slice(0, 3), formatRate(row[3]), ...row.slice(4, 9), qty(row[9] as number), qty(row[10] as number), qty(row[11] as number), qty(row[12] as number), formatAmountInr(row[13] as number), row[14]].map(String)),
+      foot: [[{ content: "TOTAL", colSpan: 9, styles: { halign: "right" } }, { content: qty(totals.qty), styles: { halign: "right" } }, { content: qty(totals.scheduled), styles: { halign: "right" } }, { content: qty(totals.cancelled), styles: { halign: "right" } }, { content: qty(totals.pending), styles: { halign: "right" } }, { content: formatAmountInr(totals.amount), styles: { halign: "right" } }, ""]],
       startY: 22,
       margin: { left: 8, right: 8 },
       theme: "grid",
@@ -243,14 +247,15 @@ export function OrdersPendingScheduling() {
         3: { cellWidth: 13, halign: "right" },
         4: { cellWidth: 16 },
         5: { cellWidth: 13 },
-        6: { cellWidth: 40 },
-        7: { cellWidth: 50 },
+        6: { cellWidth: 36 },
+        7: { cellWidth: 44 },
         8: { cellWidth: 15 },
         9: { halign: "right" },
         10: { halign: "right" },
         11: { halign: "right" },
         12: { halign: "right", fontStyle: "bold" },
-        13: { cellWidth: 10, halign: "center" },
+        13: { halign: "right", fontStyle: "bold" },
+        14: { cellWidth: 10, halign: "center" },
       },
     });
     doc.save(`Pending_Scheduling_${exportFileDate}.pdf`);
@@ -532,6 +537,7 @@ export function OrdersPendingScheduling() {
                 <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Scheduled Qty" sortKey="scheduled" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Cancelled Qty" sortKey="cancelled" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Pending Scheduling" sortKey="pending" sort={sort} onToggle={toggleSort} align="right" /></th>
+                <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Amount" sortKey="amount" sort={sort} onToggle={toggleSort} align="right" /></th>
                 <th className="px-2 py-1.5 border border-black"><SortHeader label="Unit" sortKey="uom" sort={sort} onToggle={toggleSort} align="center" /></th>
                 <th className="px-2 py-1.5 border border-black">Actions</th>
                 <OrderApprovalHeaders thClassName="px-2 py-1.5 border border-black text-xs font-bold" />
@@ -539,7 +545,7 @@ export function OrdersPendingScheduling() {
             </thead>
             <tbody>
               {paginatedPending.length === 0 ? (
-                <tr><td colSpan={15 + ORDER_APPROVAL_COLUMN_COUNT} className="h-16" aria-label="No records" /></tr>
+                <tr><td colSpan={16 + ORDER_APPROVAL_COLUMN_COUNT} className="h-16" aria-label="No records" /></tr>
               ) : paginatedPending.map(({ order: o, item, firmName, companyName, scheduledQty: sched, cancelledQty: cancelledSched, pendingQty: pendingSched }, idx) => {
                 const showGroup = groupByCompany && (idx === 0 || String(paginatedPending[idx - 1].companyName || "") !== String(companyName || ""));
                 const group = companyTotals.get(String(companyName || ""));
@@ -547,8 +553,8 @@ export function OrdersPendingScheduling() {
                   <React.Fragment key={o.id}>
                   {showGroup ? (
                     <tr className="bg-indigo-50">
-                      <td colSpan={15 + ORDER_APPROVAL_COLUMN_COUNT} className="border border-black px-3 py-1.5 text-sm font-black text-indigo-900">
-                        {companyName || "No company"} <span className="ml-3 text-xs font-bold text-slate-600">{group?.orders || 0} {group?.orders === 1 ? "order" : "orders"} · Pending Scheduling {formatQty(group?.pending || 0)}</span>
+                      <td colSpan={16 + ORDER_APPROVAL_COLUMN_COUNT} className="border border-black px-3 py-1.5 text-sm font-black text-indigo-900">
+                        {companyName || "No company"} <span className="ml-3 text-xs font-bold text-slate-600">{group?.orders || 0} {group?.orders === 1 ? "order" : "orders"} · Pending Scheduling {formatQty(group?.pending || 0)} · Total Amount ₹ {formatAmountInr(group?.amount || 0)}</span>
                       </td>
                     </tr>
                   ) : null}
@@ -566,6 +572,7 @@ export function OrdersPendingScheduling() {
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums">{formatQty(sched)}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums text-red-700">{cancelledSched ? formatQty(cancelledSched) : "-"}</td>
                     <td className="px-2 py-1.5 border border-black text-right tabular-nums font-bold text-indigo-700">{formatQty(pendingSched)}</td>
+                    <td className="px-2 py-1.5 border border-black text-right tabular-nums font-bold">{formatAmountInr(amountOf({ order: o, pendingQty: pendingSched }))}</td>
                     <td className="px-2 py-1.5 border border-black">{item?.uom || "-"}</td>
                     <td className="px-2 py-1.5 border border-black text-center"><div className="flex items-center justify-center gap-1"><button onClick={() => { setModalOrderId(o.id); setModalOpen(true); }} className="bg-indigo-600 text-white px-3 py-1 rounded">Schedule</button>{canCancel ? <button type="button" disabled={cancellingId === o.id} onClick={() => setCancelModal({ orderId: o.id, qty: "", remarks: "" })} title="Cancel a quantity not yet scheduled" className="whitespace-nowrap rounded border-2 border-red-700 bg-white px-2 py-0.5 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-50">{cancellingId === o.id ? "…" : "Cancel Qty"}</button> : null}</div></td>
                     <OrderApprovalCells order={o} tdClassName="px-2 py-1.5 border border-black" />
