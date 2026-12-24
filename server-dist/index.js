@@ -2086,6 +2086,55 @@ app.post("/api/productions/:id/temporary-close", requireAuth, async (req, res) =
         return res.status(500).json({ error: error.message || "Failed to save." });
     }
 });
+// Owner, 24-Dec-2026: COA form opened for one job (from the Summary Sheet) loads only that job's data
+// instead of every job, slip, invoice and plan (~10 MB). Same row shapes as the normal lists.
+app.get("/api/coa/job-scope", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    const productionId = String(req.query.productionId || "").trim();
+    if (!productionId)
+        return res.status(400).json({ error: "productionId is required." });
+    try {
+        const parseJson = (row, keys) => { for (const key of keys) {
+            const value = row?.[key];
+            if (typeof value === "string" && /^[\[{]/.test(value.trim())) {
+                try {
+                    row[key] = JSON.parse(value);
+                }
+                catch { /* keep text */ }
+            }
+        } return row; };
+        const q = async (sql, params = []) => (await db.query(sql, params))[0];
+        const [job] = await q("SELECT * FROM `productions` WHERE id = ? LIMIT 1", [productionId]);
+        if (!job)
+            return res.status(404).json({ error: "Job not found." });
+        const jobNo = String(job.transactionNo || job.jobCardNo || "").trim();
+        const jobNos = [...new Set([job.transactionNo, job.jobCardNo].map((v) => String(v || "").trim()).filter(Boolean))];
+        const schedules = job.scheduleId ? await q("SELECT * FROM `orders_schedule` WHERE id = ?", [job.scheduleId]) : [];
+        const orderIds = [...new Set([job.orderId, ...schedules.map((row) => row.orderId)].map((v) => String(v || "").trim()).filter(Boolean))];
+        const orders = orderIds.length ? await q("SELECT * FROM `orders` WHERE id IN (?)", [orderIds]) : [];
+        const plans = await q("SELECT * FROM `dispatch_plans` WHERE productionId = ?", [productionId]);
+        const likes = [productionId, ...jobNos.map((no) => `"${no}"`), ...plans.map((plan) => String(plan.id))].filter(Boolean);
+        const slips = likes.length ? (await q(`SELECT * FROM \`loading_slips\` WHERE ${likes.map(() => "CAST(`lines` AS CHAR) LIKE ?").join(" OR ")}`, likes.map((v) => `%${v}%`))).map((row) => parseJson(row, ["lines", "jobWastage", "packingDetails", "phpDetails", "plateDetails"])) : [];
+        // Plans named by those slips' lines too (a slip line points to its plan).
+        const planIds = new Set(plans.map((plan) => String(plan.id)));
+        const morePlanIds = [...new Set(slips.flatMap((slip) => (Array.isArray(slip.lines) ? slip.lines : []).map((line) => String(line?.dispatchPlanId || "")).filter((id) => id && !planIds.has(id))))];
+        const allPlans = morePlanIds.length ? [...plans, ...(await q("SELECT * FROM `dispatch_plans` WHERE id IN (?)", [morePlanIds]))] : plans;
+        const slipIds = slips.map((slip) => String(slip.id));
+        const invoiceLines = slipIds.length ? await q("SELECT id, invoiceId, loadingSlipId, itemId, npdId, qty FROM `invoice_line_items` WHERE loadingSlipId IN (?)", [slipIds]) : [];
+        const invoiceIds = [...new Set([...invoiceLines.map((line) => String(line.invoiceId || "")), ...slips.map((slip) => String(slip.invoiceId || ""))].filter(Boolean))];
+        const invoices = invoiceIds.length ? await q("SELECT id, invoiceNo, tallyInvNo, status, date, updateTimestamp, firmId, companyId FROM `invoices` WHERE id IN (?)", [invoiceIds]) : [];
+        const pdis = await q("SELECT * FROM `pre_dispatch_inspections` WHERE productionId = ?" + (jobNo ? " OR jobNo = ?" : ""), jobNo ? [productionId, jobNo] : [productionId]);
+        const boardline = jobNos.length ? await q("SELECT * FROM `boardline_qc_checks` WHERE REPLACE(UPPER(jobNo), ' ', '') IN (?)", [jobNos.map((v) => v.toUpperCase().replace(/\s+/g, ""))]) : [];
+        const printing = jobNos.length ? await q("SELECT * FROM `printing_qc_checks` WHERE REPLACE(UPPER(jobNo), ' ', '') IN (?)", [jobNos.map((v) => v.toUpperCase().replace(/\s+/g, ""))]) : [];
+        res.setHeader("Cache-Control", "no-store");
+        res.json({ productions: [job], schedules, orders, dispatchPlans: allPlans, loadingSlips: slips, invoiceLines, invoices, pdis, boardline, printing });
+    }
+    catch (error) {
+        res.status(500).json({ error: error instanceof Error ? error.message : "Could not load the job." });
+    }
+});
 app.get("/api/job-corrections", requireAuth, async (_req, res) => {
     const db = await getPool();
     if (!db)

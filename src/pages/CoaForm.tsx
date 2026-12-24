@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Copy, Eye, Save } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Select } from "../components/Select";
-import { useData } from "../hooks/useData";
+import { getDataAuthHeaders, useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { canManageMasterRecords } from "../lib/masterPermissions";
 import { activeTemplateForCompany, applyCoaParameterMarks, coaNotNeededObservationIds, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
@@ -36,24 +36,62 @@ export function CoaForm() {
   // fetches (item, ERP, customer, invoice no./qty and every locked reading). Others cannot.
   // Admin, or users given "Edit COA fetched values" in Users Master, may edit fetched values.
   const canEditFetched = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_COA_EDIT_FETCHED);
-  const [productions, , productionsLoading] = useData<Production>("productions", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  // Owner, 24-Dec-2026: opened for one job (from the Summary Sheet): load only that job's data from the
+  // server. Picking another job switches to the full lists.
+  const [scopeParams] = useSearchParams();
+  const presetJobId = !id ? String(scopeParams.get("productionId") || "") : "";
+  const [fullMode, setFullMode] = useState(false);
+  const scoped = Boolean(presetJobId) && !fullMode;
+  const [scope, setScope] = useState<any>(null);
+  const [scopeFailed, setScopeFailed] = useState(false);
+  useEffect(() => {
+    if (!scoped) return;
+    let alive = true;
+    fetch(`/api/coa/job-scope?productionId=${encodeURIComponent(presetJobId)}`, { headers: getDataAuthHeaders(false) as HeadersInit })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
+      .then((body) => { if (alive) setScope(body); })
+      .catch(() => { if (alive) { setScopeFailed(true); setFullMode(true); } });
+    return () => { alive = false; };
+  }, [scoped, presetJobId]);
+  const full = !scoped;
+  const [fullProductions, , fullProductionsLoading] = useData<Production>("productions", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
   const [companies, , companiesLoading] = useData<Company>("companies", [], { firmScope: "all", realtimeGapMs: 60_000 });
   const [firms, , firmsLoading] = useData<Firm>("firms", [], { firmScope: "all" });
-  const [orders, , ordersLoading] = useData<Order>("orders", [], { firmScope: "all", realtimeGapMs: 60_000 });
-  const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all", realtimeGapMs: 60_000 });
-  const [invoices, , invoicesLoading] = useData<Invoice>("invoices", [], { firmScope: "all", storageKey: "coa-invoices-lite", fields: ["id", "invoiceNo", "tallyInvNo", "status", "date", "updateTimestamp", "firmId", "companyId"], realtimeGapMs: 60_000 });
-  const [invoiceLines, , invoiceLinesLoading] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all", storageKey: "coa-invoice-lines-lite", fields: ["id", "invoiceId", "loadingSlipId", "itemId", "npdId", "qty"], realtimeGapMs: 60_000 });
-  const [pdis, , pdisLoading] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [fullOrders, , fullOrdersLoading] = useData<Order>("orders", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
+  const [fullSchedules, , fullSchedulesLoading] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
+  const [fullInvoices, , fullInvoicesLoading] = useData<Invoice>("invoices", [], { firmScope: "all", enabled: full, storageKey: "coa-invoices-lite", fields: ["id", "invoiceNo", "tallyInvNo", "status", "date", "updateTimestamp", "firmId", "companyId"], realtimeGapMs: 60_000 });
+  const [fullInvoiceLines, , fullInvoiceLinesLoading] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all", enabled: full, storageKey: "coa-invoice-lines-lite", fields: ["id", "invoiceId", "loadingSlipId", "itemId", "npdId", "qty"], realtimeGapMs: 60_000 });
+  const [fullPdis, , fullPdisLoading] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
   // COA Parameter Master (built-in list + saved edits).
   const [phpItems] = useData<any>("php_item_master", [], { firmScope: "all", realtimeGapMs: 60_000 });
   const [plateItemRows] = useData<any>("plate_item_master", [], { firmScope: "all", realtimeGapMs: 60_000 });
   const [parameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
   const coaParameters = useMemo(() => mergeCoaParameters(parameterRecords), [parameterRecords]);
   // Loading slips and plans: which invoices belong to the job.
-  const [loadingSlips, , loadingSlipsLoading] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", realtimeGapMs: 60_000 });
-  const [dispatchPlans, , dispatchPlansLoading] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all", realtimeGapMs: 60_000 });
-  const [boardlineRows] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", realtimeGapMs: 60_000 });
-  const [printingRows] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [fullLoadingSlips, , fullLoadingSlipsLoading] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
+  const [fullDispatchPlans, , fullDispatchPlansLoading] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
+  const [fullBoardlineRows] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
+  const [fullPrintingRows] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", realtimeGapMs: 60_000, enabled: full });
+  const scopeLoading = scoped && !scope;
+  const pickList = <T,>(fullList: T[], key: string): T[] => (scoped ? ((scope?.[key] as T[]) || []) : fullList);
+  const productions = useMemo(() => pickList(fullProductions, "productions"), [scoped, scope, fullProductions]);
+  const orders = useMemo(() => pickList(fullOrders, "orders"), [scoped, scope, fullOrders]);
+  const schedules = useMemo(() => pickList(fullSchedules, "schedules"), [scoped, scope, fullSchedules]);
+  const invoices = useMemo(() => pickList(fullInvoices, "invoices"), [scoped, scope, fullInvoices]);
+  const invoiceLines = useMemo(() => pickList(fullInvoiceLines, "invoiceLines"), [scoped, scope, fullInvoiceLines]);
+  const pdis = useMemo(() => pickList(fullPdis, "pdis"), [scoped, scope, fullPdis]);
+  const loadingSlips = useMemo(() => pickList(fullLoadingSlips, "loadingSlips"), [scoped, scope, fullLoadingSlips]);
+  const dispatchPlans = useMemo(() => pickList(fullDispatchPlans, "dispatchPlans"), [scoped, scope, fullDispatchPlans]);
+  const boardlineRows = useMemo(() => pickList(fullBoardlineRows, "boardline"), [scoped, scope, fullBoardlineRows]);
+  const printingRows = useMemo(() => pickList(fullPrintingRows, "printing"), [scoped, scope, fullPrintingRows]);
+  const productionsLoading = scoped ? scopeLoading : fullProductionsLoading;
+  const ordersLoading = scoped ? scopeLoading : fullOrdersLoading;
+  const schedulesLoading = scoped ? scopeLoading : fullSchedulesLoading;
+  const invoicesLoading = scoped ? scopeLoading : fullInvoicesLoading;
+  const invoiceLinesLoading = scoped ? scopeLoading : fullInvoiceLinesLoading;
+  const pdisLoading = scoped ? scopeLoading : fullPdisLoading;
+  const loadingSlipsLoading = scoped ? scopeLoading : fullLoadingSlipsLoading;
+  const dispatchPlansLoading = scoped ? scopeLoading : fullDispatchPlansLoading;
   const [rawTemplates, , templatesLoading] = useData<CoaTemplate>("coa-templates", []);
   // Header boxes of sheet-made templates are bound by their label (Supplier, P.O. No./Date, Vehicle …).
   const templates = useMemo(() => rawTemplates.map((template) => ({ ...template, layout: bindCoaHeaderByLabel(template.layout) })), [rawTemplates]);
@@ -116,6 +154,7 @@ export function CoaForm() {
   const activeTemplate = context?.company ? activeTemplateForCompany(templates, context.company.id) : undefined;
   const pdiTag = (status?: JobPdiStatus) => status === "PASS" ? "✅ PDI PASS" : status === "FAIL" ? "❌ PDI FAIL" : status === "PENDING" ? "⚠️ PDI not PASS" : "⚠️ PDI not recorded";
   const jobOptions = productions.filter((value) => value.status !== "Cancelled").map((value) => ({ value: value.id, label: `${displayJobNo(text(value.transactionNo || value.jobCardNo))} – ${pdiTag(pdiStatus.get(value.id))}`, searchText: `${value.transactionNo || value.jobCardNo} ${displayJobNo(value.transactionNo || value.jobCardNo)} ${value.companyName || ""} ${value.erpCode || value.masterErp || ""}` }));
+  if (scoped) jobOptions.push({ value: "__all__", label: "Show all jobs…", searchText: "all jobs" } as any);
   const isReadOnly = editingRecord?.status === "Final" && !canManage;
 
   useEffect(() => {
@@ -142,6 +181,7 @@ export function CoaForm() {
     return keys;
   }, [records, editingRecord]);
   const selectJob = (nextProductionId: string) => {
+    if (nextProductionId === "__all__") { setFullMode(true); return; }
     const nextProduction = productions.find((value) => value.id === nextProductionId);
     if (!nextProduction) return;
     if (!pdiPassed(nextProductionId)) {
