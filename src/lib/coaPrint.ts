@@ -3,9 +3,21 @@ import { coaNotNeededObservationIds, coaParameterRowParts, coaRowCheck } from ".
 import { COA_PARAMETERS, coaParameterForLabel, type CoaParameter } from "./coaParameters";
 
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>\"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[char] || char));
+// Owner, 24-Dec-2026: an Observation box counts as filled only with a real value. Old sheet templates
+// carry a default observation (e.g. "37") that the form does not show; it was letting blank COAs print.
+const observationIdsCache = new WeakMap<object, Set<string>>();
+const observationIds = (record: CoaRecord) => {
+  const layout = record.templateSnapshot as any;
+  if (!layout) return new Set<string>();
+  let ids = observationIdsCache.get(layout);
+  if (!ids) { ids = new Set(coaParameterRowParts(layout).flatMap((part) => part.obs.map((cell) => cell.id))); observationIdsCache.set(layout, ids); }
+  return ids;
+};
 const cellValue = (record: CoaRecord, cell: CoaTemplateCell) => {
   if (cell.kind === "static") return cell.label || "";
-  return record.cellValues?.[cell.id]?.value || (cell.defaultValue || "");
+  const value = record.cellValues?.[cell.id]?.value;
+  if (observationIds(record).has(cell.id)) return value || "";
+  return value || (cell.defaultValue || "");
 };
 
 /**
