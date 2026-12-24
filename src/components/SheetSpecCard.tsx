@@ -89,14 +89,13 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 13, c: 0, cs: 2, t: "REQUIRED BOARD GSM", bg: L, fs: 15 }, { r: 13, c: 2, cs: 2, t: pick(npd, "standardBGsm"), fs: 14 }, { r: 13, c: 4, t: "Cal. BGSM", bg: L, fs: 14 }, { r: 13, c: 5, cs: 2, t: fmt(k.calBgsm, 1), fs: 18 },
     { r: 14, c: 0, cs: 2, t: "REQUIRED CS", bg: L, fs: 15 }, { r: 14, c: 2, cs: 2, t: pick(npd, "csKgStd"), fs: 25 }, { r: 14, c: 4, t: "TARGET CS", bg: L, fs: 14 }, { r: 14, c: 5, cs: 2, t: fmt(k.targetCs, 1), bg: "#00ff00", fs: 25 },
     { r: 14, c: 7, cs: 2, t: "QTY.PER BUNDLE", bg: L, fs: 12 }, { r: 14, c: 9, t: pick(npd, "qtyPerBundle"), bg: "#ead1dc", fs: 12 }, { r: 14, c: 10, cs: 2, t: "STACK HEIGHT", bg: "#9fc5e7", fs: 14 }, { r: 14, c: 12, t: pick(npd, "stackHeight"), bg: "#ffff00", fs: 14 },
-    { r: 15, c: 0, cs: 7, t: "", bg: "#134f5c" }, { r: 15, c: 8, cs: 2, t: "", bg: "#134f5c" }, { r: 15, c: 10, cs: 2, t: "NO OF UPS", bg: L, fs: 20 }, { r: 15, c: 12, t: Number.isFinite(ups) ? String(ups) : "", fs: 20 },
-    { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 },
+    { r: 15, c: 0, cs: 10, t: "", bg: "#134f5c" }, { r: 15, c: 10, cs: 2, t: "NO OF UPS", bg: L, fs: 20 }, { r: 15, c: 12, t: Number.isFinite(ups) ? String(ups) : "", fs: 20 },
+    { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 4, t: "BF", bg: "#c9daf7", fs: 18 },
     ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 16, c: 8 + i, t: `${u} UPS`, bg: "#cee1f3", fs: 18 }) as C),
     ...([["Top Layer", "psL1", "psL1Bf"], ["Fluting 1", "psF1", "psF1Bf"], ["Backing 1", "psL2", "psL2Bf"], ["Fluting 2", "psF2", "psF2Bf"], ["Backing 2", "psL3", "psL3Bf"]] as const).flatMap(([label, g, b], i) => [
-      { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 },
+      { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 4, t: pick(npd, b) || "0", fs: 18 },
     ] as C[]),
-    // Owner, 24-Dec-2026: the teal helper column is one merged blank cell (header + 5 layer rows), no value.
-    { r: 15, rs: 7, c: 7, t: "", bg: "#45818e" } as C,
+    // Owner, 24-Dec-2026: teal helper column removed; BF spans its place.
     ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 17, rs: 5, c: 8 + i, t: u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : "", fs: 12 }) as C),
     { r: 22, c: 0, cs: 13, t: "" },
     // PHP / Plate
@@ -130,7 +129,8 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 40, c: 0, cs: 2, t: "Revision", fs: 18 }, { r: 40, rs: 2, c: 2, cs: 5, t: "Description of revision", fs: 20 }, { r: 40, rs: 2, c: 7, cs: 6, t: "Reason for Revision", fs: 20 },
     { r: 41, c: 0, t: "No.", fs: 18 }, { r: 41, c: 1, t: "Date", fs: 18 },
     { r: 42, c: 0, t: "4", fs: 15 }, { r: 42, c: 1, t: "25/02/2026", fs: 15 }, { r: 42, c: 2, cs: 5, t: "Auto calculated sheet weight, BS, B.Gsm added", fs: 15, al: "left" }, { r: 42, c: 7, cs: 6, t: "For better accuracy.", fs: 15 },
-    { r: 43, c: 0, cs: 2, t: <img src="/spec/sign-prepared.jpg" alt={preparedBy || pick(npd, "preparedBy") || "Atwa Rahman"} title={preparedBy || pick(npd, "preparedBy") || "Atwa Rahman"} style={{ maxHeight: 44 }} className="object-contain" /> },
+    // Owner, 24-Dec-2026: Prepared By = who created the NPD item; if nobody is recorded, Atwar Rahman (with his signature).
+    { r: 43, c: 0, cs: 2, t: (() => { const creator = pick(npd, "createdBy", "preparedBy") || preparedBy || ""; return creator ? <span style={{ fontSize: 16 }}>{creator}</span> : <div className="flex flex-col items-center"><img src="/spec/sign-prepared.jpg" alt="Atwar Rahman" title="Atwar Rahman" style={{ maxHeight: 40 }} className="object-contain" /><span style={{ fontSize: 11 }}>Atwar Rahman</span></div>; })() },
     { r: 43, c: 2, cs: 5, t: <img src="/spec/master-copy.jpg" alt="Master copy" style={{ maxHeight: 44 }} className="object-contain" /> },
     { r: 43, c: 7, cs: 6, t: <img src="/spec/sign-approved.jpg" alt="Pinaki Ghosh" title="Pinaki Ghosh" style={{ maxHeight: 44 }} className="object-contain" /> },
     { r: 44, c: 0, cs: 2, t: "PREPARED BY", fs: 20 }, { r: 44, c: 2, cs: 5, t: "" }, { r: 44, c: 7, cs: 6, t: "APPROVED BY", fg: "#37761c", fs: 20 },
