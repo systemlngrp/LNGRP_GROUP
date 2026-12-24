@@ -1661,6 +1661,9 @@ function computeSummarySheetRows(lists, stockItems) {
     const vehicle = Array.from(new Set(loadingRecords.map((record) => record.vehicle).filter(Boolean))).join(", ");
     const planned = n(production.plannedQty || production.qty || schedule?.qty);
     const pprUsed = n(production.actualPaperUsed);
+    const planPaper = n(production.totalPaperWeight);
+    const sheetWeightKg = n(production.sheetWeight) || (planned > 0 && planPaper > 0 ? planPaper / planned : 0);
+    const pprRqd = boardline > 0 && sheetWeightKg > 0 ? money(sheetWeightKg * boardline) : planPaper;
     const ups = n(production.ups);
     const catalogItem = stockItemById.get(s(production.itemId));
     const cuttingMm = n(production.cuttingWithTrimming) || n(catalogItem?.cuttingSize) || n(catalogItem?.cuttingSizeLengthPiece);
@@ -1711,9 +1714,10 @@ function computeSummarySheetRows(lists, stockItems) {
       __printBobst: Math.max(0, printing - printBig - printSmall),
       __printBig: printBig,
       __printSmall: printSmall,
-      "PPR Rqd.": n(production.totalPaperWeight),
+      "PPR Rqd.": pprRqd,
+      __pprPlan: planPaper,
       "PPR Used": pprUsed,
-      "Paper Wastage": pprUsed && production.totalPaperWeight ? money(pprUsed - n(production.totalPaperWeight)) : "",
+      "Paper Wastage": pprUsed && pprRqd ? money(pprUsed - pprRqd) : "",
       "Boardline Wastage": hasPrinting ? money(boardline - printing) : "",
       __boardlineWastageKg: money(wastage.corrugationKg),
       __overDispatched: overDispatched,
