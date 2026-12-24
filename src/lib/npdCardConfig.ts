@@ -126,6 +126,6 @@ export const NPD_COLUMNS: NpdColumn[] = [
   { key: "gsmLeastCost", label: "GSM Least Cost" },
   { key: "backingPaperShade", label: "Backing Paper Shade" },
   // Owner, 24-Dec-2026: labels swapped to match the data — url holds the artwork link, artwork holds the spec link.
-  { key: "artwork", label: "Spec" },
+  { key: "artwork", label: "Spec Card" },
   { key: "spec", label: "Spec Size" },
 ];
