@@ -147,6 +147,11 @@ export function CoaForm() {
       const date = new Date(`${mfg}T00:00:00`);
       date.setMonth(date.getMonth() + Number(months));
       map.expDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(mfg)) {
+      // Owner, 24-Dec-2026: no shelf life on the template -> EXP Date = MFG Date + 365 days.
+      const date = new Date(`${mfg}T00:00:00`);
+      date.setDate(date.getDate() + 365);
+      map.expDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
     } else map.expDate = "";
     return map;
   };
