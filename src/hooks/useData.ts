@@ -21,6 +21,8 @@ type UseDataOptions = {
    * Do not use on a collection the screen saves through its setter.
    */
   fields?: string[];
+  /** Minimum gap between reloads caused by other users' saves (default 20s). */
+  realtimeGapMs?: number;
   /**
    * Loads with the page but does not hold the page's loading spinner: for data
    * only needed later (e.g. when a dialog is opened).
@@ -259,7 +261,7 @@ export function useData<T extends { id: string }>(entity: string, initialValue: 
       // Changes saved by other users: reload at most once per REALTIME_RELOAD_GAP_MS
       // (a busy day reloaded big lists every poll and froze screens that redraw them).
       if (realtimeTimerRef.current !== null) return;
-      const wait = REALTIME_RELOAD_GAP_MS - (Date.now() - lastFetchAtRef.current);
+      const wait = (options?.realtimeGapMs ?? REALTIME_RELOAD_GAP_MS) - (Date.now() - lastFetchAtRef.current);
       if (wait <= 0) {
         fetchData({ background: true, force: true });
         return;

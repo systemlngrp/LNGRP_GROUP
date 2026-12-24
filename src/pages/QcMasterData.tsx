@@ -48,11 +48,11 @@ const printingPill = (value: unknown) => { const label = text(value); if (!label
 
 export function QcMasterData() {
   const items = useNpdItemsWithoutStock();
-  const [orders] = useData<Order>("orders", [], { firmScope: "all", storageKey: "qc-master-orders" });
-  const [companies] = useData<Company>("companies", [], { firmScope: "all" });
-  const [boardChecks] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", storageKey: "qc-master-board-checks" });
-  const [printingChecks] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", storageKey: "qc-master-printing-checks" });
-  const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all", storageKey: "qc-master-updates" });
+  const [orders] = useData<Order>("orders", [], { firmScope: "all", storageKey: "qc-master-orders-lite", fields: ["id", "erpCode", "itemId", "npdId", "companyId", "orderDate", "status", "remarks", "updateTimestamp", "timestamp"], realtimeGapMs: 60_000 });
+  const [companies] = useData<Company>("companies", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [boardChecks] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", storageKey: "qc-master-board-checks", realtimeGapMs: 60_000 });
+  const [printingChecks] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", storageKey: "qc-master-printing-checks", realtimeGapMs: 60_000 });
+  const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all", storageKey: "qc-master-updates", realtimeGapMs: 60_000 });
   const [search, setSearch] = useState("");
   const [partyFilter, setPartyFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -76,13 +76,25 @@ export function QcMasterData() {
   const allRows = useMemo<MasterRow[]>(() => {
     const companyById = new Map(companies.map((company) => [company.id, company.name]));
     const newest = (a: any, b: any) => text(b.updatedAt || b.updateTimestamp || b.timestamp || b.orderDate).localeCompare(text(a.updatedAt || a.updateTimestamp || a.timestamp || a.orderDate));
+    // Owner, 24-Dec-2026: index each list once (newest record per ERP and per item id) instead of
+    // scanning every list for every item — that was millions of checks on each refresh.
+    const newestIndex = (list: any[], erpOf: (row: any) => string, idOf: (row: any) => string) => {
+      const byErp = new Map<string, any>(), byId = new Map<string, any>();
+      const keep = (map: Map<string, any>, key: string, row: any) => { if (!key) return; const prev = map.get(key); if (!prev || newest(row, prev) < 0) map.set(key, row); };
+      for (const row of list) { keep(byErp, erpOf(row), row); keep(byId, idOf(row), row); }
+      return (erp: string, id: string) => { const a = erp ? byErp.get(erp) : undefined, b = id ? byId.get(id) : undefined; return a && b ? (newest(a, b) <= 0 ? a : b) : a || b; };
+    };
+    const orderOf = newestIndex(orders as any[], (row) => text(row.erp || row.erpCode), (row) => text(row.itemId || row.npdId));
+    const boardOf = newestIndex(boardChecks as any[], (row) => text(row.erp || row.erpCode), (row) => text(row.itemId || row.npdId));
+    const printingOf = newestIndex(printingChecks as any[], (row) => text(row.erp || row.erpCode), (row) => text(row.itemId || row.npdId));
+    const updateOf = newestIndex(qcUpdates as any[], (row) => text(row.erpNo).toLowerCase(), (row) => text(row.npdId));
     const result = items.map((item: any) => {
       const erp = text(item.erp);
-      const matches = (row: any) => ((erp && text(row.erp || row.erpCode) === erp) || text(row.itemId || row.npdId) === text(item.id));
-      const order = orders.filter(matches).sort(newest)[0];
-      const board = boardChecks.filter(matches).sort(newest)[0];
-      const printing = printingChecks.filter(matches).sort(newest)[0];
-      const latestUpdate = qcUpdates.filter((update) => text(update.npdId) === text(item.id) || (erp && text(update.erpNo).toLowerCase() === erp.toLowerCase())).sort(newest)[0];
+      const id = text(item.id);
+      const order = orderOf(erp, id);
+      const board = boardOf(erp, id);
+      const printing = printingOf(erp, id);
+      const latestUpdate = updateOf(erp.toLowerCase(), id);
       const cells: Record<string, string | number> = {};
       const sources: Partial<Record<string, Source>> = {};
       const put = (column: string, selected: { value: string; source: Source }) => { cells[column] = selected.value; sources[column] = selected.source; };
