@@ -125,3 +125,23 @@ export function bindCoaHeaderByLabel<T extends { metadataRows?: CoaTemplateRow[]
   }));
   return changed ? { ...layout, metadataRows } : layout;
 }
+
+/** Owner, 24-Dec-2026: Compression Strength has ONE observation box. Rows that still carry
+ *  several observation boxes (the old triple layout) are merged into the first box. */
+export function singleCompressionObservation<T extends { parameterRows?: CoaTemplateRow[] }>(layout: T): T {
+  if (!layout?.parameterRows?.length) return layout;
+  const parameterRows = layout.parameterRows.map((row) => {
+    const label = row.cells.map((cell) => cell.label || "").join(" ");
+    if (!/COMPRESSION STRENGTH/i.test(label)) return row;
+    const stdIndex = row.cells.findIndex((cell) => cell.id.endsWith("-s"));
+    if (stdIndex < 0) return row;
+    const after = row.cells.slice(stdIndex + 1);
+    const observations = after.filter((cell) => cell.kind === "input" && Boolean(cell.auto));
+    if (observations.length < 2) return row;
+    const span = observations.reduce((sum, cell) => sum + (cell.colSpan || 1), 0);
+    const first = { ...observations[0], colSpan: span };
+    const drop = new Set(observations.slice(1).map((cell) => cell.id));
+    return { ...row, cells: row.cells.filter((cell) => !drop.has(cell.id)).map((cell) => (cell.id === first.id ? first : cell)) };
+  });
+  return { ...layout, parameterRows };
+}

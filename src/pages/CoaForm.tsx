@@ -9,7 +9,7 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { activeTemplateForCompany, applyCoaParameterMarks, coaNotNeededObservationIds, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { coaFailedObservations, coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
-import { COA_FETCHED_HEADER_BINDINGS, bindCoaHeaderByLabel } from "../lib/coaHeaderFields";
+import { COA_FETCHED_HEADER_BINDINGS, bindCoaHeaderByLabel, singleCompressionObservation } from "../lib/coaHeaderFields";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
 import { resolveCsStandard } from "../lib/pdiResult";
@@ -94,7 +94,7 @@ export function CoaForm() {
   const dispatchPlansLoading = scoped ? scopeLoading : fullDispatchPlansLoading;
   const [rawTemplates, , templatesLoading] = useData<CoaTemplate>("coa-templates", []);
   // Header boxes of sheet-made templates are bound by their label (Supplier, P.O. No./Date, Vehicle …).
-  const templates = useMemo(() => rawTemplates.map((template) => ({ ...template, layout: bindCoaHeaderByLabel(template.layout) })), [rawTemplates]);
+  const templates = useMemo(() => rawTemplates.map((template) => ({ ...template, layout: singleCompressionObservation(bindCoaHeaderByLabel(template.layout)) })), [rawTemplates]);
   const [settings] = useData<Setting>("settings", []);
   const { items: npdItems, loading: npdLoading } = useNpdItemsWithoutStockState();
   // Everything a job's COA is filled from (6-Dec-2026): the job is not filled in before all of it has
@@ -166,7 +166,7 @@ export function CoaForm() {
     // may still be arriving (the form used to stay on "PDI not recorded" for a job that had passed).
     if (!pdiPassed(record.productionId)) { const status = pdiStatus.get(record.productionId) || "NONE"; setBlocked({ jobId: record.productionId, status, text: coaPdiBlockMessage(status, record.jobNo || "") }); setMessage(""); return; }
     setBlocked(null);
-    setLoadedId(id); setCopiedFromTemplate(false); setEditingRecord(record); setProductionId(record.productionId); setTemplateId(record.templateId); setLayout(record.templateSnapshot || defaultCoaLayout()); setHeaderData(record.headerData || {}); setCellValues(record.cellValues || {});
+    setLoadedId(id); setCopiedFromTemplate(false); setEditingRecord(record); setProductionId(record.productionId); setTemplateId(record.templateId); setLayout(record.status === "Final" ? (record.templateSnapshot || defaultCoaLayout()) : singleCompressionObservation(record.templateSnapshot || defaultCoaLayout())); setHeaderData(record.headerData || {}); setCellValues(record.cellValues || {});
   }, [id, loadedId, records, pdis, productions, pdiStatus]);
 
   // "Job + invoice" keys that already have a COA (other than the one open for editing).
