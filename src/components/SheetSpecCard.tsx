@@ -85,8 +85,10 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 }, { r: 16, c: 7, t: "", bg: "#45818e" },
     ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 16, c: 8 + i, t: `${u} UPS`, bg: "#cee1f3", fs: 18 }) as C),
     ...([["Top Layer", "psL1", "psL1Bf"], ["Fluting 1", "psF1", "psF1Bf"], ["Backing 1", "psL2", "psL2Bf"], ["Fluting 2", "psF2", "psF2Bf"], ["Backing 2", "psL3", "psL3Bf"]] as const).flatMap(([label, g, b], i) => [
-      { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 }, { r: 17 + i, c: 7, t: (() => { const gv = Number(pick(npd, g)) || 0, bv = Number(pick(npd, b)) || 0; const v = (i % 2 === 1 ? gv * bv / 2000 : gv * bv / 1000); return v ? String(Math.round(v * 100) / 100) : "0"; })(), bg: "#45818e", fg: "#ffffff", fs: 12 },
+      { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 },
     ] as C[]),
+    // Owner, 24-Dec-2026: the per-layer BS helper cells merged into one bold total (sum of GSM × BF / 1000, flutes / 2000).
+    { r: 17, rs: 5, c: 7, t: (() => { const total = ([["psL1", "psL1Bf"], ["psF1", "psF1Bf"], ["psL2", "psL2Bf"], ["psF2", "psF2Bf"], ["psL3", "psL3Bf"]] as const).reduce((sum, [g, b], i) => { const gv = Number(pick(npd, g)) || 0, bv = Number(pick(npd, b)) || 0; return sum + (i % 2 === 1 ? gv * bv / 2000 : gv * bv / 1000); }, 0); return String(Math.round(total * 100) / 100); })(), bg: "#45818e", fg: "#ffffff", fs: 24 } as C,
     ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 17, rs: 5, c: 8 + i, t: u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : "", fs: 12 }) as C),
     { r: 22, c: 0, cs: 13, t: "" },
     // PHP / Plate
