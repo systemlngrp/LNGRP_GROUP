@@ -458,6 +458,7 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
   // Edits per entry: qty and (Printing) the seven wastage boxes.
   const [qtyEdits, setQtyEdits] = useState<Record<string, string>>({});
   const [wastageEdits, setWastageEdits] = useState<Record<string, Record<string, string>>>({});
+  const [adjustKey, setAdjustKey] = useState("jobSetting");
   const entryQty = (entry: ProcessingEntry) => (qtyEdits[entry.id] !== undefined && qtyEdits[entry.id] !== "" ? Number(qtyEdits[entry.id]) : Number(entry.qty) || 0);
   const entryWastage = (entry: ProcessingEntry, key: string) => {
     const edit = wastageEdits[entry.id]?.[key];
@@ -573,7 +574,7 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
   const cell = "border border-black px-2 py-1.5 text-xs";
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="max-h-[92vh] w-full max-w-5xl overflow-auto rounded border-2 border-black bg-white p-4 shadow-[12px_12px_0px_0px_rgba(0,0,0,1)]">
+      <div className="max-h-[92vh] w-full max-w-7xl overflow-auto rounded border-2 border-black bg-white p-4 shadow-[12px_12px_0px_0px_rgba(0,0,0,1)]">
         <div className="mb-3 flex items-start justify-between border-b-2 border-black pb-2">
           <div>
             <div className="text-sm font-black uppercase">{field === "Loaded" ? "Loading slips" : isProcessing ? "Correct Corrugation & Printing" : `Correct ${field}`}</div>
@@ -601,6 +602,22 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
                   {Math.abs(finalTotals.unaccounted) > 0.0001 ? (finalTotals.unaccounted > 0 ? `Not accounted: ${finalTotals.unaccounted.toLocaleString()}` : `Over by ${(-finalTotals.unaccounted).toLocaleString()}`) : "Corrugated = Printed + Wastage"}
                 </div>
               </div>
+              {finalTotals.unaccounted > 0.0001 && entries.some((entry) => normalizeMachineName(entry.machineName) === "Printing") ? (
+                <div className="flex flex-wrap items-center gap-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+                  {/* Owner, 24-Dec-2026: put the not-accounted sheets into a printing wastage head in one click. */}
+                  Adjust {finalTotals.unaccounted.toLocaleString()} not accounted into
+                  <select value={adjustKey} onChange={(event) => setAdjustKey(event.target.value)} className="h-8 rounded border border-black bg-white px-2 text-xs">
+                    {PRINTING_WASTAGE_KEYS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
+                  <button type="button" style={{ width: "auto" }} onClick={() => {
+                    const printing = entries.filter((entry) => normalizeMachineName(entry.machineName) === "Printing");
+                    const target = printing[printing.length - 1];
+                    const current = Number(wastageEdits[target.id]?.[adjustKey] ?? target[adjustKey] ?? 0) || 0;
+                    setWastageEdits((prev) => ({ ...prev, [target.id]: { ...(prev[target.id] || {}), [adjustKey]: String(current + finalTotals.unaccounted) } }));
+                  }} className="rounded bg-amber-600 px-3 py-1.5 text-xs font-black uppercase text-white">Adjust wastage</button>
+                  <span className="font-semibold">Then press Save all corrections.</span>
+                </div>
+              ) : null}
               <table className="w-full border-collapse">
                 <thead className="bg-slate-100"><tr>{["Machine", "Date", "Shift", "Status", "Qty", "New Qty", "Printing Wastage (new values)"].map((heading) => <th key={heading} className={`${cell} text-left font-black uppercase`}>{heading}</th>)}</tr></thead>
                 <tbody>
