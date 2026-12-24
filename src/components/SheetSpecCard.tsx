@@ -65,7 +65,7 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 2, c: 5, cs: 3, t: erp, fg: "#3c4043", fs: 30 },
     { r: 2, c: 8, t: "ISSUE DATE :", bg: "#fff1cc", fs: 15 },
     { r: 2, c: 9, cs: 4, t: issueDate, bg: "#fff1cc", fs: 18 },
-    { r: 3, c: 0, cs: 2, t: "Item Status =", bg: "#fff1cc", fs: 15 },
+    { r: 3, c: 0, cs: 2, t: "Item Status", bg: "#fff1cc", fs: 15 },
     { r: 3, c: 2, t: pick(npd, "status", "active") || "Active", bg: "#00ff00", fs: 16 },
     // Owner, 24-Dec-2026: Item Status label + Print Artwork (NPD url) and Print Spec Card (NPD artworkUpload) buttons.
     { r: 3, c: 3, cs: 5, t: (() => {
