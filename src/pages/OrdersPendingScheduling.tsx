@@ -238,18 +238,18 @@ export function OrdersPendingScheduling() {
     doc.text(`Date: ${formatDate(exportFileDate)}   ·   ${sortedPending.length} ${sortedPending.length === 1 ? "order" : "orders"}`, pageWidth / 2, 18, { align: "center" });
     const qty = (value: number) => formatQty(value);
     autoTable(doc, {
-      head: [exportHeaders.slice(0, 15)],
+      head: [exportHeaders.slice(0, 14)],
       // Owner, 24-Dec-2026: when grouped, the PDF follows the screen — company header rows with
       // order count, pending and Total Amount, in the same order (A-Z or by Total Amount).
       body: exportRows().flatMap((row, idx, all) => {
-        const line: any[] = [...row.slice(0, 3), formatRate(row[3]), ...row.slice(4, 9), qty(row[9] as number), qty(row[10] as number), qty(row[11] as number), qty(row[12] as number), formatAmountInr(row[13] as number), row[14]].map(String);
+        const line: any[] = [...row.slice(0, 3), formatRate(row[3]), ...row.slice(4, 9), qty(row[9] as number), qty(row[10] as number), qty(row[11] as number), qty(row[12] as number), formatAmountInr(row[13] as number)].map(String);
         const company = String(row[6] || "");
         if (!groupByCompany || (idx > 0 && String(all[idx - 1][6] || "") === company)) return [line];
         const g = companyTotals.get(company);
-        const head = [{ content: `${company || "-"}   ·   ${g?.orders || 0} ${(g?.orders || 0) === 1 ? "order" : "orders"}   ·   Pending ${qty(g?.pending || 0)}   ·   Total Amount Rs ${formatAmountInr(g?.amount || 0)}`, colSpan: 15, styles: { fillColor: [230, 234, 250], fontStyle: "bold", halign: "left" } }];
+        const head = [{ content: `${company || "-"}   ·   ${g?.orders || 0} ${(g?.orders || 0) === 1 ? "order" : "orders"}   ·   Pending ${qty(g?.pending || 0)}   ·   Total Amount Rs ${formatAmountInr(g?.amount || 0)}`, colSpan: 14, styles: { fillColor: [230, 234, 250], fontStyle: "bold", halign: "left" } }];
         return [head, line];
       }),
-      foot: [[{ content: "TOTAL", colSpan: 9, styles: { halign: "right" } }, { content: qty(totals.qty), styles: { halign: "right" } }, { content: qty(totals.scheduled), styles: { halign: "right" } }, { content: qty(totals.cancelled), styles: { halign: "right" } }, { content: qty(totals.pending), styles: { halign: "right" } }, { content: formatAmountInr(totals.amount), styles: { halign: "right" } }, ""]],
+      foot: [[{ content: "TOTAL", colSpan: 9, styles: { halign: "right" } }, { content: qty(totals.qty), styles: { halign: "right" } }, { content: qty(totals.scheduled), styles: { halign: "right" } }, { content: qty(totals.cancelled), styles: { halign: "right" } }, { content: qty(totals.pending), styles: { halign: "right" } }, { content: formatAmountInr(totals.amount), styles: { halign: "right" } }]],
       startY: 22,
       margin: { left: 8, right: 8 },
       theme: "grid",
@@ -272,7 +272,6 @@ export function OrdersPendingScheduling() {
         11: { halign: "right" },
         12: { halign: "right", fontStyle: "bold" },
         13: { halign: "right", fontStyle: "bold" },
-        14: { cellWidth: 10, halign: "center" },
       },
     });
     doc.save(`Pending_Scheduling_${exportFileDate}.pdf`);
