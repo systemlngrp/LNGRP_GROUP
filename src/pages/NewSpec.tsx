@@ -207,6 +207,7 @@ export function NewSpec() {
       try { await remarkApi.addItem({ id: crypto.randomUUID(), npdId: text(selected.id), erpCode: text(selected.erp), itemName: text(selected.itemName || selected.name), specialRemarks: specialRemarks.trim(), emailAddress: "", updatedBy: approvedBy, updateDate: new Date().toISOString().slice(0, 10), updateTimestamp: new Date().toISOString() } as any); setRemarkStatus("Saved"); }
       catch (e) { setRemarkStatus(e instanceof Error ? e.message : "Save failed"); }
     }} approvedBy={approvedBy} logoUrl={(settings[0] as any)?.logoUrl || (settings[0] as any)?.logo || undefined} /> : null}
+    {selected ? <SpecRatePanel erp={text(selected.erp)} /> : null}
     {false && selected ? <section className="overflow-hidden rounded-xl border-2 border-black bg-white shadow-[4px_4px_0px_0px_rgba(15,23,42,1)]">
       <div className="flex flex-col border-b-2 border-black sm:flex-row"><div className="w-full border-b-2 border-black bg-yellow-50 p-3 text-xl font-black sm:w-[20%] sm:border-b-0 sm:border-r-2">FILE NO.-<div className="mt-3 text-2xl">{fileNo || "-"}</div></div><div className="flex min-h-32 flex-1 flex-col items-center justify-center border-b-2 border-black p-3 text-center sm:border-b-0 sm:border-r-2"><div className="text-2xl font-black text-slate-700">LAXMI NARAYAN</div><div className="mt-2 text-sm font-black uppercase">Laxmi Narayan Corrugated Boards LLP</div></div><div className="w-full bg-amber-50 p-3 text-center font-black sm:w-[34%]">Special Remarks<div className="mt-5 min-h-12 whitespace-pre-wrap break-words font-bold">{specialRemarks || "-"}</div></div></div>
       <div className="grid grid-cols-1 border-b-2 border-black sm:grid-cols-[20%_1fr_20%_1fr]"><Cell label="Sample No." className="bg-amber-50">ERP - {value(selected, "erp")}</Cell><Cell label="ERP" className="text-center text-xl">{value(selected, "erp")}</Cell><Cell label="Issue Date" className="bg-amber-50">{issueDate}</Cell><Cell label="Revision">Rev.No./Date - 01/25.02.26</Cell></div>
@@ -229,4 +230,44 @@ export function NewSpec() {
       </div>
     </section> : null}
   </div>;
+}
+
+
+// Owner, 24-Dec-2026: Rate Setting below the Spec card (not part of the card, so never printed).
+// Last Order Rate is red when it is higher than the set rate, green when lower.
+function SpecRatePanel({ erp }: { erp: string }) {
+  const [info, setInfo] = useState<any>(null);
+  const [rate, setRate] = useState("");
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    let alive = true;
+    setInfo(null); setRate(""); setStatus("");
+    if (!erp) return;
+    fetch(`/api/spec-rate?erp=${encodeURIComponent(erp)}`, { headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => { if (!alive || !body) return; setInfo(body); setRate(body.rate != null ? String(body.rate) : ""); });
+    return () => { alive = false; };
+  }, [erp]);
+  const save = async () => {
+    setStatus("Saving...");
+    const r = await fetch("/api/spec-rate", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` }, body: JSON.stringify({ erp, rate: Number(rate) }) });
+    const body = await r.json().catch(() => ({}));
+    setStatus(r.ok ? "Saved" : String(body?.error || "Save failed"));
+  };
+  const set = Number(rate), last = info?.lastOrderRate;
+  const tone = last == null || !rate || !Number.isFinite(set) || last === set ? "bg-white text-black" : last > set ? "bg-red-600 text-white" : "bg-green-600 text-white";
+  return (
+    <div data-no-pdf="1" className="mt-4 flex flex-wrap items-end gap-4 rounded border-2 border-black bg-slate-50 p-4">
+      <div className="text-sm font-black uppercase">Rate Setting <span className="text-xs font-semibold normal-case text-slate-500">(not printed)</span></div>
+      <label className="text-xs font-bold">Rate (₹)
+        <input value={rate} onChange={(e) => { setRate(e.target.value); setStatus(""); }} inputMode="decimal" placeholder="Enter rate" className="mt-1 block h-9 w-32 rounded border-2 border-black px-2 text-right text-sm" />
+      </label>
+      <button type="button" onClick={() => void save()} disabled={!rate} style={{ width: "auto" }} className="h-9 rounded bg-cyan-700 px-4 text-sm font-bold text-white disabled:opacity-50">Save</button>
+      <div className="text-xs font-bold">Last Order Rate (₹)
+        <div className={`mt-1 flex h-9 min-w-32 items-center justify-end rounded border-2 border-black px-3 text-sm font-black ${tone}`}>{last == null ? "No order" : last.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</div>
+      </div>
+      {info?.lastOrderNo ? <div className="text-xs text-slate-600">{info.lastOrderNo} · {info.lastOrderDate ? info.lastOrderDate.split("-").reverse().join("-") : ""}</div> : null}
+      {status ? <div className="text-xs font-bold text-slate-700">{status}</div> : info?.savedBy ? <div className="text-xs text-slate-500">Saved by {info.savedBy}</div> : null}
+    </div>
+  );
 }
