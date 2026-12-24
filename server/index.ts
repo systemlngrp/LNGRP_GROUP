@@ -2095,7 +2095,7 @@ app.get("/api/coa/job-scope", requireAuth, async (req, res) => {
     const slipIds = slips.map((slip) => String(slip.id));
     const invoiceLines = slipIds.length ? await q("SELECT id, invoiceId, loadingSlipId, itemId, npdId, qty FROM `invoice_line_items` WHERE loadingSlipId IN (?)", [slipIds]) : [];
     const invoiceIds = [...new Set([...invoiceLines.map((line) => String(line.invoiceId || "")), ...slips.map((slip) => String(slip.invoiceId || ""))].filter(Boolean))];
-    const invoices = invoiceIds.length ? await q("SELECT id, invoiceNo, tallyInvNo, status, date, updateTimestamp, firmId, companyId FROM `invoices` WHERE id IN (?)", [invoiceIds]) : [];
+    const invoices = invoiceIds.length ? await q("SELECT * FROM `invoices` WHERE id IN (?)", [invoiceIds]) : [];
     const pdis = await q("SELECT * FROM `pre_dispatch_inspections` WHERE productionId = ?" + (jobNo ? " OR jobNo = ?" : ""), jobNo ? [productionId, jobNo] : [productionId]);
     const boardline = jobNos.length ? await q("SELECT * FROM `boardline_qc_checks` WHERE REPLACE(UPPER(jobNo), ' ', '') IN (?)", [jobNos.map((v) => v.toUpperCase().replace(/\s+/g, ""))]) : [];
     const printing = jobNos.length ? await q("SELECT * FROM `printing_qc_checks` WHERE REPLACE(UPPER(jobNo), ' ', '') IN (?)", [jobNos.map((v) => v.toUpperCase().replace(/\s+/g, ""))]) : [];
