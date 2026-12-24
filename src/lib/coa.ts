@@ -563,9 +563,18 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
         return low <= high ? `${low + Math.floor(Math.random() * (high - low + 1))}%` : "";
       }
       // Joint Width is a fixed derived value, not a PDI measurement; template/company minimum wins.
+      // Owner, 24-Dec-2026: a range standard (e.g. 30-35) gets a random whole mm from min+1 to max-2 (31-33),
+      // chosen once when the COA is first filled; a minimum-only standard stays minimum + 1.
       if (parameter.code === "JOINT_W") {
+        if (index !== 0) return "";
+        const range = stdText.match(/(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)/i);
+        if (range) {
+          const low = Math.floor(Number(range[1])) + 1;
+          const high = Math.ceil(Number(range[2])) - 2;
+          if (low <= high) return `${low + Math.floor(Math.random() * (high - low + 1))} mm`;
+        }
         const match = stdText.match(/-?\d+(?:\.\d+)?/);
-        return index === 0 && match ? `${Number(match[0]) + 1} mm` : "";
+        return match ? `${Number(match[0]) + 1} mm` : "";
       }
       // Choose once when the COA is first populated; the generated observation is saved with its values.
       // Only positive whole millimetres strictly below the configured maximum are eligible.
