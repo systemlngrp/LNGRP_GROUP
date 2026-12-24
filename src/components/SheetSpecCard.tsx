@@ -57,9 +57,17 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 2, c: 5, cs: 3, t: erp, fg: "#3c4043", fs: 30 },
     { r: 2, c: 8, t: "ISSUE DATE :", bg: "#fff1cc", fs: 15 },
     { r: 2, c: 9, cs: 4, t: issueDate, bg: "#fff1cc", fs: 18 },
-    { r: 3, c: 0, cs: 2, t: "" },
+    { r: 3, c: 0, cs: 2, t: "Item Status =", bg: "#fff1cc", fs: 15 },
     { r: 3, c: 2, t: pick(npd, "status", "active") || "Active", bg: "#00ff00", fs: 16 },
-    { r: 3, c: 3, cs: 5, t: (() => { const u = pick(npd, "url", "spec", "artwork", "artworkUpload"); return u ? <a href={u} target="_blank" rel="noreferrer" data-pdf-link={u} className="break-all text-blue-700 underline" style={{ fontSize: 8 }}>{u}</a> : ""; })(), fs: 10 },
+    // Owner, 24-Dec-2026: Item Status label + Print Artwork (NPD url) and Print Spec Card (NPD artworkUpload) buttons.
+    { r: 3, c: 3, cs: 5, t: (() => {
+      const link = (v: string) => (/^https?:\/\//i.test(v) ? v : "");
+      const art = link(pick(npd, "url")), card = link(pick(npd, "artworkUpload", "artwork"));
+      const b = (label: string, href: string) => href
+        ? <a href={href} target="_blank" rel="noreferrer" data-pdf-link={href} className="rounded bg-indigo-700 px-3 py-1 text-white no-underline" style={{ fontSize: 13 }}>{label}</a>
+        : <span className="rounded bg-slate-300 px-3 py-1 text-slate-600" style={{ fontSize: 13 }}>{label} – not added</span>;
+      return <div className="flex w-full items-center justify-center gap-3">{b("Print Artwork", art)}{b("Print Spec Card", card)}</div>;
+    })(), fs: 13 },
     { r: 3, c: 8, cs: 4, t: "Rev.No/Date - 01/25.02.26", fs: 14, al: "right" },
     { r: 3, c: 12, t: "" },
     { r: 4, c: 0, cs: 13, t: "" },
