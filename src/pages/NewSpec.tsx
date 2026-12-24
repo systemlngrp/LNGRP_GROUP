@@ -61,6 +61,10 @@ export function NewSpec() {
   const [plateRow, setPlateRow] = useState<Row | null>(null);
   const [fileNo, setFileNo] = useState("");
   const [specialRemarks, setSpecialRemarks] = useState("");
+  // Owner, 24-Dec-2026: QTY. PER BUNDLE is typed on the card, saved per ERP on Enter / leaving the box;
+  // Download and Print stay disabled while it is blank.
+  const [qtyPerBundle, setQtyPerBundle] = useState("");
+  const [qtyStatus, setQtyStatus] = useState("");
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [downloadName, setDownloadName] = useState("NPD_Card.pdf");
   const downloadUrlRef = useRef<string | null>(null);
@@ -153,7 +157,26 @@ export function NewSpec() {
     const t = window.setTimeout(() => void downloadSpec(), 600);
     return () => window.clearTimeout(t);
   }, [pendingAutoPdf, selected]);
+  useEffect(() => {
+    const erpCode = text((selected as any)?.erp);
+    setQtyPerBundle(""); setQtyStatus("");
+    if (!erpCode) return;
+    let alive = true;
+    fetch(`/api/spec-rate?erp=${encodeURIComponent(erpCode)}`, { headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => { if (alive) setQtyPerBundle(String(body?.qtyPerBundle || (selected as any)?.qtyPerBundle || "")); });
+    return () => { alive = false; };
+  }, [selected]);
+  const saveQtyPerBundle = async () => {
+    const erpCode = text((selected as any)?.erp);
+    if (!erpCode) return;
+    setQtyStatus("Saving...");
+    const r = await fetch("/api/spec-rate", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` }, body: JSON.stringify({ erp: erpCode, qtyPerBundle: qtyPerBundle.trim() }) });
+    setQtyStatus(r.ok ? "Qty per bundle saved" : "Qty per bundle not saved");
+  };
+  const qtyMissing = !qtyPerBundle.trim();
   const downloadSpec = async (mode: "download" | "print" = "download") => {
+    if (qtyMissing) { setMessage("Enter QTY. PER BUNDLE on the card first."); return; }
     const el = cardRef.current;
     if (!el) { if (!downloadUrl) return; const link = document.createElement("a"); link.href = downloadUrl; link.download = downloadName; link.click(); return; }
     setStatus("generating");
@@ -203,8 +226,8 @@ export function NewSpec() {
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-8 text-black">
     <div className="border-b-2 border-black pb-4"><h2 className="text-xl font-black uppercase tracking-tight">New Spec</h2></div>
-    <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={() => void downloadSpec()} disabled={!selected || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button><button type="button" onClick={() => void downloadSpec("print")} disabled={!selected || status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-indigo-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Printer size={17} />Print</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}</section>
-    {selected ? <SheetSpecCard captureRef={cardRef} phps={phpList} plates={plateList} flapGap={flapGap} onFlapGapChange={setFlapGap} params={specParams} npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
+    <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={() => void downloadSpec()} disabled={!selected || qtyMissing || status === "generating"} title={qtyMissing ? "Enter Qty per Bundle first" : undefined} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button><button type="button" onClick={() => void downloadSpec("print")} disabled={!selected || qtyMissing || status === "generating"} title={qtyMissing ? "Enter Qty per Bundle first" : undefined} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-indigo-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Printer size={17} />Print</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}{selected && qtyMissing ? <p className="text-sm font-bold text-red-700">Enter QTY. PER BUNDLE on the card to enable Download and Print.</p> : null}{qtyStatus ? <p className="text-xs font-bold text-slate-600">{qtyStatus}</p> : null}</section>
+    {selected ? <SheetSpecCard qtyPerBundle={qtyPerBundle} onQtyPerBundleChange={(v) => { setQtyPerBundle(v); setQtyStatus(""); }} onQtyPerBundleSave={() => void saveQtyPerBundle()} captureRef={cardRef} phps={phpList} plates={plateList} flapGap={flapGap} onFlapGapChange={setFlapGap} params={specParams} npd={selected} php={phpRow} plate={plateRow} fileNo={fileNo} sampleNo={sampleNo} specialRemarks={specialRemarks} onRemarksChange={(v) => { setSpecialRemarks(v); setRemarkStatus(""); }} remarksStatus={remarkStatus} onRemarksSave={async () => {
       if (!specialRemarks.trim()) return setRemarkStatus("Type a remark first");
       setRemarkStatus("Saving...");
       try { await remarkApi.addItem({ id: crypto.randomUUID(), npdId: text(selected.id), erpCode: text(selected.erp), itemName: text(selected.itemName || selected.name), specialRemarks: specialRemarks.trim(), emailAddress: "", updatedBy: approvedBy, updateDate: new Date().toISOString().slice(0, 10), updateTimestamp: new Date().toISOString() } as any); setRemarkStatus("Saved"); }
