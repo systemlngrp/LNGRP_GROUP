@@ -1836,6 +1836,89 @@ function computeSummarySheetRows(lists, stockItems) {
   });
 }
 
+// src/lib/reports/qcMasterData.ts
+var text3 = (value) => String(value ?? "").trim();
+var sourceValue = (...candidates) => {
+  const selected = candidates.find(([value]) => text3(value));
+  return selected ? { value: text3(selected[0]), source: selected[1] } : { value: "", source: "Empty / Not Available" };
+};
+function buildQcMasterRows(items, orders, companies, boardChecks, printingChecks, qcUpdates) {
+  const companyById = new Map(companies.map((company) => [company.id, company.name]));
+  const newest = (a, b) => text3(b.updatedAt || b.updateTimestamp || b.timestamp || b.orderDate).localeCompare(text3(a.updatedAt || a.updateTimestamp || a.timestamp || a.orderDate));
+  const newestIndex = (list, erpOf, idOf) => {
+    const byErp = /* @__PURE__ */ new Map(), byId = /* @__PURE__ */ new Map();
+    const keep = (map, key6, row) => {
+      if (!key6) return;
+      const prev = map.get(key6);
+      if (!prev || newest(row, prev) < 0) map.set(key6, row);
+    };
+    for (const row of list) {
+      keep(byErp, erpOf(row), row);
+      keep(byId, idOf(row), row);
+    }
+    return (erp, id) => {
+      const a = erp ? byErp.get(erp) : void 0, b = id ? byId.get(id) : void 0;
+      return a && b ? newest(a, b) <= 0 ? a : b : a || b;
+    };
+  };
+  const orderOf = newestIndex(orders, (row) => text3(row.erp || row.erpCode), (row) => text3(row.itemId || row.npdId));
+  const boardOf = newestIndex(boardChecks, (row) => text3(row.erp || row.erpCode), (row) => text3(row.itemId || row.npdId));
+  const printingOf = newestIndex(printingChecks, (row) => text3(row.erp || row.erpCode), (row) => text3(row.itemId || row.npdId));
+  const updateOf = newestIndex(qcUpdates, (row) => text3(row.erpNo).toLowerCase(), (row) => text3(row.npdId));
+  const result = items.map((item) => {
+    const erp = text3(item.erp);
+    const id = text3(item.id);
+    const order = orderOf(erp, id);
+    const board = boardOf(erp, id);
+    const printing = printingOf(erp, id);
+    const latestUpdate = updateOf(erp.toLowerCase(), id);
+    const cells = {};
+    const sources = {};
+    const put = (column, selected) => {
+      cells[column] = selected.value;
+      sources[column] = selected.source;
+    };
+    put("ERP", sourceValue([item.erp, "NPD"]));
+    put("Party Name", sourceValue([order && companyById.get(order.companyId), "Orders / Company"], [item.customer, "NPD"]));
+    put("Item Name", sourceValue([item.name, "NPD"]));
+    put("Artwork", sourceValue([item.url, "NPD"], [printing?.standardArtwork, "Printing QC"], [board?.printingArtwork, "Boardline QC"]));
+    put("Spec", sourceValue([item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
+    put("Block No.", sourceValue());
+    put("Block Location", sourceValue());
+    const status = /^(no|inactive|removed|false|0)$/i.test(text3(item.status ?? item.active)) || /removed|inactive/i.test(text3(item.syncStatus)) ? "Inactive" : "Active";
+    put("Status", { value: status, source: "NPD" });
+    put("File No.", sourceValue([latestUpdate?.fileNo, "QC Update"]));
+    put("Index No", sourceValue([latestUpdate?.indexNo, "QC Update"]));
+    put("ZONE NO.", sourceValue([latestUpdate?.zoneNo, "QC Update"]));
+    put("Sample No.", sourceValue([latestUpdate?.sampleNo, "QC Update"], [printing?.samplingCheckNo, "Printing QC"], [board?.samplingCheckNo, "Boardline QC"]));
+    put("Printing Colour 1", sourceValue([item.printingColour1, "NPD"], [printing?.printingColor1Standard, "Printing QC"], [printing?.colour1Actual, "Printing QC"]));
+    put("Printing colour 2", sourceValue([item.printingColour2, "NPD"], [printing?.printingColour2Standard, "Printing QC"], [printing?.colour2Actual, "Printing QC"]));
+    put("Composite GSM (+-3%) g", sourceValue([item.gsmLeastCost || item.gsm, "NPD"]));
+    put("Individual Layer GSM", sourceValue([[item.l1, item.f1, item.l2, item.f2, item.l3, item.f3].filter((value) => text3(value)).join(" / "), "NPD"]));
+    put("CS", sourceValue([printing?.qcMasterCsSpec || printing?.csStandard, "Printing QC"], [item.cuttingSize, "NPD"]));
+    put("BS", sourceValue([printing?.qcMasterBsSpec || printing?.bsStandard, "Printing QC"], [item.breadth, "NPD"]));
+    put("STACK NORMS", sourceValue([item.stackHeight, "NPD"]));
+    put("WEIGHT & PACK DETAILS", sourceValue([item.weightPackDetails, "NPD"], [item.weightAndPackDetails, "NPD"], [item.weightAndPackingDetails, "NPD"], [item.calculatedWeightPerBox, "NPD"], [item.standardWeightGms, "NPD"], [item.materialWeightInsideInOneBox, "NPD"]));
+    put("BOX WEIGHT", sourceValue([printing?.boxWeightGrams, "Printing QC"], [item.plateWeight, "NPD"]));
+    put("BF", sourceValue([item.bf || item.b3, "NPD"]));
+    put("PHP", sourceValue());
+    put("BS (PHP)", sourceValue());
+    put("ITEM STATUS", sourceValue([item.status || item.active, "NPD"], [order?.status, "Orders / Company"]));
+    put("Remarks", sourceValue([item.remarks, "NPD"], [order?.remarks, "Orders / Company"], [board?.boardlineRemarks, "Boardline QC"], [printing?.column40, "Printing QC"]));
+    put("sL.nO.", sourceValue());
+    put("COLOUR 1", sourceValue([printing?.colour1Actual, "Printing QC"], [item.printingColour1, "NPD"]));
+    put("COLOUR 2", sourceValue([printing?.colour2Actual, "Printing QC"], [item.printingColour2, "NPD"]));
+    const colourCount = cells["Printing Colour 1"] && cells["Printing colour 2"] ? 2 : cells["Printing Colour 1"] ? 1 : "";
+    put("TOTAL NO. OF COLOURS", { value: String(colourCount), source: colourCount ? "Derived" : "Empty / Not Available" });
+    put("Ply", sourceValue([item.ply, "NPD"]));
+    put("Flute", sourceValue([item.flute, "NPD"]));
+    put("D1", sourceValue());
+    put("110", sourceValue());
+    return { __id: text3(item.id), __erp: erp, __name: text3(item.name), __isPreview: Boolean(order || board || printing || latestUpdate), ...cells, __source: sources };
+  });
+  return result;
+}
+
 // src/lib/productionScheduleQty.ts
 var linkedSourceJobId = (production) => String(production.phpScheduledJobId || production.plateScheduledJobId || "").trim();
 function isSecondaryLinkedJob(production, orderItemSource) {
@@ -1851,9 +1934,9 @@ function usesOrderLevelCancel(order) {
 }
 
 // src/lib/scrapSales.ts
-var text3 = (value) => String(value ?? "").trim();
-var isMeghaTrading = (name) => /megha\s*trading/i.test(text3(name));
-var isCorrugatedScrap = (itemName) => /scrap/i.test(text3(itemName)) && !/core\s*pipe/i.test(text3(itemName));
+var text4 = (value) => String(value ?? "").trim();
+var isMeghaTrading = (name) => /megha\s*trading/i.test(text4(name));
+var isCorrugatedScrap = (itemName) => /scrap/i.test(text4(itemName)) && !/core\s*pipe/i.test(text4(itemName));
 
 // src/lib/reports/summarySheetTiles.ts
 function computePhpPlateCounts(lists) {
@@ -2197,8 +2280,8 @@ function normalizeText(value) {
 function normalizeLoose(value) {
   return normalizeText(value).replace(/[^a-z0-9]+/g, "");
 }
-function getBucketForText(text6, source) {
-  const normalized2 = normalizeText(text6);
+function getBucketForText(text7, source) {
+  const normalized2 = normalizeText(text7);
   return factoryBuckets.find((bucket) => {
     if (bucket.source !== "both" && bucket.source !== source) return false;
     return bucket.keywords.some((keyword) => normalized2.includes(keyword));
@@ -2678,24 +2761,24 @@ function computeQcViewRows(lists, items) {
 }
 
 // src/lib/traceabilityData.ts
-var text4 = (value) => String(value ?? "").trim();
-var key4 = (value) => text4(value).toLowerCase().replace(/\s+/g, " ");
+var text5 = (value) => String(value ?? "").trim();
+var key4 = (value) => text5(value).toLowerCase().replace(/\s+/g, " ");
 var rows = (value) => Array.isArray(value) ? value : [];
 var numberValue2 = (value) => {
   if (value === "" || value === null || value === void 0) return "";
   const numeric = Number(value);
-  return Number.isFinite(numeric) ? numeric : text4(value);
+  return Number.isFinite(numeric) ? numeric : text5(value);
 };
-var firstText = (...values) => values.map(text4).find(Boolean) || "";
+var firstText = (...values) => values.map(text5).find(Boolean) || "";
 var firstValue = (...values) => {
   for (const value of values) {
-    if (value !== null && value !== void 0 && text4(value)) return numberValue2(value);
+    if (value !== null && value !== void 0 && text5(value)) return numberValue2(value);
   }
   return "";
 };
-var latest = (rows2, timestamp) => [...rows2].sort((left, right) => text4(timestamp(left)).localeCompare(text4(timestamp(right)))).at(-1);
-var dateText = (value) => text4(value).slice(0, 19);
-var formatDate3 = (value) => text4(value).slice(0, 10);
+var latest = (rows2, timestamp) => [...rows2].sort((left, right) => text5(timestamp(left)).localeCompare(text5(timestamp(right)))).at(-1);
+var dateText = (value) => text5(value).slice(0, 19);
+var formatDate3 = (value) => text5(value).slice(0, 10);
 var normalizedJob = (value) => key4(value).replace(/^0+(?=\d)/, "");
 var sameJob = (left, right) => normalizedJob(left) === normalizedJob(right);
 var reelIdentity = (line) => {
@@ -2704,10 +2787,10 @@ var reelIdentity = (line) => {
   return packingSlipId || reelNo ? `${packingSlipId}|${reelNo}` : key4(line.id);
 };
 var joinSize = (...values) => {
-  const parts = values.map(text4);
+  const parts = values.map(text5);
   return parts.some(Boolean) ? parts.join(" x ") : "";
 };
-var joinNonEmpty = (separator, ...values) => values.map(text4).filter(Boolean).join(separator);
+var joinNonEmpty = (separator, ...values) => values.map(text5).filter(Boolean).join(separator);
 function latestByJob(rows2, jobNo) {
   return latest(rows2.filter((row) => sameJob(row.jobNo, jobNo)), (row) => row.updateTimestamp || row.timestamp);
 }
@@ -2729,12 +2812,12 @@ function productionLoadingSlips(production, jobNo, plans, slips) {
   }));
 }
 function statusOf(production) {
-  if (production.status === "Cancelled" || text4(production.cancelTimestamp)) return "JOB CANCELLED";
-  if (production.status === "Completed" || text4(production.closeDate) || key4(production.closeBy) === "yes") return "JOB CLOSED";
+  if (production.status === "Cancelled" || text5(production.cancelTimestamp)) return "JOB CANCELLED";
+  if (production.status === "Completed" || text5(production.closeDate) || key4(production.closeBy) === "yes") return "JOB CLOSED";
   return "JOB OPEN";
 }
 function layerValue(value) {
-  const normalized2 = text4(value);
+  const normalized2 = text5(value);
   if (!normalized2) return "";
   const numeric = Number(normalized2);
   if (!Number.isFinite(numeric)) return normalized2;
@@ -2759,16 +2842,16 @@ function explicitLineIncharge(board) {
   if (!board) return "";
   const lineInchargeKeys = /* @__PURE__ */ new Set(["lineincharge", "lineinchargename", "lineinchargeperson"]);
   const rawBoard = board;
-  return Object.entries(rawBoard).filter(([field]) => lineInchargeKeys.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""))).map(([, value]) => text4(value)).find(Boolean) || "";
+  return Object.entries(rawBoard).filter(([field]) => lineInchargeKeys.has(field.toLowerCase().replace(/[^a-z0-9]/g, ""))).map(([, value]) => text5(value)).find(Boolean) || "";
 }
 function processingLineIncharge(rows2) {
   return firstText(latest(
-    rows2.filter((row) => key4(row.machineName) === "corrugation liner" && text4(row.operatorName)),
+    rows2.filter((row) => key4(row.machineName) === "corrugation liner" && text5(row.operatorName)),
     (row) => row.updateTimestamp || row.date
   )?.operatorName);
 }
 function buildTraceabilityPaperIssueDetails(production, jobNo, materials = [], issueReelLines = [], returnReelLines = []) {
-  const belongsToProduction = (line) => text4(line.productionId) && key4(line.productionId) === key4(production.id) || text4(line.jobNo) && sameJob(line.jobNo, jobNo);
+  const belongsToProduction = (line) => text5(line.productionId) && key4(line.productionId) === key4(production.id) || text5(line.jobNo) && sameJob(line.jobNo, jobNo);
   const eligibleIssues = rows(issueReelLines).filter((line) => belongsToProduction(line) && Number(line.weightKg || 0) > 0);
   const returnedWeights = /* @__PURE__ */ new Map();
   rows(returnReelLines).filter((line) => belongsToProduction(line) && Number(line.weightKg || 0) > 0).forEach((line) => {
@@ -2787,12 +2870,12 @@ function buildTraceabilityPaperIssueDetails(production, jobNo, materials = [], i
     const material = materialById.get(key4(entry.line.materialId));
     const netIssue = Math.max(0, Number((entry.issuedWeight - (returnedWeights.get(identity) || 0)).toFixed(2)));
     return {
-      reelNo: text4(entry.line.ourReelNo),
+      reelNo: text5(entry.line.ourReelNo),
       reelSize: numberValue2(material?.size),
       gsm: numberValue2(material?.gsm),
       bf: numberValue2(material?.bf),
       netIssue: numberValue2(netIssue),
-      issueTimestamp: text4(entry.line.updateTimestamp)
+      issueTimestamp: text5(entry.line.updateTimestamp)
     };
   }).sort((left, right) => left.issueTimestamp.localeCompare(right.issueTimestamp) || left.reelNo.localeCompare(right.reelNo));
 }
@@ -2817,8 +2900,8 @@ function buildTraceabilityRecord(production, input) {
   const invoice = rows(input.invoices).find((candidate) => key4(candidate.id) === key4(latestSlip?.invoiceId));
   const invoiceLine = rows(input.invoiceLineItems).find((line) => key4(line.invoiceId) === key4(invoice?.id) && (key4(line.npdId) === key4(production.npdId) || key4(line.itemId) === key4(production.itemId)));
   const truck = rows(input.trucks).find((candidate) => key4(candidate.id) === key4(latestSlip?.truckId));
-  const complaintLots = rows(input.complaints).filter((complaint) => key4(complaint.erpCode) === key4(erpCode) && sameJob(complaint.lotNo, jobNo)).map((complaint) => text4(complaint.lotNo));
-  const lotNumbers = [...new Set([text4(inspection?.lotNo), text4(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
+  const complaintLots = rows(input.complaints).filter((complaint) => key4(complaint.erpCode) === key4(erpCode) && sameJob(complaint.lotNo, jobNo)).map((complaint) => text5(complaint.lotNo));
+  const lotNumbers = [...new Set([text5(inspection?.lotNo), text5(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
   const planQuantity = resolvePlanQuantity(production.plannedQty, production.qty, board?.planQty, printing?.planQty, inspection?.plannedQty, plans.reduce((sum, plan) => sum + Number(plan.plannedQty || 0), 0));
   const plannedPaperValue = plannedPaper(production);
   const lineIncharge = firstText(explicitLineIncharge(board), processingLineIncharge(productionProcessing));
@@ -2953,7 +3036,7 @@ function buildTraceabilityRecord(production, input) {
   };
 }
 function buildTraceabilitySearchIndex(input) {
-  const pdiNormalized = (value) => text4(value).toLowerCase();
+  const pdiNormalized = (value) => text5(value).toLowerCase();
   const groupBy = (list, keyOf) => {
     const map = /* @__PURE__ */ new Map();
     list.forEach((row) => {
@@ -3004,7 +3087,7 @@ function buildTraceabilitySearchIndex(input) {
   const orderById = firstByKey(rows(input.orders), (row) => key4(row.id));
   const companyById = firstByKey(rows(input.companies), (row) => key4(row.id));
   const complaintsByErp = groupBy(rows(input.complaints), (row) => key4(row.erpCode));
-  return rows(input.productions).filter((production) => Boolean(production && text4(production.id))).map((production) => {
+  return rows(input.productions).filter((production) => Boolean(production && text5(production.id))).map((production) => {
     const jobNo = firstText(production.transactionNo, production.jobCardNo);
     const board = latestOfJob(boardlineByJob, jobNo);
     const printing = latestOfJob(printingByJob2, jobNo);
@@ -3016,8 +3099,8 @@ function buildTraceabilitySearchIndex(input) {
     const erpCode = firstText(production.erpCode, inspection?.erpCode, board?.erp, printing?.erp, item?.erp);
     const partyName = firstText(production.companyName, inspection?.partyName, board?.partyName, printing?.partyName, company?.name);
     const itemName = firstText(production.itemName, item?.name, inspection?.itemName, board?.itemName, printing?.itemName);
-    const complaintLots = (complaintsByErp.get(key4(erpCode)) || []).filter((complaint) => sameJob(complaint.lotNo, jobNo)).map((complaint) => text4(complaint.lotNo));
-    const lotNumbers = [...new Set([text4(inspection?.lotNo), text4(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
+    const complaintLots = (complaintsByErp.get(key4(erpCode)) || []).filter((complaint) => sameJob(complaint.lotNo, jobNo)).map((complaint) => text5(complaint.lotNo));
+    const lotNumbers = [...new Set([text5(inspection?.lotNo), text5(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
     return {
       id: production.id,
       productionId: production.id,
@@ -3034,7 +3117,7 @@ function buildTraceabilitySearchIndex(input) {
   });
 }
 function buildTraceabilityRecordById(input, productionId) {
-  const production = rows(input.productions).find((row) => Boolean(row && text4(row.id)) && row.id === productionId);
+  const production = rows(input.productions).find((row) => Boolean(row && text5(row.id)) && row.id === productionId);
   return production ? buildTraceabilityRecord(production, input) : null;
 }
 
@@ -3098,8 +3181,8 @@ function getReel(row) {
   return toNumber(row.reelActualWithTrimming);
 }
 function getJobNumber(row) {
-  const text6 = normalizeText2(row.transactionNo || row.jobCardNo);
-  const match = text6.match(/(\d+)\s*$/);
+  const text7 = normalizeText2(row.transactionNo || row.jobCardNo);
+  const match = text7.match(/(\d+)\s*$/);
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 }
 function sortByCompanyThenReelDesc(a, b) {
@@ -3245,7 +3328,7 @@ function findRealizationTargetForDate(targets, value) {
 }
 
 // src/lib/productionPlanCompany.ts
-var text5 = (value) => String(value ?? "").trim();
+var text6 = (value) => String(value ?? "").trim();
 function resolveProductionPlanCompany(production, schedule, order, companies) {
   const company = order?.companyId ? companies.find((entry) => String(entry.id) === String(order.companyId)) : void 0;
   const sources = [
@@ -3254,8 +3337,8 @@ function resolveProductionPlanCompany(production, schedule, order, companies) {
     schedule || {},
     order || {}
   ];
-  const name = sources.map((source) => text5(source.companyName)).find(Boolean) || text5(production.firmName) || text5(schedule?.firmName) || text5(order?.firmName) || "-";
-  return { name, companyId: text5(order?.companyId) };
+  const name = sources.map((source) => text6(source.companyName)).find(Boolean) || text6(production.firmName) || text6(schedule?.firmName) || text6(order?.firmName) || "-";
+  return { name, companyId: text6(order?.companyId) };
 }
 
 // src/lib/productionPlanStatus.ts
@@ -3318,8 +3401,8 @@ function getFirmDisplayNameById(firmId, firms, _legacyTransactionName) {
 // src/lib/phpPlateErps.ts
 function firstText2(...values) {
   for (const value of values) {
-    const text6 = String(value ?? "").trim();
-    if (text6) return text6;
+    const text7 = String(value ?? "").trim();
+    if (text7) return text7;
   }
   return "";
 }
@@ -3513,8 +3596,8 @@ var DEFAULT_WHATSAPP_REPORT_MESSAGES = {
 };
 function renderWhatsappReportMessage(template, values) {
   const hidden = String(values.__hide || "").split(",").map((key6) => key6.trim()).filter(Boolean);
-  const text6 = hidden.length ? String(template || "").split("\n").filter((line) => !hidden.some((key6) => new RegExp(`\\{\\{\\s*${key6}\\s*\\}\\}`).test(line))).join("\n") : String(template || "");
-  return text6.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key6) => values[key6] ?? "");
+  const text7 = hidden.length ? String(template || "").split("\n").filter((line) => !hidden.some((key6) => new RegExp(`\\{\\{\\s*${key6}\\s*\\}\\}`).test(line))).join("\n") : String(template || "");
+  return text7.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key6) => values[key6] ?? "");
 }
 var qtyText = (value) => Number(value || 0).toLocaleString("en-IN");
 var money2 = (value) => value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -3570,8 +3653,8 @@ function productionPlanPdfSpec(rows2, date, firmLabel = "") {
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
   };
   const jobNumber = (p) => {
-    const text6 = s4(p.transactionNo || p.jobCardNo);
-    return text6.match(/(\d+)\s*$/)?.[1] || text6 || "-";
+    const text7 = s4(p.transactionNo || p.jobCardNo);
+    return text7.match(/(\d+)\s*$/)?.[1] || text7 || "-";
   };
   let totalValue = 0;
   let totalPaperWeight = 0;
@@ -3945,8 +4028,8 @@ var normalizeKey = (value) => String(value ?? "").trim().toLowerCase();
 var normalizeText3 = (value) => String(value ?? "").trim();
 function firstText3(...values) {
   for (const value of values) {
-    const text6 = normalizeText3(value);
-    if (text6) return text6;
+    const text7 = normalizeText3(value);
+    if (text7) return text7;
   }
   return "";
 }
@@ -4515,6 +4598,18 @@ REPORT_DEFINITIONS["summary-sheet-tiles"] = {
     { key: "reelReturnLines", entity: "material_return_reel_lines", scope: "all" }
   ],
   compute: (lists, _params, helpers) => computeSummarySheetExtras(lists, (helpers.npdItems || []).map(normalizeNpdItem))
+};
+REPORT_DEFINITIONS["qc-master-data"] = {
+  permission: "/quality/qc-master-data",
+  npdItems: true,
+  lists: [
+    { key: "orders", entity: "orders", scope: "all" },
+    { key: "companies", entity: "companies", scope: "all" },
+    { key: "boardChecks", entity: "boardline_qc_checks", scope: "all" },
+    { key: "printingChecks", entity: "printing_qc_checks", scope: "all" },
+    { key: "qcUpdates", entity: "qc_update_records", scope: "all" }
+  ],
+  compute: (lists, _params, helpers) => buildQcMasterRows((helpers.npdItems || []).map(normalizeNpdItem), lists.orders || [], lists.companies || [], lists.boardChecks || [], lists.printingChecks || [], lists.qcUpdates || [])
 };
 REPORT_DEFINITIONS["pending-po-detail"] = {
   permission: "/sales-analysis/pending-po",

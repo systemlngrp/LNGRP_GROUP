@@ -8,6 +8,7 @@ import { normalizeNpdItem } from "../npdItems";
 import { computeJobwiseReelConsumptionRows } from "./jobwiseReelConsumption";
 import { computeConversionCostMonthWise } from "./conversionCostMonthWise";
 import { computeSummarySheetRows } from "./summarySheet";
+import { buildQcMasterRows } from "./qcMasterData";
 import { computePendingPoDetail, computeSummarySheetExtras } from "./summarySheetTiles";
 import { computeConversionCostBase } from "./conversionCostDetails";
 import { computeAuditDashboard } from "./auditDashboard";
@@ -212,6 +213,18 @@ REPORT_DEFINITIONS["summary-sheet-tiles"] = {
   compute: (lists, _params, helpers) => computeSummarySheetExtras(lists, (helpers.npdItems || []).map(normalizeNpdItem)),
 };
 
+REPORT_DEFINITIONS["qc-master-data"] = {
+  permission: "/quality/qc-master-data",
+  npdItems: true,
+  lists: [
+    { key: "orders", entity: "orders", scope: "all" },
+    { key: "companies", entity: "companies", scope: "all" },
+    { key: "boardChecks", entity: "boardline_qc_checks", scope: "all" },
+    { key: "printingChecks", entity: "printing_qc_checks", scope: "all" },
+    { key: "qcUpdates", entity: "qc_update_records", scope: "all" },
+  ],
+  compute: (lists, _params, helpers) => buildQcMasterRows((helpers.npdItems || []).map(normalizeNpdItem), lists.orders || [], lists.companies || [], lists.boardChecks || [], lists.printingChecks || [], lists.qcUpdates || []),
+};
 REPORT_DEFINITIONS["pending-po-detail"] = {
   permission: "/sales-analysis/pending-po",
   npdItems: true,

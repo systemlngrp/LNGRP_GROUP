@@ -10,6 +10,8 @@ import { ClientPagination } from "../components/ClientPagination";
 import { ExcelExport } from "../components/ExcelExport";
 import { rowSearchText, matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
+import { useServerReport } from "../hooks/useServerReport";
+import { buildQcMasterRows, type QcMasterRow } from "../lib/reports/qcMasterData";
 import type { BoardLineQcCheck, Company, Order, PrintingQcCheck, QcUpdateRecord } from "../types";
 
 const COLUMNS = ["ERP", "Party Name", "Item Name", "Artwork", "Spec", "Block No.", "Block Location", "Status", "File No.", "Index No", "ZONE NO.", "Sample No.", "Printing Colour 1", "Printing colour 2", "Composite GSM (+-3%) g", "Individual Layer GSM", "CS", "BS", "STACK NORMS", "WEIGHT & PACK DETAILS", "BOX WEIGHT", "BF", "PHP", "BS (PHP)", "Remarks", "COLOUR 1", "COLOUR 2", "TOTAL NO. OF COLOURS", "Ply", "Flute", "D1", "110"] as const;
@@ -47,12 +49,15 @@ const columnSizing = (column: string) => {
 const printingPill = (value: unknown) => { const label = text(value); if (!label) return null; const normalized = label.toLowerCase(); const styles = normalized.includes("red") ? "bg-[#c00000] text-white" : normalized.includes("blue") ? "bg-[#075aaa] text-white" : normalized.includes("black") ? "bg-[#3f3f3f] text-white" : normalized.includes("green") ? "bg-[#8bc34a] text-black" : normalized.includes("brown") ? "bg-[#8a4b08] text-white" : "bg-[#d9dde2] text-black"; return <span title={label} aria-label={`Printing colour: ${label}`} className={`inline-flex max-w-full items-center justify-center rounded-full px-3 py-0.5 text-[10px] font-extrabold uppercase leading-none shadow-sm ${styles}`}>{label}</span>; };
 
 export function QcMasterData() {
-  const items = useNpdItemsWithoutStock();
-  const [orders] = useData<Order>("orders", [], { firmScope: "all", storageKey: "qc-master-orders-lite", fields: ["id", "erpCode", "itemId", "npdId", "companyId", "orderDate", "status", "remarks", "updateTimestamp", "timestamp"], realtimeGapMs: 60_000 });
-  const [companies] = useData<Company>("companies", [], { firmScope: "all", realtimeGapMs: 60_000 });
-  const [boardChecks] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", storageKey: "qc-master-board-checks", realtimeGapMs: 60_000 });
-  const [printingChecks] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", storageKey: "qc-master-printing-checks", realtimeGapMs: 60_000 });
-  const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all", storageKey: "qc-master-updates", realtimeGapMs: 60_000 });
+  // Rows come from the cached server report; the browser builds them only if the report is unavailable.
+  const report = useServerReport<QcMasterRow[]>("qc-master-data", {}, ["npd", "orders", "companies", "boardline_qc_checks", "printing_qc_checks", "qc_update_records"], true, { minRefreshMs: 60_000 });
+  const browserFallback = report.failed;
+  const items = useNpdItemsWithoutStock({ enabled: browserFallback } as any);
+  const [orders] = useData<Order>("orders", [], { firmScope: "all", enabled: browserFallback, storageKey: "qc-master-orders-lite", fields: ["id", "erpCode", "itemId", "npdId", "companyId", "orderDate", "status", "remarks", "updateTimestamp", "timestamp"], realtimeGapMs: 60_000 });
+  const [companies] = useData<Company>("companies", [], { enabled: browserFallback, firmScope: "all", realtimeGapMs: 60_000 });
+  const [boardChecks] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", enabled: browserFallback, storageKey: "qc-master-board-checks", realtimeGapMs: 60_000 });
+  const [printingChecks] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", enabled: browserFallback, storageKey: "qc-master-printing-checks", realtimeGapMs: 60_000 });
+  const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all", enabled: browserFallback, storageKey: "qc-master-updates", realtimeGapMs: 60_000 });
   const [search, setSearch] = useState("");
   const [partyFilter, setPartyFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -73,71 +78,7 @@ export function QcMasterData() {
   const [rowMsg, setRowMsg] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [savingRow, setSavingRow] = useState("");
 
-  const allRows = useMemo<MasterRow[]>(() => {
-    const companyById = new Map(companies.map((company) => [company.id, company.name]));
-    const newest = (a: any, b: any) => text(b.updatedAt || b.updateTimestamp || b.timestamp || b.orderDate).localeCompare(text(a.updatedAt || a.updateTimestamp || a.timestamp || a.orderDate));
-    // Owner, 24-Dec-2026: index each list once (newest record per ERP and per item id) instead of
-    // scanning every list for every item — that was millions of checks on each refresh.
-    const newestIndex = (list: any[], erpOf: (row: any) => string, idOf: (row: any) => string) => {
-      const byErp = new Map<string, any>(), byId = new Map<string, any>();
-      const keep = (map: Map<string, any>, key: string, row: any) => { if (!key) return; const prev = map.get(key); if (!prev || newest(row, prev) < 0) map.set(key, row); };
-      for (const row of list) { keep(byErp, erpOf(row), row); keep(byId, idOf(row), row); }
-      return (erp: string, id: string) => { const a = erp ? byErp.get(erp) : undefined, b = id ? byId.get(id) : undefined; return a && b ? (newest(a, b) <= 0 ? a : b) : a || b; };
-    };
-    const orderOf = newestIndex(orders as any[], (row) => text(row.erp || row.erpCode), (row) => text(row.itemId || row.npdId));
-    const boardOf = newestIndex(boardChecks as any[], (row) => text(row.erp || row.erpCode), (row) => text(row.itemId || row.npdId));
-    const printingOf = newestIndex(printingChecks as any[], (row) => text(row.erp || row.erpCode), (row) => text(row.itemId || row.npdId));
-    const updateOf = newestIndex(qcUpdates as any[], (row) => text(row.erpNo).toLowerCase(), (row) => text(row.npdId));
-    const result = items.map((item: any) => {
-      const erp = text(item.erp);
-      const id = text(item.id);
-      const order = orderOf(erp, id);
-      const board = boardOf(erp, id);
-      const printing = printingOf(erp, id);
-      const latestUpdate = updateOf(erp.toLowerCase(), id);
-      const cells: Record<string, string | number> = {};
-      const sources: Partial<Record<string, Source>> = {};
-      const put = (column: string, selected: { value: string; source: Source }) => { cells[column] = selected.value; sources[column] = selected.source; };
-      put("ERP", sourceValue([item.erp, "NPD"]));
-      put("Party Name", sourceValue([order && companyById.get(order.companyId), "Orders / Company"], [item.customer, "NPD"]));
-      put("Item Name", sourceValue([item.name, "NPD"]));
-      put("Artwork", sourceValue([item.url, "NPD"], [printing?.standardArtwork, "Printing QC"], [board?.printingArtwork, "Boardline QC"]));
-      put("Spec", sourceValue([item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
-      put("Block No.", sourceValue());
-      put("Block Location", sourceValue());
-      const status = /^(no|inactive|removed|false|0)$/i.test(text(item.status ?? item.active)) || /removed|inactive/i.test(text(item.syncStatus)) ? "Inactive" : "Active";
-      put("Status", { value: status, source: "NPD" });
-      put("File No.", sourceValue([latestUpdate?.fileNo, "QC Update"]));
-      put("Index No", sourceValue([latestUpdate?.indexNo, "QC Update"]));
-      put("ZONE NO.", sourceValue([latestUpdate?.zoneNo, "QC Update"]));
-      put("Sample No.", sourceValue([latestUpdate?.sampleNo, "QC Update"], [printing?.samplingCheckNo, "Printing QC"], [board?.samplingCheckNo, "Boardline QC"]));
-      put("Printing Colour 1", sourceValue([item.printingColour1, "NPD"], [printing?.printingColor1Standard, "Printing QC"], [printing?.colour1Actual, "Printing QC"]));
-      put("Printing colour 2", sourceValue([item.printingColour2, "NPD"], [printing?.printingColour2Standard, "Printing QC"], [printing?.colour2Actual, "Printing QC"]));
-      put("Composite GSM (+-3%) g", sourceValue([item.gsmLeastCost || item.gsm, "NPD"]));
-      put("Individual Layer GSM", sourceValue([[item.l1, item.f1, item.l2, item.f2, item.l3, item.f3].filter((value: unknown) => text(value)).join(" / "), "NPD"]));
-      put("CS", sourceValue([printing?.qcMasterCsSpec || printing?.csStandard, "Printing QC"], [item.cuttingSize, "NPD"]));
-      put("BS", sourceValue([printing?.qcMasterBsSpec || printing?.bsStandard, "Printing QC"], [item.breadth, "NPD"]));
-      put("STACK NORMS", sourceValue([item.stackHeight, "NPD"]));
-      put("WEIGHT & PACK DETAILS", sourceValue([item.weightPackDetails, "NPD"], [item.weightAndPackDetails, "NPD"], [item.weightAndPackingDetails, "NPD"], [item.calculatedWeightPerBox, "NPD"], [item.standardWeightGms, "NPD"], [item.materialWeightInsideInOneBox, "NPD"]));
-      put("BOX WEIGHT", sourceValue([printing?.boxWeightGrams, "Printing QC"], [item.plateWeight, "NPD"]));
-      put("BF", sourceValue([item.bf || item.b3, "NPD"]));
-      put("PHP", sourceValue());
-      put("BS (PHP)", sourceValue());
-      put("ITEM STATUS", sourceValue([item.status || item.active, "NPD"], [order?.status, "Orders / Company"]));
-      put("Remarks", sourceValue([item.remarks, "NPD"], [order?.remarks, "Orders / Company"], [board?.boardlineRemarks, "Boardline QC"], [printing?.column40, "Printing QC"]));
-      put("sL.nO.", sourceValue());
-      put("COLOUR 1", sourceValue([printing?.colour1Actual, "Printing QC"], [item.printingColour1, "NPD"]));
-      put("COLOUR 2", sourceValue([printing?.colour2Actual, "Printing QC"], [item.printingColour2, "NPD"]));
-      const colourCount = cells["Printing Colour 1"] && cells["Printing colour 2"] ? 2 : cells["Printing Colour 1"] ? 1 : "";
-      put("TOTAL NO. OF COLOURS", { value: String(colourCount), source: colourCount ? "Derived" : "Empty / Not Available" });
-      put("Ply", sourceValue([item.ply, "NPD"]));
-      put("Flute", sourceValue([item.flute, "NPD"]));
-      put("D1", sourceValue());
-      put("110", sourceValue());
-      return { __id: text(item.id), __erp: erp, __name: text(item.name), __isPreview: Boolean(order || board || printing || latestUpdate), ...cells, __source: sources } as unknown as MasterRow;
-    });
-    return result;
-  }, [items, orders, companies, boardChecks, printingChecks, qcUpdates]);
+  const allRows = useMemo<MasterRow[]>(() => (browserFallback ? buildQcMasterRows(items as any[], orders as any[], companies as any[], boardChecks as any[], printingChecks as any[], qcUpdates as any[]) : (report.result || [])) as MasterRow[], [browserFallback, report.result, items, orders, companies, boardChecks, printingChecks, qcUpdates]);
   // Visible table columns as shown: Sl No. and the Artwork view button are skipped, Spec links show as an Open button.
   const searchIndex = useMemo(() => new Map(allRows.map((row) => [row, rowSearchText(COLUMNS.filter((column) => column !== "Sl No." && column !== "Artwork").map((column) => column === "Spec" && /^https?:\/\//i.test(text(row[column])) ? "" : row[column]))])), [allRows]);
   const rows = useMemo<MasterRow[]>(() => {

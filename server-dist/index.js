@@ -25906,7 +25906,7 @@ async function loadCatalogFgRowsCached(db) {
 }
 // Reports calculated on the server are cached briefly per request (cleared when the report code changes).
 const REPORT_RESULT_CACHE_TTL_MS = 30_000;
-const SOFT_CACHE_REPORTS = new Set(["summary-sheet", "summary-sheet-tiles", "qc-view"]);
+const SOFT_CACHE_REPORTS = new Set(["summary-sheet", "summary-sheet-tiles", "qc-view", "qc-master-data"]);
 const reportResultCache = new Map();
 let reportModulePromise = null;
 let reportModuleStamp = "";
