@@ -117,7 +117,7 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
       return [
         { r, c: 4, t: label, bg: "#ffd966", fs: 15 },
         { r, c: 5, cs: 2, t: pick(pl, "erpItemCode", "erp"), bg: "#d9d9d9", fs: 20 },
-        ...[pick(pl, "length"), pick(pl, "breadth", "width"), pick(pl, "noOfPly"), pick(pl, "fluteType"), pick(pl, "brustingStrengthReq"), pick(pl, "numberOfSetsPerBox")].map((v, j) => ({ r, c: 7 + j, t: v, fs: 15 }) as C),
+        ...[pick(pl, "length"), pick(pl, "breadth", "width", "height"), pick(pl, "noOfPly"), pick(pl, "fluteType"), pick(pl, "brustingStrengthReq"), pick(pl, "numberOfSetsPerBox")].map((v, j) => ({ r, c: 7 + j, t: v, fs: 15 }) as C),
       ] as C[];
     }).flat(),
     { r: 27, c: 0, cs: 4, t: phpList.length ? `PHP ERP: ${phpList.map((x) => pick(x, "erpItemCode", "erp")).filter(Boolean).join(", ")}` : "", bg: "#76a5ae", fs: 20 },

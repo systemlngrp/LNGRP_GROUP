@@ -104,7 +104,10 @@ export function NewSpec() {
       const linked = (rows: any[]) => rows.filter((r) => master8(r.masterItemNameErpCode) === normalizedErp || text(r.masterErp) === normalizedErp);
       const allPhp = linked(phpRows); const allPlate = linked(plateRows);
       setPhpList(allPhp.length ? allPhp : nextPhp ? [nextPhp] : []);
-      setPlateList(allPlate.length ? allPlate : nextPlate ? [nextPlate] : []);
+      // Owner, 24-Dec-2026: one row per plate ERP — the Google Sheets copy (matches the NPD sheet) wins over the PHP-analysis copy.
+      const plateRank = (row: any) => (String(row?.syncSource || "") === "google_sheets" ? 0 : 1);
+      const uniquePlates = [...allPlate].sort((a: any, b: any) => plateRank(a) - plateRank(b)).filter((row: any, index, list) => { const key = String(row?.erpItemCode || row?.erp || row?.id || ""); return !key || list.findIndex((other: any) => String(other?.erpItemCode || other?.erp || other?.id || "") === key) === index; });
+      setPlateList(uniquePlates.length ? uniquePlates : nextPlate ? [nextPlate] : []);
       setFlapGap("");
       const qc = [...qcUpdates].filter((r: any) => (text(r.npdId) && text(r.npdId) === text(npdRow.id)) || text(r.erpNo).toLowerCase() === normalizedErp.toLowerCase())
         .sort((a: any, b: any) => text(b.updateTimestamp || b.updatedAt).localeCompare(text(a.updateTimestamp || a.updatedAt)))[0] as any;
