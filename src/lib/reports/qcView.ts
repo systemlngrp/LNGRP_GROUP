@@ -63,7 +63,7 @@ export type QcViewLists = {
 
 /** Items as the page uses them: NPD items with artwork = url and spec = artwork. */
 export function toQcItems(npdItems: any[]) {
-  return npdItems.map((item) => ({ ...item, artwork: item.url, spec: item.artwork }));
+  return npdItems.map((item) => ({ ...item, artwork: item.url, spec: (item as any).artworkUpload || item.artwork }));
 }
 
 /** All rows before the page's search/filters. */

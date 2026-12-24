@@ -125,7 +125,6 @@ export const NPD_COLUMNS: NpdColumn[] = [
   { key: "item9004", label: "9004" },
   { key: "gsmLeastCost", label: "GSM Least Cost" },
   { key: "backingPaperShade", label: "Backing Paper Shade" },
-  // Owner, 24-Dec-2026: labels swapped to match the data — url holds the artwork link, artwork holds the spec link.
-  { key: "artwork", label: "Spec" },
-  { key: "spec", label: "Spec Size" },
+  // Owner, 24-Dec-2026: as in the NPD sheet — Spec Card (artworkUpload) and Artwork (url) only;
+  // the old "artwork" / "spec" columns are no longer shown (their data is kept).
 ];

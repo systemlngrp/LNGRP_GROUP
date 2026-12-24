@@ -34,7 +34,7 @@ export function buildQcMasterRows(items: any[], orders: any[], companies: any[],
       put("Party Name", sourceValue([order && companyById.get(order.companyId), "Orders / Company"], [item.customer, "NPD"]));
       put("Item Name", sourceValue([item.name, "NPD"]));
       put("Artwork", sourceValue([item.url, "NPD"], [printing?.standardArtwork, "Printing QC"], [board?.printingArtwork, "Boardline QC"]));
-      put("Spec", sourceValue([item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
+      put("Spec", sourceValue([item.artworkUpload || item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
       put("Block No.", sourceValue());
       put("Block Location", sourceValue());
       const status = /^(no|inactive|removed|false|0)$/i.test(text(item.status ?? item.active)) || /removed|inactive/i.test(text(item.syncStatus)) ? "Inactive" : "Active";

@@ -1882,7 +1882,7 @@ function buildQcMasterRows(items, orders, companies, boardChecks, printingChecks
     put("Party Name", sourceValue([order && companyById.get(order.companyId), "Orders / Company"], [item.customer, "NPD"]));
     put("Item Name", sourceValue([item.name, "NPD"]));
     put("Artwork", sourceValue([item.url, "NPD"], [printing?.standardArtwork, "Printing QC"], [board?.printingArtwork, "Boardline QC"]));
-    put("Spec", sourceValue([item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
+    put("Spec", sourceValue([item.artworkUpload || item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
     put("Block No.", sourceValue());
     put("Block Location", sourceValue());
     const status = /^(no|inactive|removed|false|0)$/i.test(text3(item.status ?? item.active)) || /removed|inactive/i.test(text3(item.syncStatus)) ? "Inactive" : "Active";
@@ -2665,7 +2665,7 @@ function getQcProductionStatus(production, actualPaperUsed, hasCorrugatedSheetUs
   return s2(production.status);
 }
 function toQcItems(npdItems) {
-  return npdItems.map((item) => ({ ...item, artwork: item.url, spec: item.artwork }));
+  return npdItems.map((item) => ({ ...item, artwork: item.url, spec: item.artworkUpload || item.artwork }));
 }
 function computeQcViewRows(lists, items) {
   const { productions, processing, boardline, printing, inspections, loadingSlips, plans, settings, materials, materialIssues, materialIssueLines, materialIssueReelLines, materialReturns, materialReturnLines, materialReturnReelLines, qcUpdates, blockRecords, controlRecords } = lists;
@@ -2911,7 +2911,7 @@ function buildTraceabilityRecord(production, input) {
   const usedNumber = Number(paperUsed || 0);
   const paperWastagePercent = requiredNumber > 0 && usedNumber > 0 ? Number(Math.max(0, (usedNumber - requiredNumber) / requiredNumber * 100).toFixed(2)) : "";
   const customerArtwork = firstText(item?.artwork);
-  const customerSpecification = firstText(item?.artwork, item?.spec);
+  const customerSpecification = firstText(item?.artworkUpload, item?.artwork, item?.spec);
   const boardWastagePcs = firstValue(production.boardWastagePcs);
   const boardWastagePercent = firstValue(production.boardWastagePercent);
   const boardlineQuantity = processingQuantity(productionProcessing, "Corrugation Liner");

@@ -341,7 +341,7 @@ export function buildTraceabilityRecord(production: Production, input: Traceabil
   const usedNumber = Number(paperUsed || 0);
   const paperWastagePercent = requiredNumber > 0 && usedNumber > 0 ? Number(Math.max(0, ((usedNumber - requiredNumber) / requiredNumber) * 100).toFixed(2)) : "";
   const customerArtwork = firstText(item?.artwork);
-  const customerSpecification = firstText(item?.artwork, item?.spec);
+  const customerSpecification = firstText((item as any)?.artworkUpload, item?.artwork, item?.spec);
   const boardWastagePcs = firstValue((production as Production & { boardWastagePcs?: number }).boardWastagePcs);
   const boardWastagePercent = firstValue((production as Production & { boardWastagePercent?: number }).boardWastagePercent);
   const boardlineQuantity = processingQuantity(productionProcessing, "Corrugation Liner");
