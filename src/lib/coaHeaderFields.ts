@@ -126,13 +126,12 @@ export function bindCoaHeaderByLabel<T extends { metadataRows?: CoaTemplateRow[]
   return changed ? { ...layout, metadataRows } : layout;
 }
 
-/** Owner, 24-Dec-2026: Compression Strength has ONE observation box. Rows that still carry
+/** Owner, 24-Dec-2026: every parameter has ONE observation box (first CS, then Moisture and the rest). Rows that still carry
  *  several observation boxes (the old triple layout) are merged into the first box. */
 export function singleCompressionObservation<T extends { parameterRows?: CoaTemplateRow[] }>(layout: T): T {
   if (!layout?.parameterRows?.length) return layout;
   const parameterRows = layout.parameterRows.map((row) => {
-    const label = row.cells.map((cell) => cell.label || "").join(" ");
-    if (!/COMPRESSION STRENGTH/i.test(label)) return row;
+    // Owner, 24-Dec-2026: one observation box for every parameter (Compression Strength, Moisture, ...).
     const stdIndex = row.cells.findIndex((cell) => cell.id.endsWith("-s"));
     if (stdIndex < 0) return row;
     const after = row.cells.slice(stdIndex + 1);
