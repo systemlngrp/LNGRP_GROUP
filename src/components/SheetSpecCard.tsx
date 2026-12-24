@@ -17,7 +17,7 @@ const COLS = [100, 169, 100, 35, 111, 75, 44, 117, 160, 139, 106, 88, 119];
 // Row heights of rows 1..44 in the sheet (pixels), scaled down below.
 const ROWS = [200, 54, 35, 21, 21, 21, 53, 49, 21, 21, 53, 38, 31, 39, 37, 33, 21, 21, 21, 21, 21, 12, 21, 48, 37, 36, 21, 37, 50, 21, 41, 21, 40, 34, 34, 21, 33, 46, 21, 21, 21, 54, 63, 43];
 
-type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; bg?: string; fg?: string; fs?: number; al?: "left" | "center" | "right" };
+type C = { r: number; c: number; rs?: number; cs?: number; t?: React.ReactNode; bg?: string; fg?: string; fs?: number; al?: "left" | "center" | "right"; fill?: boolean };
 
 export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGapChange, preparedBy, captureRef, fileNo, sampleNo, specialRemarks, onRemarksChange, onRemarksSave, remarksStatus, approvedBy, logoUrl, params }: { params?: SpecParams; phps?: Row[]; plates?: Row[]; flapGap?: string; onFlapGapChange?: (v: string) => void; preparedBy?: string; captureRef?: React.Ref<HTMLDivElement>; npd: Row; php?: Row | null; plate?: Row | null; fileNo: string; sampleNo: string; specialRemarks: string; onRemarksChange: (v: string) => void; onRemarksSave: () => void; remarksStatus?: string; approvedBy: string; logoUrl?: string }) {
   const erp = pick(npd, "erp");
@@ -92,12 +92,12 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 15, c: 0, cs: 10, t: "", bg: "#134f5c" }, { r: 15, c: 10, cs: 2, t: "NO OF UPS", bg: L, fs: 20 }, { r: 15, c: 12, t: Number.isFinite(ups) ? String(ups) : "", fs: 20 },
     { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 },
     // Owner, 24-Dec-2026: the 5 UPS columns share the full width beside BF (no blank column).
-    { r: 16, c: 7, cs: 6, t: <div style={{ display: "flex", alignSelf: "stretch", flex: "1 1 auto", margin: "-6px -8px", minHeight: "calc(100% + 12px)" }}>{[1, 2, 3, 4, 5].map((u) => <div key={u} style={{ flex: "1 1 0", display: "flex", alignItems: "center", justifyContent: "center", background: "#cee1f3", borderLeft: u > 1 ? "1px solid #000" : "none" }}>{u} UPS</div>)}</div>, bg: "#cee1f3", fs: 18 } as C,
+    { r: 16, c: 7, cs: 6, t: <div style={{ display: "flex", width: "100%" }}>{[1, 2, 3, 4, 5].map((u) => <div key={u} style={{ flex: "1 1 0", display: "flex", alignItems: "center", justifyContent: "center", background: "#cee1f3", borderLeft: u > 1 ? "1px solid #000" : "none" }}>{u} UPS</div>)}</div>, bg: "#cee1f3", fs: 18, fill: true } as C,
     ...([["Top Layer", "psL1", "psL1Bf"], ["Fluting 1", "psF1", "psF1Bf"], ["Backing 1", "psL2", "psL2Bf"], ["Fluting 2", "psF2", "psF2Bf"], ["Backing 2", "psL3", "psL3Bf"]] as const).flatMap(([label, g, b], i) => [
       { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 },
     ] as C[]),
     // Owner, 24-Dec-2026: teal helper column removed; BF spans its place.
-    { r: 17, rs: 5, c: 7, cs: 6, t: <div style={{ display: "flex", alignSelf: "stretch", flex: "1 1 auto", margin: "-6px -8px", minHeight: "calc(100% + 12px)" }}>{[1, 2, 3, 4, 5].map((u) => <div key={u} style={{ flex: "1 1 0", display: "flex", alignItems: "center", justifyContent: "center", borderLeft: u > 1 ? "1px solid #000" : "none" }}>{u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : null}</div>)}</div>, fs: 12 } as C,
+    { r: 17, rs: 5, c: 7, cs: 6, t: <div style={{ display: "flex", width: "100%" }}>{[1, 2, 3, 4, 5].map((u) => <div key={u} style={{ flex: "1 1 0", display: "flex", alignItems: "center", justifyContent: "center", borderLeft: u > 1 ? "1px solid #000" : "none" }}>{u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : null}</div>)}</div>, fs: 12, fill: true } as C,
     { r: 22, c: 0, cs: 13, t: "" },
     // PHP / Plate
     { r: 23, c: 0, cs: 2, t: "PHP", bg: "#ffff00", fs: 24 }, { r: 23, c: 2, cs: 2, t: "", bg: "#ffff00" }, { r: 23, c: 4, cs: 9, t: "PLATE", bg: "#7f6000", fg: "#ffffff", fs: 24 },
@@ -142,9 +142,9 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     <div className="overflow-x-auto rounded border-2 border-black bg-white">
       <div ref={captureRef} className="grid min-w-[1200px] bg-white" style={{ gridTemplateColumns: COLS.map((w) => `${w}fr`).join(" "), gridTemplateRows: ROWS.map((h, i) => `minmax(${i === 0 ? 130 : Math.max(i === 3 || i === 21 || i === 37 ? 10 : 22, Math.round(h * 0.75))}px, auto)`).join(" ") }}>
         {cells.map((cell, i) => (
-          <div key={i} className="flex items-center overflow-hidden border border-black px-2 py-1.5 font-bold leading-tight"
+          <div key={i} className={`flex items-center overflow-hidden border border-black font-bold leading-tight ${cell.fill ? "p-0" : "px-2 py-1.5"}`}
             style={{ gridRow: `${cell.r} / span ${cell.rs || 1}`, gridColumn: `${cell.c + 1} / span ${cell.cs || 1}`, background: cell.bg || "#ffffff", color: cell.fg || "#000000", fontSize: `${Math.round((cell.fs || 12) * scale)}px`, justifyContent: cell.al === "left" ? "flex-start" : cell.al === "right" ? "flex-end" : "center", textAlign: cell.al || "center" }}>
-            <span className="break-words">{cell.t}</span>
+            {cell.fill ? <div style={{ display: "flex", alignSelf: "stretch", width: "100%" }}>{cell.t}</div> : <span className="break-words">{cell.t}</span>}
           </div>
         ))}
       </div>
