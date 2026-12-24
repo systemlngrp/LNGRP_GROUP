@@ -584,6 +584,18 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
         const choices = Number.isFinite(maximum) ? Math.max(0, Math.ceil(maximum) - 1) : 0;
         return index === 0 && choices > 0 ? `${1 + Math.floor(Math.random() * choices)} mm` : "";
       }
+      // Owner, 24-Dec-2026: Individual Layer GSM observation = each layer within ±3% of its standard
+      // (whole grams, e.g. 150 -> 146..154), chosen once when the COA is first filled.
+      if (parameter.code === "LAYER_GSM") {
+        if (index !== 0) return "";
+        const parts = stdText.split("/").map((part) => part.trim()).filter(Boolean);
+        if (!parts.length || parts.some((part) => !Number.isFinite(Number(part)) || Number(part) <= 0)) return stdText;
+        return parts.map((part) => {
+          const value = Number(part);
+          const low = Math.ceil(value * 0.97), high = Math.floor(value * 1.03);
+          return String(low <= high ? low + Math.floor(Math.random() * (high - low + 1)) : value);
+        }).join(" / ");
+      }
       if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
       if ((parameter.standardBinding || forcedFluteStd) && "standard" in spec) return index === 0 ? stdText : "";
