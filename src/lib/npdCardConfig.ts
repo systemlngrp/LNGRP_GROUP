@@ -81,7 +81,7 @@ export const NPD_COLUMNS: NpdColumn[] = [
   { key: "dimensionsApproved", label: "Dimensions Approved" },
   { key: "artworkApproved", label: "Artwork Approved" },
   { key: "artworkUpload", label: "Artwork Upload" },
-  { key: "url", label: "URL" },
+  { key: "url", label: "Artwork" },
   { key: "poDate", label: "PO Date" },
   { key: "poNumber", label: "PO Number" },
   { key: "supplier", label: "Supplier" },
@@ -125,6 +125,7 @@ export const NPD_COLUMNS: NpdColumn[] = [
   { key: "item9004", label: "9004" },
   { key: "gsmLeastCost", label: "GSM Least Cost" },
   { key: "backingPaperShade", label: "Backing Paper Shade" },
-  { key: "artwork", label: "Artwork" },
-  { key: "spec", label: "Spec" },
+  // Owner, 24-Dec-2026: labels swapped to match the data — url holds the artwork link, artwork holds the spec link.
+  { key: "artwork", label: "Spec" },
+  { key: "spec", label: "Spec Size" },
 ];

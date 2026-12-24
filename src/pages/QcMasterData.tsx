@@ -12,7 +12,7 @@ import { rowSearchText, matchesTableSearch, searchWords } from "../lib/tableSear
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import type { BoardLineQcCheck, Company, Order, PrintingQcCheck, QcUpdateRecord } from "../types";
 
-const COLUMNS = ["ERP", "Party Name", "Item Name", "Artwork", "Spec", "Block No.", "Block Location", "Status", "File No.", "Index No", "ZONE NO.", "Sample No.", "Printing Colour 1", "Printing colour 2", "Composite GSM (+-3%) g", "Individual Layer GSM", "CS", "BS", "STACK NORMS", "WEIGHT & PACK DETAILS", "BOX WEIGHT", "BF", "PHP", "BS (PHP)", "ITEM STATUS", "Remarks", "COLOUR 1", "COLOUR 2", "TOTAL NO. OF COLOURS", "Ply", "Flute", "D1", "110"] as const;
+const COLUMNS = ["ERP", "Party Name", "Item Name", "Artwork", "Spec", "Block No.", "Block Location", "Status", "File No.", "Index No", "ZONE NO.", "Sample No.", "Printing Colour 1", "Printing colour 2", "Composite GSM (+-3%) g", "Individual Layer GSM", "CS", "BS", "STACK NORMS", "WEIGHT & PACK DETAILS", "BOX WEIGHT", "BF", "PHP", "BS (PHP)", "Remarks", "COLOUR 1", "COLOUR 2", "TOTAL NO. OF COLOURS", "Ply", "Flute", "D1", "110"] as const;
 const text = (value: unknown) => String(value ?? "").trim();
 const LABEL = "mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600";
 const optionList = (values: unknown[]) => [...new Set(values.map(text).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })).map((value) => ({ value, label: value }));
@@ -101,8 +101,8 @@ export function QcMasterData() {
       put("ERP", sourceValue([item.erp, "NPD"]));
       put("Party Name", sourceValue([order && companyById.get(order.companyId), "Orders / Company"], [item.customer, "NPD"]));
       put("Item Name", sourceValue([item.name, "NPD"]));
-      put("Artwork", sourceValue([item.artwork, "NPD"], [printing?.standardArtwork, "Printing QC"], [board?.printingArtwork, "Boardline QC"]));
-      put("Spec", sourceValue([item.url || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
+      put("Artwork", sourceValue([item.url, "NPD"], [printing?.standardArtwork, "Printing QC"], [board?.printingArtwork, "Boardline QC"]));
+      put("Spec", sourceValue([item.artwork || item.spec, "NPD"], [printing?.standardBoxSize, "Printing QC"], [board?.standard, "Boardline QC"]));
       put("Block No.", sourceValue());
       put("Block Location", sourceValue());
       const status = /^(no|inactive|removed|false|0)$/i.test(text(item.status ?? item.active)) || /removed|inactive/i.test(text(item.syncStatus)) ? "Inactive" : "Active";
@@ -194,7 +194,6 @@ export function QcMasterData() {
         <div className="min-w-0"><span className={LABEL}>ERP</span><Select compact value={erpFilter} onChange={setErpFilter} options={options.erps} placeholder="All" /></div>
         <div className="min-w-0"><span className={LABEL}>Party</span><Select compact value={partyFilter} onChange={setPartyFilter} options={options.parties} placeholder="All" /></div>
         <div className="min-w-0"><span className={LABEL}>Item</span><Select compact value={itemFilter} onChange={setItemFilter} options={options.items} placeholder="All" /></div>
-        <div className="min-w-0"><span className={LABEL}>Item Status</span><Select compact value={statusFilter} onChange={setStatusFilter} options={options.statuses} placeholder="All" /></div>
         <div className="min-w-0"><span className={LABEL}>Ply</span><Select compact value={plyFilter} onChange={setPlyFilter} options={options.plies} placeholder="All" /></div>
         <div className="min-w-0"><span className={LABEL}>Flute</span><Select compact value={fluteFilter} onChange={setFluteFilter} options={options.flutes} placeholder="All" /></div>
         <div className="min-w-0"><span className={LABEL}>File No</span><Select compact value={fileFilter} onChange={setFileFilter} options={options.files} placeholder="All" /></div>
