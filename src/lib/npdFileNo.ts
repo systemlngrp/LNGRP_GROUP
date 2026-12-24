@@ -26,5 +26,6 @@ export function resolveNpdFileNo(npdRow: { id?: unknown; erp?: unknown }, qcUpda
     (npdId && text(record.npdId) === npdId) ||
     (erp && text(record.erpNo).toLowerCase() === erp)
   );
-  return text(latestWithFileNo(matching)?.fileNo) || text(npdRow.erp);
+  // Owner, 24-Dec-2026: no File No recorded -> blank (the card shows "-"), not the ERP.
+  return text(latestWithFileNo(matching)?.fileNo);
 }
