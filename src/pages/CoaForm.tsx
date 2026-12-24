@@ -36,24 +36,24 @@ export function CoaForm() {
   // fetches (item, ERP, customer, invoice no./qty and every locked reading). Others cannot.
   // Admin, or users given "Edit COA fetched values" in Users Master, may edit fetched values.
   const canEditFetched = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_COA_EDIT_FETCHED);
-  const [productions, , productionsLoading] = useData<Production>("productions", [], { firmScope: "all" });
-  const [companies, , companiesLoading] = useData<Company>("companies", [], { firmScope: "all" });
+  const [productions, , productionsLoading] = useData<Production>("productions", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [companies, , companiesLoading] = useData<Company>("companies", [], { firmScope: "all", realtimeGapMs: 60_000 });
   const [firms, , firmsLoading] = useData<Firm>("firms", [], { firmScope: "all" });
-  const [orders, , ordersLoading] = useData<Order>("orders", [], { firmScope: "all" });
-  const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all" });
-  const [invoices, , invoicesLoading] = useData<Invoice>("invoices", [], { firmScope: "all" });
-  const [invoiceLines, , invoiceLinesLoading] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all" });
-  const [pdis, , pdisLoading] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all" });
+  const [orders, , ordersLoading] = useData<Order>("orders", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [schedules, , schedulesLoading] = useData<OrderSchedule>("orders_schedule", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [invoices, , invoicesLoading] = useData<Invoice>("invoices", [], { firmScope: "all", storageKey: "coa-invoices-lite", fields: ["id", "invoiceNo", "tallyInvNo", "status", "date", "updateTimestamp", "firmId", "companyId"], realtimeGapMs: 60_000 });
+  const [invoiceLines, , invoiceLinesLoading] = useData<InvoiceLineItem>("invoice_line_items", [], { firmScope: "all", storageKey: "coa-invoice-lines-lite", fields: ["id", "invoiceId", "loadingSlipId", "itemId", "npdId", "qty"], realtimeGapMs: 60_000 });
+  const [pdis, , pdisLoading] = useData<PreDispatchInspection>("pre_dispatch_inspections", [], { firmScope: "all", realtimeGapMs: 60_000 });
   // COA Parameter Master (built-in list + saved edits).
-  const [phpItems] = useData<any>("php_item_master", [], { firmScope: "all" });
-  const [plateItemRows] = useData<any>("plate_item_master", [], { firmScope: "all" });
+  const [phpItems] = useData<any>("php_item_master", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [plateItemRows] = useData<any>("plate_item_master", [], { firmScope: "all", realtimeGapMs: 60_000 });
   const [parameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
   const coaParameters = useMemo(() => mergeCoaParameters(parameterRecords), [parameterRecords]);
   // Loading slips and plans: which invoices belong to the job.
-  const [loadingSlips, , loadingSlipsLoading] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all" });
-  const [dispatchPlans, , dispatchPlansLoading] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all" });
-  const [boardlineRows] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all" });
-  const [printingRows] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all" });
+  const [loadingSlips, , loadingSlipsLoading] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [dispatchPlans, , dispatchPlansLoading] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [boardlineRows] = useData<BoardLineQcCheck>("boardline_qc_checks", [], { firmScope: "all", realtimeGapMs: 60_000 });
+  const [printingRows] = useData<PrintingQcCheck>("printing_qc_checks", [], { firmScope: "all", realtimeGapMs: 60_000 });
   const [rawTemplates, , templatesLoading] = useData<CoaTemplate>("coa-templates", []);
   // Header boxes of sheet-made templates are bound by their label (Supplier, P.O. No./Date, Vehicle …).
   const templates = useMemo(() => rawTemplates.map((template) => ({ ...template, layout: bindCoaHeaderByLabel(template.layout) })), [rawTemplates]);
