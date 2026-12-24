@@ -102,7 +102,7 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     ] as C[]),
     // Owner, 24-Dec-2026: teal helper column removed; BF spans its place.
     { r: 17, rs: 5, c: 7, cs: 6, t: <div style={{ display: "flex", width: "100%" }}>{[1, 2, 3, 4, 5].map((u) => <div key={u} style={{ flex: "1 1 0", display: "flex", alignItems: "center", justifyContent: "center", borderLeft: u > 1 ? "1px solid #000" : "none" }}>{u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : null}</div>)}</div>, fs: 12, fill: true } as C,
-    { r: 22, c: 0, cs: 13, t: "" },
+    { r: 22, c: 0, cs: 13, t: "", bg: "#000000" },
     // PHP / Plate
     { r: 23, c: 0, cs: 2, t: "PHP", bg: "#ffff00", fs: 24 }, { r: 23, c: 2, cs: 2, t: "", bg: "#ffff00" }, { r: 23, c: 4, cs: 9, t: "PLATE", bg: "#7f6000", fg: "#ffffff", fs: 24 },
     { r: 24, c: 0, t: "LENGTH", bg: "#a2c4c9", fs: 20 }, { r: 24, c: 1, t: "WIDTH", bg: "#a2c4c9", fs: 20 }, { r: 24, c: 2, cs: 2, t: "HEIGHT", bg: "#a2c4c9", fs: 20 },
