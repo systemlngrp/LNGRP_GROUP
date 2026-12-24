@@ -508,16 +508,7 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
     setMessage("");
     try {
       let body: any = {};
-      if (changes.length) {
-        const response = await fetch("/api/job-corrections/processing", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
-          body: JSON.stringify({ jobId: row.jobId, reason: reason.trim(), changes }),
-        });
-        body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(String(body?.error || "Save failed."));
-      }
-      for (const item of slipChanges) {
+      const saveSlips = async (list: typeof slipChanges) => { for (const item of list) {
         const newValue = Number(loadEdits[item.slip.id]);
         const rest = (item.slip.jobWastage || []).filter((w) => String(w.jobId || "").trim() !== row.jobId);
         const jobWastage = newValue > 0 ? [...rest, { jobId: row.jobId, jobNo: row.jobNo, qty: newValue }] : rest;
@@ -529,7 +520,20 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
         const slipBody = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(String(slipBody?.error || `Slip ${item.slip.slipNo}: save failed.`));
         await fetch("/api/job-corrections", { method: "POST", headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) }, body: JSON.stringify({ jobId: row.jobId, jobNo: row.jobNo, field: "Loading Wastage", reason: reason.trim(), entryRef: `Slip ${item.slip.slipNo}`, entryId: item.slip.id, oldValue: item.wastageQty, newValue }) });
+      } };
+      // Lowered loading wastage is saved before the printing figures (the server checks
+      // printed >= loaded + loading wastage), raised loading wastage after them.
+      await saveSlips(slipChanges.filter((item) => Number(loadEdits[item.slip.id]) < item.wastageQty));
+      if (changes.length) {
+        const response = await fetch("/api/job-corrections/processing", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+          body: JSON.stringify({ jobId: row.jobId, reason: reason.trim(), changes }),
+        });
+        body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(String(body?.error || "Save failed."));
       }
+      await saveSlips(slipChanges.filter((item) => Number(loadEdits[item.slip.id]) > item.wastageQty));
       if (slipChanges.length) window.dispatchEvent(new CustomEvent("sync-data-loading_slips"));
       setEntries((prev) => (prev || []).map((entry) => {
         const next: ProcessingEntry = { ...entry, qty: entryQty(entry) };
