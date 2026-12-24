@@ -255,7 +255,9 @@ export function InvoicesMaster() {
 
           const poOrder = order || lookup.orderById.get(String(storedLine?.orderId || slipLine.orderId || "")) ;
           const item = lookup.npdById.get(masterId) as (typeof npdItems)[number] | undefined;
-          const qty = Number(slipLine.loadedQty || storedLine?.qty || 0);
+          // Owner, 24-Dec-2026: show the qty billed on this invoice (saved line), not the whole slip —
+          // a slip can be split over two invoices (e.g. 620 + 100 of a 720 slip).
+          const qty = Number(storedLine?.qty) > 0 ? Number(storedLine?.qty) : Number(slipLine.loadedQty || 0);
           const rate = Number(storedLine?.rate ?? order?.rate ?? 0);
           const amountFromLine = Number(storedLine?.amount || 0);
           const amount = amountFromLine > 0 ? amountFromLine : qty * rate;
