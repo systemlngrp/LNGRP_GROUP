@@ -90,13 +90,14 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     { r: 14, c: 0, cs: 2, t: "REQUIRED CS", bg: L, fs: 15 }, { r: 14, c: 2, cs: 2, t: pick(npd, "csKgStd"), fs: 25 }, { r: 14, c: 4, t: "TARGET CS", bg: L, fs: 14 }, { r: 14, c: 5, cs: 2, t: fmt(k.targetCs, 1), bg: "#00ff00", fs: 25 },
     { r: 14, c: 7, cs: 2, t: "QTY.PER BUNDLE", bg: L, fs: 12 }, { r: 14, c: 9, t: pick(npd, "qtyPerBundle"), bg: "#ead1dc", fs: 12 }, { r: 14, c: 10, cs: 2, t: "STACK HEIGHT", bg: "#9fc5e7", fs: 14 }, { r: 14, c: 12, t: pick(npd, "stackHeight"), bg: "#ffff00", fs: 14 },
     { r: 15, c: 0, cs: 10, t: "", bg: "#134f5c" }, { r: 15, c: 10, cs: 2, t: "NO OF UPS", bg: L, fs: 20 }, { r: 15, c: 12, t: Number.isFinite(ups) ? String(ups) : "", fs: 20 },
-    { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 }, { r: 16, rs: 6, c: 7, t: "" },
-    ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 16, c: 8 + i, t: `${u} UPS`, bg: "#cee1f3", fs: 18 }) as C),
+    { r: 16, c: 0, cs: 2, t: "LAYERS", bg: "#c9daf7", fs: 18 }, { r: 16, c: 2, cs: 2, t: "GSM", bg: "#c9daf7", fs: 18 }, { r: 16, c: 4, cs: 3, t: "BF", bg: "#c9daf7", fs: 18 },
+    // Owner, 24-Dec-2026: the 5 UPS columns share the full width beside BF (no blank column).
+    { r: 16, c: 7, cs: 6, t: <div className="-mx-2 -my-1.5 flex h-[calc(100%+12px)] w-[calc(100%+16px)]">{[1, 2, 3, 4, 5].map((u) => <div key={u} className="flex flex-1 items-center justify-center border-l border-black first:border-l-0" style={{ background: "#cee1f3" }}>{u} UPS</div>)}</div>, bg: "#cee1f3", fs: 18 } as C,
     ...([["Top Layer", "psL1", "psL1Bf"], ["Fluting 1", "psF1", "psF1Bf"], ["Backing 1", "psL2", "psL2Bf"], ["Fluting 2", "psF2", "psF2Bf"], ["Backing 2", "psL3", "psL3Bf"]] as const).flatMap(([label, g, b], i) => [
       { r: 17 + i, c: 0, cs: 2, t: label, fs: 14 }, { r: 17 + i, c: 2, cs: 2, t: pick(npd, g) || "0", fs: 18 }, { r: 17 + i, c: 4, cs: 3, t: pick(npd, b) || "0", fs: 18 },
     ] as C[]),
     // Owner, 24-Dec-2026: teal helper column removed; BF spans its place.
-    ...[1, 2, 3, 4, 5].map((u, i) => ({ r: 17, rs: 5, c: 8 + i, t: u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : "", fs: 12 }) as C),
+    { r: 17, rs: 5, c: 7, cs: 6, t: <div className="-mx-2 -my-1.5 flex h-[calc(100%+12px)] w-[calc(100%+16px)]">{[1, 2, 3, 4, 5].map((u) => <div key={u} className="flex flex-1 items-center justify-center border-l border-black first:border-l-0">{u === ups ? <span style={{ display: "inline-block", width: 56, height: 56, background: "#000" }} /> : null}</div>)}</div>, fs: 12 } as C,
     { r: 22, c: 0, cs: 13, t: "" },
     // PHP / Plate
     { r: 23, c: 0, cs: 2, t: "PHP", bg: "#ffff00", fs: 24 }, { r: 23, c: 2, cs: 2, t: "", bg: "#ffff00" }, { r: 23, c: 4, cs: 9, t: "PLATE", bg: "#7f6000", fg: "#ffffff", fs: 24 },
