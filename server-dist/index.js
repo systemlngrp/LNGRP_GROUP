@@ -23604,6 +23604,68 @@ const qcUpdateGuard = async (req, res, next) => {
         return res.status(500).json({ error: "Authorization failed" });
     }
 };
+// Owner, 24-Dec-2026: QC Master Data — Admin edits File No / Index No in the row. A File No + Index pair
+// may belong to only one item (active or inactive); a clash is refused with the item that holds it.
+app.post("/api/qc-master/file-index", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Only Admin can edit File No / Index No." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    const npdId = String(req.body?.npdId || "").trim();
+    const fileNo = String(req.body?.fileNo ?? "").trim();
+    const indexNo = String(req.body?.indexNo ?? "").trim();
+    if (!npdId)
+        return res.status(400).json({ error: "Item is required." });
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [rows] = await conn.query("SELECT * FROM `qc_update_records` FOR UPDATE");
+        const latest = new Map();
+        for (const row of rows) {
+            const key = String(row.npdId || "").trim();
+            const prev = latest.get(key);
+            if (!prev || String(row.updateTimestamp || "").localeCompare(String(prev.updateTimestamp || "")) > 0)
+                latest.set(key, row);
+        }
+        const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/^0+(?=\d)/, "");
+        if (fileNo && indexNo) {
+            for (const [otherId, row] of latest) {
+                if (otherId === npdId)
+                    continue;
+                if (norm(row.fileNo) === norm(fileNo) && norm(row.indexNo) === norm(indexNo)) {
+                    await conn.rollback();
+                    return res.status(409).json({ error: `File ${fileNo} – Index ${indexNo} is already used by ERP ${row.erpNo || "-"} (${row.itemName || "item"}).`, clash: { npdId: otherId, erpNo: row.erpNo, itemName: row.itemName } });
+                }
+            }
+        }
+        const actor = resolveAuditActorName(user);
+        const now = new Date().toISOString();
+        const before = latest.get(npdId) || null;
+        const record = before
+            ? { ...before, fileNo, indexNo, updatedBy: actor, updateTimestamp: now }
+            : { id: crypto.randomUUID(), npdId, erpNo: String(req.body?.erpNo || ""), itemName: String(req.body?.itemName || ""), updateType: "File Update", fileNo, indexNo, zoneNo: "", location: "", sampleNo: "", controlRecordId: "", spec: "", remarks: "", updatedBy: actor, updateDate: now.slice(0, 10), updateTimestamp: now };
+        if (before)
+            await conn.query("UPDATE `qc_update_records` SET fileNo = ?, indexNo = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [fileNo, indexNo, actor, now, before.id]);
+        else
+            await conn.query("INSERT INTO `qc_update_records` (`id`,`npdId`,`erpNo`,`itemName`,`updateType`,`fileNo`,`indexNo`,`zoneNo`,`location`,`sampleNo`,`controlRecordId`,`spec`,`remarks`,`updatedBy`,`updateDate`,`updateTimestamp`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [record.id, record.npdId, record.erpNo, record.itemName, record.updateType, record.fileNo, record.indexNo, record.zoneNo, record.location, record.sampleNo, record.controlRecordId, record.spec, record.remarks, record.updatedBy, record.updateDate, record.updateTimestamp]);
+        await conn.query("INSERT INTO `qc_update_audit_logs` (`id`,`qcUpdateId`,`action`,`beforeJson`,`afterJson`,`updatedBy`,`updateTimestamp`) VALUES (?,?,?,?,?,?,?)", [crypto.randomUUID(), record.id, before ? "UPDATE" : "CREATE", before ? JSON.stringify(before) : null, JSON.stringify(record), actor, now]);
+        await conn.commit();
+        publishRealtimeDataChange(["qc_update_records"]);
+        return res.json(record);
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        return res.status(500).json({ error: error.message || "Could not save File No / Index No." });
+    }
+    finally {
+        conn.release();
+    }
+});
 app.post("/api/qc-update-records/save", qcUpdateGuard, async (req, res) => {
     const db = await getPool();
     if (!db)
