@@ -459,6 +459,18 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
   const [qtyEdits, setQtyEdits] = useState<Record<string, string>>({});
   const [wastageEdits, setWastageEdits] = useState<Record<string, Record<string, string>>>({});
   const [adjustKey, setAdjustKey] = useState("jobSetting");
+  // Owner, 24-Dec-2026: one Printing Wastage box per printing entry (the difference goes to the chosen head)
+  // and Loading Wastage boxes per slip, all saved by Save all corrections.
+  const [printTotalEdits, setPrintTotalEdits] = useState<Record<string, string>>({});
+  const [loadEdits, setLoadEdits] = useState<Record<string, string>>({});
+  const originalWastageTotal = (entry: ProcessingEntry) => PRINTING_WASTAGE_KEYS.reduce((sum, [key]) => sum + (Number(entry[key]) || 0), 0);
+  const setPrintTotal = (entry: ProcessingEntry, raw: string, headKey = adjustKey) => {
+    setPrintTotalEdits((prev) => ({ ...prev, [entry.id]: raw }));
+    if (raw === "") { setWastageEdits((prev) => { const next = { ...prev }; delete next[entry.id]; return next; }); return; }
+    const delta = Number(raw) - originalWastageTotal(entry);
+    setWastageEdits((prev) => ({ ...prev, [entry.id]: { [headKey]: String((Number(entry[headKey]) || 0) + delta) } }));
+  };
+  const loadingTotal = slipRows.reduce((sum, item) => sum + (loadEdits[item.slip.id] !== undefined && loadEdits[item.slip.id] !== "" ? Number(loadEdits[item.slip.id]) : item.wastageQty), 0);
   const entryQty = (entry: ProcessingEntry) => (qtyEdits[entry.id] !== undefined && qtyEdits[entry.id] !== "" ? Number(qtyEdits[entry.id]) : Number(entry.qty) || 0);
   const entryWastage = (entry: ProcessingEntry, key: string) => {
     const edit = wastageEdits[entry.id]?.[key];
@@ -487,17 +499,38 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
       }
       return change;
     }).filter((change) => change.qty !== undefined || change.wastage);
-    if (!changes.length) return setMessage("Nothing changed.");
+    const badHead = Object.values(wastageEdits).some((edit) => Object.values(edit).some((value) => value !== "" && Number(value) < 0));
+    if (badHead) return setMessage("That printing wastage would make the chosen head negative. Choose another head or a higher number.");
+    const slipChanges = slipRows.filter((item) => loadEdits[item.slip.id] !== undefined && loadEdits[item.slip.id] !== "" && Number(loadEdits[item.slip.id]) !== item.wastageQty);
+    if (slipChanges.some((item) => !(Number(loadEdits[item.slip.id]) >= 0))) return setMessage("Enter a loading wastage of 0 or more.");
+    if (!changes.length && !slipChanges.length) return setMessage("Nothing changed.");
     setSavingId("all");
     setMessage("");
     try {
-      const response = await fetch("/api/job-corrections/processing", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
-        body: JSON.stringify({ jobId: row.jobId, reason: reason.trim(), changes }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(String(body?.error || "Save failed."));
+      let body: any = {};
+      if (changes.length) {
+        const response = await fetch("/api/job-corrections/processing", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+          body: JSON.stringify({ jobId: row.jobId, reason: reason.trim(), changes }),
+        });
+        body = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(String(body?.error || "Save failed."));
+      }
+      for (const item of slipChanges) {
+        const newValue = Number(loadEdits[item.slip.id]);
+        const rest = (item.slip.jobWastage || []).filter((w) => String(w.jobId || "").trim() !== row.jobId);
+        const jobWastage = newValue > 0 ? [...rest, { jobId: row.jobId, jobNo: row.jobNo, qty: newValue }] : rest;
+        const response = await fetch("/api/loading-slips", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) },
+          body: JSON.stringify({ ...item.slip, jobWastage, ...(String(item.slip.invoiceId || "").trim() ? {} : { pdfRedownloadRequired: "Yes" }), updatedBy: userName, updateTimestamp: new Date().toISOString() }),
+        });
+        const slipBody = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(String(slipBody?.error || `Slip ${item.slip.slipNo}: save failed.`));
+        await fetch("/api/job-corrections", { method: "POST", headers: { "Content-Type": "application/json", ...getDataAuthHeaders(false) }, body: JSON.stringify({ jobId: row.jobId, jobNo: row.jobNo, field: "Loading Wastage", reason: reason.trim(), entryRef: `Slip ${item.slip.slipNo}`, entryId: item.slip.id, oldValue: item.wastageQty, newValue }) });
+      }
+      if (slipChanges.length) window.dispatchEvent(new CustomEvent("sync-data-loading_slips"));
       setEntries((prev) => (prev || []).map((entry) => {
         const next: ProcessingEntry = { ...entry, qty: entryQty(entry) };
         PRINTING_WASTAGE_KEYS.forEach(([key]) => { (next as any)[key] = entryWastage(entry, key); });
@@ -505,8 +538,10 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
       }));
       setQtyEdits({});
       setWastageEdits({});
+      setPrintTotalEdits({});
+      setLoadEdits({});
       window.dispatchEvent(new CustomEvent("sync-data-production_processing"));
-      alert(`Saved ${body.changes || changes.length} correction(s) for job ${row.jobNo}. They are in the Job Correction Log.`);
+      alert(`Saved ${(body.changes || changes.length) + slipChanges.length} correction(s) for job ${row.jobNo}. They are in the Job Correction Log.`);
       onClose();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Save failed.");
@@ -594,10 +629,11 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
         {isProcessing ? (
           entries === null ? <div className="text-sm text-slate-600">Loading entries…</div> : entries.length === 0 ? <div className="text-sm text-slate-600">No Corrugation or Printing entries on this job.</div> : (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2 text-xs font-bold md:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 text-xs font-bold md:grid-cols-5">
                 <div className="rounded border border-black px-3 py-2">Corrugated: {finalTotals.corrugated.toLocaleString()}</div>
                 <div className="rounded border border-black px-3 py-2">Printed: {finalTotals.printed.toLocaleString()}</div>
                 <div className="rounded border border-black px-3 py-2">Printing wastage: {finalTotals.wastage.toLocaleString()}</div>
+                <div className="rounded border border-black px-3 py-2">Loading wastage: {loadingTotal.toLocaleString()}</div>
                 <div className={`rounded border px-3 py-2 ${Math.abs(finalTotals.unaccounted) > 0.0001 ? "border-red-600 bg-red-50 text-red-800" : "border-emerald-600 bg-emerald-50 text-emerald-800"}`}>
                   {Math.abs(finalTotals.unaccounted) > 0.0001 ? (finalTotals.unaccounted > 0 ? `Not accounted: ${finalTotals.unaccounted.toLocaleString()}` : `Over by ${(-finalTotals.unaccounted).toLocaleString()}`) : "Corrugated = Printed + Wastage"}
                 </div>
@@ -612,14 +648,13 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
                   <button type="button" style={{ width: "auto" }} onClick={() => {
                     const printing = entries.filter((entry) => normalizeMachineName(entry.machineName) === "Printing");
                     const target = printing[printing.length - 1];
-                    const current = Number(wastageEdits[target.id]?.[adjustKey] ?? target[adjustKey] ?? 0) || 0;
-                    setWastageEdits((prev) => ({ ...prev, [target.id]: { ...(prev[target.id] || {}), [adjustKey]: String(current + finalTotals.unaccounted) } }));
+                    setPrintTotal(target, String(entryWastageTotal(target) + finalTotals.unaccounted));
                   }} className="rounded bg-amber-600 px-3 py-1.5 text-xs font-black uppercase text-white">Adjust wastage</button>
                   <span className="font-semibold">Then press Save all corrections.</span>
                 </div>
               ) : null}
               <table className="w-full border-collapse">
-                <thead className="bg-slate-100"><tr>{["Machine", "Date", "Shift", "Status", "Qty", "New Qty", "Printing Wastage (new values)"].map((heading) => <th key={heading} className={`${cell} text-left font-black uppercase`}>{heading}</th>)}</tr></thead>
+                <thead className="bg-slate-100"><tr>{["Machine", "Date", "Shift", "Status", "Qty", "New Qty", "Printing Wastage"].map((heading) => <th key={heading} className={`${cell} text-left font-black uppercase`}>{heading}</th>)}</tr></thead>
                 <tbody>
                   {entries.map((entry) => {
                     const isPrintingEntry = normalizeMachineName(entry.machineName) === "Printing";
@@ -633,14 +668,14 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
                         <td className={cell}><input type="number" min={1} value={qtyEdits[entry.id] ?? ""} placeholder={String(Number(entry.qty) || 0)} onChange={(event) => setQtyEdits((prev) => ({ ...prev, [entry.id]: event.target.value }))} className="h-8 w-24 rounded border-2 border-black px-2 text-right text-xs" /></td>
                         <td className={cell}>
                           {isPrintingEntry ? (
-                            <div className="flex flex-wrap gap-1">
-                              {PRINTING_WASTAGE_KEYS.map(([key, label]) => (
-                                <label key={key} className="flex flex-col text-[9px] font-bold uppercase text-slate-600">
-                                  {label}
-                                  <input type="number" min={0} value={wastageEdits[entry.id]?.[key] ?? ""} placeholder={String(Number(entry[key]) || 0)} onChange={(event) => setWastageEdits((prev) => ({ ...prev, [entry.id]: { ...(prev[entry.id] || {}), [key]: event.target.value } }))} className="h-7 w-16 rounded border border-black px-1 text-right text-xs" />
-                                </label>
-                              ))}
-                              <div className="self-end text-[10px] font-black text-slate-700">= {entryWastageTotal(entry).toLocaleString()}</div>
+                            <div className="flex items-end gap-2">
+                              <input type="number" min={0} value={printTotalEdits[entry.id] ?? ""} placeholder={String(originalWastageTotal(entry))} onChange={(event) => setPrintTotal(entry, event.target.value)} className="h-8 w-28 rounded border-2 border-black px-2 text-right text-xs" />
+                              <label className="flex flex-col text-[9px] font-bold uppercase text-slate-600">Head
+                                <select value={adjustKey} onChange={(event) => { setAdjustKey(event.target.value); if ((printTotalEdits[entry.id] ?? "") !== "") setPrintTotal(entry, printTotalEdits[entry.id], event.target.value); }} className="h-7 rounded border border-black bg-white px-1 text-xs">
+                                  {PRINTING_WASTAGE_KEYS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                                </select>
+                              </label>
+                              <div className="text-[10px] font-black text-slate-700">= {entryWastageTotal(entry).toLocaleString()}</div>
                             </div>
                           ) : <span className="text-[11px] text-slate-400">-</span>}
                         </td>
@@ -649,6 +684,23 @@ export function JobCorrectionModal({ row, field, loadingSlips, userName, onClose
                   })}
                 </tbody>
               </table>
+              {slipRows.length ? (
+                <table className="w-full border-collapse">
+                  <thead className="bg-slate-100"><tr>{["Loading Slip", "Date", "Invoice", "Loaded (this job)", "Loading Wastage", "New Loading Wastage"].map((heading) => <th key={heading} className={`${cell} text-left font-black uppercase`}>{heading}</th>)}</tr></thead>
+                  <tbody>
+                    {slipRows.map(({ slip, loadedQty, wastageQty }) => (
+                      <tr key={slip.id}>
+                        <td className={`${cell} font-bold`}>{slip.slipNo}</td>
+                        <td className={cell}>{formatDate(String(slip.date || ""))}</td>
+                        <td className={cell}>{String(slip.invoiceId || "").trim() ? slip.invoiceNo || "Invoiced" : "-"}</td>
+                        <td className={`${cell} text-right`}>{loadedQty.toLocaleString()}</td>
+                        <td className={`${cell} text-right`}>{wastageQty.toLocaleString()}</td>
+                        <td className={cell}><input type="number" min={0} value={loadEdits[slip.id] ?? ""} placeholder={String(wastageQty)} onChange={(event) => setLoadEdits((prev) => ({ ...prev, [slip.id]: event.target.value }))} className="h-8 w-28 rounded border-2 border-black px-2 text-right text-xs" /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : <div className="text-xs text-slate-500">No loading slips on this job yet.</div>}
               <div className="flex justify-end">
                 <button type="button" disabled={savingId === "all"} onClick={() => void saveAllProcessing()} className="rounded bg-indigo-600 px-5 py-2 text-xs font-black uppercase text-white disabled:bg-slate-400">{savingId === "all" ? "Saving…" : "Save all corrections"}</button>
               </div>
