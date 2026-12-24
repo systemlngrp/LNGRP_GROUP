@@ -2118,13 +2118,13 @@ app.all("/api/npd/sheet-link-sync", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(503).json({ error: "Database unavailable" });
   try {
-    const { NPD_SHEET_LINKS } = await import("./npdSheetLinks20261224");
+    const { NPD_SHEET_LINKS } = (await import("./npdSheetLinks20261224.js")) as { NPD_SHEET_LINKS: Record<string, [string, string]> };
     const [rows] = await db.query("SELECT id, erp, artworkUpload, url FROM `npd`");
     const byErp = new Map<string, any[]>();
     for (const row of rows as any[]) { const key = String(row.erp || "").trim(); if (!key) continue; const list = byErp.get(key) || []; list.push(row); byErp.set(key, list); }
     const changes: Array<{ id: string; erp: string; field: "artworkUpload" | "url"; before: string; after: string }> = [];
     let notInErp = 0;
-    for (const [erp, [specCard, artwork]] of Object.entries(NPD_SHEET_LINKS)) {
+    for (const [erp, [specCard, artwork]] of Object.entries(NPD_SHEET_LINKS) as Array<[string, [string, string]]>) {
       const list = byErp.get(erp);
       if (!list) { notInErp += 1; continue; }
       for (const row of list) {

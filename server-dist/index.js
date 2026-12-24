@@ -2150,7 +2150,7 @@ app.all("/api/npd/sheet-link-sync", requireAuth, async (req, res) => {
     if (!db)
         return res.status(503).json({ error: "Database unavailable" });
     try {
-        const { NPD_SHEET_LINKS } = await import("./npdSheetLinks20261224");
+        const { NPD_SHEET_LINKS } = (await import("./npdSheetLinks20261224.js"));
         const [rows] = await db.query("SELECT id, erp, artworkUpload, url FROM `npd`");
         const byErp = new Map();
         for (const row of rows) {
