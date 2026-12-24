@@ -581,6 +581,11 @@ const NPD_SYNC_HEADER_MAP = {
   "Artwork Approved": "artworkApproved",
   "Artwork Upload": "artworkUpload",
   URL: "url",
+  // Owner, 24-Dec-2026: NPD sheet headers renamed — SPEC CARD (was Artwork Upload) and ARTWORK (was URL).
+  "SEPC CARD": "artworkUpload",
+  "SPEC CARD": "artworkUpload",
+  "Spec Card": "artworkUpload",
+  ARTWORK: "url",
   "PO Date": "poDate",
   "PO Number": "poNumber",
   Supplier: "supplier",
@@ -2103,6 +2108,47 @@ app.get("/api/coa/job-scope", requireAuth, async (req, res) => {
     res.json({ productions: [job], schedules, orders, dispatchPlans: allPlans, loadingSlips: slips, invoiceLines, invoices, pdis, boardline, printing });
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : "Could not load the job." });
+  }
+});
+// Owner, 24-Dec-2026: one-off — fill NPD Spec Card (artworkUpload) and Artwork (url) from the NPD sheet.
+// GET = preview counts; POST {apply:true} = Admin applies, backing up the old values first. Blank sheet cells never clear data.
+app.all("/api/npd/sheet-link-sync", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    const { NPD_SHEET_LINKS } = await import("./npdSheetLinks20261224");
+    const [rows] = await db.query("SELECT id, erp, artworkUpload, url FROM `npd`");
+    const byErp = new Map<string, any[]>();
+    for (const row of rows as any[]) { const key = String(row.erp || "").trim(); if (!key) continue; const list = byErp.get(key) || []; list.push(row); byErp.set(key, list); }
+    const changes: Array<{ id: string; erp: string; field: "artworkUpload" | "url"; before: string; after: string }> = [];
+    let notInErp = 0;
+    for (const [erp, [specCard, artwork]] of Object.entries(NPD_SHEET_LINKS)) {
+      const list = byErp.get(erp);
+      if (!list) { notInErp += 1; continue; }
+      for (const row of list) {
+        if (specCard && String(row.artworkUpload || "").trim() !== specCard) changes.push({ id: row.id, erp, field: "artworkUpload", before: String(row.artworkUpload || ""), after: specCard });
+        if (artwork && String(row.url || "").trim() !== artwork) changes.push({ id: row.id, erp, field: "url", before: String(row.url || ""), after: artwork });
+      }
+    }
+    const summary = { sheetErps: Object.keys(NPD_SHEET_LINKS).length, notInErp, specCardChanges: changes.filter((c) => c.field === "artworkUpload").length, artworkChanges: changes.filter((c) => c.field === "url").length, fillBlank: changes.filter((c) => !c.before.trim()).length, overwrite: changes.filter((c) => c.before.trim()).length, sampleOverwrite: changes.filter((c) => c.before.trim()).slice(0, 5) };
+    if (req.method !== "POST" || req.body?.apply !== true) return res.json({ preview: true, ...summary });
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.query("CREATE TABLE IF NOT EXISTS `npd_link_backup` (id VARCHAR(64), erp VARCHAR(64), field VARCHAR(32), beforeValue LONGTEXT, afterValue LONGTEXT, backedAt VARCHAR(40))");
+      const now = new Date().toISOString();
+      for (const c of changes) {
+        await conn.query("INSERT INTO `npd_link_backup` (id, erp, field, beforeValue, afterValue, backedAt) VALUES (?,?,?,?,?,?)", [c.id, c.erp, c.field, c.before, c.after, now]);
+        await conn.query(`UPDATE \`npd\` SET \`${c.field}\` = ? WHERE id = ?`, [c.after, c.id]);
+      }
+      await conn.commit();
+    } catch (error) { try { await conn.rollback(); } catch {} throw error; } finally { conn.release(); }
+    publishRealtimeDataChange(["npd"]);
+    return res.json({ applied: true, ...summary });
+  } catch (error) {
+    return res.status(500).json({ error: error instanceof Error ? error.message : "Sync failed." });
   }
 });
 app.get("/api/job-corrections", requireAuth, async (_req, res) => {
