@@ -70,7 +70,7 @@ export function SheetSpecCard({ npd, php, plate, phps, plates, flapGap, onFlapGa
     })(), fs: 13 },
     { r: 3, c: 8, cs: 4, t: "Rev.No/Date - 01/25.02.26", fs: 14, al: "right" },
     { r: 3, c: 12, t: "" },
-    { r: 4, c: 0, cs: 13, t: "" },
+    { r: 4, c: 0, cs: 13, t: "", bg: "#000000" },
     { r: 5, c: 0, cs: 13, t: "SPECIFICATION SHEET - CFB", bg: "#ffff00", fs: 30 },
     // Specification
     { r: 6, c: 0, cs: 2, t: "ITEM NAME", bg: L, fs: 15 }, { r: 6, c: 2, cs: 5, t: pick(npd, "itemName", "name"), fs: 16 }, { r: 6, c: 7, t: "PARTY NAME", bg: L, fs: 15 }, { r: 6, c: 8, cs: 5, t: pick(npd, "customerName", "customer"), fs: 20 },
