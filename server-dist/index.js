@@ -25844,6 +25844,7 @@ async function loadCatalogFgRowsCached(db) {
 }
 // Reports calculated on the server are cached briefly per request (cleared when the report code changes).
 const REPORT_RESULT_CACHE_TTL_MS = 30_000;
+const SOFT_CACHE_REPORTS = new Set(["summary-sheet", "summary-sheet-tiles", "qc-view"]);
 const reportResultCache = new Map();
 let reportModulePromise = null;
 let reportModuleStamp = "";
@@ -25935,7 +25936,10 @@ app.post("/api/reports/:name", requireAuth, async (req, res) => {
         const params = (req.body && typeof req.body === "object") ? req.body : {};
         const cacheKey = JSON.stringify([name, firmId, params]);
         const cached = reportResultCache.get(cacheKey);
-        if (cached && cached.expiresAt > Date.now() && cached.version === realtimeDataVersion) {
+        // Owner, 24-Dec-2026: the Summary Sheet reports are heavy and any write anywhere bumps the data
+        // version, so they were rebuilt on nearly every visit. Serve them from a cache up to 60s old.
+        const softCached = SOFT_CACHE_REPORTS.has(name) && cached && Date.now() - (cached.expiresAt - REPORT_RESULT_CACHE_TTL_MS) < 60_000;
+        if (cached && ((cached.expiresAt > Date.now() && cached.version === realtimeDataVersion) || softCached)) {
             return res.json({ result: shapeResult(cached.value), cached: true });
         }
         // Build in the background and wait at most ~25s, so the request never

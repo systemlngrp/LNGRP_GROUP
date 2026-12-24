@@ -518,6 +518,10 @@ export function SummarySheetReport() {
   // live stock (Opening + all its jobs); FG LEFT = this job's printed − loaded − loading wastage.
   const [liveFg, setLiveFg] = useState<{ item: Map<string, number>; job: Map<string, number>; slipWaste: Map<string, { qty: number; refs: string[] }> } | null>(null);
   const [wastageOverrides, setWastageOverrides] = useState<Record<string, number>>({});
+  // Owner, 24-Dec-2026: Live Stock is heavy — load it once, then at most every 2 minutes
+  // (it was re-fetched on every report refresh, ~16 times per visit).
+  const [liveTick, setLiveTick] = useState(0);
+  useEffect(() => { const t = window.setInterval(() => setLiveTick((v) => v + 1), 120_000); return () => window.clearInterval(t); }, []);
   useEffect(() => {
     let alive = true;
     fetch("/api/live-stock", { headers: getDataAuthHeaders(false) as HeadersInit })
@@ -546,7 +550,7 @@ export function SummarySheetReport() {
       })
       .catch(() => undefined);
     return () => { alive = false; };
-  }, [baseRows]);
+  }, [liveTick]);
   const liveRows = useMemo<SummaryRow[]>(() => baseRows.map((baseRow) => {
       const job = s(baseRow["Job No."]).toUpperCase();
       const qc = qcByJob.get(job) || qcByJob.get(job.split("/").pop() || "");
