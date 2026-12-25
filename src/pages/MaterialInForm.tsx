@@ -475,8 +475,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   );
 
   const activeItemOptions = isServiceReturn || isDirectService ? serviceOptions : materialOptions;
-  const activeItemLabel = isDirectService ? "Expense" : isServiceReturn ? "Service" : isFgType ? "FG Item" : "Material";
-  const activeItemPlaceholder = isDirectService ? "Select Expense..." : isServiceReturn ? "Select Service..." : isFgType ? "Select Item..." : "Select Material...";
+  const activeItemLabel = isDirectService ? (linkedGateEntry ? "Expense" : "Service") : isServiceReturn ? "Service" : isFgType ? "FG Item" : "Material";
+  const activeItemPlaceholder = isDirectService ? (linkedGateEntry ? "Select Expense..." : "Select Service...") : isServiceReturn ? "Select Service..." : isFgType ? "Select Item..." : "Select Material...";
   const saveNewService = async () => {
     const name = newServiceName.trim().replace(/\s+/g, " ");
     if (!name) return;
@@ -3532,9 +3532,94 @@ export function MaterialInForm({ directService = false }: { directService?: bool
           </div>
         </div>
 
+          {isDirectService ? ( /* 25-Dec-2026: Direct Service charges above the lines, like LNPI */
+            <div className="mt-4 grid grid-cols-1 gap-4 rounded border border-black bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black">Insurance</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={insurance}
+                  onChange={(e) => setInsurance(e.target.value === "" ? "" : parseFloat(e.target.value))}
+                  className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full"
+                />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black">Other Charges</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={otherCharges}
+                  onChange={(e) => setOtherCharges(e.target.value === "" ? "" : parseFloat(e.target.value))}
+                  className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full"
+                />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black">Expense CGST</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={expenseCGST}
+                  onChange={(e) => handleExpenseCgstChange(e.target.value)}
+                  disabled={!hasExpenseBase || isInterState}
+                  className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full disabled:bg-slate-100 disabled:text-slate-500"
+                />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black">Expense SGST</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={expenseSGST}
+                  onChange={(e) => handleExpenseSgstChange(e.target.value)}
+                  disabled={!hasExpenseBase || isInterState}
+                  className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full disabled:bg-slate-100 disabled:text-slate-500"
+                />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black">Expense IGST</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={expenseIGST}
+                  onChange={(e) => handleExpenseIgstChange(e.target.value)}
+                  disabled={!hasExpenseBase || !isInterState}
+                  className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full disabled:bg-slate-100 disabled:text-slate-500"
+                />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="font-bold text-black">Round Off</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={roundOff}
+                  onChange={(e) => setRoundOff(e.target.value === "" ? "" : parseFloat(e.target.value))}
+                  className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full"
+                />
+              </div>
+              {isDirectService ? (
+                <div className="flex flex-col space-y-1">
+                  <label className="font-bold text-black">TDS Deduction</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={tdsAmount}
+                    onChange={(e) => setTdsAmount(e.target.value === "" ? "" : parseFloat(e.target.value))}
+                    className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors bg-white w-full"
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         <div className="mt-6 border-t border-black pt-4">
           <h3 className="text-lg font-bold text-black mb-4 uppercase">
-            {isDirectService ? "Add Expense" : isJobWorkReturn ? "Job Work Return (job worker's bill)" : isServiceReturn ? "Service Return Lines" : isFgType ? "FG Items" : (mrrType === "Reel" ? "Reel Items" : "Line Items")}
+            {isDirectService ? (linkedGateEntry ? "Add Expense" : "Direct Service Lines") : isJobWorkReturn ? "Job Work Return (job worker's bill)" : isServiceReturn ? "Service Return Lines" : isFgType ? "FG Items" : (mrrType === "Reel" ? "Reel Items" : "Line Items")}
           </h3>
           {!isDirectService ? (() => {
             const kg = Number(wastageKg || 0);
@@ -3578,7 +3663,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                     title="Add a new expense to the Expenses master. Its name is used as the Tally ledger name."
                     className="inline-flex items-center gap-1 rounded border border-black bg-white px-2 py-0.5 text-xs font-bold text-black hover:bg-slate-100"
                   >
-                    <Plus size={13} /> New Expense
+                    <Plus size={13} /> {linkedGateEntry ? "New Expense" : "New Service"}
                   </button>
                 ) : null}
                 {canAddNewMaterial ? (
@@ -3665,7 +3750,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
               </div>
             ) : null}
             <div className={`flex flex-col space-y-1 w-full ${isDirectService ? "md:w-48" : "md:w-24"}`}>
-              <label className="text-sm font-bold text-black whitespace-nowrap">{isDirectService ? `Expense Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</label>
+              <label className="text-sm font-bold text-black whitespace-nowrap">{isDirectService ? `${linkedGateEntry ? "Expense" : "Service"} Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</label>
               <input
                 type="number"
                 value={currentInvoiceRate || ""}
@@ -3685,12 +3770,12 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                 <table className="min-w-full divide-y divide-black border-collapse border border-black">
                   <thead className="sticky top-0 z-30 bg-slate-100 divide-x divide-black">
                     <tr className="divide-x divide-black">
-                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? "Expense" : isServiceReturn ? "Service" : isFgType ? "Item" : "Material"}</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? (linkedGateEntry ? "Expense" : "Service") : isServiceReturn ? "Service" : isFgType ? "Item" : "Material"}</th>
                       {isServiceReturn ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Returned Item</th> : null}
                       {showPoLineSelection ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Our PO No.</th> : null}
                       {showPoLineSelection ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">PO Rate</th> : null}
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? "Quantity" : isJobWorkReturn ? "Billed Qty" : isServiceReturn ? "Return Qty" : isFgType ? "Item Receipt" : "Invoice Qty"}</th>
-                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? `Expense Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</th>
+                      <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">{isDirectService ? `${linkedGateEntry ? "Expense" : "Service"} Amount (${isUsdInvoice ? "USD" : "INR"})` : isUsdInvoice ? "Invoice Rate (USD)" : "Invoice Rate (INR)"}</th>
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">GST %</th>
                       {isDirectService ? <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Claim GST?</th> : null}
                       <th className="px-4 py-3 text-left text-xs font-bold text-black uppercase border border-black">Pre-GST Invoice Value (INR)</th>
@@ -3979,7 +4064,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             />
           </div>
           {/* Charges and deductions: shown once at least one item line is added. */}
-          {lines.length > 0 || isDirectService ? ( /* 25-Dec-2026: Direct Service shows charges always */
+          {lines.length > 0 && !isDirectService ? (
             <div className="mt-4 grid grid-cols-1 gap-4 rounded border border-black bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col space-y-1">
                 <label className="font-bold text-black">Insurance</label>
