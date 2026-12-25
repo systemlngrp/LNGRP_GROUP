@@ -825,7 +825,7 @@ export function MrrApprovals() {
                 const invQty = m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0);
                 return (
                   <Fragment key={m.id}>
-                    <tr onClick={(event) => rowClickSelect(event, m.id)} className={cn("cursor-pointer align-middle transition-colors duration-150 odd:bg-white even:bg-slate-50/60 hover:bg-indigo-50/70", selectedIds.includes(m.id) && "!bg-indigo-100/80")}>
+                    <tr onClick={(event) => rowClickSelect(event, m.id)} className={cn("cursor-pointer select-none align-middle transition-colors duration-150 odd:bg-white even:bg-slate-50/60 hover:bg-indigo-50/70", selectedIds.includes(m.id) && "!bg-indigo-100/80")}>
                       <td className="border border-slate-200 px-2 py-2 text-center">
                         <button
                           type="button"
