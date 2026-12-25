@@ -165,12 +165,12 @@ export function VehicleDocs() {
                     <td key={d.key + "a"} className={`${TD} bg-rose-50 text-xs font-bold`}>{fmt(d.alarmAt)}</td>,
                   ])}
                   {TYRES.map(([f]) => (
-                    <td key={f} className={`${TD} font-mono text-xs font-bold ${canEdit ? "cursor-pointer" : ""}`} onClick={() => { if (canEdit && !isEditing(r.vehicleNo, f)) setEditing({ v: r.vehicleNo, f, value: r[f] || "" }); }}>
+                    <td key={f} className={`${TD} min-w-[130px] font-mono text-xs font-bold ${canEdit ? "cursor-pointer" : ""}`} onClick={() => { if (canEdit && !isEditing(r.vehicleNo, f)) setEditing({ v: r.vehicleNo, f, value: r[f] || "" }); }}>
                       {isEditing(r.vehicleNo, f) && editing ? (
                         <input autoFocus value={editing.value} onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                           onBlur={() => void saveCell(r.vehicleNo, f, editing.value.trim())}
                           onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditing(null); }}
-                          className="w-36 rounded border border-black px-1 py-0.5 text-xs" />
+                          className="w-full min-w-0 rounded border border-black px-0.5 py-0.5 text-xs" />
                       ) : (r[f] || "-")}
                     </td>
                   ))}
