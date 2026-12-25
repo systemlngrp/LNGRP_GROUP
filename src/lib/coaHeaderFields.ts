@@ -158,3 +158,19 @@ export function standardFromTemplateLabel<T extends { parameterRows?: CoaTemplat
     })),
   };
 }
+
+/** Owner, 25-Dec-2026: Moisture has ONE observation box on every template (merges plain input boxes too). */
+export function singleObservationForRows<T extends { parameterRows?: CoaTemplateRow[] }>(layout: T, obsByRow: Map<number, string[]>, labelTest: RegExp): T {
+  if (!layout?.parameterRows?.length) return layout;
+  return {
+    ...layout,
+    parameterRows: layout.parameterRows.map((row, rowIndex) => {
+      const ids = obsByRow.get(rowIndex) || [];
+      if (ids.length < 2 || !labelTest.test(row.cells.map((cell) => cell.label || "").join(" "))) return row;
+      const obs = row.cells.filter((cell) => ids.includes(cell.id));
+      const span = obs.reduce((sum, cell) => sum + (cell.colSpan || 1), 0);
+      const keep = obs[0].id;
+      return { ...row, cells: row.cells.filter((cell) => cell.id === keep || !ids.includes(cell.id)).map((cell) => (cell.id === keep ? { ...cell, colSpan: span } : cell)) };
+    }),
+  };
+}

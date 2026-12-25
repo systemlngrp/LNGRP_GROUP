@@ -9,7 +9,7 @@ import { canManageMasterRecords } from "../lib/masterPermissions";
 import { activeTemplateForCompany, applyCoaParameterMarks, coaNotNeededObservationIds, dropRowsWithoutSource, buildCoaSourceMap, buildInitialCellValues, lockFluteFixedCells, lockMetReadings, coaInvoiceChoices, coaJobInvoiceKey, coaObservationHints, coaParameterRowParts, coaRowCheck, coaRowLabel, getCoaCellValue, resolveCoaSourceContext, type CoaSourceContext, defaultCoaLayout } from "../lib/coa";
 import { coaParameterForLabel, mergeCoaParameters, type CoaParameterRecord } from "../lib/coaParameters";
 import { coaFailedObservations, coaMissingFields, coaMissingMessage, printCoaRecord } from "../lib/coaPrint";
-import { COA_FETCHED_HEADER_BINDINGS, bindCoaHeaderByLabel, singleCompressionObservation, standardFromTemplateLabel } from "../lib/coaHeaderFields";
+import { COA_FETCHED_HEADER_BINDINGS, bindCoaHeaderByLabel, singleCompressionObservation, singleObservationForRows, standardFromTemplateLabel } from "../lib/coaHeaderFields";
 import { getOrganizationLogoUrl } from "../lib/pdfLogo";
 import { useNpdItemsWithoutStockState } from "../hooks/useNpdItems";
 import { resolveCsStandard } from "../lib/pdiResult";
@@ -94,7 +94,7 @@ export function CoaForm() {
   const dispatchPlansLoading = scoped ? scopeLoading : fullDispatchPlansLoading;
   const [rawTemplates, , templatesLoading] = useData<CoaTemplate>("coa-templates", []);
   // Header boxes of sheet-made templates are bound by their label (Supplier, P.O. No./Date, Vehicle …).
-  const templates = useMemo(() => rawTemplates.map((template) => { const bound = singleCompressionObservation(bindCoaHeaderByLabel(template.layout)); const stdIds = new Set(coaParameterRowParts(bound as any).flatMap((part) => part.std.map((cell) => cell.id))); return { ...template, layout: standardFromTemplateLabel(bound, stdIds) }; }), [rawTemplates]);
+  const templates = useMemo(() => rawTemplates.map((template) => { const bound = singleCompressionObservation(bindCoaHeaderByLabel(template.layout)); const parts = coaParameterRowParts(bound as any); const stdIds = new Set(parts.flatMap((part) => part.std.map((cell) => cell.id))); const rowsList = (bound as any).parameterRows || []; const obsByRow = new Map(parts.map((part) => [rowsList.indexOf(part.row), part.obs.map((cell) => cell.id)] as [number, string[]])); return { ...template, layout: singleObservationForRows(standardFromTemplateLabel(bound, stdIds), obsByRow, /MOISTURE/i) }; }), [rawTemplates]);
   const [settings] = useData<Setting>("settings", []);
   const { items: npdItems, loading: npdLoading } = useNpdItemsWithoutStockState();
   // Everything a job's COA is filled from (6-Dec-2026): the job is not filled in before all of it has
