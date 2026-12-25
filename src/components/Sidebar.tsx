@@ -610,7 +610,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Machine Master", href: "/masters/machines", icon: Hammer },
       { name: "RAPC Range Master", href: "/masters/rapc-ranges", icon: Database },
       { name: "Users", href: "/masters/users", icon: Users },
-      { name: "Expenses", href: "/masters/services", icon: Database },
+      { name: "Service Master", href: "/masters/services", icon: Database },
       { name: "WhatsApp Master", href: "/masters/whatsapp", icon: Database },
       { name: "Firm Master", href: "/masters/firms", icon: Database },
       { name: "Settings", href: "/masters/settings", icon: Database },

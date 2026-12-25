@@ -3979,7 +3979,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
             />
           </div>
           {/* Charges and deductions: shown once at least one item line is added. */}
-          {lines.length > 0 ? (
+          {lines.length > 0 || isDirectService ? ( /* 25-Dec-2026: Direct Service shows charges always */
             <div className="mt-4 grid grid-cols-1 gap-4 rounded border border-black bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex flex-col space-y-1">
                 <label className="font-bold text-black">Insurance</label>
