@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import React, { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "../hooks/useData";
 import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Supplier, Setting } from "../types";
 import { formatDate } from "../lib/serial";
@@ -192,6 +192,18 @@ export function MrrApprovals() {
     setSelectedIds(prev => prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]);
   };
 
+  // Owner, 25-Dec-2026: click anywhere on a row to select it; Shift+click selects the range from the last row clicked.
+  const lastClickedRef = useRef<string>("");
+  const rowClickSelect = (event: React.MouseEvent, id: string, fromCheckbox = false) => {
+    if (!fromCheckbox) { const el = event.target as HTMLElement; if (el.closest("button, a, input, select, textarea, label")) return; }
+    const order = filteredList.map((m) => m.id);
+    if (event.shiftKey && lastClickedRef.current && order.includes(lastClickedRef.current)) {
+      const [a, b] = [order.indexOf(lastClickedRef.current), order.indexOf(id)].sort((x, y) => x - y);
+      const range = order.slice(a, b + 1);
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...range])));
+    } else toggleSelect(id);
+    lastClickedRef.current = id;
+  };
   const toggleSelectAll = () => {
     if (selectedIds.length === filteredList.length) {
       setSelectedIds([]);
@@ -649,16 +661,19 @@ export function MrrApprovals() {
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
+    <div className="space-y-4 pb-24">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-300 pb-3">
       {dnMrr ? <MrrDebitNoteDialog mrr={dnMrr} itemName={dnItemName} userName={String(user?.name || user?.email || "Accounts")} onClose={() => setDnMrr(null)} onSave={async (patch) => { await setMaterialIn((prev) => prev.map((x) => (x.id === dnMrr.id ? { ...x, ...patch, updateTimestamp: new Date().toISOString() } : x))); }} /> : null}
-        <div className="flex items-center gap-2">
+        <div>
           <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Approvals</h2>
+          <div className="text-xs font-semibold text-slate-500">Approve material receipts stage by stage · click a row to select it, Shift+click for a range</div>
+        </div>
+        <div className="flex w-auto flex-nowrap items-center gap-2">
           {canSeeStageSummary ? (
             <div className="relative">
-              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} style={{ width: "auto" }} className="inline-flex h-8 w-8 items-center justify-center rounded border-2 border-black bg-white hover:bg-slate-50"><BarChart3 size={16} /></button>
+              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} style={{ width: "auto" }} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 shadow-sm transition hover:border-indigo-400 hover:text-indigo-700"><BarChart3 size={17} /></button>
               {showStageSummary ? (
-                <div className="absolute left-0 z-30 mt-1 w-60 rounded border-2 border-black bg-white p-2 text-sm shadow-lg">
+                <div className="absolute right-0 z-30 mt-1 w-60 rounded-lg border border-slate-300 bg-white p-2 text-sm shadow-xl">
                   <div className="mb-1 text-[11px] font-black uppercase text-slate-500">Pending by stage</div>
                   {stageSummary.map((row) => (
                     <button key={row.status} type="button" style={{ width: "100%" }} onClick={() => { if (stages.some((x) => x.value === row.status)) setActiveStage(row.status); setShowStageSummary(false); }} className="flex items-center justify-between rounded px-2 py-1.5 text-left font-bold hover:bg-indigo-50">
@@ -670,8 +685,7 @@ export function MrrApprovals() {
               ) : null}
             </div>
           ) : null}
-        </div>
-        <button type="button" onClick={() => {
+        <button type="button" title="Export Excel" style={{ width: "auto" }} onClick={() => {
           const data = filteredList.map((m) => ({
             "MRR No": m.transactionNo, "GE No": m.gateEntryNo || "", Date: String(m.date || "").slice(0, 10), Firm: getFirmName(m), Party: getSupplierName(m.supplierId),
             "Party Invoice No": m.invoiceNo || "", "Party Invoice Date": String(m.invDate || "").slice(0, 10), Type: mrrTypeLabel(m.mrrType) || "", Status: statusLabel(m.status),
@@ -682,12 +696,13 @@ export function MrrApprovals() {
           const book = XLSX.utils.book_new();
           XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(data), "Pending MRR Approvals");
           XLSX.writeFile(book, `Pending_MRR_Approvals_${activeStage.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`);
-        }} className="inline-flex items-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-slate-50"><Download size={14} /> Export Excel</button>
+        }} className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border border-emerald-600 bg-emerald-50 px-3 text-xs font-black uppercase text-emerald-800 shadow-sm transition hover:bg-emerald-100"><Download size={15} /> Excel</button>
+        </div>
       </div>
 
       {/* Stage tabs */}
       {stages.length === 0 ? <div className="rounded border-2 border-amber-500 bg-amber-50 p-4 font-bold text-amber-900">No approval access for your designation. Plant Head, Accountant, MD, CFO or CEO can approve MRRs.</div> : null}
-      <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Approval stage">
+      <div className="sticky top-0 z-20 -mx-1 flex gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Approval stage">
         {stages.map((s) => (
           <button
             key={s.value}
@@ -699,12 +714,12 @@ export function MrrApprovals() {
               setSelectedIds([]);
             }}
             className={cn(
-              "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md border-2 px-3 py-2 text-sm font-bold transition",
-              activeStage === s.value ? "border-indigo-700 bg-indigo-700 text-white" : "border-black bg-white text-black hover:bg-slate-50"
+              "inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-bold transition-all duration-200 ease-out",
+              activeStage === s.value ? "bg-indigo-600 text-white shadow-md" : "bg-transparent text-slate-700 hover:bg-white hover:shadow-sm"
             )}
           >
             {s.label}
-            <span className={cn("rounded-full px-2 text-xs font-black", activeStage === s.value ? "bg-white text-indigo-700" : "bg-slate-100 text-slate-700")}>
+            <span className={cn("rounded-full px-2 py-0.5 text-xs font-black transition-colors duration-200", activeStage === s.value ? "bg-white/90 text-indigo-700" : "bg-slate-200 text-slate-700")}>
               {counts[s.value] || 0}
             </span>
           </button>
@@ -712,7 +727,7 @@ export function MrrApprovals() {
       </div>
 
       {/* Filters */}
-      <div className="grid grid-cols-1 gap-3 rounded border border-black bg-white p-4 sm:grid-cols-2 lg:grid-cols-[minmax(240px,1.5fr)_repeat(4,minmax(140px,1fr))_auto] lg:items-center">
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 lg:grid-cols-[minmax(240px,1.5fr)_repeat(4,minmax(140px,1fr))_auto] lg:items-center">
         <div className="relative w-full">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
           <input
@@ -740,7 +755,7 @@ export function MrrApprovals() {
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 rounded border border-slate-300 bg-slate-50 px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
         {([["today", "Today"], ["7", "7 days"], ["month", "This month"]] as const).map(([k, l]) => <button key={k} type="button" onClick={() => quickRange(k)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold hover:bg-indigo-50">{l}</button>)}
         <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold"><option value="">All types</option>{Array.from(new Set(materialIn.filter((m) => approvalStatuses.includes(m.status as Stage)).map((m) => mrrTypeLabel(m.mrrType) || "-"))).sort().map((t) => <option key={t} value={t}>{t}</option>)}</select>
         <span className="text-xs font-bold text-slate-600">Value</span>
@@ -756,8 +771,8 @@ export function MrrApprovals() {
 
       {/* Bulk approval: shown once something is selected */}
       {selectedIds.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border-2 border-indigo-700 bg-indigo-50 px-3 py-2">
-          <span className="text-sm font-black text-indigo-900">{selectedIds.length} selected</span>
+        <div className="fixed bottom-4 left-1/2 z-40 flex w-[min(640px,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-white/95 px-4 py-3 shadow-2xl backdrop-blur transition-all duration-200">
+          <span className="text-sm font-black text-indigo-900"><span className="mr-1 inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-indigo-600 px-2 text-xs text-white">{selectedIds.length}</span> selected</span>
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => setSelectedIds([])} className="rounded border border-black bg-white px-3 py-1.5 text-sm font-bold hover:bg-slate-50">
               Clear
@@ -775,27 +790,27 @@ export function MrrApprovals() {
       ) : null}
 
       {/* Desktop table */}
-      <div className={cn("overflow-x-auto rounded border border-black bg-white", filteredList.length === 0 ? "block" : "hidden md:block")}>
+      <div className={cn("overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm", filteredList.length === 0 ? "block" : "hidden md:block")}>
         <table className="min-w-full border-collapse text-sm">
-          <thead className="sticky top-0 z-10 bg-slate-800 text-xs font-bold uppercase text-white">
+          <thead className="sticky top-0 z-10 bg-indigo-50 text-xs font-bold uppercase text-slate-700">
             <tr>
               <th className="w-10 border border-black px-2 py-3" aria-label="Details" />
               <th className="w-10 border border-black px-2 py-3">
-                <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="h-4 w-4 accent-indigo-600" aria-label="Select all" />
+                <input type="checkbox" checked={allSelected} onChange={toggleSelectAll} className="h-5 w-5 cursor-pointer accent-indigo-600" aria-label="Select all" />
               </th>
-              <th className="border border-black px-3 py-3 text-left">{sortHeader("MRR No", "transactionNo")}</th>
-              {show("GE No") && <th className="border border-black px-3 py-3 text-left">{sortHeader("GE No", "gateEntryNo")}</th>}
-              {show("Date") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Date", "date")}</th>}
-              {show("Age") && <th className="border border-black px-3 py-3 text-left">Age</th>}
-              {show("Firm") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Firm", "firm")}</th>}
-              {show("Party") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Party", "party")}</th>}
-              {show("Party Inv No") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Party Inv No", "invoiceNo")}</th>}
-              {show("Type") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Type", "type")}</th>}
-              {show("Status") && <th className="border border-black px-3 py-3 text-left">{sortHeader("Status", "status")}</th>}
-              {show("MRR Qty") && <th className="border border-black px-3 py-3 text-right">{sortHeader("MRR Qty", "mrrQty", "right")}</th>}
-              {show("Inv Qty") && <th className="border border-black px-3 py-3 text-right">{sortHeader("Inv Qty", "invQty", "right")}</th>}
-              {show("Item Value") && <th className="border border-black px-3 py-3 text-right">{sortHeader("Item Value", "value", "right")}</th>}
-              <th className="border border-black px-3 py-3 text-center">Actions</th>
+              <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("MRR No", "transactionNo")}</th>
+              {show("GE No") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("GE No", "gateEntryNo")}</th>}
+              {show("Date") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("Date", "date")}</th>}
+              {show("Age") && <th className="border border-slate-200 px-3 py-3 text-left">Age</th>}
+              {show("Firm") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("Firm", "firm")}</th>}
+              {show("Party") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("Party", "party")}</th>}
+              {show("Party Inv No") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("Party Inv No", "invoiceNo")}</th>}
+              {show("Type") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("Type", "type")}</th>}
+              {show("Status") && <th className="border border-slate-200 px-3 py-3 text-left">{sortHeader("Status", "status")}</th>}
+              {show("MRR Qty") && <th className="border border-slate-200 px-3 py-3 text-right">{sortHeader("MRR Qty", "mrrQty", "right")}</th>}
+              {show("Inv Qty") && <th className="border border-slate-200 px-3 py-3 text-right">{sortHeader("Inv Qty", "invQty", "right")}</th>}
+              {show("Item Value") && <th className="border border-slate-200 px-3 py-3 text-right">{sortHeader("Item Value", "value", "right")}</th>}
+              <th className="border border-slate-200 px-3 py-3 text-center">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -810,8 +825,8 @@ export function MrrApprovals() {
                 const invQty = m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0);
                 return (
                   <Fragment key={m.id}>
-                    <tr className={cn("align-middle odd:bg-white even:bg-slate-50 hover:bg-sky-50", selectedIds.includes(m.id) && "bg-indigo-50/60")}>
-                      <td className="border border-black px-2 py-2 text-center">
+                    <tr onClick={(event) => rowClickSelect(event, m.id)} className={cn("cursor-pointer align-middle transition-colors duration-150 odd:bg-white even:bg-slate-50/60 hover:bg-indigo-50/70", selectedIds.includes(m.id) && "!bg-indigo-100/80")}>
+                      <td className="border border-slate-200 px-2 py-2 text-center">
                         <button
                           type="button"
                           onClick={() => toggleExpanded(m.id)}
@@ -822,29 +837,29 @@ export function MrrApprovals() {
                           {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         </button>
                       </td>
-                      <td className="border border-black px-2 py-2 text-center">
-                        <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={() => toggleSelect(m.id)} className="h-4 w-4 accent-indigo-600" aria-label={`Select ${m.transactionNo}`} />
+                      <td className="border border-slate-200 px-2 py-2 text-center">
+                        <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={() => undefined} onClick={(event) => { event.stopPropagation(); rowClickSelect(event, m.id, true); }} className="h-5 w-5 cursor-pointer accent-indigo-600" aria-label={`Select ${m.transactionNo}`} />
                       </td>
-                      <td className="border border-black px-3 py-2 font-bold">{m.transactionNo}</td>
-                      {show("GE No") && <td className="border border-black px-3 py-2">{m.gateEntryNo || "-"}</td>}
-                      {show("Date") && <td className="border border-black px-3 py-2">{formatDate(m.date)}</td>}
-                      {show("Age") && <td className="border border-black px-3 py-2"><span className={cn("rounded px-1.5 py-0.5 text-[11px] font-black", ageDays(m) > 7 ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700")}>{ageDays(m)}d</span></td>}
-                      {show("Firm") && <td className="border border-black px-3 py-2 font-semibold">{getFirmName(m)}</td>}
-                      {show("Party") && <td className="border border-black px-3 py-2">{getSupplierName(m.supplierId)}</td>}
-                      {show("Party Inv No") && <td className="border border-black px-3 py-2 whitespace-nowrap">{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>}
-                      {show("Type") && <td className="border border-black px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>}
-                      {show("Status") && <td className="border border-black px-3 py-2"><StatusBadge status={m.status} /></td>}
-                      {show("MRR Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>}
-                      {show("Inv Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{invQty.toFixed(2)}</td>}
-                      {show("Item Value") && <td className="border border-black px-3 py-2 text-right font-black tabular-nums">{getItemValue(m).toFixed(2)}</td>}
-                      <td className="border border-black px-3 py-2">
+                      <td className="border border-slate-200 px-3 py-2 font-bold">{m.transactionNo}</td>
+                      {show("GE No") && <td className="border border-slate-200 px-3 py-2">{m.gateEntryNo || "-"}</td>}
+                      {show("Date") && <td className="border border-slate-200 px-3 py-2">{formatDate(m.date)}</td>}
+                      {show("Age") && <td className="border border-slate-200 px-3 py-2"><span className={cn("rounded px-1.5 py-0.5 text-[11px] font-black", ageDays(m) > 7 ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700")}>{ageDays(m)}d</span></td>}
+                      {show("Firm") && <td className="border border-slate-200 px-3 py-2 font-semibold">{getFirmName(m)}</td>}
+                      {show("Party") && <td className="border border-slate-200 px-3 py-2">{getSupplierName(m.supplierId)}</td>}
+                      {show("Party Inv No") && <td className="border border-slate-200 px-3 py-2 whitespace-nowrap">{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>}
+                      {show("Type") && <td className="border border-slate-200 px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>}
+                      {show("Status") && <td className="border border-slate-200 px-3 py-2"><StatusBadge status={m.status} /></td>}
+                      {show("MRR Qty") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>}
+                      {show("Inv Qty") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{invQty.toFixed(2)}</td>}
+                      {show("Item Value") && <td className="border border-slate-200 px-3 py-2 text-right font-black tabular-nums">{getItemValue(m).toFixed(2)}</td>}
+                      <td className="border border-slate-200 px-3 py-2">
                         {renderActions(m, "sm")}
                         {openRemarkId === m.id ? <div className="mt-2 min-w-[220px]">{renderRemarkBox(m)}</div> : null}
                       </td>
                     </tr>
                     {isExpanded ? (
                       <tr className="bg-slate-50">
-                        <td colSpan={15} className="border border-black px-4 py-3">{renderDetails(m)}</td>
+                        <td colSpan={15} className="border border-slate-200 px-4 py-3">{renderDetails(m)}</td>
                       </tr>
                     ) : null}
                   </Fragment>
@@ -853,11 +868,11 @@ export function MrrApprovals() {
             )}
             {filteredList.length > 0 ? (
               <tr className="bg-indigo-50 font-black">
-                <td className="border border-black px-2 py-2" colSpan={3}>TOTAL ({filteredList.length})</td>
+                <td className="border border-slate-200 px-2 py-2" colSpan={3}>TOTAL ({filteredList.length})</td>
                 {OPT_COLS.filter((c) => show(c) && !["MRR Qty", "Inv Qty", "Item Value"].includes(c)).map((c) => <td key={c} className="border border-black" />)}
-                {show("MRR Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + m.lines.reduce((s2, l) => s2 + (l.actualQty || l.qty || 0), 0), 0).toFixed(2)}</td>}
-                {show("Inv Qty") && <td className="border border-black px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + m.lines.reduce((s2, l) => s2 + (l.invoiceQty || 0), 0), 0).toFixed(2)}</td>}
-                {show("Item Value") && <td className="border border-black px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + getItemValue(m), 0).toFixed(2)}</td>}
+                {show("MRR Qty") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + m.lines.reduce((s2, l) => s2 + (l.actualQty || l.qty || 0), 0), 0).toFixed(2)}</td>}
+                {show("Inv Qty") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + m.lines.reduce((s2, l) => s2 + (l.invoiceQty || 0), 0), 0).toFixed(2)}</td>}
+                {show("Item Value") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{filteredList.reduce((a, m) => a + getItemValue(m), 0).toFixed(2)}</td>}
                 <td className="border border-black" />
               </tr>
             ) : null}
