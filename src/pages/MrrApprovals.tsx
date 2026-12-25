@@ -143,7 +143,7 @@ export function MrrApprovals() {
       .filter(m => !firmFilter || String(m.firmId || m.destinationFirmId || "") === firmFilter)
       .filter(m => !supplierFilter || getSupplierName(m.supplierId) === supplierFilter)
       .filter(m => (!fromDate || m.date >= fromDate) && (!toDate || m.date <= toDate))
-      .filter(m => !typeFilter || (mrrTypeLabel(m.mrrType) || "-") === typeFilter)
+      .filter(m => !typeFilter || (mrrTypeLabel(m.mrrType, m as any) || "-") === typeFilter)
       .filter(m => { const v = getItemValue(m); return (!minValue || v >= Number(minValue)) && (!maxValue || v <= Number(maxValue)); })
       .filter(m => !dnOnly || (m.status === "Pending Accounts" && mrrNeedsDebitNote(m)))
       .filter(m => {
@@ -151,7 +151,7 @@ export function MrrApprovals() {
         // Search box: the table columns (MRR No, GE No, Date, Firm, Party, Type, Status, MRR Qty, Inv Qty, Item Value).
         const mrrQty = m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0);
         const invQty = m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0);
-        return matchesTableSearch([m.transactionNo, m.gateEntryNo || "-", m.date, getFirmName(m), getSupplierName(m.supplierId), m.invoiceNo || "-", mrrTypeLabel(m.mrrType) || "-", statusLabel(m.status), mrrQty.toFixed(2), invQty.toFixed(2), getItemValue(m).toFixed(2)], words);
+        return matchesTableSearch([m.transactionNo, m.gateEntryNo || "-", m.date, getFirmName(m), getSupplierName(m.supplierId), m.invoiceNo || "-", mrrTypeLabel(m.mrrType, m as any) || "-", statusLabel(m.status), mrrQty.toFixed(2), invQty.toFixed(2), getItemValue(m).toFixed(2)], words);
       })
       .sort((a, b) => {
         let comparison = 0;
@@ -696,7 +696,7 @@ export function MrrApprovals() {
           autoTable(doc, {
             startY: 20,
             head: [["SL", "MRR No", "GE No", "Date", "Firm", "Party", "Party Inv No", "Type", "Status", "MRR Qty", "Inv Qty", "Item Value"]],
-            body: filteredList.map((m, i) => [i + 1, m.transactionNo || "", m.gateEntryNo || "", String(m.date || "").slice(0, 10).split("-").reverse().join("-"), getFirmName(m), getSupplierName(m.supplierId), m.invoiceNo || "", mrrTypeLabel(m.mrrType) || "", statusLabel(m.status), money(m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0)), money(m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0)), money(getItemValue(m))].map(String)),
+            body: filteredList.map((m, i) => [i + 1, m.transactionNo || "", m.gateEntryNo || "", String(m.date || "").slice(0, 10).split("-").reverse().join("-"), getFirmName(m), getSupplierName(m.supplierId), m.invoiceNo || "", mrrTypeLabel(m.mrrType, m as any) || "", statusLabel(m.status), money(m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0)), money(m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0)), money(getItemValue(m))].map(String)),
             theme: "grid", styles: { fontSize: 7, cellPadding: 1.2, lineColor: [0, 0, 0], lineWidth: 0.1 }, headStyles: { fillColor: [79, 70, 229], textColor: 255 },
             columnStyles: { 9: { halign: "right" }, 10: { halign: "right" }, 11: { halign: "right", fontStyle: "bold" } },
           });
@@ -705,7 +705,7 @@ export function MrrApprovals() {
         <button type="button" title="Export Excel" style={{ width: "auto" }} onClick={() => {
           const data = filteredList.map((m) => ({
             "MRR No": m.transactionNo, "GE No": m.gateEntryNo || "", Date: String(m.date || "").slice(0, 10), Firm: getFirmName(m), Party: getSupplierName(m.supplierId),
-            "Party Invoice No": m.invoiceNo || "", "Party Invoice Date": String(m.invDate || "").slice(0, 10), Type: mrrTypeLabel(m.mrrType) || "", Status: statusLabel(m.status),
+            "Party Invoice No": m.invoiceNo || "", "Party Invoice Date": String(m.invDate || "").slice(0, 10), Type: mrrTypeLabel(m.mrrType, m as any) || "", Status: statusLabel(m.status),
             "MRR Qty": Math.round(m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0) * 100) / 100,
             "Inv Qty": Math.round(m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0) * 100) / 100,
             "Item Value": Math.round(getItemValue(m) * 100) / 100,
@@ -774,7 +774,7 @@ export function MrrApprovals() {
 
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
         {([["today", "Today"], ["7", "7 days"], ["month", "This month"]] as const).map(([k, l]) => <button key={k} type="button" onClick={() => quickRange(k)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold hover:bg-indigo-50">{l}</button>)}
-        <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold"><option value="">All types</option>{Array.from(new Set(materialIn.filter((m) => approvalStatuses.includes(m.status as Stage)).map((m) => mrrTypeLabel(m.mrrType) || "-"))).sort().map((t) => <option key={t} value={t}>{t}</option>)}</select>
+        <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="rounded border border-slate-400 bg-white px-2 py-1 text-xs font-bold"><option value="">All types</option>{Array.from(new Set(materialIn.filter((m) => approvalStatuses.includes(m.status as Stage)).map((m) => mrrTypeLabel(m.mrrType, m as any) || "-"))).sort().map((t) => <option key={t} value={t}>{t}</option>)}</select>
         <span className="text-xs font-bold text-slate-600">Value</span>
         <input value={minValue} onChange={(e) => setMinValue(e.target.value)} inputMode="decimal" placeholder="Min" className="w-20 rounded border border-slate-400 px-2 py-1 text-xs" />
         <input value={maxValue} onChange={(e) => setMaxValue(e.target.value)} inputMode="decimal" placeholder="Max" className="w-20 rounded border border-slate-400 px-2 py-1 text-xs" />
@@ -864,7 +864,7 @@ export function MrrApprovals() {
                       {show("Firm") && <td className="border border-slate-200 px-3 py-2 font-semibold">{getFirmName(m)}</td>}
                       {show("Party") && <td className="border border-slate-200 px-3 py-2">{getSupplierName(m.supplierId)}</td>}
                       {show("Party Inv No") && <td className="border border-slate-200 px-3 py-2 whitespace-nowrap">{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>}
-                      {show("Type") && <td className="border border-slate-200 px-3 py-2">{mrrTypeLabel(m.mrrType) || "-"}</td>}
+                      {show("Type") && <td className="border border-slate-200 px-3 py-2">{mrrTypeLabel(m.mrrType, m as any) || "-"}</td>}
                       {show("Status") && <td className="border border-slate-200 px-3 py-2"><StatusBadge status={m.status} /></td>}
                       {show("MRR Qty") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{mrrQty.toFixed(2)}</td>}
                       {show("Inv Qty") && <td className="border border-slate-200 px-3 py-2 text-right tabular-nums">{invQty.toFixed(2)}</td>}
@@ -919,7 +919,7 @@ export function MrrApprovals() {
                     <StatusBadge status={m.status} />
                   </div>
                   <div className="mt-0.5 text-xs font-semibold text-slate-600">
-                    {formatDate(m.date)} · {getFirmName(m)} · {mrrTypeLabel(m.mrrType) || "-"}{m.gateEntryNo ? ` · ${m.gateEntryNo}` : ""}
+                    {formatDate(m.date)} · {getFirmName(m)} · {mrrTypeLabel(m.mrrType, m as any) || "-"}{m.gateEntryNo ? ` · ${m.gateEntryNo}` : ""}
                   </div>
                   <div className="mt-1 text-sm font-semibold">{getSupplierName(m.supplierId)}</div>
                 </div>

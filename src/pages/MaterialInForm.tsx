@@ -3079,7 +3079,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   return (
     <div className="bg-white p-6 rounded shadow-sm border border-black text-black">
       <h2 className="text-xl font-bold text-black mb-6 uppercase tracking-tight border-b border-black pb-2">
-        {isDirectService ? (editingEntry ? "Edit Expense MRR" : linkedGateEntry ? "Expense MRR" : "Expense Form") : editingEntry ? "Edit MRR" : "Material Receipt Report (MRR) Form"}
+        {isDirectService ? (editingEntry ? (String((editingEntry as any).gateEntryId || "").trim() ? "Edit Expense MRR" : "Edit Direct Service") : linkedGateEntry ? "Expense MRR" : "Direct Service") : editingEntry ? "Edit MRR" : "Material Receipt Report (MRR) Form"}
       </h2>
       <form ref={formRef} onSubmit={handleSubmit} className="flex flex-col space-y-4">
         {linkedGateEntry ? (
@@ -4229,7 +4229,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
                 <div className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
                   {[
                     ["Firm", selectedFirm?.firmName || "-"],
-                    ["MRR Type", `${mrrTypeLabel(mrrType) || "-"}${mrrSubType ? ` / ${mrrSubType}` : ""}`],
+                    ["MRR Type", `${mrrTypeLabel(mrrType, { gateEntryId: linkedGateEntry?.id || (editingEntry as any)?.gateEntryId || "" }) || "-"}${mrrSubType ? ` / ${mrrSubType}` : ""}`],
                     ["MRR Date", date ? formatDate(date) : "-"],
                     ["Supplier", getPartyName(supplierId) || "-"],
                     ["Invoice No", invoiceNo || "-"],

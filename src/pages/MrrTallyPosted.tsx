@@ -101,7 +101,7 @@ export function MrrTallyPosted() {
       return [...shortage, ...wastage];
     }
     return materialIn
-      .filter((m) => m.status === "Completed" && !hidden.includes(m.id) && ((kind === "direct") === (String(m.mrrType || "").trim() === "Direct Service")))
+      .filter((m) => m.status === "Completed" && !hidden.includes(m.id) && ((kind === "direct") === (String(m.mrrType || "").trim() === "Direct Service" && !String((m as any).gateEntryId || "").trim())))
       .map((m) => ({ ...base(m), key: m.id, posted: m.tallyTimestamp || "", remark: String(m.tallySyncRemark || ""), noteType: "", dnNo: "", dnDate: "", amount: 0, undoNote: "" as const }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, materialIn, noteMrrs, supplierName, firmName, hidden]);

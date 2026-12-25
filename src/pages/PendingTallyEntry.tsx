@@ -69,7 +69,7 @@ export function PendingTallyEntry({ directServiceOnly = false }: { directService
 
   const pendingList = useMemo(() => {
     return materialIn
-      .filter((m) => (m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv") && String(m.mrrType || "").trim().toLowerCase() !== "rejection in" && (directServiceOnly === (String(m.mrrType || "").trim() === "Direct Service")))
+      .filter((m) => (m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv") && String(m.mrrType || "").trim().toLowerCase() !== "rejection in" && (directServiceOnly === (String(m.mrrType || "").trim() === "Direct Service" && !String((m as any).gateEntryId || "").trim())))
       .filter((m) => {
         const firmName = getFirmName(m);
         const itemNames = getItemNames(m).toLowerCase();
@@ -327,7 +327,7 @@ export function PendingTallyEntry({ directServiceOnly = false }: { directService
                       ) : null}
                       <td className={`${td} font-bold`}><div className="flex items-center gap-1.5">{m.transactionNo}{isSystemAdmin ? <button type="button" onClick={() => navigate(`/material-in/form?edit=${m.id}`)} title="Edit MRR" className="rounded border border-black p-1 hover:bg-slate-100"><Pencil size={12} /></button> : null}</div></td>
                       <td className={`${td} font-semibold`}>{getFirmName(m)}</td>
-                      <td className={td}>{mrrTypeLabel(m.mrrType) || "-"}</td>
+                      <td className={td}>{mrrTypeLabel(m.mrrType, m as any) || "-"}</td>
                       <td className={td}>{formatDate(m.date)}</td>
                       <td className={td} title={getSupplierName(m.supplierId)}><div className="line-clamp-2">{getSupplierName(m.supplierId)}</div></td>
                       <td className={`${td} whitespace-nowrap`}>{m.invoiceNo || "-"}{m.invDate ? <div className="text-[10px] text-slate-500">{formatDate(String(m.invDate).slice(0, 10))}</div> : null}</td>

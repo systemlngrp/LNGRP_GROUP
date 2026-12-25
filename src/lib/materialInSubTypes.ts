@@ -22,7 +22,9 @@ export function getMaterialInSubTypeLedger(value: unknown): string {
 }
 
 /** Display name of an MRR type: "Direct Service" MRRs are shown as "Expense" (stored value unchanged). */
-export function mrrTypeLabel(mrrType?: string | null): string {
+// Owner, 25-Dec-2026: a Direct Service MRR made without a gate entry shows as "Direct Service".
+export function mrrTypeLabel(mrrType?: string | null, entry?: { gateEntryId?: string | null } | null): string {
   const value = String(mrrType || "").trim();
-  return value === "Direct Service" ? "Expense" : value;
+  if (value !== "Direct Service") return value;
+  return entry && !String(entry.gateEntryId || "").trim() ? "Direct Service" : "Expense";
 }

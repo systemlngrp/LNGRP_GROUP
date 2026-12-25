@@ -214,7 +214,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
     normalizedMaterialIn.forEach((entry) => {
       map.set(entry.id, rowSearchText([
         entry.transactionNo,
-        formatText(mrrTypeLabel(entry.mrrType)),
+        formatText(mrrTypeLabel(entry.mrrType, entry)),
         entry.date,
         getFirmName(entry),
         formatText(entry.gateEntryNo),
@@ -257,7 +257,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
     .filter((entry) => {
       const matchesSearch = matchesTableSearch(searchTextById.get(entry.id) || "", words);
 
-      if (directServiceOnly && String(entry.mrrType || "").trim() !== "Direct Service") return false;
+      if (directServiceOnly && (String(entry.mrrType || "").trim() !== "Direct Service" || String((entry as any).gateEntryId || "").trim())) return false;
       const matchesMrr = !mrrFilter || entry.transactionNo === mrrFilter;
       const matchesFirm = !firmFilter || String(entry.firmId || entry.destinationFirmId || "") === firmFilter;
       const matchesStatus = statusFilter === "All" || entry.status === statusFilter;
@@ -339,7 +339,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
 
   const excelRows = useMemo(() => filteredMaterialIn.map((entry) => ({
     "MRR No": entry.transactionNo,
-    "MRR Type": formatText(mrrTypeLabel(entry.mrrType)),
+    "MRR Type": formatText(mrrTypeLabel(entry.mrrType, entry)),
     Date: formatDate(entry.date),
     "Gate Entry No": formatText(entry.gateEntryNo),
     Supplier: getSupplierName(entry.supplierId),
@@ -571,7 +571,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
                   <React.Fragment key={entry.id}>
                   <tr className="hover:bg-slate-50 divide-x divide-black transition-colors">
                     <td className="px-4 py-3 text-sm font-bold text-black border border-black whitespace-nowrap">{getMrrNoElement(entry)}</td>
-                    <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{formatText(mrrTypeLabel(entry.mrrType))}</td>
+                    <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{formatText(mrrTypeLabel(entry.mrrType, entry))}</td>
                     <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{formatDate(entry.date)}</td>
                     <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{getFirmName(entry)}</td>
                     <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{formatText(entry.gateEntryNo)}</td>
