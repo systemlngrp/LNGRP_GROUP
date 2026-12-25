@@ -999,7 +999,7 @@ const MRR_STAGE_KEYS = ["PH", "ACCOUNTS", "MD"];
 let mrrApproverColumnsReady = false;
 // Owner, 25-Dec-2026: Hirday sees pending MRRs at every stage but cannot act.
 function mrrViewAllStages(user) {
-    return [user?.userId, user?.email, user?.name, user?.username].some((v) => String(v || "").toLowerCase().includes("hirday"));
+    return [user?.userId, user?.email, user?.name, user?.username].some((v) => String(v || "").toLowerCase().replace(/\s+/g, "").match(/hirday|hriday/));
 }
 function mrrApprovalStages(user, designation) {
     if (mrrViewAllStages(user))
