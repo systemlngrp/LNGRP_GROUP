@@ -38,8 +38,8 @@ export function MrrTallyPosted() {
   const [hidden, setHidden] = useState<string[]>([]);
   const [materialIn, , loading] = useData<MaterialIn>("material-in", [], {
     firmScope: "all",
-    endpointOverride: "/api/material-in?status=Completed",
-    storageKey: "material-in-tally-posted",
+    endpointOverride: "/api/material-in/tally-posted-light",
+    storageKey: "material-in-tally-posted-light",
   });
   // Credit / Debit Note tabs: every MRR (credit and debit notes are not "Completed" MRR postings).
   const [kind, setKind] = useState<PostedKind>("mrr");

@@ -2886,6 +2886,38 @@ function extractJsonObject(text) {
 }
 // Packing slips (reels) of one MRR, for printing reel labels from the MRR list
 // without loading the whole packing-slip table.
+// Owner, 25-Dec-2026: Tally Posted MRR page was loading every column (~17 MB).
+// This returns only the columns the page shows, lines trimmed, cached 60 s.
+let mrrTallyPostedCache = null;
+const MRR_TALLY_POSTED_COLUMNS = ["id", "transactionNo", "date", "status", "mrrType", "firmId", "firmName", "destinationFirmId", "sourceFirmId", "supplierId", "invoiceNo", "invDate", "invoiceDate", "tallyTimestamp", "tallyVoucherNo", "tallyVoucherDate", "tallySyncRemark", "totalInvoiceValue", "totalInvoiceValueAfterGst", "totalCgst", "totalSgst", "totalIgst", "roundOff", "debitNote", "debitNoteAmount", "debitNoteDate", "debitNoteRemark", "debitRemarkTally", "debitTallySync", "debitTallyTimestamp", "creditRemarkTally", "creditTallyTimestamp", "wastageDebitNote", "wastageDebitTallySync", "wastageKg", "wastageRate", "wastageValue", "lines"];
+app.get("/api/material-in/tally-posted-light", requireAuth, async (_req, res) => {
+    try {
+        if (mrrTallyPostedCache && Date.now() - mrrTallyPostedCache.at < 60_000)
+            return res.json(mrrTallyPostedCache.body);
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const database = process.env.DB_NAME || "u380633007_Inpidata";
+        const columns = await getExistingColumnNames(db, database, "material_in");
+        const selected = MRR_TALLY_POSTED_COLUMNS.filter((c) => columns.has(c));
+        const [rows] = await db.query(`SELECT ${selected.map((c) => "`" + c + "`").join(", ")} FROM \`material_in\` WHERE tallyTimestamp IS NOT NULL AND tallyTimestamp <> ''`);
+        const body = rows.map((row) => {
+            let lines = [];
+            try {
+                lines = Array.isArray(row.lines) ? row.lines : JSON.parse(String(row.lines || "[]"));
+            }
+            catch {
+                lines = [];
+            }
+            return { ...row, status: "Completed", lines: (Array.isArray(lines) ? lines : []).map((l) => ({ id: l?.id, itemId: l?.itemId, itemSource: l?.itemSource, itemName: l?.itemName, qty: l?.qty, rate: l?.rate, value: l?.value, actualValue: l?.actualValue, uom: l?.uom })) };
+        });
+        mrrTallyPostedCache = { at: Date.now(), body };
+        return res.json(body);
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.get("/api/material-in/auto-hold-preview", async (_req, res) => {
     try {
         const db = await getPool();
