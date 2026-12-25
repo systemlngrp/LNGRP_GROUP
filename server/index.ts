@@ -1037,7 +1037,12 @@ function normalizeStringArray(raw: unknown): string[] {
 // (25-Dec: MD/CMD/CEO = MD stage, CFO = Accounts), super admin (system.lngrp.in) = everything. Anyone else: none.
 const MRR_STAGE_KEYS = ["PH", "ACCOUNTS", "MD"] as const;
 let mrrApproverColumnsReady = false;
+// Owner, 25-Dec-2026: Hirday sees pending MRRs at every stage but cannot act.
+function mrrViewAllStages(user: any): boolean {
+  return [user?.userId, user?.email, user?.name, user?.username].some((v) => String(v || "").toLowerCase().includes("hirday"));
+}
 function mrrApprovalStages(user: any, designation: unknown): string[] {
+  if (mrrViewAllStages(user)) return [];
   const id = [user?.userId, user?.email].map((v) => String(v || "").trim().toLowerCase());
   if (user?.role === "Admin" && (id.includes("system.lngrp.in") || id.includes("system@lngrp.in"))) return [...MRR_STAGE_KEYS];
   const d = String(designation || "").trim().toUpperCase().replace(/\s+/g, " ");
@@ -1385,6 +1390,7 @@ app.post("/api/auth/login", async (req, res) => {
         truckId: user.truckId,
         isDriver: user.isDriver || false,
         mrrApprovalStages: mrrApprovalStages(user, (user as any).designation),
+        mrrViewAllStages: mrrViewAllStages(user),
         allowedTruckStatuses: user.allowedTruckStatuses || [],
       },
     });
@@ -1410,6 +1416,7 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
       truckId: user.truckId,
       isDriver: user.isDriver || false,
       mrrApprovalStages: mrrApprovalStages(user, (user as any).designation),
+      mrrViewAllStages: mrrViewAllStages(user),
       allowedTruckStatuses: user.allowedTruckStatuses || [],
     });
   } catch (error) {

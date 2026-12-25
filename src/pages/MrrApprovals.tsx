@@ -109,7 +109,8 @@ export function MrrApprovals() {
   };
 
   // Owner, 23-Dec-2026: tabs by designation (Plant Head / Accountant / MD, CFO, CEO = all / super admin = all).
-  const allowedKeys = (user as any)?.mrrApprovalStages as string[] | undefined;
+  const mrrViewOnly = !!(user as any)?.mrrViewAllStages;
+  const allowedKeys = mrrViewOnly ? undefined : (user as any)?.mrrApprovalStages as string[] | undefined;
   const keyOf: Record<string, string> = { "Pending PH": "PH", "Pending Accounts": "ACCOUNTS", "Pending MD": "MD" };
   const approvalStatuses: Stage[] = (["Pending PH", "Pending Accounts", "Pending MD"] as Stage[]).filter((st) => !allowedKeys || allowedKeys.includes(keyOf[st]));
   const stages: { label: string; value: Stage }[] = [
@@ -441,6 +442,7 @@ export function MrrApprovals() {
 
   // Approval buttons shared by the table row and the phone card.
   const renderActions = (m: MaterialIn, size: "sm" | "lg") => {
+    if (mrrViewOnly) return <span className="text-xs font-bold text-slate-500">View only</span>;
     const button = size === "lg" ? "h-10 w-10" : "h-8 w-8";
     const icon = size === "lg" ? 16 : 14;
     const actionable = isActionable(m);
@@ -785,7 +787,7 @@ export function MrrApprovals() {
       </div>
 
       {/* Bulk approval: shown once something is selected */}
-      {selectedIds.length > 0 ? (
+      {selectedIds.length > 0 && !mrrViewOnly ? (
         <div className="fixed bottom-4 left-1/2 z-40 flex w-[min(640px,calc(100%-2rem))] -translate-x-1/2 flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-white/95 px-4 py-3 shadow-2xl backdrop-blur transition-all duration-200">
           <span className="text-sm font-black text-indigo-900"><span className="mr-1 inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-indigo-600 px-2 text-xs text-white">{selectedIds.length}</span> selected</span>
           <div className="flex items-center gap-2">

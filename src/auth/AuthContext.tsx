@@ -13,6 +13,7 @@ export type AuthUser = {
   isDriver?: boolean;
   allowedTruckStatuses?: string[];
   mrrApprovalStages?: string[];
+  mrrViewAllStages?: boolean;
 };
 
 export type ActiveFirm = {
