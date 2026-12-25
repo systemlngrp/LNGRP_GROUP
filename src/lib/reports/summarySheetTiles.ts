@@ -477,7 +477,8 @@ export function computeSummarySheetExtras(lists: Record<string, any[]>, npdItems
     const item = orderItem(order);
     return [date, orderFirm(order), orderParty(order), item.name, item.erp, round(qty * n(order.rate))];
   };
-  const pendingPo: ExtraRecord[] = orders
+  // Owner, 25-Dec-2026: orders not yet approved (Pending PH, incl. AI orders awaiting approval) are left out.
+  const pendingPo: ExtraRecord[] = orders.filter((order: any) => String(order.status || "") !== "Pending PH")
     .map((order) => orderRecord(order, isoDateText(order.orderDate), Math.max(0, n(order.qty) - (cancelByOrder.get(String(order.id)) || 0) - (jobQtyByOrder.get(String(order.id)) || 0))))
     .filter((record) => record[5] > 0);
   const plans = (lists.plans || []).filter((plan) => !isCancelled(plan));
@@ -647,6 +648,7 @@ export function computePendingPoDetail(lists: Record<string, any[]>, npdItems: a
   const round = (value: number) => Math.round(value * 100) / 100;
   const rows: PendingPoDetailRow[] = [];
   orders.forEach((order: any) => {
+    if (String(order.status || "") === "Pending PH") return; // not approved yet (owner, 25-Dec-2026)
     const id = String(order.id);
     const cancelled = cancelByOrder.get(id) || 0;
     const inJobs = jobQtyByOrder.get(id) || 0;

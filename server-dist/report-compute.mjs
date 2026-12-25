@@ -2052,7 +2052,7 @@ function computeSummarySheetExtras(lists, npdItems) {
     const item = orderItem(order);
     return [date, orderFirm(order), orderParty(order), item.name, item.erp, round(qty * n(order.rate))];
   };
-  const pendingPo = orders.map((order) => orderRecord(order, isoDateText(order.orderDate), Math.max(0, n(order.qty) - (cancelByOrder.get(String(order.id)) || 0) - (jobQtyByOrder.get(String(order.id)) || 0)))).filter((record) => record[5] > 0);
+  const pendingPo = orders.filter((order) => String(order.status || "") !== "Pending PH").map((order) => orderRecord(order, isoDateText(order.orderDate), Math.max(0, n(order.qty) - (cancelByOrder.get(String(order.id)) || 0) - (jobQtyByOrder.get(String(order.id)) || 0)))).filter((record) => record[5] > 0);
   const plans = (lists.plans || []).filter((plan) => !isCancelled(plan));
   const plannedBySchedule = /* @__PURE__ */ new Map();
   plans.forEach((plan) => plannedBySchedule.set(String(plan.scheduleId), (plannedBySchedule.get(String(plan.scheduleId)) || 0) + Math.max(0, n(plan.plannedQty) - n(plan.canceledQty))));
@@ -2181,6 +2181,7 @@ function computePendingPoDetail(lists, npdItems) {
   const round = (value) => Math.round(value * 100) / 100;
   const rows2 = [];
   orders.forEach((order) => {
+    if (String(order.status || "") === "Pending PH") return;
     const id = String(order.id);
     const cancelled = cancelByOrder.get(id) || 0;
     const inJobs = jobQtyByOrder.get(id) || 0;
