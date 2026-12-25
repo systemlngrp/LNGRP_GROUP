@@ -5,7 +5,7 @@ import { formatDate } from "../lib/serial";
 import { cn } from "../lib/utils";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import * as XLSX from "xlsx";
-import { Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X, Building2, UserPen } from "lucide-react";
+import { BarChart3, Search, ChevronRight, ChevronDown, Download, QrCode, Check, MessageSquareText, X, Building2, UserPen } from "lucide-react";
 import { requestFirmChange, firmChangeMessage } from "../lib/firmChange";
 import { requestPartyChange, partyChangeMessage } from "../lib/partyChange";
 import { ClientPagination } from "../components/ClientPagination";
@@ -47,6 +47,8 @@ export function MrrApprovals() {
   const [settings] = useData<Setting>("settings", []);
   
   const [activeStage, setActiveStage] = useState<Stage>("All Approval");
+  // Owner, 25-Dec-2026: bar icon with the pending count per stage — only super admin (system.lngrp.in), CFO and MD.
+  const [showStageSummary, setShowStageSummary] = useState(false);
   const { user } = useAuth();
   const [dnMrr, setDnMrr] = useState<MaterialIn | null>(null);
   const dnItemName = (id: string) => materials.find((m) => m.id === id)?.name || npdItems.find((i) => i.id === id)?.name || "Unknown";
@@ -117,6 +119,12 @@ export function MrrApprovals() {
   const stageKey = stages.map((x) => x.value).join("|");
   useEffect(() => { if (stages.length && !stages.some((x) => x.value === activeStage)) setActiveStage(stages[0].value); }, [stageKey]);
 
+  const canSeeStageSummary = (() => {
+    const ids = [(user as any)?.userId, (user as any)?.email].map((v) => String(v || "").trim().toLowerCase());
+    const designation = String((user as any)?.designation || "").trim().toUpperCase();
+    return (user?.role === "Admin" && (ids.includes("system.lngrp.in") || ids.includes("system@lngrp.in"))) || designation === "CFO" || designation === "MD";
+  })();
+  const stageSummary = useMemo(() => ([["Pending PH", "Plant Head"], ["Pending Accounts", "Accounts"], ["Pending MD", "MD Approval"]] as [Stage, string][]).map(([status, label]) => ({ status, label, count: materialIn.filter((m) => m.status === status).length })), [materialIn]);
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
     stages.forEach(s => {
@@ -644,7 +652,25 @@ export function MrrApprovals() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
       {dnMrr ? <MrrDebitNoteDialog mrr={dnMrr} itemName={dnItemName} userName={String(user?.name || user?.email || "Accounts")} onClose={() => setDnMrr(null)} onSave={async (patch) => { await setMaterialIn((prev) => prev.map((x) => (x.id === dnMrr.id ? { ...x, ...patch, updateTimestamp: new Date().toISOString() } : x))); }} /> : null}
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Approvals</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Approvals</h2>
+          {canSeeStageSummary ? (
+            <div className="relative">
+              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} style={{ width: "auto" }} className="inline-flex h-8 w-8 items-center justify-center rounded border-2 border-black bg-white hover:bg-slate-50"><BarChart3 size={16} /></button>
+              {showStageSummary ? (
+                <div className="absolute left-0 z-30 mt-1 w-60 rounded border-2 border-black bg-white p-2 text-sm shadow-lg">
+                  <div className="mb-1 text-[11px] font-black uppercase text-slate-500">Pending by stage</div>
+                  {stageSummary.map((row) => (
+                    <button key={row.status} type="button" style={{ width: "100%" }} onClick={() => { if (stages.some((x) => x.value === row.status)) setActiveStage(row.status); setShowStageSummary(false); }} className="flex items-center justify-between rounded px-2 py-1.5 text-left font-bold hover:bg-indigo-50">
+                      <span>{row.label}</span><span className="tabular-nums">{row.count}</span>
+                    </button>
+                  ))}
+                  <div className="mt-1 flex items-center justify-between border-t border-black px-2 pt-1.5 font-black"><span>Total</span><span className="tabular-nums">{stageSummary.reduce((t, row) => t + row.count, 0)}</span></div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
         <button type="button" onClick={() => {
           const data = filteredList.map((m) => ({
             "MRR No": m.transactionNo, "GE No": m.gateEntryNo || "", Date: String(m.date || "").slice(0, 10), Firm: getFirmName(m), Party: getSupplierName(m.supplierId),
