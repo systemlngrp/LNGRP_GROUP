@@ -7,6 +7,7 @@ import { useData } from "../hooks/useData";
 import type { Company, DispatchPlan, LoadingSlip, Order, Truck, TruckStatusLog } from "../types";
 import { formatTruckDateTime, formatTruckDuration, normalizeTruckStatus, TRUCK_LIVE_STATUSES, TRUCK_STATUS_STYLES, truckRowColor } from "../lib/truckStatus";
 import { Select } from "../components/Select";
+import { useVehicleDocAlarms, vehicleKey } from "../lib/vehicleDocAlarms";
 import { useTableSearch } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
@@ -36,6 +37,8 @@ export function TruckStatusReport() {
   const [companies] = useData<Company>("companies", []);
   const [searchTerm, setSearchTerm] = useState("");
   const [vehicleNoFilter, setVehicleNoFilter] = useState("");
+  const docAlarms = useVehicleDocAlarms();
+  const alarmFor = (truckNo: unknown) => docAlarms.get(vehicleKey(truckNo));
   const [partyFilter, setPartyFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [copyFeedback, setCopyFeedback] = useState(false);
@@ -205,10 +208,10 @@ export function TruckStatusReport() {
     const statuses: string[] = sortedRows.map((r: any) => String(r.liveStatus || "").toUpperCase());
     autoTable(doc, {
       startY: 22 + 2 * (thh + 2) + 2,
-      head: [["Sl", "Vehicle No.", "Live Status", "Date & Time", "Party", "Duration", "Driver Name", "Driver Number"]],
+      head: [["Sl", "Vehicle No.", "Live Status", "Date & Time", "Party", "Duration", "Driver Name", "Driver Number", "Alarm"]],
       body: sortedRows.map(({ truck, liveStatus, party }: any, i: number) => [
         String(i + 1), truckLabel(truck.truckNo, truck.id), liveStatus, formatTruckDateTime(truck.statusUpdatedAt) || "-", party || "-",
-        formatTruckDuration(truck.statusUpdatedAt, now) || "-", truck.driverName || "-", truck.mobileNo || "-",
+        formatTruckDuration(truck.statusUpdatedAt, now) || "-", truck.driverName || "-", truck.mobileNo || "-", alarmFor(truck.truckNo) || (alarmFor(truck.truckNo) === "" ? "OK" : "-"),
       ]),
       theme: "grid",
       styles: { fontSize: 8, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.15, textColor: 0 },
@@ -304,6 +307,7 @@ export function TruckStatusReport() {
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
                 <span>{formatTruckDateTime(truck.statusUpdatedAt)}</span>
+                {alarmFor(truck.truckNo) ? <span className="rounded bg-red-600 px-1.5 py-0.5 font-black text-white">{alarmFor(truck.truckNo)}</span> : null}
                 <span className={`rounded px-1.5 py-0.5 font-black ${longDuration ? "bg-red-600 text-white" : "bg-slate-100 text-black"}`}>{duration}</span>
               </div>
               {party && party !== "-" ? <div className="mt-1 break-words text-xs font-bold uppercase">{party}</div> : null}
@@ -331,12 +335,13 @@ export function TruckStatusReport() {
                 <th className={TH}><SortHeader label={"Driver Name"} sortKey="driverName" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}><SortHeader label={"Driver Number"} sortKey="mobileNo" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}>GPS</th>
+                <th className={TH}>Alarm</th>
               </tr>
             </thead>
             <tbody>
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
+                  <td colSpan={9} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
                 </tr>
               ) : sortedRows.map(({ truck, liveStatus, party }) => {
                 const duration = formatTruckDuration(truck.statusUpdatedAt, now);
@@ -351,6 +356,7 @@ export function TruckStatusReport() {
                     <td className={`${TD} uppercase`}>{truck.driverName || "-"}</td>
                     <td className={`${TD} whitespace-nowrap`}>{truck.mobileNo || "-"}</td>
                     <td className={`${TD} whitespace-nowrap text-center`}>{gpsButton(truck.gpsLink)}</td>
+                    <td className={`${TD} text-center text-xs font-black ${alarmFor(truck.truckNo) ? "bg-red-600 text-white" : alarmFor(truck.truckNo) === "" ? "bg-emerald-600 text-white" : ""}`}>{alarmFor(truck.truckNo) ?? "-"}{alarmFor(truck.truckNo) === "" ? "OK" : ""}</td>
                   </tr>
                 );
               })}
