@@ -684,6 +684,22 @@ export function MrrApprovals() {
               ) : null}
             </div>
           ) : null}
+        <button type="button" title="Download PDF" style={{ width: "auto" }} onClick={async () => {
+          // Owner, 25-Dec-2026: PDF of the filtered list (same columns as the Excel).
+          const [{ default: JsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+          const doc = new JsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+          doc.setFontSize(13); doc.text(`PENDING MRR APPROVALS — ${activeStage}`, 10, 12);
+          doc.setFontSize(8); doc.text(`${filteredList.length} MRRs · Printed ${new Date().toLocaleString("en-IN")}`, 10, 17);
+          const money = (v: number) => v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+          autoTable(doc, {
+            startY: 20,
+            head: [["SL", "MRR No", "GE No", "Date", "Firm", "Party", "Party Inv No", "Type", "Status", "MRR Qty", "Inv Qty", "Item Value"]],
+            body: filteredList.map((m, i) => [i + 1, m.transactionNo || "", m.gateEntryNo || "", String(m.date || "").slice(0, 10).split("-").reverse().join("-"), getFirmName(m), getSupplierName(m.supplierId), m.invoiceNo || "", mrrTypeLabel(m.mrrType) || "", statusLabel(m.status), money(m.lines.reduce((sum, l) => sum + (l.actualQty || l.qty || 0), 0)), money(m.lines.reduce((sum, l) => sum + (l.invoiceQty || 0), 0)), money(getItemValue(m))].map(String)),
+            theme: "grid", styles: { fontSize: 7, cellPadding: 1.2, lineColor: [0, 0, 0], lineWidth: 0.1 }, headStyles: { fillColor: [79, 70, 229], textColor: 255 },
+            columnStyles: { 9: { halign: "right" }, 10: { halign: "right" }, 11: { halign: "right", fontStyle: "bold" } },
+          });
+          doc.save(`Pending_MRR_Approvals_${activeStage.replace(/\s+/g, "_")}_${new Date().toISOString().slice(0, 10)}.pdf`);
+        }} className="inline-flex h-9 shrink-0 items-center gap-2 rounded-lg border border-rose-600 bg-rose-50 px-3 text-xs font-black uppercase text-rose-700 shadow-sm transition hover:bg-rose-100"><Download size={15} /> PDF</button>
         <button type="button" title="Export Excel" style={{ width: "auto" }} onClick={() => {
           const data = filteredList.map((m) => ({
             "MRR No": m.transactionNo, "GE No": m.gateEntryNo || "", Date: String(m.date || "").slice(0, 10), Firm: getFirmName(m), Party: getSupplierName(m.supplierId),
