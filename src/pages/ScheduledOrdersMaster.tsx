@@ -56,6 +56,14 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
     storageKey: "orders-all-firms",
   });
   const [companies] = useData<Company>("companies", []);
+  // Owner, 25-Dec-2026: Scheduled By / Scheduled On (last saved by / at).
+  const [scheduleUsers] = useData<any>("users", [], { fields: ["id", "userId", "email", "name"] });
+  const scheduledByName = (value: unknown) => {
+    const v = String(value || "").trim();
+    if (!v) return "-";
+    const hit = scheduleUsers.find((u: any) => [u.id, u.userId, u.email, u.name].map((x) => String(x || "").trim().toLowerCase()).includes(v.toLowerCase()));
+    return hit?.name || v;
+  };
   const [firms] = useData<Firm>("firms", []);
   const { resolveOrderItem, itemsBySource } = useOrderItemCatalog();
   // Only the columns the totals below read (same rows, much smaller download).
@@ -578,6 +586,8 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                 <th className="px-2 py-2 border border-black text-right bg-sky-50 text-sky-800 leading-tight">
                   <SortHeader label={<><span className="block">Pend</span><span className="block">Dispatch</span></>} sortKey="pendingOrderQty" sort={sort} onToggle={toggleSort} align="right" />
                 </th>
+                <th className="px-2 py-2 border border-black text-left leading-tight">Scheduled By</th>
+                <th className="px-2 py-2 border border-black text-left leading-tight">Scheduled On</th>
                 {pendingOnly ? (
                   <th className="px-2 py-2 border border-black text-left bg-red-50 text-red-800 leading-tight">
                     <span className="block">Cancel</span>
@@ -591,7 +601,7 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                 <React.Fragment key={s.id}>
                 {groupByCompany && (idx === 0 || String(paginatedSchedules[idx - 1].companyName || "") !== String(s.companyName || "")) ? (
                   <tr className="bg-indigo-50">
-                    <td colSpan={pendingOnly ? 18 : 17} className="border border-black px-3 py-1.5 text-left text-sm font-black text-indigo-900">
+                    <td colSpan={pendingOnly ? 20 : 19} className="border border-black px-3 py-1.5 text-left text-sm font-black text-indigo-900">
                       {s.companyName || "No company"}
                       <span className="ml-3 text-xs font-bold text-slate-600">{companyGroupTotals.get(String(s.companyName || ""))?.rows || 0} schedules · Scheduled {(companyGroupTotals.get(String(s.companyName || ""))?.qty || 0).toLocaleString()} · Pending Order Qty {(companyGroupTotals.get(String(s.companyName || ""))?.pending || 0).toLocaleString()}</span>
                     </td>
@@ -630,6 +640,8 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                   <td className={`px-3 py-2 border border-black text-right font-medium ${s.pendingOrderQty > 0 ? 'text-sky-800 bg-sky-50/40' : 'text-slate-400 bg-sky-50/20'}`}>
                     {s.pendingOrderQty.toLocaleString()}
                   </td>
+                  <td className="px-3 py-2 border border-black text-left text-xs font-semibold whitespace-nowrap">{scheduledByName((s as any).updatedBy)}</td>
+                  <td className="px-3 py-2 border border-black text-left text-xs whitespace-nowrap">{(s as any).updateTimestamp ? new Date((s as any).updateTimestamp).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"}</td>
                   {pendingOnly ? (
                     <td className="px-3 py-2 border border-black bg-red-50/20 min-w-[330px]">
                       <div className="flex items-center gap-2">
@@ -666,7 +678,7 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                 </React.Fragment>
               ))}
               {detailedSchedules.length === 0 && (
-                <tr><td colSpan={pendingOnly ? 18 : 17} className="h-16" aria-label="No records" /></tr>
+                <tr><td colSpan={pendingOnly ? 20 : 19} className="h-16" aria-label="No records" /></tr>
               )}
             </tbody>
             {detailedSchedules.length > 0 && (
@@ -700,6 +712,7 @@ export function ScheduledOrdersMaster({ pendingOnly: pendingOnlyProp = false, ne
                   <td className="px-3 py-2 text-right bg-sky-50 text-sky-800">
                     {detailedSchedules.reduce((sum, s) => sum + s.pendingOrderQty, 0).toLocaleString()}
                   </td>
+                  <td className="px-3 py-2" /><td className="px-3 py-2" />
                   {pendingOnly ? <td className="px-3 py-2 bg-red-50" /> : null}
                 </tr>
               </tfoot>
