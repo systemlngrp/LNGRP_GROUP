@@ -994,18 +994,19 @@ function normalizeStringArray(raw) {
     return [];
 }
 // Owner, 23-Dec-2026: MRR approval stages by designation. PLANT HEAD = Plant Head, ACCOUNTANT = Accounts,
-// MD / CFO / CEO = every stage, super admin (system.lngrp.in) = everything. Anyone else: none.
+// (25-Dec: MD/CMD/CEO = MD stage, CFO = Accounts), super admin (system.lngrp.in) = everything. Anyone else: none.
 const MRR_STAGE_KEYS = ["PH", "ACCOUNTS", "MD"];
 function mrrApprovalStages(user, designation) {
     const id = [user?.userId, user?.email].map((v) => String(v || "").trim().toLowerCase());
     if (user?.role === "Admin" && (id.includes("system.lngrp.in") || id.includes("system@lngrp.in")))
         return [...MRR_STAGE_KEYS];
     const d = String(designation || "").trim().toUpperCase().replace(/\s+/g, " ");
-    if (["MD", "CFO", "CEO"].includes(d))
-        return [...MRR_STAGE_KEYS];
+    // Owner, 25-Dec-2026: only system.lngrp.in sees every stage. MD / CMD / CEO = MD stage only; CFO = Accounts.
+    if (["MD", "CMD", "CEO"].includes(d))
+        return ["MD"];
     if (d === "PLANT HEAD")
         return ["PH"];
-    if (d === "ACCOUNTANT" || d === "ACCOUNTS")
+    if (d === "ACCOUNTANT" || d === "ACCOUNTS" || d === "CFO")
         return ["ACCOUNTS"];
     return [];
 }
