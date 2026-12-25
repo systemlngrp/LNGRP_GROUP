@@ -670,7 +670,7 @@ export function MrrApprovals() {
         <div className="flex w-auto flex-nowrap items-center gap-2">
           {canSeeStageSummary ? (
             <div className="relative">
-              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} style={{ width: "auto" }} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-black uppercase text-white shadow-md ring-2 ring-white transition hover:scale-105 hover:shadow-lg" style={{ width: "auto", background: "linear-gradient(135deg, #7c3aed 0%, #2563eb 50%, #06b6d4 100%)" }}><BarChart3 size={17} /> Stages</button>
+              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-black uppercase text-white shadow-md ring-2 ring-white transition hover:scale-105 hover:shadow-lg" style={{ width: "auto", background: "linear-gradient(135deg, #7c3aed 0%, #2563eb 50%, #06b6d4 100%)" }}><BarChart3 size={17} /> Stages</button>
               {showStageSummary ? (
                 <div className="absolute right-0 z-30 mt-1 w-60 rounded-lg border border-slate-300 bg-white p-2 text-sm shadow-xl">
                   <div className="mb-1 text-[11px] font-black uppercase text-slate-500">Pending by stage</div>
