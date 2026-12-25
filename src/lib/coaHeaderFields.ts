@@ -144,3 +144,17 @@ export function singleCompressionObservation<T extends { parameterRows?: CoaTemp
   });
   return { ...layout, parameterRows };
 }
+
+/** Owner, 25-Dec-2026: the COA must follow the company template exactly. The template editor saves the
+ *  Standard as the box's label; older copies also carry a separate default value that could be stale
+ *  (PepsiCo: label 4-9%, default 7-10%). The label the user saved wins. */
+export function standardFromTemplateLabel<T extends { parameterRows?: CoaTemplateRow[] }>(layout: T, stdCellIds: Set<string>): T {
+  if (!layout?.parameterRows?.length || !stdCellIds.size) return layout;
+  return {
+    ...layout,
+    parameterRows: layout.parameterRows.map((row) => ({
+      ...row,
+      cells: row.cells.map((cell) => (stdCellIds.has(cell.id) && cell.kind === "input" && !cell.binding && String(cell.label || "").trim() ? { ...cell, defaultValue: String(cell.label).trim() } : cell)),
+    })),
+  };
+}
