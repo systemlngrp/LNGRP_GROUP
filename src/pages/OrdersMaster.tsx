@@ -472,36 +472,38 @@ export function OrdersMaster() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3 border-b border-black pb-3">
-        <h2 className="mr-auto text-xl font-bold uppercase tracking-tight text-black">Orders Master</h2>
-        <button type="button" onClick={() => flipView("om-tiles", setShowTiles)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50">{showTiles ? <EyeOff size={15} /> : <Eye size={15} />} Tiles</button>
-        <button type="button" onClick={() => flipView("om-filters", setShowFilters)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50">{showFilters ? <EyeOff size={15} /> : <Eye size={15} />} Filters</button>
-        <button type="button" onClick={() => void exportOrders("xlsx")} className="rounded border border-emerald-700 bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Excel</button>
-        <button type="button" onClick={() => void exportOrders("pdf")} className="rounded border border-rose-700 bg-rose-600 px-3 py-2 text-sm font-bold text-white">PDF</button>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
+        <div><h2 className="text-xl font-bold uppercase tracking-tight text-black">Orders Master</h2></div>
+        <div className="flex w-auto flex-wrap items-center gap-2">
+        <button type="button" style={{ width: "auto" }} onClick={() => flipView("om-tiles", setShowTiles)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50">{showTiles ? <EyeOff size={15} /> : <Eye size={15} />} Tiles</button>
+        <button type="button" style={{ width: "auto" }} onClick={() => flipView("om-filters", setShowFilters)} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold text-black hover:bg-slate-50">{showFilters ? <EyeOff size={15} /> : <Eye size={15} />} Filters</button>
+        <button type="button" style={{ width: "auto" }} onClick={() => void exportOrders("xlsx")} className="rounded border border-emerald-700 bg-emerald-600 px-3 py-2 text-sm font-bold text-white">Excel</button>
+        <button type="button" style={{ width: "auto" }} onClick={() => void exportOrders("pdf")} className="rounded border border-rose-700 bg-rose-600 px-3 py-2 text-sm font-bold text-white">PDF</button>
         <button
-          onClick={() => navigate("/orders/form")}
+          style={{ width: "auto" }} onClick={() => navigate("/orders/form")}
           className="flex items-center gap-2 rounded bg-indigo-600 px-3 py-2 text-sm font-bold whitespace-nowrap text-white shadow transition hover:bg-indigo-700"
         >
           <Plus size={18} /> New Order
         </button>
+        </div>
       </div>
 
       {showTiles && <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <div className="rounded-lg border-2 border-black bg-indigo-50 p-3 text-indigo-900">
           <div className="text-[11px] font-black uppercase">Orders</div>
-          <div className="text-xl font-black tabular-nums">{summary.totalOrders}</div>
+          <div className="text-xl font-black tabular-nums">{Number(summary.totalOrders || 0).toLocaleString("en-IN")}</div>
         </div>
         <div className="rounded-lg border-2 border-black bg-emerald-50 p-3 text-emerald-900">
           <div className="text-[11px] font-black uppercase">Order Value</div>
-          <div className="text-xl font-black tabular-nums">{formatAmount(summary.orderValue)}</div>
+          <div className="text-xl font-black tabular-nums">₹ {Math.round(Number(summary.orderValue || 0)).toLocaleString("en-IN")}</div>
         </div>
         <div className="rounded-lg border-2 border-black bg-rose-50 p-3 text-rose-900">
           <div className="text-[11px] font-black uppercase">Pending Order Quantity</div>
-          <div className="text-xl font-black tabular-nums">{formatAmount(summary.pendingQuantity)}</div>
+          <div className="text-xl font-black tabular-nums">{Math.round(Number(summary.pendingQuantity || 0)).toLocaleString("en-IN")}</div>
         </div>
         <div className="rounded-lg border-2 border-black bg-purple-50 p-3 text-purple-900">
           <div className="text-[11px] font-black uppercase">Pending Order Value</div>
-          <div className="text-xl font-black tabular-nums">{formatAmount(summary.pendingValue)}</div>
+          <div className="text-xl font-black tabular-nums">₹ {Math.round(Number(summary.pendingValue || 0)).toLocaleString("en-IN")}</div>
         </div>
       </div>}
 
