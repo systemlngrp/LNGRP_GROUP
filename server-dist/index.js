@@ -2920,7 +2920,8 @@ app.get("/api/material-in/tally-posted-light", requireAuth, async (_req, res) =>
 });
 // Owner, 25-Dec-2026: Truck › Vehicle Docs reads the "Vehicle Doc." tab of the
 // Vehicle Tracking sheet (public CSV, read-only), cached 10 minutes.
-const VEHICLE_DOC_SHEET = "https://docs.google.com/spreadsheets/d/1gZBWU6A0bnZyK50yjM3QsmOFRf7h1aifoSWY5AY1Fug/gviz/tq?tqx=out:csv&sheet=Vehicle%20Doc.";
+// export (not gviz): gviz drops tyre numbers that mix letters and digits.
+const VEHICLE_DOC_SHEET = "https://docs.google.com/spreadsheets/d/1gZBWU6A0bnZyK50yjM3QsmOFRf7h1aifoSWY5AY1Fug/export?format=csv&gid=567822652";
 function parseCsvRows(text) {
     const out = [];
     let row = [];
@@ -2971,7 +2972,7 @@ async function ensureVehicleDocTables(db) {
     if (Number(cnt[0]?.c || 0) === 0) {
         const r = await fetch(VEHICLE_DOC_SHEET);
         if (r.ok) {
-            const rows = parseCsvRows(await r.text()).slice(1).filter((c) => String(c[0] || "").trim());
+            const rows = parseCsvRows(await r.text()).slice(2).filter((c) => String(c[0] || "").trim());
             const now = new Date().toISOString();
             for (const c of rows) {
                 const t = (k) => String(c[k] || "").trim();
@@ -3013,6 +3014,31 @@ app.post("/api/vehicle-docs/cell", requireAuth, async (req, res) => {
         await ensureVehicleDocTables(db);
         await db.query("UPDATE `vehicle_docs` SET `" + field + "` = ?, updatedBy = ?, updateTimestamp = ? WHERE vehicleNo = ?", [value, String(user.name || user.email || "User"), new Date().toISOString(), vehicleNo]);
         return res.json({ ok: true });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/vehicle-docs/reimport-tyres", requireAuth, async (req, res) => {
+    try {
+        const user = await getRequestUser(req);
+        if (!user || user.role !== "Admin")
+            return res.status(403).json({ error: "Admin only" });
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        const r = await fetch(VEHICLE_DOC_SHEET);
+        if (!r.ok)
+            return res.status(502).json({ error: `Sheet not reachable (${r.status})` });
+        const rows = parseCsvRows(await r.text()).slice(2).filter((c) => String(c[0] || "").trim());
+        let n = 0;
+        for (const c of rows) {
+            const t = (k) => String(c[k] || "").trim();
+            const [u] = await db.query("UPDATE `vehicle_docs` SET tyreFrontLeft = ?, tyreFrontRight = ?, tyreBackLeft1 = ?, tyreBackLeft2 = ?, tyreBackRight1 = ?, tyreBackRight2 = ?, tyreStepney = ? WHERE vehicleNo = ?", [t(30), t(31), t(32), t(33), t(34), t(35), t(36), t(0)]);
+            n += Number(u.affectedRows || 0);
+        }
+        return res.json({ ok: true, updated: n });
     }
     catch (error) {
         return res.status(500).json({ error: error.message });

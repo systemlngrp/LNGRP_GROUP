@@ -152,12 +152,12 @@ export function VehicleDocs() {
                   <td className="sticky left-0 z-10 border border-black bg-emerald-50 px-3 py-2 font-black whitespace-nowrap">{r.vehicleNo}</td>
                   <td className={`border border-black px-3 py-2 text-center text-xs font-black ${alarms.length ? "bg-red-600 text-white" : "bg-emerald-600 text-white"}`}>{alarms.join(" ") || "OK"}</td>
                   {docs.map((d) => [
-                    <td key={d.key + "d"} className={`${TD} font-bold ${dateCls(d.days, d.ad)} ${canEdit ? "cursor-pointer" : ""}`} onClick={() => { if (canEdit && !isEditing(r.vehicleNo, d.key)) setEditing({ v: r.vehicleNo, f: d.key, value: toIso(r[d.key] || "") }); }}>
+                    <td key={d.key + "d"} className={`${TD} min-w-[140px] font-bold ${dateCls(d.days, d.ad)} ${canEdit ? "cursor-pointer" : ""}`} onClick={() => { if (canEdit && !isEditing(r.vehicleNo, d.key)) setEditing({ v: r.vehicleNo, f: d.key, value: toIso(r[d.key] || "") }); }}>
                       {isEditing(r.vehicleNo, d.key) && editing ? (
                         <input type="date" autoFocus value={editing.value} onChange={(e) => setEditing({ ...editing, value: e.target.value })}
                           onBlur={() => void saveCell(r.vehicleNo, d.key, fromIso(editing.value))}
                           onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditing(null); }}
-                          className="rounded border border-black px-1 py-0.5 text-sm text-black" />
+                          className="w-full min-w-0 rounded border border-black px-0.5 py-0.5 text-xs text-black" />
                       ) : fmt(d.exp)}
                     </td>,
                     <td key={d.key + "l"} className={`${TD} bg-amber-50 font-bold tabular-nums`}>{d.days === null ? "-" : d.days.toLocaleString("en-IN")}</td>,
