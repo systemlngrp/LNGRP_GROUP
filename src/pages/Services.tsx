@@ -9,7 +9,9 @@ import { Service } from "../types";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 
-export function Services() {
+export function Services({ kind = "Expense" }: { kind?: "Expense" | "Service" } = {}) {
+  const isServiceKind = kind === "Service";
+  const kindOf = (s: any) => (String(s?.kind || "") === "Service" ? "Service" : "Expense");
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const [services, setServices] = useData<Service>("services", []);
@@ -25,9 +27,9 @@ export function Services() {
   const filteredServices = useMemo(
     () =>
       [...services]
-        .filter((service) => (!activeFilter || (service.active || "Yes") === activeFilter) && matchesTableSearch([service.name, service.active || "Yes"], searchWords(searchTerm)))
+        .filter((service) => kindOf(service) === kind && (!activeFilter || (service.active || "Yes") === activeFilter) && matchesTableSearch([service.name, service.active || "Yes"], searchWords(searchTerm)))
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [searchTerm, services, activeFilter]
+    [searchTerm, services, activeFilter, kind]
   );
   const { sorted: sortedServices, sort, toggle: toggleSort } = useTableSort(filteredServices, (row, key) => (key === "active" ? row.active || "Yes" : row.name));
 
@@ -76,6 +78,7 @@ export function Services() {
         name: normalizedName,
         active,
         gstClaimable,
+        kind,
         updatedBy: "System User",
         updateTimestamp: timestamp,
       };
@@ -127,13 +130,13 @@ export function Services() {
         </div>
       ) : (
         <>
-          <MasterHeader title="Expenses Master" addLabel="Add Expense" onAdd={openCreate} />
+          <MasterHeader title={isServiceKind ? "Service Master" : "Expenses Master"} addLabel={isServiceKind ? "Add Service" : "Add Expense"} onAdd={openCreate} />
 
           <ReportFilterBox search={searchTerm} onSearch={setSearchTerm} hasFilters={Boolean(searchTerm.trim() || activeFilter)} onClear={() => { setSearchTerm(""); setActiveFilter(""); }}>
             <SelectFilter label="Active" value={activeFilter} onChange={setActiveFilter} options={[{ value: "Yes", label: "Yes" }, { value: "No", label: "No" }]} />
           </ReportFilterBox>
 
-          <div className="text-xs font-bold text-slate-700">{filteredServices.length.toLocaleString()} {filteredServices.length === 1 ? "expense" : "expenses"}</div>
+          <div className="text-xs font-bold text-slate-700">{filteredServices.length.toLocaleString()} {isServiceKind ? (filteredServices.length === 1 ? "service" : "services") : (filteredServices.length === 1 ? "expense" : "expenses")}</div>
 
           <div className="overflow-x-auto rounded border border-black bg-white">
             <table className="w-full border-collapse">

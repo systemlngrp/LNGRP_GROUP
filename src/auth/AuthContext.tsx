@@ -203,6 +203,7 @@ const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   "/material-movement/reel-return/qr": ["/material-movement/reel-return", "/material-movement/return", "/production/pending-material-return"],
   "/material-in/form": ["/material-receipt/pending-mrr", "/material-in/item-master", "/material-in/master"],
   "/material-in/direct-service": ["/material-in/form", "/material-receipt/pending-mrr"],
+  "/masters/service-master": ["/masters/services"],
   "/material-in/direct-service-master": ["/material-in/master", "/material-in/form", "/material-receipt/pending-mrr"],
   "/gate-entry/form": ["/gate-entry/master", "/gate-pass/pending-returnable"],
   "/gate-pass/form": ["/gate-pass/master"],

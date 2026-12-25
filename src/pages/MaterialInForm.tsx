@@ -469,9 +469,11 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     () =>
       services
         .filter((service) => service.active !== "No")
+        // 25-Dec-2026: standalone Direct Service uses Service Master; gate-entry Expense MRR uses Expenses.
+        .filter((service) => !isDirectService || (String((service as any).kind || "") === "Service") === !linkedGateEntry)
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((service) => ({ value: service.id, label: service.name })),
-    [services]
+    [services, isDirectService, linkedGateEntry]
   );
 
   const activeItemOptions = isServiceReturn || isDirectService ? serviceOptions : materialOptions;
@@ -480,7 +482,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const saveNewService = async () => {
     const name = newServiceName.trim().replace(/\s+/g, " ");
     if (!name) return;
-    const existing = services.find((service) => service.name.trim().toLowerCase() === name.toLowerCase());
+    const newKind = isDirectService && !linkedGateEntry ? "Service" : "Expense";
+    const existing = services.find((service) => service.name.trim().toLowerCase() === name.toLowerCase() && (String((service as any).kind || "") === "Service" ? "Service" : "Expense") === newKind);
     if (existing) {
       if (existing.active === "No") { alert(`"${existing.name}" already exists but is inactive. Activate it in Masters → Expenses.`); return; }
       setCurrentItemId(existing.id);
@@ -490,7 +493,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     }
     setSavingNewService(true);
     try {
-      const service: Service = { id: crypto.randomUUID(), name, active: "Yes", updatedBy: String(user?.name || user?.userId || "System User"), updateTimestamp: new Date().toISOString() };
+      const service: Service = { id: crypto.randomUUID(), name, kind: newKind, active: "Yes", updatedBy: String(user?.name || user?.userId || "System User"), updateTimestamp: new Date().toISOString() };
       await setServices([service, ...services]);
       setCurrentItemId(service.id);
       setNewServiceOpen(false);

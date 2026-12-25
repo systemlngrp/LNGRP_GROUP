@@ -5128,6 +5128,11 @@ async function ensureInterFirmSchema(db, database) {
         await ensureColumnExists(db, database, "services", "gstClaimable", "VARCHAR(5) NULL");
     }
     catch { }
+    // Owner, 25-Dec-2026: same table holds Expenses (kind blank/Expense) and Service Master (kind Service).
+    try {
+        await ensureColumnExists(db, database, "services", "kind", "VARCHAR(20) NULL");
+    }
+    catch { }
     // How a reel issue was made: MANUAL (Manual Reel Issue form) or QR (QR scan).
     try {
         await ensureColumnExists(db, database, "material_issues", "issueMethod", "VARCHAR(20)");

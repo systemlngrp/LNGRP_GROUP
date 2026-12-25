@@ -2001,6 +2001,7 @@ export interface GatePass {
 }
 
 export interface Service {
+  kind?: "Expense" | "Service" | string;
   id: string;
   name: string;
   active?: "Yes" | "No";

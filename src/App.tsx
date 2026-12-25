@@ -409,6 +409,7 @@ export default function App() {
           <Route path="masters/plate-item-master" element={<PlateItemMaster />} />
           <Route path="masters/users" element={<Users />} />
           <Route path="masters/services" element={<Services />} />
+          <Route path="masters/service-master" element={<Services key="service-master" kind="Service" />} />
           <Route path="masters/whatsapp" element={<WhatsappMaster />} />
           <Route path="masters/settings" element={<SettingsPage />} />
           <Route path="masters/firms" element={<FirmMaster />} />
