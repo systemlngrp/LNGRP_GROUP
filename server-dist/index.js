@@ -2921,7 +2921,6 @@ app.get("/api/material-in/tally-posted-light", requireAuth, async (_req, res) =>
 // Owner, 25-Dec-2026: Truck › Vehicle Docs reads the "Vehicle Doc." tab of the
 // Vehicle Tracking sheet (public CSV, read-only), cached 10 minutes.
 const VEHICLE_DOC_SHEET = "https://docs.google.com/spreadsheets/d/1gZBWU6A0bnZyK50yjM3QsmOFRf7h1aifoSWY5AY1Fug/gviz/tq?tqx=out:csv&sheet=Vehicle%20Doc.";
-let vehicleDocCache = null;
 function parseCsvRows(text) {
     const out = [];
     let row = [];
@@ -2962,18 +2961,78 @@ function parseCsvRows(text) {
     }
     return out;
 }
+// Data lives in the app (copied once from the sheet); admins edit cells and alarm days.
+const VEHICLE_DOC_FIELDS = ["pollution", "insurance", "permit", "tax", "fitness", "tyreFrontLeft", "tyreFrontRight", "tyreBackLeft1", "tyreBackLeft2", "tyreBackRight1", "tyreBackRight2", "tyreStepney"];
+const VEHICLE_DOC_KINDS = ["pollution", "insurance", "permit", "tax", "fitness"];
+async function ensureVehicleDocTables(db) {
+    await db.query("CREATE TABLE IF NOT EXISTS `vehicle_docs` (`vehicleNo` VARCHAR(40) PRIMARY KEY, " + VEHICLE_DOC_FIELDS.map((f) => "`" + f + "` VARCHAR(60)").join(", ") + ", `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(64))");
+    await db.query("CREATE TABLE IF NOT EXISTS `vehicle_doc_alarm_days` (`kind` VARCHAR(20) PRIMARY KEY, `days` INT NOT NULL DEFAULT 15)");
+    const [cnt] = await db.query("SELECT COUNT(*) AS c FROM `vehicle_docs`");
+    if (Number(cnt[0]?.c || 0) === 0) {
+        const r = await fetch(VEHICLE_DOC_SHEET);
+        if (r.ok) {
+            const rows = parseCsvRows(await r.text()).slice(1).filter((c) => String(c[0] || "").trim());
+            const now = new Date().toISOString();
+            for (const c of rows) {
+                const t = (k) => String(c[k] || "").trim();
+                await db.query("INSERT IGNORE INTO `vehicle_docs` (vehicleNo, " + VEHICLE_DOC_FIELDS.join(", ") + ", updatedBy, updateTimestamp) VALUES (" + Array(VEHICLE_DOC_FIELDS.length + 3).fill("?").join(", ") + ")", [t(0), t(3), t(8), t(13), t(18), t(23), t(30), t(31), t(32), t(33), t(34), t(35), t(36), "Sheet import", now]);
+            }
+        }
+    }
+}
 app.get("/api/vehicle-docs", requireAuth, async (_req, res) => {
     try {
-        if (vehicleDocCache && Date.now() - vehicleDocCache.at < 600_000)
-            return res.json(vehicleDocCache.rows);
-        const r = await fetch(VEHICLE_DOC_SHEET);
-        if (!r.ok)
-            return res.status(502).json({ error: `Sheet not reachable (${r.status})` });
-        const rows = parseCsvRows(await r.text()).slice(1)
-            .filter((c) => String(c[0] || "").trim())
-            .map((c) => ({ vehicleNo: String(c[0]).trim(), pollution: String(c[3] || "").trim(), insurance: String(c[8] || "").trim(), permit: String(c[13] || "").trim(), tax: String(c[18] || "").trim(), fitness: String(c[23] || "").trim(), tyres: c.slice(30).map((x) => String(x || "").trim()).filter(Boolean) }));
-        vehicleDocCache = { at: Date.now(), rows };
-        return res.json(rows);
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        const [rows] = await db.query("SELECT * FROM `vehicle_docs` ORDER BY vehicleNo");
+        const [ad] = await db.query("SELECT kind, days FROM `vehicle_doc_alarm_days`");
+        const alarmDays = Object.fromEntries(VEHICLE_DOC_KINDS.map((k) => [k, 15]));
+        for (const a of ad)
+            alarmDays[String(a.kind)] = Number(a.days);
+        return res.json({ rows, alarmDays });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/vehicle-docs/cell", requireAuth, async (req, res) => {
+    try {
+        const user = await getRequestUser(req);
+        if (!user || user.role !== "Admin")
+            return res.status(403).json({ error: "Admin only" });
+        const vehicleNo = String(req.body?.vehicleNo || "").trim();
+        const field = String(req.body?.field || "");
+        const value = String(req.body?.value ?? "").trim().slice(0, 60);
+        if (!vehicleNo || !VEHICLE_DOC_FIELDS.includes(field))
+            return res.status(400).json({ error: "Bad cell" });
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        await db.query("UPDATE `vehicle_docs` SET `" + field + "` = ?, updatedBy = ?, updateTimestamp = ? WHERE vehicleNo = ?", [value, String(user.name || user.email || "User"), new Date().toISOString(), vehicleNo]);
+        return res.json({ ok: true });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/vehicle-docs/alarm-days", requireAuth, async (req, res) => {
+    try {
+        const user = await getRequestUser(req);
+        if (!user || user.role !== "Admin")
+            return res.status(403).json({ error: "Admin only" });
+        const kind = String(req.body?.kind || "");
+        const days = Math.round(Number(req.body?.days));
+        if (!VEHICLE_DOC_KINDS.includes(kind) || !Number.isFinite(days) || days < 0 || days > 365)
+            return res.status(400).json({ error: "Days must be 0 to 365" });
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        await db.query("REPLACE INTO `vehicle_doc_alarm_days` (kind, days) VALUES (?, ?)", [kind, days]);
+        return res.json({ ok: true });
     }
     catch (error) {
         return res.status(500).json({ error: error.message });
