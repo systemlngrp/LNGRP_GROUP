@@ -596,6 +596,13 @@ function fillObservationsFromMaster(layout: CoaTemplateLayout, values: Record<st
           return String(low <= high ? low + Math.floor(Math.random() * (high - low + 1)) : value);
         }).join(" / ");
       }
+      // Owner, 25-Dec-2026: Composite GSM observation = random whole grams within Standard ± 10,
+      // chosen once when the COA is first filled (no longer the Boardline / PDI reading).
+      if (parameter.code === "COMP_GSM") {
+        if (index !== 0) return "";
+        const base = Number.parseFloat(String(stdText).replace(/,/g, "").match(/\d+(?:\.\d+)?/)?.[0] || "");
+        if (Number.isFinite(base) && base > 0) { const low = Math.round(base) - 10, high = Math.round(base) + 10; return String(low + Math.floor(Math.random() * (high - low + 1))); }
+      }
       if (fluteFixed) return index === 0 ? fluteFixed.observation : "";
       // Fixed-source standard with "Same as standard": the observation is the standard, whatever the template cell says.
       if ((parameter.standardBinding || forcedFluteStd) && "standard" in spec) return index === 0 ? stdText : "";
