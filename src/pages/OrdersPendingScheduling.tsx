@@ -5,7 +5,7 @@ import { cancelOrderQty } from "../lib/scheduleCancel";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { Firm, Order, OrderSchedule } from "../types";
-import { Trash2, Search, Plus, X } from "lucide-react";
+import { Eye, EyeOff, Trash2, Search, Plus, X } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { formatDate } from "../lib/utils";
@@ -32,6 +32,10 @@ export function OrdersPendingScheduling() {
   const [itemFilter, setItemFilter] = useState('');
   const [scheduledFilter, setScheduledFilter] = useState<"" | "never" | "partly">('');
   const [groupByCompany, setGroupByCompany] = useState(false);
+  // Owner, 25-Dec-2026: tiles + Tiles / Filters show-hide (remembered).
+  const [showTiles, setShowTiles] = useState(() => { try { return localStorage.getItem("ps-tiles") !== "0"; } catch { return true; } });
+  const [showFilters, setShowFilters] = useState(() => { try { return localStorage.getItem("ps-filters") !== "0"; } catch { return true; } });
+  const flipView = (key: string, set: (f: (v: boolean) => boolean) => void) => set((v) => { try { localStorage.setItem(key, v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   // Owner, 23-Dec-2026: company groups by Total Amount (high to low) or A-Z.
   const [groupByAmount, setGroupByAmount] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -157,6 +161,7 @@ export function OrdersPendingScheduling() {
       })
       .map(({ row }) => row);
   }, [groupByCompany, groupByAmount, sortedPending]);
+  const psTiles = useMemo(() => ({ orders: sortedPending.length, companies: new Set(sortedPending.map((row) => String(row.companyName || ""))).size, pending: sortedPending.reduce((t, row) => t + row.pendingQty, 0), amount: sortedPending.reduce((t, row) => t + amountOf(row), 0) }), [sortedPending]);
   const companyTotals = useMemo(() => {
     const totals = new Map<string, { orders: number; pending: number; amount: number }>();
     sortedPending.forEach((row) => {
@@ -500,11 +505,26 @@ export function OrdersPendingScheduling() {
 
   return (
     <div className="space-y-4">
-      <div className="border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Scheduling</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
+        <div><h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Scheduling</h2></div>
+        <div className="flex w-auto flex-nowrap items-center gap-2">
+          <button type="button" style={{ width: "auto" }} onClick={() => flipView("ps-tiles", setShowTiles)} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-black bg-white px-3 py-2 text-sm font-bold hover:bg-slate-50">{showTiles ? <EyeOff size={15} /> : <Eye size={15} />} Tiles</button>
+          <button type="button" style={{ width: "auto" }} onClick={() => flipView("ps-filters", setShowFilters)} className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-black bg-white px-3 py-2 text-sm font-bold hover:bg-slate-50">{showFilters ? <EyeOff size={15} /> : <Eye size={15} />} Filters</button>
+        </div>
       </div>
 
-      <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
+      {showTiles ? (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          {[
+            ["Orders", psTiles.orders.toLocaleString("en-IN"), "bg-indigo-50 text-indigo-900"],
+            ["Companies", psTiles.companies.toLocaleString("en-IN"), "bg-sky-50 text-sky-900"],
+            ["Pending Qty", psTiles.pending.toLocaleString("en-IN"), "bg-amber-50 text-amber-900"],
+            ["Total Amount", `₹ ${formatAmountInr(psTiles.amount)}`, "bg-emerald-50 text-emerald-900"],
+          ].map(([label, value, tone]) => <div key={label} className={`rounded-lg border-2 border-black p-3 ${tone}`}><div className="text-[11px] font-black uppercase">{label}</div><div className="text-xl font-black tabular-nums">{value}</div></div>)}
+        </div>
+      ) : null}
+
+      {showFilters && <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">
         <div className="relative w-full">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
           <input
@@ -534,7 +554,7 @@ export function OrdersPendingScheduling() {
           ) : null}
           <button type="button" data-mf-apply="true" className="h-[34px] rounded border-2 border-indigo-700 bg-indigo-700 px-4 text-xs font-bold text-white md:hidden">Apply</button>
         </div>
-      </div>
+      </div>}
 
       <div className="space-y-4">
         <div className="overflow-x-auto rounded border border-black bg-white">
