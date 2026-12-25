@@ -426,7 +426,7 @@ export function MrrApprovals() {
 
   const isActionable = (mrr: MaterialIn) => ACTIONABLE_STATUSES.includes(mrr.status || "");
   const filtersActive = Boolean(typeFilter || minValue || maxValue || dnOnly) || Boolean(searchTerm || firmFilter || supplierFilter || fromDate || toDate);
-  const pagination = useClientPagination(filteredList, 25);
+  const pagination = useClientPagination(filteredList, 50);
   const { setPage } = pagination;
   // Any stage, search or filter change starts again from page 1.
   useEffect(() => {
@@ -666,12 +666,11 @@ export function MrrApprovals() {
       {dnMrr ? <MrrDebitNoteDialog mrr={dnMrr} itemName={dnItemName} userName={String(user?.name || user?.email || "Accounts")} onClose={() => setDnMrr(null)} onSave={async (patch) => { await setMaterialIn((prev) => prev.map((x) => (x.id === dnMrr.id ? { ...x, ...patch, updateTimestamp: new Date().toISOString() } : x))); }} /> : null}
         <div>
           <h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending MRR Approvals</h2>
-          <div className="text-xs font-semibold text-slate-500">Approve material receipts stage by stage · click a row to select it, Shift+click for a range</div>
         </div>
         <div className="flex w-auto flex-nowrap items-center gap-2">
           {canSeeStageSummary ? (
             <div className="relative">
-              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} style={{ width: "auto" }} className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 shadow-sm transition hover:border-indigo-400 hover:text-indigo-700"><BarChart3 size={17} /></button>
+              <button type="button" title="Pending count by stage" onClick={() => setShowStageSummary((v) => !v)} style={{ width: "auto" }} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-black uppercase text-white shadow-md ring-2 ring-white transition hover:scale-105 hover:shadow-lg" style={{ width: "auto", background: "linear-gradient(135deg, #7c3aed 0%, #2563eb 50%, #06b6d4 100%)" }}><BarChart3 size={17} /> Stages</button>
               {showStageSummary ? (
                 <div className="absolute right-0 z-30 mt-1 w-60 rounded-lg border border-slate-300 bg-white p-2 text-sm shadow-xl">
                   <div className="mb-1 text-[11px] font-black uppercase text-slate-500">Pending by stage</div>
