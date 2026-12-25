@@ -1042,9 +1042,10 @@ function mrrApprovalStages(user: any, designation: unknown): string[] {
   if (user?.role === "Admin" && (id.includes("system.lngrp.in") || id.includes("system@lngrp.in"))) return [...MRR_STAGE_KEYS];
   const d = String(designation || "").trim().toUpperCase().replace(/\s+/g, " ");
   // Owner, 25-Dec-2026: only system.lngrp.in sees every stage. MD / CMD / CEO = MD stage only; CFO = Accounts.
+  if (d === "CFO") return [...MRR_STAGE_KEYS]; // 25-Dec-2026: CFO sees every stage
   if (["MD", "CMD", "CEO"].includes(d)) return ["MD"];
   if (d === "PLANT HEAD") return ["PH"];
-  if (d === "ACCOUNTANT" || d === "ACCOUNTS" || d === "CFO") return ["ACCOUNTS"];
+  if (d === "ACCOUNTANT" || d === "ACCOUNTS") return ["ACCOUNTS"];
   return [];
 }
 
