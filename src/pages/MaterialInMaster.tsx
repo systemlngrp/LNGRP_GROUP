@@ -138,7 +138,8 @@ export function MaterialInMaster() {
   const formatText = (value?: string | number) => String(value || "").trim() || "-";
   const getGstTotal = (entry: MaterialIn) => Number(entry.totalCgst || 0) + Number(entry.totalSgst || 0) + Number(entry.totalIgst || 0);
   const getExpenseGstTotal = (entry: MaterialIn) => Number(entry.expenseCGST || 0) + Number(entry.expenseSGST || 0) + Number(entry.expenseIGST || 0);
-  const getApprovalText = (timestamp?: string, user?: string) => [timestamp ? formatDate(timestamp) : "", user || ""].filter(Boolean).join(" / ") || "-";
+  // Owner, 25-Dec-2026: approver name (saved by the server) + email + time.
+  const getApprovalText = (timestamp?: string, user?: string, name?: string) => [timestamp ? formatDate(timestamp) : "", name && user ? `${name} (${user})` : name || user || ""].filter(Boolean).join(" / ") || "-";
   const toggleItemRow = (id: string) => {
     setExpandedItemRows((prev) => {
       const next = new Set(prev);
@@ -221,10 +222,10 @@ export function MaterialInMaster() {
         formatText(entry.invoiceNo),
         entry.invDate,
         entry.status,
-        getApprovalText(entry.phTimestamp, entry.phEmailId),
-        getApprovalText(entry.accTimestamp, entry.accEmailId),
+        getApprovalText(entry.phTimestamp, entry.phEmailId, (entry as any).phApprovedBy),
+        getApprovalText(entry.accTimestamp, entry.accEmailId, (entry as any).accApprovedBy),
         formatText(entry.accounts_remark),
-        getApprovalText(entry.mdTimestamp, entry.mdEmailId),
+        getApprovalText(entry.mdTimestamp, entry.mdEmailId, (entry as any).mdApprovedBy),
         formatText(entry.md_approval_remark),
         entry.tallyTimestamp,
         formatText(entry.tallySyncRemark),
@@ -294,9 +295,9 @@ export function MaterialInMaster() {
         case "invoiceNo": return entry.invoiceNo;
         case "invDate": return entry.invDate;
         case "status": return entry.status;
-        case "ph": return getApprovalText(entry.phTimestamp, entry.phEmailId);
-        case "accounts": return getApprovalText(entry.accTimestamp, entry.accEmailId);
-        case "md": return getApprovalText(entry.mdTimestamp, entry.mdEmailId);
+        case "ph": return getApprovalText(entry.phTimestamp, entry.phEmailId, (entry as any).phApprovedBy);
+        case "accounts": return getApprovalText(entry.accTimestamp, entry.accEmailId, (entry as any).accApprovedBy);
+        case "md": return getApprovalText(entry.mdTimestamp, entry.mdEmailId, (entry as any).mdApprovedBy);
         case "tally": return entry.tallyTimestamp;
         case "preGst": return Number(entry.totalInvoiceValue || 0);
         case "gst": return getGstTotal(entry);
@@ -344,9 +345,9 @@ export function MaterialInMaster() {
     "Invoice No": formatText(entry.invoiceNo),
     "Invoice Date": entry.invDate ? formatDate(entry.invDate) : "-",
     Status: entry.status || "-",
-    PH: getApprovalText(entry.phTimestamp, entry.phEmailId),
-    Accounts: getApprovalText(entry.accTimestamp, entry.accEmailId),
-    MD: getApprovalText(entry.mdTimestamp, entry.mdEmailId),
+    PH: getApprovalText(entry.phTimestamp, entry.phEmailId, (entry as any).phApprovedBy),
+    Accounts: getApprovalText(entry.accTimestamp, entry.accEmailId, (entry as any).accApprovedBy),
+    MD: getApprovalText(entry.mdTimestamp, entry.mdEmailId, (entry as any).mdApprovedBy),
     Tally: entry.tallyTimestamp ? formatDate(entry.tallyTimestamp) : "-",
     "Pre-GST Invoice Value": Number(entry.totalInvoiceValue || 0),
     GST: Number(getGstTotal(entry) || 0),
@@ -581,13 +582,13 @@ export function MaterialInMaster() {
                         {entry.status}
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-xs text-black border border-black min-w-[160px]">{getApprovalText(entry.phTimestamp, entry.phEmailId)}</td>
+                    <td className="px-4 py-3 text-xs text-black border border-black min-w-[160px]">{getApprovalText(entry.phTimestamp, entry.phEmailId, (entry as any).phApprovedBy)}</td>
                     <td className="px-4 py-3 text-xs text-black border border-black min-w-[180px]">
-                      <div>{getApprovalText(entry.accTimestamp, entry.accEmailId)}</div>
+                      <div>{getApprovalText(entry.accTimestamp, entry.accEmailId, (entry as any).accApprovedBy)}</div>
                       <div className="text-[11px] text-slate-500">{formatText(entry.accounts_remark)}</div>
                     </td>
                     <td className="px-4 py-3 text-xs text-black border border-black min-w-[180px]">
-                      <div>{getApprovalText(entry.mdTimestamp, entry.mdEmailId)}</div>
+                      <div>{getApprovalText(entry.mdTimestamp, entry.mdEmailId, (entry as any).mdApprovedBy)}</div>
                       <div className="text-[11px] text-slate-500">{formatText(entry.md_approval_remark)}</div>
                     </td>
                     <td className="px-4 py-3 text-xs text-black border border-black min-w-[180px]">

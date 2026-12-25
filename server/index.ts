@@ -1036,6 +1036,7 @@ function normalizeStringArray(raw: unknown): string[] {
 // Owner, 23-Dec-2026: MRR approval stages by designation. PLANT HEAD = Plant Head, ACCOUNTANT = Accounts,
 // (25-Dec: MD/CMD/CEO = MD stage, CFO = Accounts), super admin (system.lngrp.in) = everything. Anyone else: none.
 const MRR_STAGE_KEYS = ["PH", "ACCOUNTS", "MD"] as const;
+let mrrApproverColumnsReady = false;
 function mrrApprovalStages(user: any, designation: unknown): string[] {
   const id = [user?.userId, user?.email].map((v) => String(v || "").trim().toLowerCase());
   if (user?.role === "Admin" && (id.includes("system.lngrp.in") || id.includes("system@lngrp.in"))) return [...MRR_STAGE_KEYS];
@@ -26441,6 +26442,21 @@ entities.forEach(entity => {
             const acting = (stage === "PH" && (changed("phTimestamp") || changed("plant_head_remark"))) || (stage === "ACCOUNTS" && (changed("accTimestamp") || changed("accounts_remark"))) || (stage === "MD" && (changed("mdTimestamp") || changed("md_approval_remark"))) || (changed("status") && String(b.status) !== String(prev.status));
             if (acting && !mrrApprovalStages(user, (user as any).designation).includes(stage)) {
               return res.status(403).json({ error: `Your designation cannot approve or reject at the ${stage === "PH" ? "Plant Head" : stage === "ACCOUNTS" ? "Accounts" : "MD"} stage.` });
+            }
+            // Owner, 25-Dec-2026: record who acted on this stage (name + email + time), filled by the server.
+            if (acting) {
+              if (!mrrApproverColumnsReady) {
+                for (const col of ["phApprovedBy", "phApprovedEmail", "phApprovedAt", "accApprovedBy", "accApprovedEmail", "accApprovedAt", "mdApprovedBy", "mdApprovedEmail", "mdApprovedAt"]) {
+                  try { await db.query(`ALTER TABLE \`material_in\` ADD COLUMN \`${col}\` VARCHAR(190) NULL`); } catch { /* exists */ }
+                }
+                mrrApproverColumnsReady = true;
+                existingColumnNamesCache.clear();
+              }
+              const prefix = stage === "PH" ? "ph" : stage === "ACCOUNTS" ? "acc" : "md";
+              b[`${prefix}ApprovedBy`] = String((user as any).name || (user as any).userId || "");
+              b[`${prefix}ApprovedEmail`] = String((user as any).email || "");
+              b[`${prefix}ApprovedAt`] = new Date().toISOString();
+              if ((user as any).email) b[`${prefix}EmailId`] = String((user as any).email);
             }
           }
         }
