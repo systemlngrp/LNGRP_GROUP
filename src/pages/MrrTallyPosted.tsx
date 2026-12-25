@@ -1,4 +1,4 @@
-import React, { Fragment, useMemo, useState } from "react";
+import React, { Fragment, useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
 import { ChevronDown, ChevronRight, Download, Pencil, Search, Undo2 } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
@@ -122,6 +122,10 @@ export function MrrTallyPosted() {
     });
   }, [rows, firmTab, search, dateBy, fromDate, toDate, itemName]);
 
+  // Owner, 25-Dec-2026: page was freezing drawing ~4,800 rows; show 50 at a time.
+  const PAGE_SIZE = 50;
+  const [page, setPage] = useState(1);
+  useEffect(() => { setPage(1); }, [filtered]);
   const { sorted, sort, toggle } = useTableSort(filtered, (r, key) => {
     switch (key) {
       case "firm": return r.firm;
@@ -278,7 +282,7 @@ export function MrrTallyPosted() {
             <tbody>
               {sorted.length === 0 ? (
                 <tr><td colSpan={colCount} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No posted {isMrr ? "MRR" : isDebit ? "debit note" : "credit note"} found.</td></tr>
-              ) : sorted.map((r) => {
+              ) : sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((r) => {
                 const isOpen = open.includes(r.key);
                 return (
                   <Fragment key={r.key}>
@@ -344,6 +348,13 @@ export function MrrTallyPosted() {
               })}
             </tbody>
           </table>
+          {sorted.length > PAGE_SIZE ? (
+            <div className="flex items-center justify-end gap-2 border-t border-black bg-white p-2 text-sm font-bold">
+              <span>{(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, sorted.length)} of {sorted.length}</span>
+              <button type="button" style={{ width: "auto" }} disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="rounded border border-black px-3 py-1 disabled:opacity-40">Prev</button>
+              <button type="button" style={{ width: "auto" }} disabled={page * PAGE_SIZE >= sorted.length} onClick={() => setPage((p) => p + 1)} className="rounded border border-black px-3 py-1 disabled:opacity-40">Next</button>
+            </div>
+          ) : null}
         </div>
       )}
 
