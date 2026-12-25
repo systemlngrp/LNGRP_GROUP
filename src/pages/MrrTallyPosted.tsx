@@ -16,8 +16,8 @@ import type { Company, Firm, Material, MaterialIn, Supplier } from "../types";
  * Owner, 21-Dec-2026: tabs MRR | Credit Note | Debit Note — posted credit notes
  * (Rejection In) and posted debit notes (shortage + wastage) are listed too.
  */
-type PostedKind = "mrr" | "credit" | "debit";
-const KIND_TABS: Array<[PostedKind, string]> = [["mrr", "MRR"], ["credit", "Credit Note"], ["debit", "Debit Note"]];
+type PostedKind = "mrr" | "direct" | "credit" | "debit";
+const KIND_TABS: Array<[PostedKind, string]> = [["mrr", "MRR"], ["direct", "Direct Service"], ["credit", "Credit Note"], ["debit", "Debit Note"]];
 const money = (v: number) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const day = (v?: string) => String(v || "").slice(0, 10);
@@ -47,7 +47,7 @@ export function MrrTallyPosted() {
     firmScope: "all",
     endpointOverride: "/api/material-in",
     storageKey: "material-in-tally-posted-notes",
-    enabled: kind !== "mrr",
+    enabled: kind === "credit" || kind === "debit",
   });
   const [companies] = useData<Company>("companies", []);
   const [materials] = useData<Material>("materials", []);
@@ -101,12 +101,12 @@ export function MrrTallyPosted() {
       return [...shortage, ...wastage];
     }
     return materialIn
-      .filter((m) => m.status === "Completed" && !hidden.includes(m.id))
+      .filter((m) => m.status === "Completed" && !hidden.includes(m.id) && ((kind === "direct") === (String(m.mrrType || "").trim() === "Direct Service")))
       .map((m) => ({ ...base(m), key: m.id, posted: m.tallyTimestamp || "", remark: String(m.tallySyncRemark || ""), noteType: "", dnNo: "", dnDate: "", amount: 0, undoNote: "" as const }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, materialIn, noteMrrs, supplierName, firmName, hidden]);
   const isDebit = kind === "debit";
-  const isMrr = kind === "mrr";
+  const isMrr = kind === "mrr" || kind === "direct";
 
   const firmCounts = useMemo(() => countByFirm(rows, (r) => r.m.firmId), [rows]);
   const filtered = useMemo(() => {

@@ -23,7 +23,7 @@ function makeOptions(values: Array<string | number>) {
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
     .map((value) => ({ value, label: value }));
 }
-export function MaterialInMaster() {
+export function MaterialInMaster({ directServiceOnly = false }: { directServiceOnly?: boolean } = {}) {
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const [materialIn, setMaterialIn, materialInLoading, materialInState] = useData<MaterialIn>("material-in", [], { firmScope: "all" });
@@ -257,6 +257,7 @@ export function MaterialInMaster() {
     .filter((entry) => {
       const matchesSearch = matchesTableSearch(searchTextById.get(entry.id) || "", words);
 
+      if (directServiceOnly && String(entry.mrrType || "").trim() !== "Direct Service") return false;
       const matchesMrr = !mrrFilter || entry.transactionNo === mrrFilter;
       const matchesFirm = !firmFilter || String(entry.firmId || entry.destinationFirmId || "") === firmFilter;
       const matchesStatus = statusFilter === "All" || entry.status === statusFilter;
@@ -370,7 +371,7 @@ export function MaterialInMaster() {
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-black pb-4">
         <div className="flex items-center gap-4">
-          <h2 className="text-xl font-bold text-black uppercase tracking-tight">Material Receipt Master</h2>
+          <h2 className="text-xl font-bold text-black uppercase tracking-tight">{directServiceOnly ? "Direct Service Master" : "Material Receipt Master"}</h2>
         </div>
       </div>
 

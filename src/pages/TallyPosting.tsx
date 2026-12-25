@@ -4,11 +4,13 @@ import { useAuth } from "../auth/AuthContext";
 import { cn } from "../lib/utils";
 
 const PendingTallyEntry = lazy(() => import("./PendingTallyEntry").then((module) => ({ default: module.PendingTallyEntry })));
+const PendingDirectServiceTally = lazy(() => import("./PendingTallyEntry").then((module) => ({ default: () => <module.PendingTallyEntry directServiceOnly /> })));
 const PendingCreditNote = lazy(() => import("./PendingCreditNote").then((module) => ({ default: module.PendingCreditNote })));
 const PendingDebitNote = lazy(() => import("./PendingDebitNote").then((module) => ({ default: module.PendingDebitNote })));
 
 const TABS = [
   { key: "mrr", label: "Pending MRR Tally Posting", href: "/material-receipt/pending-tally", Component: PendingTallyEntry },
+  { key: "direct-service", label: "Direct Service Tally Posting", href: "/material-receipt/pending-tally", Component: PendingDirectServiceTally },
   { key: "credit-note", label: "Credit Note Tally Posting", href: "/material-receipt/pending-credit-note", Component: PendingCreditNote },
   { key: "debit-note", label: "Debit Note Tally Posting", href: "/material-receipt/pending-debit-note", Component: PendingDebitNote },
 ] as const;

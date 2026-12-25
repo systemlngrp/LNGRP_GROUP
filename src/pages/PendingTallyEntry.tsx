@@ -18,7 +18,7 @@ import { getFirmDisplayName } from "../lib/firmDisplay";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { mrrTypeLabel } from "../lib/materialInSubTypes";
 
-export function PendingTallyEntry() {
+export function PendingTallyEntry({ directServiceOnly = false }: { directServiceOnly?: boolean } = {}) {
   const confirm = useConfirm();
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -69,7 +69,7 @@ export function PendingTallyEntry() {
 
   const pendingList = useMemo(() => {
     return materialIn
-      .filter((m) => (m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv") && String(m.mrrType || "").trim().toLowerCase() !== "rejection in")
+      .filter((m) => (m.status === "Pending Tally" || m.status === "Waiting Unit-1 Tally Inv") && String(m.mrrType || "").trim().toLowerCase() !== "rejection in" && (directServiceOnly === (String(m.mrrType || "").trim() === "Direct Service")))
       .filter((m) => {
         const firmName = getFirmName(m);
         const itemNames = getItemNames(m).toLowerCase();
