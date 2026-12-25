@@ -2969,6 +2969,7 @@ async function ensureVehicleDocTables(db) {
     await db.query("CREATE TABLE IF NOT EXISTS `vehicle_docs` (`vehicleNo` VARCHAR(40) PRIMARY KEY, " + VEHICLE_DOC_FIELDS.map((f) => "`" + f + "` VARCHAR(60)").join(", ") + ", `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(64))");
     await db.query("CREATE TABLE IF NOT EXISTS `vehicle_doc_alarm_days` (`kind` VARCHAR(20) PRIMARY KEY, `days` INT NOT NULL DEFAULT 15)");
     // Owner, 25-Dec-2026: change history (who, when, old → new).
+    await db.query("CREATE TABLE IF NOT EXISTS `vehicle_doc_files` (`id` VARCHAR(36) PRIMARY KEY, `vehicleNo` VARCHAR(40), `docType` VARCHAR(30), `originalName` VARCHAR(255), `filename` VARCHAR(80), `mimeType` VARCHAR(100), `size` INT, `uploadedBy` VARCHAR(255), `uploadedAt` VARCHAR(64), KEY `idx_vdf_vehicle` (`vehicleNo`))");
     await db.query("CREATE TABLE IF NOT EXISTS `vehicle_doc_logs` (`id` INT AUTO_INCREMENT PRIMARY KEY, `vehicleNo` VARCHAR(40), `field` VARCHAR(40), `oldValue` VARCHAR(100), `newValue` VARCHAR(100), `changedBy` VARCHAR(255), `changedAt` VARCHAR(64), KEY `idx_vdl_at` (`changedAt`))");
     const [cnt] = await db.query("SELECT COUNT(*) AS c FROM `vehicle_docs`");
     if (Number(cnt[0]?.c || 0) === 0) {
@@ -3047,6 +3048,75 @@ app.post("/api/vehicle-docs/reimport-tyres", requireAuth, async (req, res) => {
             n += Number(u.affectedRows || 0);
         }
         return res.json({ ok: true, updated: n });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+// Owner, 25-Dec-2026: documents per vehicle (files kept in uploaded_files, served from /uploads/).
+app.get("/api/vehicle-docs/files", requireAuth, async (_req, res) => {
+    try {
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        const [rows] = await db.query("SELECT * FROM `vehicle_doc_files` ORDER BY uploadedAt DESC");
+        return res.json(rows);
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/vehicle-docs/files", requireAuth, async (req, res) => {
+    try {
+        const user = await getRequestUser(req);
+        if (!user || user.role !== "Admin")
+            return res.status(403).json({ error: "Admin only" });
+        const vehicleNo = String(req.body?.vehicleNo || "").trim();
+        const docType = String(req.body?.docType || "Other").trim().slice(0, 30);
+        const originalName = String(req.body?.name || "file").slice(0, 255);
+        const base64 = String(req.body?.base64 || "");
+        if (!vehicleNo || !base64)
+            return res.status(400).json({ error: "Vehicle and file are required" });
+        const mimeType = base64.match(/^data:([^;]+);base64,/i)?.[1] || "application/octet-stream";
+        const buf = Buffer.from(base64.replace(/^data:.*;base64,/, ""), "base64");
+        if (buf.length > 25 * 1024 * 1024)
+            return res.status(400).json({ error: "File over 25 MB" });
+        const ext = (path.extname(originalName) || ".bin").slice(0, 10);
+        const id = crypto.randomUUID();
+        const filename = `vdoc-${id}${ext}`;
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        await db.query("REPLACE INTO `uploaded_files` (`filename`, `mimeType`, `data`) VALUES (?, ?, ?)", [filename, mimeType, buf]);
+        const by = String(user.name || user.email || "User");
+        const at = new Date().toISOString();
+        await db.query("INSERT INTO `vehicle_doc_files` (id, vehicleNo, docType, originalName, filename, mimeType, size, uploadedBy, uploadedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [id, vehicleNo, docType, originalName, filename, mimeType, buf.length, by, at]);
+        await db.query("INSERT INTO `vehicle_doc_logs` (vehicleNo, field, oldValue, newValue, changedBy, changedAt) VALUES (?, 'fileUpload', '', ?, ?, ?)", [vehicleNo, `${docType}: ${originalName}`.slice(0, 100), by, at]);
+        return res.json({ ok: true, id, filename });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.delete("/api/vehicle-docs/files/:id", requireAuth, async (req, res) => {
+    try {
+        const user = await getRequestUser(req);
+        if (!user || user.role !== "Admin")
+            return res.status(403).json({ error: "Admin only" });
+        const db = await getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        await ensureVehicleDocTables(db);
+        const [rows] = await db.query("SELECT * FROM `vehicle_doc_files` WHERE id = ?", [String(req.params.id)]);
+        const f = rows[0];
+        if (!f)
+            return res.status(404).json({ error: "Not found" });
+        await db.query("DELETE FROM `vehicle_doc_files` WHERE id = ?", [f.id]);
+        await db.query("DELETE FROM `uploaded_files` WHERE filename = ?", [f.filename]);
+        await db.query("INSERT INTO `vehicle_doc_logs` (vehicleNo, field, oldValue, newValue, changedBy, changedAt) VALUES (?, 'fileDelete', ?, '', ?, ?)", [f.vehicleNo, `${f.docType}: ${f.originalName}`.slice(0, 100), String(user.name || user.email || "User"), new Date().toISOString()]);
+        return res.json({ ok: true });
     }
     catch (error) {
         return res.status(500).json({ error: error.message });

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { History, RefreshCw, Search, X } from "lucide-react";
+import { Download, Eye, FolderOpen, History, RefreshCw, Search, Trash2, Upload, X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 
@@ -23,6 +23,7 @@ const FIELD_LABEL: Record<string, string> = Object.fromEntries([
   ...DOCS.map(([k, label]) => [k, label]),
   ...DOCS.map(([k, label]) => [`alarmDays:${k}`, `Alarm Days – ${label}`]),
   ...TYRES.map(([k, label]) => [k, `Tyre ${label}`]),
+  ["fileUpload", "Document uploaded"], ["fileDelete", "Document deleted"],
 ]);
 // Dates are kept as the sheet wrote them (M/D/YYYY); the editor uses YYYY-MM-DD.
 const parseDate = (v: string) => {
@@ -51,6 +52,27 @@ export function VehicleDocs() {
   const [filter, setFilter] = useState<"all" | "expired" | "due" | "ok">("all");
   const [editing, setEditing] = useState<{ v: string; f: string; value: string } | null>(null);
   const [logs, setLogs] = useState<any[] | null>(null);
+  const [files, setFiles] = useState<any[]>([]);
+  const [docsFor, setDocsFor] = useState<string | null>(null);
+  const [docType, setDocType] = useState("Pollution");
+  const [uploading, setUploading] = useState("");
+  const loadFiles = async () => { const r = await fetch("/api/vehicle-docs/files", { headers: headers() }); if (r.ok) setFiles(await r.json()); };
+  useEffect(() => { void loadFiles(); }, []);
+  const readB64 = (f: File) => new Promise<string>((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = bad; r.readAsDataURL(f); });
+  const uploadFiles = async (list: FileList | null) => {
+    if (!list || !docsFor) return;
+    const arr = Array.from(list);
+    for (let i = 0; i < arr.length; i++) {
+      setUploading(`Uploading ${i + 1} of ${arr.length}…`);
+      const r = await fetch("/api/vehicle-docs/files", { method: "POST", headers: headers(), body: JSON.stringify({ vehicleNo: docsFor, docType, name: arr[i].name, base64: await readB64(arr[i]) }) });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); setUploading(`${arr[i].name}: ${j.error || "failed"}`); await loadFiles(); return; }
+    }
+    setUploading(""); await loadFiles();
+  };
+  const deleteFile = async (f: any) => {
+    if (!window.confirm(`Delete ${f.originalName}? This cannot be undone.`)) return;
+    await fetch(`/api/vehicle-docs/files/${f.id}`, { method: "DELETE", headers: headers() }); await loadFiles();
+  };
   const openLogs = async () => {
     setLogs([]);
     const r = await fetch("/api/vehicle-docs/logs", { headers: headers() });
@@ -147,6 +169,7 @@ export function VehicleDocs() {
                 <th rowSpan={2} className="border border-black bg-cyan-300 px-3 py-2 text-center text-sm font-black text-black">ALARM</th>
                 {DOCS.map(([key, label, , bg]) => <th key={key} colSpan={4} className={`border border-black px-3 py-2 text-center text-xs font-black uppercase ${bg}`}>{label}</th>)}
                 <th colSpan={7} className="border border-black bg-[#7a5c00] px-3 py-2 text-center text-xs font-black uppercase">Tyre Details</th>
+                <th rowSpan={2} className="border border-black bg-slate-700 px-3 py-2 text-center text-xs font-black uppercase">Docs</th>
               </tr>
               <tr>
                 {DOCS.map(([key, , sub, bg]) => [
@@ -186,13 +209,61 @@ export function VehicleDocs() {
                       ) : (r[f] || "-")}
                     </td>
                   ))}
+                  <td className={`${TD} bg-slate-50`}>
+                    <button type="button" style={{ width: "auto" }} onClick={() => { setDocsFor(r.vehicleNo); setUploading(""); }} className="inline-flex items-center gap-1 rounded border border-black bg-white px-2 py-1 text-xs font-bold hover:bg-slate-100"><FolderOpen size={14} /> {files.filter((f) => f.vehicleNo === r.vehicleNo).length}</button>
+                  </td>
                 </tr>
               ))}
-              {!shown.length ? <tr><td colSpan={29} className="px-3 py-8 text-center font-bold text-slate-500">No vehicles.</td></tr> : null}
+              {!shown.length ? <tr><td colSpan={30} className="px-3 py-8 text-center font-bold text-slate-500">No vehicles.</td></tr> : null}
             </tbody>
           </table>
         </div>
       )}
+      {docsFor ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setDocsFor(null)}>
+          <div className="max-h-[85vh] w-full max-w-3xl overflow-hidden rounded-lg border-2 border-black bg-white" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-black px-4 py-3">
+              <div className="text-lg font-black uppercase">{docsFor} – Documents</div>
+              <button type="button" style={{ width: "auto" }} onClick={() => setDocsFor(null)} className="rounded border border-black p-1"><X size={16} /></button>
+            </div>
+            {canEdit ? (
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-slate-50 px-4 py-3">
+                <select value={docType} onChange={(e) => setDocType(e.target.value)} className="rounded border-2 border-black px-2 py-1.5 text-sm font-bold">
+                  {["Pollution", "Insurance", "Permit", "Road Tax", "Fitness", "RC", "Other"].map((t) => <option key={t}>{t}</option>)}
+                </select>
+                <label className="inline-flex cursor-pointer items-center gap-1 rounded border-2 border-black bg-indigo-700 px-3 py-1.5 text-sm font-bold text-white">
+                  <Upload size={14} /> Upload files
+                  <input type="file" multiple accept="application/pdf,image/*" className="hidden" onChange={(e) => { void uploadFiles(e.target.files); e.target.value = ""; }} />
+                </label>
+                {uploading ? <span className="text-xs font-bold text-slate-700">{uploading}</span> : null}
+              </div>
+            ) : null}
+            <div className="max-h-[60vh] overflow-auto">
+              <table className="min-w-full border-collapse text-sm">
+                <thead className="sticky top-0 bg-slate-800 text-white">
+                  <tr>{["Type", "File", "Uploaded", "By", ""].map((h) => <th key={h} className="border border-black px-3 py-2 text-left text-xs font-black uppercase">{h}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {files.filter((f) => f.vehicleNo === docsFor).map((f) => (
+                    <tr key={f.id}>
+                      <td className="border border-slate-300 px-3 py-1.5 font-bold">{f.docType}</td>
+                      <td className="border border-slate-300 px-3 py-1.5 break-all">{f.originalName}</td>
+                      <td className="border border-slate-300 px-3 py-1.5 whitespace-nowrap">{f.uploadedAt ? new Date(f.uploadedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"}</td>
+                      <td className="border border-slate-300 px-3 py-1.5">{f.uploadedBy}</td>
+                      <td className="border border-slate-300 px-3 py-1.5 whitespace-nowrap">
+                        <a href={`/uploads/${encodeURIComponent(f.filename)}`} target="_blank" rel="noreferrer" className="mr-2 inline-flex items-center gap-1 rounded border border-sky-700 px-2 py-0.5 text-xs font-bold text-sky-800"><Eye size={13} /> View</a>
+                        <a href={`/uploads/${encodeURIComponent(f.filename)}`} download={f.originalName} className="mr-2 inline-flex items-center gap-1 rounded border border-emerald-700 px-2 py-0.5 text-xs font-bold text-emerald-800"><Download size={13} /> Download</a>
+                        {canEdit ? <button type="button" style={{ width: "auto" }} onClick={() => void deleteFile(f)} className="inline-flex items-center gap-1 rounded border border-red-600 px-2 py-0.5 text-xs font-bold text-red-700"><Trash2 size={13} /></button> : null}
+                      </td>
+                    </tr>
+                  ))}
+                  {!files.some((f) => f.vehicleNo === docsFor) ? <tr><td colSpan={5} className="px-3 py-8 text-center font-bold text-slate-500">No documents yet.</td></tr> : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {logs ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setLogs(null)}>
           <div className="max-h-[85vh] w-full max-w-4xl overflow-hidden rounded-lg border-2 border-black bg-white" onClick={(e) => e.stopPropagation()}>
