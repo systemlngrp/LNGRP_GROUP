@@ -275,6 +275,7 @@ const TruckStatusUpdate = lazy(() => import("./pages/TruckStatusUpdate").then((m
 const TruckDashboard = lazy(() => import("./pages/TruckDashboard").then((module) => ({ default: module.TruckDashboard })));
 const TruckLogs = lazy(() => import("./pages/TruckLogs").then((module) => ({ default: module.TruckLogs })));
 import { PublicDriverStatus } from "./pages/PublicDriverStatus";
+const VehicleDocs = lazy(() => import("./pages/VehicleDocs").then((module) => ({ default: module.VehicleDocs })));
 const VehicleLiveUpdate = lazy(() => import("./pages/VehicleLiveUpdate").then((module) => ({ default: module.VehicleLiveUpdate })));
 
 function BlankPage({ title }: { title: string }) {
@@ -353,6 +354,7 @@ export default function App() {
           <Route path="truck/dashboard" element={<TruckDashboard />} />
           <Route path="truck/report-card" element={<TruckDashboard reportCard />} />
           <Route path="truck/live-update" element={<VehicleLiveUpdate />} />
+          <Route path="truck/vehicle-docs" element={<VehicleDocs />} />
           <Route path="truck/logs" element={<TruckLogs />} />
           
           {/* Masters */}

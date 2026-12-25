@@ -2779,6 +2779,38 @@ app.get("/api/material-in/tally-posted-light", requireAuth, async (_req, res) =>
   }
 });
 
+// Owner, 25-Dec-2026: Truck › Vehicle Docs reads the "Vehicle Doc." tab of the
+// Vehicle Tracking sheet (public CSV, read-only), cached 10 minutes.
+const VEHICLE_DOC_SHEET = "https://docs.google.com/spreadsheets/d/1gZBWU6A0bnZyK50yjM3QsmOFRf7h1aifoSWY5AY1Fug/gviz/tq?tqx=out:csv&sheet=Vehicle%20Doc.";
+let vehicleDocCache: { at: number; rows: any[] } | null = null;
+function parseCsvRows(text: string): string[][] {
+  const out: string[][] = []; let row: string[] = []; let cell = ""; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); out.push(row); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  if (cell || row.length) { row.push(cell); out.push(row); }
+  return out;
+}
+app.get("/api/vehicle-docs", requireAuth, async (_req, res) => {
+  try {
+    if (vehicleDocCache && Date.now() - vehicleDocCache.at < 600_000) return res.json(vehicleDocCache.rows);
+    const r = await fetch(VEHICLE_DOC_SHEET);
+    if (!r.ok) return res.status(502).json({ error: `Sheet not reachable (${r.status})` });
+    const rows = parseCsvRows(await r.text()).slice(1)
+      .filter((c) => String(c[0] || "").trim())
+      .map((c) => ({ vehicleNo: String(c[0]).trim(), pollution: String(c[3] || "").trim(), insurance: String(c[8] || "").trim(), permit: String(c[13] || "").trim(), tax: String(c[18] || "").trim(), fitness: String(c[23] || "").trim(), tyres: c.slice(30).map((x) => String(x || "").trim()).filter(Boolean) }));
+    vehicleDocCache = { at: Date.now(), rows };
+    return res.json(rows);
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.get("/api/material-in/auto-hold-preview", async (_req, res) => {
   try {
     const db = await getPool();

@@ -379,6 +379,7 @@ const reportSalesItems: NavItem[] = [
 const truckItems: NavItem[] = [
   { name: "Truck Status", href: "/reports/truck-status", icon: Truck },
   { name: "Vehicle Live Update", href: "/truck/live-update", icon: Activity },
+  { name: "Vehicle Docs", href: "/truck/vehicle-docs", icon: FileText },
   { name: "My Report Card", href: "/truck/report-card", icon: FileText },
   { name: "Driver Form", href: "/driver-status", icon: ClipboardList },
   { name: "Security Form", href: "/security-vehicle", icon: ClipboardList },
