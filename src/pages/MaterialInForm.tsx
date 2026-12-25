@@ -553,11 +553,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   }, [mrrType, unitOneFirm?.id]);
 
   // Expense (Direct Service) MRRs are made only from a gate entry now (Pending Material Receipt → Expense MRR).
-  useEffect(() => {
-    if (!directServiceRequested || gateEntryId || editId) return;
-    alert("Expense MRRs are made from a gate entry: open Pending Material Receipt and use Expense MRR.");
-    navigate("/material-receipt/pending-mrr", { replace: true });
-  }, [directServiceRequested, editId, gateEntryId, navigate]);
+  // Owner, 25-Dec-2026: Direct Service opens on its own again (menu Material Receipt › Direct Service).
 
   useEffect(() => {
     if (!editingEntry && directServiceRequested && (!linkedGateEntry || linkedGateEntry.purpose !== "Returnable Receipt")) {
