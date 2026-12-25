@@ -2802,6 +2802,8 @@ const VEHICLE_DOC_KINDS = ["pollution", "insurance", "permit", "tax", "fitness"]
 async function ensureVehicleDocTables(db: any) {
   await db.query("CREATE TABLE IF NOT EXISTS `vehicle_docs` (`vehicleNo` VARCHAR(40) PRIMARY KEY, " + VEHICLE_DOC_FIELDS.map((f) => "`" + f + "` VARCHAR(60)").join(", ") + ", `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(64))");
   await db.query("CREATE TABLE IF NOT EXISTS `vehicle_doc_alarm_days` (`kind` VARCHAR(20) PRIMARY KEY, `days` INT NOT NULL DEFAULT 15)");
+  // Owner, 25-Dec-2026: change history (who, when, old → new).
+  await db.query("CREATE TABLE IF NOT EXISTS `vehicle_doc_logs` (`id` INT AUTO_INCREMENT PRIMARY KEY, `vehicleNo` VARCHAR(40), `field` VARCHAR(40), `oldValue` VARCHAR(100), `newValue` VARCHAR(100), `changedBy` VARCHAR(255), `changedAt` VARCHAR(64), KEY `idx_vdl_at` (`changedAt`))");
   const [cnt] = await db.query("SELECT COUNT(*) AS c FROM `vehicle_docs`");
   if (Number((cnt as any[])[0]?.c || 0) === 0) {
     const r = await fetch(VEHICLE_DOC_SHEET);
@@ -2839,7 +2841,11 @@ app.post("/api/vehicle-docs/cell", requireAuth, async (req, res) => {
     const db = await getPool();
     if (!db) return res.status(500).json({ error: "DB connection not available" });
     await ensureVehicleDocTables(db);
-    await db.query("UPDATE `vehicle_docs` SET `" + field + "` = ?, updatedBy = ?, updateTimestamp = ? WHERE vehicleNo = ?", [value, String(user.name || user.email || "User"), new Date().toISOString(), vehicleNo]);
+    const [oldRows] = await db.query("SELECT `" + field + "` AS v FROM `vehicle_docs` WHERE vehicleNo = ?", [vehicleNo]);
+    const oldValue = String((oldRows as any[])[0]?.v ?? "");
+    const by = String(user.name || user.email || "User"); const at = new Date().toISOString();
+    await db.query("UPDATE `vehicle_docs` SET `" + field + "` = ?, updatedBy = ?, updateTimestamp = ? WHERE vehicleNo = ?", [value, by, at, vehicleNo]);
+    if (oldValue !== value) await db.query("INSERT INTO `vehicle_doc_logs` (vehicleNo, field, oldValue, newValue, changedBy, changedAt) VALUES (?, ?, ?, ?, ?, ?)", [vehicleNo, field, oldValue, value, by, at]);
     return res.json({ ok: true });
   } catch (error) {
     return res.status(500).json({ error: (error as Error).message });
@@ -2866,6 +2872,17 @@ app.post("/api/vehicle-docs/reimport-tyres", requireAuth, async (req, res) => {
     return res.status(500).json({ error: (error as Error).message });
   }
 });
+app.get("/api/vehicle-docs/logs", requireAuth, async (_req, res) => {
+  try {
+    const db = await getPool();
+    if (!db) return res.status(500).json({ error: "DB connection not available" });
+    await ensureVehicleDocTables(db);
+    const [rows] = await db.query("SELECT * FROM `vehicle_doc_logs` ORDER BY id DESC LIMIT 1000");
+    return res.json(rows);
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
 app.post("/api/vehicle-docs/alarm-days", requireAuth, async (req, res) => {
   try {
     const user = await getRequestUser(req);
@@ -2875,7 +2892,10 @@ app.post("/api/vehicle-docs/alarm-days", requireAuth, async (req, res) => {
     const db = await getPool();
     if (!db) return res.status(500).json({ error: "DB connection not available" });
     await ensureVehicleDocTables(db);
+    const [od] = await db.query("SELECT days FROM `vehicle_doc_alarm_days` WHERE kind = ?", [kind]);
+    const oldDays = (od as any[])[0]?.days ?? 15;
     await db.query("REPLACE INTO `vehicle_doc_alarm_days` (kind, days) VALUES (?, ?)", [kind, days]);
+    if (Number(oldDays) !== days) await db.query("INSERT INTO `vehicle_doc_logs` (vehicleNo, field, oldValue, newValue, changedBy, changedAt) VALUES ('ALL', ?, ?, ?, ?, ?)", [`alarmDays:${kind}`, String(oldDays), String(days), String(user.name || user.email || "User"), new Date().toISOString()]);
     return res.json({ ok: true });
   } catch (error) {
     return res.status(500).json({ error: (error as Error).message });

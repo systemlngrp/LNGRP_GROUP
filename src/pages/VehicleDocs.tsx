@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search } from "lucide-react";
+import { History, RefreshCw, Search, X } from "lucide-react";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 
@@ -19,6 +19,11 @@ const TYRES: Array<[string, string]> = [
   ["tyreBackRight1", "Back (Right)"], ["tyreBackRight2", "Back (Right)"], ["tyreStepney", "Stepney Tyre"],
 ];
 
+const FIELD_LABEL: Record<string, string> = Object.fromEntries([
+  ...DOCS.map(([k, label]) => [k, label]),
+  ...DOCS.map(([k, label]) => [`alarmDays:${k}`, `Alarm Days – ${label}`]),
+  ...TYRES.map(([k, label]) => [k, `Tyre ${label}`]),
+]);
 // Dates are kept as the sheet wrote them (M/D/YYYY); the editor uses YYYY-MM-DD.
 const parseDate = (v: string) => {
   const s = String(v || "").trim();
@@ -45,6 +50,12 @@ export function VehicleDocs() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "expired" | "due" | "ok">("all");
   const [editing, setEditing] = useState<{ v: string; f: string; value: string } | null>(null);
+  const [logs, setLogs] = useState<any[] | null>(null);
+  const openLogs = async () => {
+    setLogs([]);
+    const r = await fetch("/api/vehicle-docs/logs", { headers: headers() });
+    setLogs(r.ok ? await r.json() : []);
+  };
 
   const headers = () => ({ ...(getDataAuthHeaders(false) as Record<string, string>), "Content-Type": "application/json" });
   const load = async () => {
@@ -96,6 +107,7 @@ export function VehicleDocs() {
         <div><h2 className="text-xl font-bold uppercase tracking-tight text-black">Vehicle Docs</h2></div>
         <div className="flex w-auto items-center gap-2">
           {msg ? <span className="text-xs font-bold text-emerald-700">{msg}</span> : null}
+          <button type="button" style={{ width: "auto" }} onClick={() => void openLogs()} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold"><History size={15} /> Logs</button>
           <button type="button" style={{ width: "auto" }} onClick={() => void load()} className="inline-flex items-center gap-1 rounded border border-black bg-white px-3 py-2 text-sm font-bold"><RefreshCw size={15} /> Refresh</button>
         </div>
       </div>
@@ -181,6 +193,36 @@ export function VehicleDocs() {
           </table>
         </div>
       )}
+      {logs ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setLogs(null)}>
+          <div className="max-h-[85vh] w-full max-w-4xl overflow-hidden rounded-lg border-2 border-black bg-white" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-black px-4 py-3">
+              <div className="text-lg font-black uppercase">Vehicle Docs – Change Logs</div>
+              <button type="button" style={{ width: "auto" }} onClick={() => setLogs(null)} className="rounded border border-black p-1"><X size={16} /></button>
+            </div>
+            <div className="max-h-[70vh] overflow-auto">
+              <table className="min-w-full border-collapse text-sm">
+                <thead className="sticky top-0 bg-slate-800 text-white">
+                  <tr>{["Date & Time", "Vehicle", "Field", "Old", "New", "Changed By"].map((h) => <th key={h} className="border border-black px-3 py-2 text-left text-xs font-black uppercase">{h}</th>)}</tr>
+                </thead>
+                <tbody>
+                  {logs.map((l) => (
+                    <tr key={l.id}>
+                      <td className="border border-slate-300 px-3 py-1.5 whitespace-nowrap">{l.changedAt ? new Date(l.changedAt).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"}</td>
+                      <td className="border border-slate-300 px-3 py-1.5 font-bold whitespace-nowrap">{l.vehicleNo === "ALL" ? "All vehicles" : l.vehicleNo}</td>
+                      <td className="border border-slate-300 px-3 py-1.5">{FIELD_LABEL[l.field] || l.field}</td>
+                      <td className="border border-slate-300 px-3 py-1.5 text-red-700">{l.oldValue || "-"}</td>
+                      <td className="border border-slate-300 px-3 py-1.5 font-bold text-emerald-700">{l.newValue || "-"}</td>
+                      <td className="border border-slate-300 px-3 py-1.5">{l.changedBy}</td>
+                    </tr>
+                  ))}
+                  {!logs.length ? <tr><td colSpan={6} className="px-3 py-8 text-center font-bold text-slate-500">No changes yet.</td></tr> : null}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : null}
       <p className="text-xs text-slate-500">{canEdit ? "Click a date or tyre number to change it (Enter saves, Esc cancels). " : ""}Copied once from the Vehicle Doc. sheet; changes here are not written back to the sheet.</p>
     </div>
   );
