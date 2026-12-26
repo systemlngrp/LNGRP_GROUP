@@ -427,6 +427,8 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     const invTail = (value: unknown) => { const m = s(value).match(/(\d+)\s*$/); return m ? String(Number(m[1])) : ""; };
     type Inv = { party: string; d: string; total: number };
     const invoices: Inv[] = []; const exact = new Map<string, Inv>(); const tails = new Map<string, Inv[]>();
+    // Full invoice number alone (as the old sheet's INVNO), when only one invoice has it; party + number stays the fallback.
+    const byNo = new Map<string, Inv | null>();
     const credits: any[] = [];
     for (const v of vouchers as any[]) {
       if (v.type === "Credit Note") { credits.push(v); continue; }
@@ -434,6 +436,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       invoices.push(inv);
       const pk = nameKey(v.party);
       exact.set(`${pk}|${invKey(v.voucherNo)}`, inv);
+      const no = invKey(v.voucherNo); if (/\D/.test(no)) byNo.set(no, byNo.has(no) ? null : inv);
       const tail = invTail(v.voucherNo);
       if (tail) tails.set(`${pk}|${tail}`, [...(tails.get(`${pk}|${tail}`) || []), inv]);
     }
@@ -443,7 +446,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       const a = allCredits.get(pk) || { party: s(c.party), total: 0 }; a.total += amt; allCredits.set(pk, a);
       const orig = s(c.orig);
       if (!orig) continue;
-      const inv = exact.get(`${pk}|${invKey(orig)}`) || (tails.get(`${pk}|${invTail(orig)}`) || []).filter((x) => x.d <= c.d).slice(-1)[0];
+      const inv = byNo.get(invKey(orig)) || exact.get(`${pk}|${invKey(orig)}`) || (tails.get(`${pk}|${invTail(orig)}`) || []).filter((x) => x.d <= c.d).slice(-1)[0];
       if (inv) inv.total -= amt;
     }
     const sums: any[] = [];
