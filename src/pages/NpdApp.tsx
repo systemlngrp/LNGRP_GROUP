@@ -412,8 +412,8 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   // Owner, 9-Dec-2026: the table shows every NPD column except the printing-block PO / MRR / debit note /
   // customer PO columns below (also left out of the details).
   const detail = useMemo(() => { const shown = NPD_COLUMNS.filter((column) => !STOCK_KEYS.has(column.key) && !NPD_HIDDEN_KEYS.has(column.key)); return [...shown.filter((column) => !NPD_LAST_KEYS.includes(column.key)), ...NPD_LAST_KEYS.map((key) => shown.find((column) => column.key === key)).filter((column): column is (typeof shown)[number] => Boolean(column))]; }, []);
-  // Owner, 26-Dec-2026: table shows only the main columns (was ~90); the rest stay in the row details.
-  const tableColumns = columns;
+  // Owner, 26-Dec-2026: all columns back in the table; pages of 50 keep it smooth.
+  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))], [detail]);
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || isIncompleteNpd(row)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
