@@ -27310,6 +27310,11 @@ entities.forEach(entity => {
                     return res.status(403).json({ error: "Forbidden" });
                 return next();
             }
+            // Owner, 26-Dec-2026: new services / expenses can be added from the MRR form ("+ New Service").
+            // Editing existing ones still needs Master rights (checked above).
+            if (entity === "services" && req.method === "POST" && (hasPermission(user, "/masters/services") || hasPermission(user, "/material-in/form") || hasPermission(user, "/material-receipt/pending-mrr") || hasPermission(user, "/material-in/direct-service"))) {
+                return next();
+            }
             // Material groups are also created from Material Master ("Create Material Group").
             if (entity === "material_groups" && (hasPermission(user, "/masters/material-groups") || hasPermission(user, "/masters/materials"))) {
                 return next();

@@ -192,7 +192,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     const rate = Number(materials.find((material) => material.id === materialId)?.gstRate);
     return Number.isFinite(rate) && rate >= 0 ? rate : 0;
   };
-  const [services, setServices] = useData<Service>("services", []);
+  const [services, setServices, , servicesApi] = useData<Service>("services", []);
   const [newServiceOpen, setNewServiceOpen] = useState(false);
   const [newServiceName, setNewServiceName] = useState("");
   const [savingNewService, setSavingNewService] = useState(false);
@@ -497,13 +497,14 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     setSavingNewService(true);
     try {
       const service: Service = { id: crypto.randomUUID(), name, kind: newKind, active: "Yes", updatedBy: String(user?.name || user?.userId || "System User"), updateTimestamp: new Date().toISOString() };
-      await setServices([service, ...services]);
+      // Owner, 26-Dec-2026: save only the new row (saving the whole list counted as editing the master).
+      await servicesApi.addItem(service);
       setCurrentItemId(service.id);
       setNewServiceOpen(false);
       setNewServiceName("");
     } catch (error) {
       console.error("Failed to save service:", error);
-      alert("Could not save the expense.");
+      alert(`Could not save: ${(error as Error)?.message || "unknown error"}`);
     } finally {
       setSavingNewService(false);
     }
