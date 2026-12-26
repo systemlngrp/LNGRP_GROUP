@@ -864,7 +864,8 @@ export function MaterialInForm({ directService = false }: { directService?: bool
     if (["PHP", "PLATE"].includes(String(itemSource || "").toUpperCase())) return false;
 
     const materialErpCode = getMaterialErpCode(materialId);
-    const lineErpCode = normalizeMatchText(line.erpCode);
+    // Owner, 26-Dec-2026: PO lines saved without an ERP code use their material's ERP code.
+    const lineErpCode = normalizeMatchText(line.erpCode) || getMaterialErpCode(line.materialId);
     return Boolean(materialErpCode && lineErpCode && materialErpCode === lineErpCode);
   };
 
