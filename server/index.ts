@@ -53,7 +53,7 @@ import { jobDateRuleError, scheduleDateRuleError } from "./scheduleDateRule.js";
 import { migrationSlipCounterValue, migrationSlipNoError, parseMigrationSlipNo } from "./migrationSlipNo.js";
 import { firmDisplayNameForSort, readServerSort, sortRowsInMemory, sqlFirmCodeOrder, sqlSortTerms, type ServerSort, type SqlSortColumn } from "./tableSort.js";
 import { GoogleGenAI } from "@google/genai";
-import { orderScheduleUse, usesOrderLevelCancel } from "./orderCancelRule.js";
+import { ORDER_CANCEL_RULE_FROM, orderScheduleUse, usesOrderLevelCancel } from "./orderCancelRule.js";
 import {
   APP_BUILD_MARKER,
   AUTH_SECRET,
@@ -1470,6 +1470,37 @@ function scheduleCancelFail(res: express.Response, error: any, label: string) {
   console.error(`[SCHEDULE CANCEL] ${label} failed`, error);
   return res.status(500).json({ error: error?.message || "Cancel failed" });
 }
+// Owner, 26-Dec-2026: when schedule cancels leave an order (dated 17-11-2026 or later) with qty to
+// schedule, its status goes back from "Scheduled" to "Pending Scheduling" so it shows in Pending
+// Scheduling again. Runs after a schedule cancel, every 10 minutes, and on demand (Admin).
+async function reopenOrdersWithFreeQty(db: any, dryRun = false): Promise<string[]> {
+  const [orders] = await db.query("SELECT id, orderNo, orderDate, qty, cancelledQty FROM `orders` WHERE status = 'Scheduled' AND orderDate >= ?", [ORDER_CANCEL_RULE_FROM]);
+  const list = orders as any[];
+  if (!list.length) return [];
+  const [schedules] = await db.query("SELECT orderId, qty, canceledQty FROM `orders_schedule` WHERE orderId IN (?)", [list.map((o) => o.id)]);
+  const byOrder = new Map<string, any[]>();
+  for (const sc of schedules as any[]) { const k = String(sc.orderId); if (!byOrder.has(k)) byOrder.set(k, []); byOrder.get(k)!.push(sc); }
+  const reopened: string[] = [];
+  const now = new Date().toISOString();
+  for (const o of list) {
+    const use = orderScheduleUse(o, byOrder.get(String(o.id)) || []);
+    if (use.yetToSchedule > 1e-9) {
+      if (dryRun) { reopened.push(`${o.orderNo} (${use.yetToSchedule})`); continue; }
+      await db.query("UPDATE `orders` SET status = 'Pending Scheduling', updateTimestamp = ? WHERE id = ? AND status = 'Scheduled'", [now, o.id]);
+      reopened.push(String(o.orderNo || o.id));
+    }
+  }
+  if (reopened.length && !dryRun) { console.log("[orders] back to Pending Scheduling:", reopened.join(", ")); publishRealtimeDataChange(["orders"]); }
+  return reopened;
+}
+setTimeout(() => { const run = () => { void (async () => { try { const db = await getPool(); if (db) await reopenOrdersWithFreeQty(db); } catch (error) { console.warn("[orders] reopen check failed", (error as Error).message); } })(); }; run(); setInterval(run, 10 * 60 * 1000); }, 30 * 60 * 1000);
+app.post("/api/orders/reopen-free-qty", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!user || user.role !== "Admin") return res.status(403).json({ error: "Admin only" });
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "DB connection not available" });
+  try { res.json({ ok: true, dryRun: req.body?.dryRun === true, reopened: await reopenOrdersWithFreeQty(db, req.body?.dryRun === true) }); } catch (error) { res.status(500).json({ error: (error as Error).message }); }
+});
 app.post("/api/schedule-cancel", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(500).json({ error: "DB connection not available" });
@@ -1478,6 +1509,7 @@ app.post("/api/schedule-cancel", requireAuth, async (req, res) => {
     if (!user || !SCHEDULE_CANCEL_PAGES.some((page) => hasPermission(user, page))) return res.status(403).json({ error: "You do not have access to cancel schedule qty." });
     const result = await cancelScheduleQty(db, req.body || {}, user as any);
     publishRealtimeDataChange(["orders_schedule", "schedule_cancel_logs"]);
+    await reopenOrdersWithFreeQty(db).catch(() => []);
     res.json({ success: true, ...result });
   } catch (error: any) {
     return scheduleCancelFail(res, error, "cancel");
