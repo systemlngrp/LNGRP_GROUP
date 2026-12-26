@@ -423,6 +423,8 @@ export function registerCompanyTargets(app, deps) {
         const invoices = [];
         const exact = new Map();
         const tails = new Map();
+        // Full invoice number alone (as the old sheet's INVNO), when only one invoice has it; party + number stays the fallback.
+        const byNo = new Map();
         const credits = [];
         for (const v of vouchers) {
             if (v.type === "Credit Note") {
@@ -433,6 +435,9 @@ export function registerCompanyTargets(app, deps) {
             invoices.push(inv);
             const pk = nameKey(v.party);
             exact.set(`${pk}|${invKey(v.voucherNo)}`, inv);
+            const no = invKey(v.voucherNo);
+            if (/\D/.test(no))
+                byNo.set(no, byNo.has(no) ? null : inv);
             const tail = invTail(v.voucherNo);
             if (tail)
                 tails.set(`${pk}|${tail}`, [...(tails.get(`${pk}|${tail}`) || []), inv]);
@@ -448,7 +453,7 @@ export function registerCompanyTargets(app, deps) {
                 const orig = s(c.orig);
                 if (!orig)
                     continue;
-                const inv = exact.get(`${pk}|${invKey(orig)}`) || (tails.get(`${pk}|${invTail(orig)}`) || []).filter((x) => x.d <= c.d).slice(-1)[0];
+                const inv = byNo.get(invKey(orig)) || exact.get(`${pk}|${invKey(orig)}`) || (tails.get(`${pk}|${invTail(orig)}`) || []).filter((x) => x.d <= c.d).slice(-1)[0];
                 if (inv)
                     inv.total -= amt;
             }
