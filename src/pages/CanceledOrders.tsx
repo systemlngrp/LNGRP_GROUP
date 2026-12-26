@@ -176,11 +176,13 @@ export function CanceledOrders() {
               <th className="px-2 py-1.5 border border-black"><SortHeader label="Item ERP" sortKey="erp" sort={sort} onToggle={toggleSort} align="center" /></th>
               <th className="px-2 py-1.5 border border-black text-right"><SortHeader label="Qty" sortKey="qty" sort={sort} onToggle={toggleSort} align="right" /></th>
               <th className="px-2 py-1.5 border border-black"><SortHeader label="Remarks" sortKey="remarks" sort={sort} onToggle={toggleSort} align="center" /></th>
+              <th className="px-2 py-1.5 border border-black">Cancelled By</th>
+              <th className="px-2 py-1.5 border border-black">Cancelled On</th>
             </tr>
           </thead>
           <tbody>
             {paginatedRows.length === 0 ? (
-              <tr><td colSpan={8} className="h-16" aria-label="No records" /></tr>
+              <tr><td colSpan={10} className="h-16" aria-label="No records" /></tr>
             ) : paginatedRows.map(({ order: o, company, item }) => (
               <tr key={o.id} className="hover:bg-slate-50">
                 <td className="px-2 py-1.5 border border-black">{o.orderNo}</td>
@@ -191,6 +193,9 @@ export function CanceledOrders() {
                 <td className="px-2 py-1.5 border border-black">{item?.erp || "-"}</td>
                 <td className="px-2 py-1.5 border border-black text-right tabular-nums">{o.qty}</td>
                 <td className="px-2 py-1.5 border border-black">{o.remarks}</td>
+                {/* Owner, 26-Dec-2026: who cancelled and when (last save on the cancelled order). */}
+                <td className="px-2 py-1.5 border border-black font-semibold whitespace-nowrap">{String((o as any).updatedBy || "-")}</td>
+                <td className="px-2 py-1.5 border border-black whitespace-nowrap">{(o as any).updateTimestamp ? new Date((o as any).updateTimestamp).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"}</td>
               </tr>
             ))}
           </tbody>
