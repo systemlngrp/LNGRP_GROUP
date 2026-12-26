@@ -90,6 +90,8 @@ export function VehicleLiveUpdate() {
   const truckLabel = useTruckLabel();
   const [trucks] = useData<Truck>("trucks", []);
   const [companies] = useData<Company>("companies", []);
+  // Owner, 26-Dec-2026: Driver list also has every active user with designation Driver (Users Master).
+  const [driverUsers] = useData<any>("users", [], { fields: ["id", "name", "designation", "status"] } as any);
   const [truckId, setTruckId] = useState("");
   const [liveStatus, setLiveStatus] = useState<TruckLiveStatus | "">("");
   const [partyName, setPartyName] = useState("");
@@ -113,10 +115,15 @@ export function VehicleLiveUpdate() {
       const name = String(truck.driverName || "").trim();
       if (name && !names.has(normalizeText(name))) names.set(normalizeText(name), name);
     });
+    driverUsers.forEach((u: any) => {
+      if (!/driver/i.test(String(u.designation || "")) || String(u.status || "Active") !== "Active") return;
+      const name = String(u.name || "").trim().toUpperCase();
+      if (name && !names.has(normalizeText(name))) names.set(normalizeText(name), name);
+    });
     return Array.from(names.values())
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
       .map((name) => ({ value: name, label: name }));
-  }, [internalTrucks]);
+  }, [internalTrucks, driverUsers]);
 
   const authHeaders = useMemo(() => {
     const token = window.localStorage.getItem("authToken") || "";
