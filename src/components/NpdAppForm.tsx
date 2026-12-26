@@ -109,6 +109,8 @@ export function NpdAppForm({
   const fieldProblem = (field: NpdField) => {
     const required = typeof field.required === "function" ? field.required(row) : field.required;
     if (field.type !== "custom" && !field.formula && required && blank(row[field.key])) return `${field.label} is required.`;
+    // Owner, 26-Dec-2026: an Inactive NPD item saves directly (no other checks).
+    if (String((row as any).status || "").toLowerCase() === "inactive" && fields.some((f) => f.key === "lengthId")) return "";
     return field.validIf ? field.validIf(row) : "";
   };
   const problems = visible.map(fieldProblem).filter(Boolean);

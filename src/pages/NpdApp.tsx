@@ -200,6 +200,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
   const sec = (section: string, list: NpdField[]) => list.map((field) => ({ ...field, section }));
   const req = true;
   const notRoll = (row: any) => boxType(row) !== "2 PLY ROLL";
+  // Owner, 26-Dec-2026: an Inactive NPD item saves without the other required fields.
+  const inactive = (row: any) => s(row.status).toLowerCase() === "inactive";
   return applyFormulaOverrides("NPD", [
     ...sec("Item", [
       { key: "boxType", label: "Box Type", type: "enum", options: BOX_TYPES, required: req },
@@ -347,7 +349,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       },
       { key: "reelSize", label: "Reel Size", formula: (row) => ((2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + P().reelAdd) },
     ]),
-  ]);
+  ]).map((field) => (field.key === "status" || !field.required ? field : { ...field, required: (row: any) => !inactive(row) && (typeof field.required === "function" ? Boolean((field.required as any)(row)) : Boolean(field.required)) }));
 }
 
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
