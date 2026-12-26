@@ -424,7 +424,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
       : <span className="text-slate-400">-</span>;
   } });
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)), [detail]);
-  const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || npdMissingFields(row).length > 0).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
+  const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || (masterStatus(row) !== "Removed" && npdMissingFields(row).length > 0)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
     {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
