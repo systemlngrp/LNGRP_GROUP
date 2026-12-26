@@ -2164,7 +2164,7 @@ app.all("/api/npd/sheet-link-sync", requireAuth, async (req, res) => {
 // Owner, 24-Dec-2026: Spec card Rate Setting (shown below the card, not printed): saved rate per ERP
 // and the item's last order rate for comparison.
 let specRateTableReady = false;
-const ensureSpecRateTable = async (db: any) => { if (specRateTableReady) return; await db.query("CREATE TABLE IF NOT EXISTS `spec_rate_settings` (erp VARCHAR(64) NOT NULL PRIMARY KEY, rate DECIMAL(14,4) NULL, updatedBy VARCHAR(120) NULL, updateTimestamp VARCHAR(40) NULL)"); try { await db.query("ALTER TABLE `spec_rate_settings` ADD COLUMN `qtyPerBundle` VARCHAR(40) NULL"); } catch { /* already there */ } specRateTableReady = true; };
+const ensureSpecRateTable = async (db: any) => { if (specRateTableReady) return; await db.query("CREATE TABLE IF NOT EXISTS `spec_rate_settings` (erp VARCHAR(64) NOT NULL PRIMARY KEY, rate DECIMAL(14,4) NULL, updatedBy VARCHAR(120) NULL, updateTimestamp VARCHAR(40) NULL)"); try { await db.query("ALTER TABLE `spec_rate_settings` ADD COLUMN `qtyPerBundle` VARCHAR(40) NULL"); } catch { /* already there */ } try { await db.query("ALTER TABLE `spec_rate_settings` ADD COLUMN `phpRemark` VARCHAR(500) NULL"); } catch { /* already there */ } specRateTableReady = true; };
 app.get("/api/spec-rate", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(503).json({ error: "Database unavailable" });
@@ -2172,12 +2172,12 @@ app.get("/api/spec-rate", requireAuth, async (req, res) => {
   if (!erp) return res.status(400).json({ error: "erp is required." });
   try {
     await ensureSpecRateTable(db);
-    const [saved] = await db.query("SELECT rate, qtyPerBundle, updatedBy, updateTimestamp FROM `spec_rate_settings` WHERE erp = ? LIMIT 1", [erp]);
+    const [saved] = await db.query("SELECT rate, qtyPerBundle, phpRemark, updatedBy, updateTimestamp FROM `spec_rate_settings` WHERE erp = ? LIMIT 1", [erp]);
     const [orders] = await db.query("SELECT orderNo, orderDate, rate, status FROM `orders` WHERE TRIM(erpCode) = ? AND COALESCE(status, '') <> 'Cancelled' AND COALESCE(rate, 0) > 0 ORDER BY orderDate DESC, updateTimestamp DESC LIMIT 1", [erp]);
     const row = (saved as any[])[0] || null;
     const last = (orders as any[])[0] || null;
     res.setHeader("Cache-Control", "no-store");
-    res.json({ erp, qtyPerBundle: row?.qtyPerBundle ?? "", rate: row?.rate != null ? Number(row.rate) : null, savedBy: row?.updatedBy || "", savedAt: row?.updateTimestamp || "", lastOrderRate: last ? Number(last.rate) : null, lastOrderNo: last?.orderNo || "", lastOrderDate: last?.orderDate ? String(last.orderDate).slice(0, 10) : "" });
+    res.json({ erp, qtyPerBundle: row?.qtyPerBundle ?? "", phpRemark: row?.phpRemark ?? "", rate: row?.rate != null ? Number(row.rate) : null, savedBy: row?.updatedBy || "", savedAt: row?.updateTimestamp || "", lastOrderRate: last ? Number(last.rate) : null, lastOrderNo: last?.orderNo || "", lastOrderDate: last?.orderDate ? String(last.orderDate).slice(0, 10) : "" });
   } catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : "Could not load the rate." }); }
 });
 app.post("/api/spec-rate", requireAuth, async (req, res) => {
@@ -2186,9 +2186,10 @@ app.post("/api/spec-rate", requireAuth, async (req, res) => {
   const erp = String(req.body?.erp || "").trim();
   const hasRate = req.body?.rate !== undefined;
   const hasQty = req.body?.qtyPerBundle !== undefined;
+  const hasPhpRemark = req.body?.phpRemark !== undefined;
   const rate = Number(req.body?.rate);
   const qty = String(req.body?.qtyPerBundle ?? "").trim();
-  if (!erp || (!hasRate && !hasQty)) return res.status(400).json({ error: "Nothing to save." });
+  if (!erp || (!hasRate && !hasQty && !hasPhpRemark)) return res.status(400).json({ error: "Nothing to save." });
   if (hasRate && (!Number.isFinite(rate) || rate < 0)) return res.status(400).json({ error: "Enter a valid rate." });
   try {
     await ensureSpecRateTable(db);
@@ -2196,6 +2197,7 @@ app.post("/api/spec-rate", requireAuth, async (req, res) => {
     const now = new Date().toISOString();
     if (hasRate) await db.query("INSERT INTO `spec_rate_settings` (erp, rate, updatedBy, updateTimestamp) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE rate = VALUES(rate), updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp)", [erp, rate, who, now]);
     if (hasQty) await db.query("INSERT INTO `spec_rate_settings` (erp, qtyPerBundle, updatedBy, updateTimestamp) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE qtyPerBundle = VALUES(qtyPerBundle), updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp)", [erp, qty, who, now]);
+    if (hasPhpRemark) await db.query("INSERT INTO `spec_rate_settings` (erp, phpRemark, updatedBy, updateTimestamp) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE phpRemark = VALUES(phpRemark), updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp)", [erp, String(req.body?.phpRemark ?? "").trim().slice(0, 500), who, now]);
     res.json({ ok: true });
   } catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : "Could not save the rate." }); }
 });
