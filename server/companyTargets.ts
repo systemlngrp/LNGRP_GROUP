@@ -411,22 +411,71 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     const previous = addMonths(month, -1);
     const from = yearStart(date);
     const amount = settings.withGst ? "voucherTotal" : "itemValue";
-    const [sums] = await db.query(
-      `SELECT party, entryType AS type,
-        SUM(IF(voucherDate BETWEEN ? AND ?, ${amount}, 0)) AS monthSales, SUM(IF(voucherDate >= ? AND voucherDate < ?, ${amount}, 0)) AS toYesterday,
-        SUM(IF(voucherDate = ?, ${amount}, 0)) AS day, SUM(IF(voucherDate BETWEEN ? AND ?, ${amount}, 0)) AS lastMonth, SUM(IF(voucherDate >= ?, ${amount}, 0)) AS ytd
-       FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType`,
-      [`${month}-01`, date, `${month}-01`, date, date, `${previous}-01`, lastDay(previous), from, firms, [from, `${previous}-01`].sort()[0], date]);
+    // Sales as the old LNKI-LNCB / LNPI REPORT (owner, 26-Dec-2026):
+    //  - month, day and last month: each invoice in its own date, less the credit notes that name it (old SORTED tabs,
+    //    NET_SALES); a credit note naming no invoice found (ON A/C) is not taken off any month;
+    //  - "total": all sales from 01-04-2025 less all credit notes (old "Total Sales from 01.04.2025");
+    //  - Numaligarh Refinery's LNPI sales count in LNKI-LNCB, not in LNPI (old reports).
+    const TOTAL_FROM = "2025-04-01";
+    const nrl = "UPPER(party) LIKE '%NUMALIGARH%'";
+    const firmClause = group === "LNKI-LNCB" && !asked.length ? `(firm IN (?) OR (firm = 'LNPI' AND ${nrl}))` : group === "LNPI" ? `firm IN (?) AND NOT ${nrl}` : "firm IN (?)";
+    const [vouchers] = await db.query(
+      `SELECT firm, financialYear AS fy, party, entryType AS type, voucherNo, MAX(originalInvoiceNo) AS orig, DATE_FORMAT(voucherDate, '%Y-%m-%d') AS d, SUM(${amount}) AS total
+       FROM \`salesanalysis\` WHERE ${firmClause} AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY firm, fy, party, type, voucherNo, d`,
+      [firms, TOTAL_FROM, date]);
+    const invKey = (value: unknown) => s(value).toUpperCase().replace(/\s/g, "");
+    const invTail = (value: unknown) => { const m = s(value).match(/(\d+)\s*$/); return m ? String(Number(m[1])) : ""; };
+    type Inv = { party: string; d: string; total: number };
+    const invoices: Inv[] = []; const exact = new Map<string, Inv>(); const tails = new Map<string, Inv[]>();
+    const credits: any[] = [];
+    for (const v of vouchers as any[]) {
+      if (v.type === "Credit Note") { credits.push(v); continue; }
+      const inv = { party: s(v.party), d: v.d, total: Number(v.total || 0) };
+      invoices.push(inv);
+      const pk = nameKey(v.party);
+      exact.set(`${pk}|${invKey(v.voucherNo)}`, inv);
+      const tail = invTail(v.voucherNo);
+      if (tail) tails.set(`${pk}|${tail}`, [...(tails.get(`${pk}|${tail}`) || []), inv]);
+    }
+    const allCredits = new Map<string, { party: string; total: number }>();
+    if (settings.creditNotes) for (const c of credits) {
+      const pk = nameKey(c.party); const amt = Number(c.total || 0);
+      const a = allCredits.get(pk) || { party: s(c.party), total: 0 }; a.total += amt; allCredits.set(pk, a);
+      const orig = s(c.orig);
+      if (!orig) continue;
+      const inv = exact.get(`${pk}|${invKey(orig)}`) || (tails.get(`${pk}|${invTail(orig)}`) || []).filter((x) => x.d <= c.d).slice(-1)[0];
+      if (inv) inv.total -= amt;
+    }
+    const sums: any[] = [];
+    const monthStart = `${month}-01`, prevStart = `${previous}-01`, prevEnd = lastDay(previous);
+    for (const inv of invoices) {
+      const t = inv.total;
+      sums.push({ party: inv.party, type: "Sale", monthSales: inv.d >= monthStart ? t : 0, toYesterday: inv.d >= monthStart && inv.d < date ? t : 0, day: inv.d === date ? t : 0, lastMonth: inv.d >= prevStart && inv.d <= prevEnd ? t : 0, ytd: 0, total: 0 });
+    }
+    // Total since 01-04-2025: sales as invoiced, less every credit note.
+    const totals = new Map<string, { party: string; total: number }>();
+    // Year to date (this financial year): sales less credit notes dated in it, as before.
+    const fyTotals = new Map<string, { party: string; total: number }>();
+    for (const v of vouchers as any[]) {
+      const credit = v.type === "Credit Note";
+      if (credit && !settings.creditNotes) continue;
+      const pk = nameKey(v.party); const amt = (credit ? -1 : 1) * Number(v.total || 0);
+      const a = totals.get(pk) || { party: s(v.party), total: 0 }; a.total += amt; totals.set(pk, a);
+      if (v.d >= from) { const f = fyTotals.get(pk) || { party: s(v.party), total: 0 }; f.total += amt; fyTotals.set(pk, f); }
+    }
+    for (const a of totals.values()) sums.push({ party: a.party, type: "Sale", monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, total: a.total });
+    for (const a of fyTotals.values()) sums.push({ party: a.party, type: "Sale", monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: a.total, total: 0 });
     await ensureReceiptTable(db);
     // Collections: by company for the whole group, as the old reports (round 1: the LNKI-LNCB source has no firm column).
+    const rcpClause = group === "LNKI-LNCB" ? `(grp = ? OR (grp = 'LNPI' AND ${nrl}))` : `grp = ? AND NOT ${nrl}`;
     const [collected] = await db.query(
-      `SELECT party, SUM(IF(receiptDate = ?, collection, 0)) AS colDay, SUM(IF(receiptDate >= ?, collection, 0)) AS colMonth, SUM(collection) AS colYtd
-       FROM \`salesreceipts\` WHERE grp = ? AND receiptDate BETWEEN ? AND ? GROUP BY party`, [date, `${month}-01`, group, from, date]);
+      `SELECT party, SUM(IF(receiptDate = ?, collection, 0)) AS colDay, SUM(IF(receiptDate >= ?, collection, 0)) AS colMonth, SUM(IF(receiptDate >= ?, collection, 0)) AS colYtd, SUM(collection) AS colTotal
+       FROM \`salesreceipts\` WHERE ${rcpClause} AND receiptDate BETWEEN ? AND ? GROUP BY party`, [date, `${month}-01`, from, group, TOTAL_FROM, date]);
     const [[latest]] = await db.query("SELECT DATE_FORMAT(MAX(receiptDate), '%Y-%m-%d') AS last, MAX(syncedAt) AS synced FROM `salesreceipts` WHERE grp = ?", [group]) as any;
     const { of } = partiesOf(base, settings, group); // sister firms stay, as related parties (old report "FIRM" rows)
-    const blank = { monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, colDay: 0, colMonth: 0, colYtd: 0, avgSales: 0, months: new Array(12).fill(0) as number[] };
+    const blank = { monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, total: 0, colDay: 0, colMonth: 0, colYtd: 0, colTotal: 0, avgSales: 0, months: new Array(12).fill(0) as number[] };
     const byKey = new Map<string, any>(rows.map((row) => [row.key, { key: row.key, company: row.company, person: row.person, ref: row.ref, inMaster: row.inMaster, related: relatedOf(base, row.company), target: row.target, ...blank, months: new Array(12).fill(0), avgSales: round2(Number(row.avgSales || 0)) }]));
-    const fields = ["monthSales", "toYesterday", "day", "lastMonth", "ytd"] as const;
+    const fields = ["monthSales", "toYesterday", "day", "lastMonth", "ytd", "total"] as const;
     for (const line of sums as any[]) {
       if (line.type === "Credit Note" && !settings.creditNotes) continue;
       const party = of(line.party);
@@ -438,7 +487,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     }
     // Month on month (owner, 18-Dec-2026, old "TOP 30 COMPANIES MONTH ON MONTH SALE"): every month of the financial year up to the date.
     const [monthly] = await db.query(
-      `SELECT party, entryType AS type, MONTH(voucherDate) AS m, SUM(${amount}) AS total FROM \`salesanalysis\` WHERE firm IN (?) AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType, m`,
+      `SELECT party, entryType AS type, MONTH(voucherDate) AS m, SUM(${amount}) AS total FROM \`salesanalysis\` WHERE ${firmClause} AND party IS NOT NULL AND voucherDate BETWEEN ? AND ? GROUP BY party, entryType, m`,
       [firms, from, date]);
     for (const line of monthly as any[]) {
       if (line.type === "Credit Note" && !settings.creditNotes) continue;
@@ -454,7 +503,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       if (!party) continue;
       let row = byKey.get(party.rowKey);
       if (!row) { row = { key: party.rowKey, company: party.name, person: party.person, ref: party.ref, inMaster: party.inMaster, related: party.related, target: 0, ...blank, months: new Array(12).fill(0) }; byKey.set(party.rowKey, row); }
-      for (const field of ["colDay", "colMonth", "colYtd"]) row[field] = round2(row[field] + Number(line[field] || 0));
+      for (const field of ["colDay", "colMonth", "colYtd", "colTotal"]) row[field] = round2(row[field] + Number(line[field] || 0));
     }
     // Dues (owner, 18-Dec-2026): for the whole group, from the latest opening balance on or before the date.
     const own = (key: string) => GROUP_FIRMS[group].some((firm) => key.startsWith(firm)); // only the group's own firms
@@ -483,7 +532,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     }
     return {
       dues: { ready: due.ready, reason: due.reason, openingDate: due.openingDate, salesFrom: due.salesFrom },
-      group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
+      group, date, month, firms, allFirms: TARGET_GROUPS[group], yearStart: from, totalFrom: TOTAL_FROM, previous, withGst: settings.withGst, creditNotes: settings.creditNotes,
       receiptsUpTo: s(latest?.last), receiptsSynced: s(latest?.synced), targetsFrom: FIRST_TARGET_MONTH, days: workingDays(month, date), rows: Array.from(byKey.values()).filter((row) => mine(scopeOf(user), row.person)), scope: scopeOf(user),
     };
   }));
