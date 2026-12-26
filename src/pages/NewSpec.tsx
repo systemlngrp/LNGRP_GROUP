@@ -40,6 +40,7 @@ function Table({ headers, rows, headerClass = "bg-slate-200" }: { headers: strin
 export function NewSpec() {
   const { user, loading: authLoading } = useAuth();
   const npdItems = useNpdItemsWithoutStock();
+  const [rateTable, setRateTable] = useState(false);
   const [phpRows] = useData<any>("php_item_master", []);
   const [plateRows] = useData<any>("plate_item_master", []);
   const [qcUpdates] = useData<QcUpdateRecord>("qc_update_records", [], { firmScope: "all" });
@@ -233,7 +234,8 @@ export function NewSpec() {
   ] : [];
 
   return <div className="mx-auto max-w-6xl space-y-5 pb-8 text-black">
-    <div className="border-b-2 border-black pb-4"><h2 className="text-xl font-black uppercase tracking-tight">New Spec</h2></div>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-black pb-4"><div><h2 className="text-xl font-black uppercase tracking-tight">New Spec</h2></div><div className="flex w-auto"><button type="button" style={{ width: "auto" }} onClick={() => setRateTable(true)} className="rounded border-2 border-cyan-700 bg-cyan-700 px-4 py-2 text-sm font-black text-white">₹ Rate Setting</button></div></div>
+    {rateTable ? <AllRatesDialog items={npdItems as any[]} onClose={() => setRateTable(false)} /> : null}
     <section className="space-y-2"><div className="grid grid-cols-1 items-end gap-3 lg:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><label htmlFor="new-spec-erp" className="min-w-0 text-xs font-black uppercase tracking-wide text-slate-700">ERP<Select id="new-spec-erp" value={erp} onChange={(value) => { setErp(value); if (message) setMessage(""); }} options={erpOptions} placeholder="Search ERP, item name, or customer" compact wrapLabels noOptionsMessage="No matching ERP items" /></label><button type="button" onClick={() => void showSpec()} disabled={status === "generating"} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-cyan-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-cyan-800 disabled:cursor-wait disabled:opacity-60 lg:w-auto"><Search size={17} />{status === "generating" ? "Preparing..." : "Search"}</button><button type="button" onClick={() => void downloadSpec()} disabled={!selected || qtyMissing || status === "generating"} title={qtyMissing ? "Enter Qty per Bundle first" : undefined} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-slate-950 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Download size={17} />Download</button><button type="button" onClick={() => void downloadSpec("print")} disabled={!selected || qtyMissing || status === "generating"} title={qtyMissing ? "Enter Qty per Bundle first" : undefined} className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded border-2 border-slate-900 bg-indigo-700 px-5 py-2 text-sm font-black uppercase text-white transition hover:bg-indigo-800 disabled:cursor-not-allowed disabled:opacity-50 lg:w-auto"><Printer size={17} />Print</button></div>{message ? <p className="text-sm font-bold text-red-700" role="alert">{message}</p> : null}{selected && qtyMissing ? <p className="text-sm font-bold text-red-700">Enter QTY. PER BUNDLE on the card to enable Download and Print.</p> : null}{qtyStatus ? <p className="text-xs font-bold text-slate-600">{qtyStatus}</p> : null}</section>
     {/* Owner, 26-Dec-2026: NPD Incomplete Items rule = AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])). */}
     {selected && npdMissingFields(selected).length ? (
@@ -275,6 +277,72 @@ export function NewSpec() {
 
 // Owner, 24-Dec-2026: Rate Setting below the Spec card (not part of the card, so never printed).
 // Last Order Rate is red when it is higher than the set rate, green when lower.
+function AllRatesDialog({ items, onClose }: { items: any[]; onClose: () => void }) {
+  const [rates, setRates] = useState<Record<string, any>>({});
+  const [last, setLast] = useState<Record<string, any>>({});
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [q, setQ] = useState("");
+  const [only, setOnly] = useState<"all" | "red" | "green" | "unset">("all");
+  const [msg, setMsg] = useState("");
+  const [page, setPage] = useState(1);
+  const auth = () => ({ "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` });
+  useEffect(() => { fetch("/api/spec-rate/all", { headers: auth() }).then((r) => (r.ok ? r.json() : null)).then((b) => { if (b) { setRates(b.rates || {}); setLast(b.last || {}); } }); }, []);
+  const rows = useMemo(() => items.filter((it) => String(it.erp || "").trim()).map((it) => {
+    const erp = String(it.erp).trim(); const set = rates[erp]?.rate; const lo = last[erp]?.lastOrderRate;
+    const tone = set == null || lo == null ? "" : lo < set ? "red" : "green";
+    return { erp, name: String(it.itemName || it.name || ""), customer: String(it.customerName || ""), set, lo, lastNo: last[erp]?.lastOrderNo || "", tone };
+  }).filter((r) => (!q.trim() || `${r.erp} ${r.name} ${r.customer}`.toLowerCase().includes(q.toLowerCase())) && (only === "all" || (only === "unset" ? r.set == null : r.tone === only)))
+    .sort((a, b) => Number(b.erp) - Number(a.erp)), [items, rates, last, q, only]);
+  const PAGE = 50; const shown = rows.slice((page - 1) * PAGE, page * PAGE);
+  const save = async (erp: string) => {
+    const v = Number(draft[erp]);
+    if (!Number.isFinite(v) || v < 0 || draft[erp] === undefined || draft[erp] === "") return;
+    const r = await fetch("/api/spec-rate", { method: "POST", headers: auth(), body: JSON.stringify({ erp, rate: v }) });
+    if (r.ok) { setRates((p) => ({ ...p, [erp]: { ...(p[erp] || {}), rate: v } })); setDraft((p) => { const n = { ...p }; delete n[erp]; return n; }); setMsg(`Saved ${erp}`); } else setMsg(`${erp}: not saved`);
+  };
+  const toneCls = (t: string) => (t === "red" ? "bg-red-600 text-white" : t === "green" ? "bg-green-600 text-white" : "");
+  return (
+    <div className="fixed inset-0 z-[120] flex items-start justify-center overflow-auto bg-black/50 p-4" onClick={onClose}>
+      <div className="mt-6 w-full max-w-5xl rounded-lg border-2 border-black bg-white" onClick={(e) => e.stopPropagation()}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black px-4 py-3">
+          <div className="text-lg font-black uppercase">Rate Setting – All Items <span className="text-xs font-semibold normal-case text-slate-500">(not printed)</span></div>
+          <div className="flex w-auto items-center gap-2">{msg ? <span className="text-xs font-bold text-emerald-700">{msg}</span> : null}<button type="button" style={{ width: "auto" }} onClick={onClose} className="rounded border-2 border-black px-3 py-1 text-sm font-bold">Close</button></div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-slate-50 px-4 py-2">
+          <input value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Search ERP, item, customer…" className="h-9 w-72 rounded border-2 border-black px-2 text-sm" />
+          {([["all", "All"], ["red", "Below rate (red)"], ["green", "At / above rate (green)"], ["unset", "No rate set"]] as const).map(([k, l]) => (
+            <button key={k} type="button" style={{ width: "auto" }} onClick={() => { setOnly(k); setPage(1); }} className={`rounded-full border-2 px-3 py-1 text-xs font-black ${only === k ? "border-cyan-700 bg-cyan-700 text-white" : "border-slate-400 bg-white"}`}>{l}</button>
+          ))}
+          <span className="ml-auto text-xs font-bold">{rows.length} items</span>
+        </div>
+        <div className="max-h-[65vh] overflow-auto">
+          <table className="min-w-full border-collapse text-sm">
+            <thead className="sticky top-0 bg-slate-800 text-white"><tr>{["ERP", "Item Name", "Customer", "Set Rate (₹)", "", "Last Order Rate (₹)", "Last Order"].map((h, i) => <th key={i} className="border border-black px-2 py-2 text-left text-xs font-black uppercase">{h}</th>)}</tr></thead>
+            <tbody>
+              {shown.map((r) => (
+                <tr key={r.erp} className="odd:bg-white even:bg-slate-50">
+                  <td className="border border-slate-300 px-2 py-1 font-bold">{r.erp}</td>
+                  <td className="border border-slate-300 px-2 py-1">{r.name}</td>
+                  <td className="border border-slate-300 px-2 py-1">{r.customer}</td>
+                  <td className="border border-slate-300 px-2 py-1"><input value={draft[r.erp] ?? (r.set != null ? String(r.set) : "")} onChange={(e) => setDraft((p) => ({ ...p, [r.erp]: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter") void save(r.erp); }} inputMode="decimal" placeholder="Rate" className="h-8 w-24 rounded border-2 border-black px-2 text-right text-sm" /></td>
+                  <td className="border border-slate-300 px-2 py-1"><button type="button" style={{ width: "auto" }} disabled={draft[r.erp] === undefined} onClick={() => void save(r.erp)} className="rounded bg-cyan-700 px-2 py-1 text-xs font-bold text-white disabled:opacity-40">Save</button></td>
+                  <td className={`border border-slate-300 px-2 py-1 text-right font-black ${toneCls(r.tone)}`}>{r.lo == null ? "No order" : r.lo.toLocaleString("en-IN", { maximumFractionDigits: 2 })}</td>
+                  <td className="border border-slate-300 px-2 py-1 text-xs">{r.lastNo}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-black px-4 py-2 text-sm font-bold">
+          <button type="button" style={{ width: "auto" }} disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded border border-black px-3 py-1 disabled:opacity-40">Prev</button>
+          <span>Page {page} / {Math.max(1, Math.ceil(rows.length / PAGE))}</span>
+          <button type="button" style={{ width: "auto" }} disabled={page * PAGE >= rows.length} onClick={() => setPage(page + 1)} className="rounded border border-black px-3 py-1 disabled:opacity-40">Next</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SpecRatePanel({ erp }: { erp: string }) {
   const [info, setInfo] = useState<any>(null);
   const [rate, setRate] = useState("");
@@ -295,7 +363,8 @@ function SpecRatePanel({ erp }: { erp: string }) {
     setStatus(r.ok ? "Saved" : String(body?.error || "Save failed"));
   };
   const set = Number(rate), last = info?.lastOrderRate;
-  const tone = last == null || !rate || !Number.isFinite(set) || last === set ? "bg-white text-black" : last > set ? "bg-red-600 text-white" : "bg-green-600 text-white";
+  // Owner, 26-Dec-2026: last order below the set rate = red; equal or above = green.
+  const tone = last == null || !rate || !Number.isFinite(set) ? "bg-white text-black" : last < set ? "bg-red-600 text-white" : "bg-green-600 text-white";
   return (
     <div data-no-pdf="1" className="mt-4 flex flex-wrap items-end gap-4 rounded border-2 border-black bg-slate-50 p-4">
       <div className="text-sm font-black uppercase">Rate Setting <span className="text-xs font-semibold normal-case text-slate-500">(not printed)</span></div>

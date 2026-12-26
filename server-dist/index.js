@@ -2250,6 +2250,29 @@ app.get("/api/spec-rate", requireAuth, async (req, res) => {
         res.status(500).json({ error: error instanceof Error ? error.message : "Could not load the rate." });
     }
 });
+// Owner, 26-Dec-2026: Rate Setting for all items — saved rates + last order rate per ERP.
+app.get("/api/spec-rate/all", requireAuth, async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        await ensureSpecRateTable(db);
+        const [saved] = await db.query("SELECT erp, rate, updatedBy, updateTimestamp FROM `spec_rate_settings` WHERE rate IS NOT NULL");
+        const [orders] = await db.query("SELECT TRIM(erpCode) AS erp, orderNo, orderDate, rate FROM `orders` WHERE COALESCE(status, '') <> 'Cancelled' AND COALESCE(rate, 0) > 0 AND COALESCE(erpCode, '') <> '' ORDER BY orderDate DESC, updateTimestamp DESC");
+        const last = {};
+        for (const o of orders)
+            if (!last[o.erp])
+                last[o.erp] = { lastOrderRate: Number(o.rate), lastOrderNo: o.orderNo, lastOrderDate: o.orderDate ? String(o.orderDate).slice(0, 10) : "" };
+        const rates = {};
+        for (const r of saved)
+            rates[String(r.erp)] = { rate: Number(r.rate), savedBy: r.updatedBy || "", savedAt: r.updateTimestamp || "" };
+        res.setHeader("Cache-Control", "no-store");
+        res.json({ rates, last });
+    }
+    catch (error) {
+        res.status(500).json({ error: error instanceof Error ? error.message : "Could not load rates." });
+    }
+});
 app.post("/api/spec-rate", requireAuth, async (req, res) => {
     const db = await getPool();
     if (!db)

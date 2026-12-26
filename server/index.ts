@@ -2180,6 +2180,22 @@ app.get("/api/spec-rate", requireAuth, async (req, res) => {
     res.json({ erp, qtyPerBundle: row?.qtyPerBundle ?? "", phpRemark: row?.phpRemark ?? "", rate: row?.rate != null ? Number(row.rate) : null, savedBy: row?.updatedBy || "", savedAt: row?.updateTimestamp || "", lastOrderRate: last ? Number(last.rate) : null, lastOrderNo: last?.orderNo || "", lastOrderDate: last?.orderDate ? String(last.orderDate).slice(0, 10) : "" });
   } catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : "Could not load the rate." }); }
 });
+// Owner, 26-Dec-2026: Rate Setting for all items — saved rates + last order rate per ERP.
+app.get("/api/spec-rate/all", requireAuth, async (_req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    await ensureSpecRateTable(db);
+    const [saved] = await db.query("SELECT erp, rate, updatedBy, updateTimestamp FROM `spec_rate_settings` WHERE rate IS NOT NULL");
+    const [orders] = await db.query("SELECT TRIM(erpCode) AS erp, orderNo, orderDate, rate FROM `orders` WHERE COALESCE(status, '') <> 'Cancelled' AND COALESCE(rate, 0) > 0 AND COALESCE(erpCode, '') <> '' ORDER BY orderDate DESC, updateTimestamp DESC");
+    const last: Record<string, any> = {};
+    for (const o of orders as any[]) if (!last[o.erp]) last[o.erp] = { lastOrderRate: Number(o.rate), lastOrderNo: o.orderNo, lastOrderDate: o.orderDate ? String(o.orderDate).slice(0, 10) : "" };
+    const rates: Record<string, any> = {};
+    for (const r of saved as any[]) rates[String(r.erp)] = { rate: Number(r.rate), savedBy: r.updatedBy || "", savedAt: r.updateTimestamp || "" };
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ rates, last });
+  } catch (error) { res.status(500).json({ error: error instanceof Error ? error.message : "Could not load rates." }); }
+});
 app.post("/api/spec-rate", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(503).json({ error: "Database unavailable" });
