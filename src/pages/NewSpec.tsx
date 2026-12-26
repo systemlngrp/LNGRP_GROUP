@@ -11,6 +11,7 @@ import { loadSpecParams, type SpecParams } from "../lib/specFormulas";
 import { normalizeOrderCatalogItem } from "../lib/orderItems";
 import { resolveNpdFileNo } from "../lib/npdFileNo";
 import { npdMissingFields } from "../lib/npdIncomplete";
+import { useNpdOverlay, withNpdOverlay } from "../lib/npdOverlay";
 import { hasSpecialPermission, PERMISSION_SPEC_DOWNLOAD } from "../lib/specialPermissions";
 import type { QcUpdateRecord, Setting, SpecialRemarkRecord } from "../types";
 
@@ -40,7 +41,10 @@ function Table({ headers, rows, headerClass = "bg-slate-200" }: { headers: strin
 // rows and order as before; the spec card uses no stock figures).
 export function NewSpec() {
   const { user, loading: authLoading } = useAuth();
-  const npdItems = useNpdItemsWithoutStock();
+  const npdItemsRaw = useNpdItemsWithoutStock();
+  // Owner, 26-Dec-2026: nick name + uploaded Artwork / Spec Card links from the app overlay.
+  const npdOverlay = useNpdOverlay();
+  const npdItems = useMemo(() => (npdItemsRaw as any[]).map((item) => withNpdOverlay(item, npdOverlay)), [npdItemsRaw, npdOverlay]);
   const [rateTable, setRateTable] = useState(false);
   const { user: specUser } = useAuth();
   const canPrint = specUser?.role === "Admin" || hasSpecialPermission(specUser as any, PERMISSION_SPEC_DOWNLOAD);
@@ -92,7 +96,7 @@ export function NewSpec() {
       return {
         value: erpCode,
         label: `${erpCode} - ${itemName || "Unnamed item"}`,
-        searchText: `${erpCode} ${itemName} ${customer}`,
+        searchText: `${erpCode} ${itemName} ${customer} ${String((item as any).nickName || "")}`,
       };
     })
     .filter((option) => option.value)

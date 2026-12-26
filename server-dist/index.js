@@ -1496,6 +1496,89 @@ app.post("/api/orders/reopen-free-qty", requireAuth, async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
+// Owner, 26-Dec-2026 (option B): while NPD APP is in trial mode, approvals, nick names and uploaded
+// Artwork / Spec Card links are kept in the app's own table, so the AppSheet sheet sync never overwrites them.
+const NPD_OVERLAY_FIELDS = ["approval", "approvalReason", "nickName", "url", "artworkUpload"];
+async function ensureNpdOverlay(db) {
+    await db.query("CREATE TABLE IF NOT EXISTS `npd_app_overlay` (`kind` VARCHAR(10) NOT NULL, `refKey` VARCHAR(80) NOT NULL, `field` VARCHAR(30) NOT NULL, `value` TEXT, `updatedBy` VARCHAR(255), `updatedAt` VARCHAR(40), PRIMARY KEY (`kind`, `refKey`, `field`))");
+}
+app.get("/api/npd-overlay", requireAuth, async (_req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    try {
+        await ensureNpdOverlay(db);
+        const [rows] = await db.query("SELECT * FROM `npd_app_overlay`");
+        res.setHeader("Cache-Control", "no-store");
+        res.json(rows);
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+async function saveNpdOverlay(db, kind, refKey, field, value, by) {
+    await ensureNpdOverlay(db);
+    await db.query("REPLACE INTO `npd_app_overlay` (kind, refKey, field, value, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?, ?)", [kind, refKey, field, value, by, new Date().toISOString()]);
+}
+app.post("/api/npd-overlay", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const kind = String(req.body?.kind || "").toUpperCase();
+    const refKey = String(req.body?.refKey || "").trim();
+    const updates = req.body?.updates && typeof req.body.updates === "object" ? req.body.updates : {};
+    if (!["NPD", "PHP", "PLATE"].includes(kind) || !refKey)
+        return res.status(400).json({ error: "Bad item" });
+    const keys = Object.keys(updates).filter((k) => NPD_OVERLAY_FIELDS.includes(k));
+    if (!keys.length)
+        return res.status(400).json({ error: "Nothing to save" });
+    const canApprove = user.role === "Admin" || (user.menuAccess || []).includes("permission:npd-app-approve-php-plate");
+    if (keys.some((k) => k.startsWith("approval")) && !canApprove)
+        return res.status(403).json({ error: "You do not have permission to approve PHP / Plate items." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    try {
+        const by = String(user.name || user.email || "User");
+        for (const k of keys)
+            await saveNpdOverlay(db, kind, refKey, k, String(updates[k] ?? "").slice(0, 2000), by);
+        publishRealtimeDataChange(["npd_app_overlay"]);
+        res.json({ ok: true });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/npd-overlay/upload", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const kind = String(req.body?.kind || "NPD").toUpperCase();
+    const refKey = String(req.body?.refKey || "").trim();
+    const field = String(req.body?.field || "");
+    const name = String(req.body?.name || "file").slice(0, 200);
+    const base64 = String(req.body?.base64 || "");
+    if (!refKey || !["url", "artworkUpload"].includes(field) || !base64)
+        return res.status(400).json({ error: "Item, field and file are required" });
+    const mimeType = base64.match(/^data:([^;]+);base64,/i)?.[1] || "application/octet-stream";
+    const buf = Buffer.from(base64.replace(/^data:.*;base64,/, ""), "base64");
+    if (buf.length > 25 * 1024 * 1024)
+        return res.status(400).json({ error: "File over 25 MB" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    try {
+        const filename = `npd-${field}-${crypto.randomUUID()}${(path.extname(name) || ".bin").slice(0, 10)}`;
+        await db.query("REPLACE INTO `uploaded_files` (`filename`, `mimeType`, `data`) VALUES (?, ?, ?)", [filename, mimeType, buf]);
+        const link = `${(process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, "")}/uploads/${encodeURIComponent(filename)}`;
+        await saveNpdOverlay(db, kind, refKey, field, link, String(user.name || user.email || "User"));
+        publishRealtimeDataChange(["npd_app_overlay"]);
+        res.json({ ok: true, link });
+    }
+    catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
 app.post("/api/schedule-cancel", requireAuth, async (req, res) => {
     const db = await getPool();
     if (!db)

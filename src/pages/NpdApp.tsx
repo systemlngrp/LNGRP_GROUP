@@ -31,7 +31,9 @@ function useNpdAppData(light = false) {
   const npdLoading = light ? lightItems.length === 0 : fullLoading;
   const [phpItems, , phpLoading] = useData<any>("php_item_master", []);
   const [plateItems, , plateLoading] = useData<any>("plate_item_master", []);
-  return { npdItems: npdItems as any[], phpItems, plateItems, loading: Boolean(npdLoading || phpLoading || plateLoading) };
+  const overlay = useNpdOverlay();
+  const npdWithOverlay = React.useMemo(() => (npdItems as any[]).map((item) => withNpdOverlay(item, overlay)), [npdItems, overlay]);
+  return { npdItems: npdWithOverlay as any[], phpItems, plateItems, overlay, loading: Boolean(npdLoading || phpLoading || plateLoading) };
 }
 
 const childrenOf = (npd: any, rows: any[]) => rows.filter((row) => (s(row.npdId) && s(row.npdId) === s(npd.id)) || (s(npd.erp) && s(row.masterItemNameErpCode) === s(npd.erp)));
@@ -209,6 +211,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "contactPerson", label: "Contact Person", formula: (row) => s(company(row)?.contactPerson) },
       { key: "contactNumber", label: "Contact Number", formula: (row) => s(company(row)?.contactNumber) },
       { key: "email", label: "Email", formula: (row) => s(company(row)?.email) },
+      // Owner, 26-Dec-2026 (option B): Nick Name + Upload Artwork / Spec Card, saved at once in the app.
+      { key: "npdExtras", label: "Nick Name & Files", type: "custom", render: (row) => <NpdExtras row={row} /> },
       {
         key: "itemName", label: "Item Name", required: req,
         // Owner, 14-Dec-2026: no duplicate Item Name (spaces and capital/small letters ignored, removed items included).
@@ -354,6 +358,7 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
 
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
 export { isIncompleteNpd } from "../lib/npdIncomplete";
+import { saveNpdOverlay, uploadNpdFile, useNpdOverlay, withNpdOverlay } from "../lib/npdOverlay";
 import { npdMissingFields } from "../lib/npdIncomplete";
 
 export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incomplete?: boolean; openForm?: boolean } = {}) {
@@ -407,6 +412,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     ...(incomplete ? [{ key: "npdMissing", label: "Missing", value: (row: any) => npdMissingFields(row).join(", "), render: (row: any) => <span className="font-bold text-red-700">{npdMissingFields(row).join(", ")}</span> } as NpdAppColumn<any>] : []),
     { key: "erp", label: "ERP" },
     { key: "itemName", label: "Item Name", value: (row) => row.itemName || row.name },
+    { key: "nickName", label: "Nick Name" },
     { key: "customerName", label: "Customer" },
     { key: "boxType", label: "Box Type" },
     { key: "fluteType", label: "Flute" },
@@ -618,6 +624,38 @@ export const NpdAppPlateItems = () => <PartItems kind="PLATE" />;
 // Item Pending Approval (owner, 10-Dec-2026): every PHP and Plate item with no Approval Timestamp.
 // Approve / Reject (with reason) for Admin and users given the permission. Trial mode: decisions stay
 // on this screen only; nothing is saved until switch-over from AppSheet.
+function NpdExtras({ row }: { row: any }) {
+  const erp = s(row.erp);
+  const overlay = useNpdOverlay();
+  const saved = overlay.get(`NPD|${erp}`) || {};
+  const [nick, setNick] = useState("");
+  const [msg, setMsg] = useState("");
+  React.useEffect(() => { setNick(saved.nickName || s(row.nickName)); }, [erp, saved.nickName]);
+  if (!erp || !row.id) return <div className="rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold text-slate-600">Nick Name and Artwork / Spec Card upload open once the item has an ERP (saved items only).</div>;
+  const saveNick = async () => { try { await saveNpdOverlay("NPD", erp, { nickName: nick.trim() }); setMsg("Nick Name saved"); } catch (e) { setMsg((e as Error).message); } };
+  const upload = async (field: "url" | "artworkUpload", file?: File | null) => {
+    if (!file) return; setMsg("Uploading…");
+    try { await uploadNpdFile(erp, field, file); setMsg(`${field === "url" ? "Artwork" : "Spec Card"} uploaded`); } catch (e) { setMsg((e as Error).message); }
+  };
+  const link = (v?: string) => (v && /^https?:\/\//i.test(v) ? <a href={v} target="_blank" rel="noreferrer" className="text-xs font-bold text-indigo-700 underline">Open</a> : <span className="text-xs text-slate-400">none</span>);
+  return (
+    <div className="grid grid-cols-1 gap-3 rounded-lg border-2 border-indigo-200 bg-indigo-50 p-3 sm:grid-cols-3">
+      <label className="text-xs font-black uppercase text-black">Nick Name
+        <div className="mt-1 flex gap-1"><input value={nick} onChange={(e) => setNick(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveNick(); } }} placeholder="Short name" className="h-9 w-full rounded border-2 border-slate-300 px-2 text-sm normal-case" />
+        <button type="button" style={{ width: "auto" }} onClick={() => void saveNick()} className="rounded bg-indigo-700 px-3 text-xs font-bold text-white">Save</button></div>
+      </label>
+      {(["artworkUpload", "url"] as const).map((field) => (
+        <div key={field} className="text-xs font-black uppercase text-black">{field === "url" ? "Artwork" : "Spec Card"} <span className="ml-1 normal-case">{link(saved[field] || s(row[field]))}</span>
+          <label className="mt-1 flex h-9 cursor-pointer items-center justify-center rounded border-2 border-indigo-700 bg-white text-xs font-bold text-indigo-800">Upload {field === "url" ? "Artwork" : "Spec Card"}
+            <input type="file" accept="application/pdf,image/*" className="hidden" onChange={(e) => { void upload(field, e.target.files?.[0]); e.target.value = ""; }} />
+          </label>
+        </div>
+      ))}
+      {msg ? <div className="text-xs font-bold text-indigo-900 sm:col-span-3">{msg}</div> : null}
+    </div>
+  );
+}
+
 // Owner, 26-Dec-2026: Inactive Item Master — NPD items that are Inactive / Removed, and PHP / Plate
 // items that are inactive themselves or belong to such an NPD item; each row tagged NPD / PHP / PLATE.
 export function NpdAppInactiveItems() {
@@ -657,9 +695,14 @@ export function NpdAppInactiveItems() {
 }
 
 export function NpdAppPendingApproval() {
-  const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
+  const { npdItems, phpItems, plateItems, overlay, loading } = useNpdAppData();
   const { user } = useAuth();
   const canApprove = user?.role === "Admin" || hasSpecialPermission(user as any, PERMISSION_APPROVE_PHP_PLATE);
+  // Owner, 26-Dec-2026 (option B): decisions are saved in the app (npd_app_overlay), with tabs.
+  const ov = (row: any) => overlay.get(`${row.__type === "PHP" ? "PHP" : "PLATE"}|${s(row.erpItemCode)}`) || {};
+  const statusOf = (row: any) => ov(row).approval || "Pending";
+  const [statusTab, setStatusTab] = useState<"Pending" | "Approved" | "Rejected">("Pending");
+  const [saveError, setSaveError] = useState("");
   const [decided, setDecided] = useState<Record<string, { action: "Approved" | "Rejected"; reason?: string }>>({});
   const [ticked, setTicked] = useState<Set<string>>(new Set());
   const [rejecting, setRejecting] = useState<string[] | null>(null);
@@ -670,12 +713,19 @@ export function NpdAppPendingApproval() {
     ...phpItems.map((row: any) => ({ ...row, __type: "PHP" })),
     ...plateItems.map((row: any) => ({ ...row, __type: "Plate" })),
   ].filter((row) => !s(row.approvalTimestamp)).sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [phpItems, plateItems]);
-  const allRows = pending.filter((row) => !decided[keyOf(row)]);
+  const allRows = pending.filter((row) => statusOf(row) === statusTab);
   // Owner, 26-Dec-2026: tabs All / PHP / Plate.
   const [typeTab, setTypeTab] = useState<"All" | "PHP" | "Plate">("All");
   const rows = typeTab === "All" ? allRows : allRows.filter((row) => row.__type === typeTab);
-  const decide = (keys: string[], action: "Approved" | "Rejected", why?: string) => {
-    setDecided((prev) => { const next = { ...prev }; keys.forEach((key) => { next[key] = { action, reason: why }; }); return next; });
+  const decide = async (keys: string[], action: "Approved" | "Rejected", why?: string) => {
+    setSaveError("");
+    try {
+      for (const key of keys) {
+        const row = pending.find((item) => keyOf(item) === key);
+        if (row) await saveNpdOverlay(row.__type === "PHP" ? "PHP" : "PLATE", s(row.erpItemCode), { approval: action, approvalReason: why || "" });
+      }
+      setDecided((prev) => { const next = { ...prev }; keys.forEach((key) => { next[key] = { action, reason: why }; }); return next; });
+    } catch (error) { setSaveError((error as Error).message); }
     setTicked(new Set());
   };
   const doneCount = Object.keys(decided).length;
@@ -693,7 +743,12 @@ export function NpdAppPendingApproval() {
     { key: "noOfPly", label: "Ply" },
     { key: "rate", label: "Rate" },
     { key: "focOrNonFoc", label: "FOC / Non FOC" },
-    ...(canApprove ? [{ key: "__actions", label: "Approve / Reject", render: (row: any) => (
+    ...(statusTab !== "Pending" ? [
+      { key: "__decidedBy", label: `${statusTab} By`, value: (row: any) => ov(row).approvalBy || "" },
+      { key: "__decidedAt", label: `${statusTab} On`, value: (row: any) => (ov(row).approvalAt ? new Date(ov(row).approvalAt).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "") },
+      ...(statusTab === "Rejected" ? [{ key: "__reason", label: "Reject Reason", value: (row: any) => ov(row).approvalReason || "" }] : []),
+    ] as NpdAppColumn<any>[] : []),
+    ...(canApprove && statusTab === "Pending" ? [{ key: "__actions", label: "Approve / Reject", render: (row: any) => (
       <div className="flex gap-1" onClick={(event) => event.stopPropagation()}>
         <button type="button" onClick={() => decide([keyOf(row)], "Approved")} className="rounded border-2 border-emerald-700 bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800">Approve</button>
         <button type="button" onClick={() => { setReason(""); setRejecting([keyOf(row)]); }} className="rounded border-2 border-red-700 bg-red-50 px-2 py-0.5 text-xs font-bold text-red-700">Reject</button>
@@ -704,8 +759,8 @@ export function NpdAppPendingApproval() {
     <>
       <div className="mb-2 space-y-2">
         <div className="flex items-center gap-2 rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-2 text-sm font-bold text-black">
-          Trial mode – Approve / Reject work on this screen only; nothing is saved until switch-over from AppSheet.
-          {doneCount ? <button type="button" onClick={() => setDecided({})} className="ml-auto rounded border border-black bg-white px-2 py-0.5 text-xs font-bold">Undo all ({doneCount})</button> : null}
+          Approve / Reject are saved in this app (not sent back to AppSheet).{saveError ? <span className="text-red-700"> {saveError}</span> : null}
+
         </div>
         {canApprove && ticked.size > 0 && (
           <div className="flex flex-wrap items-center gap-2">
@@ -723,12 +778,16 @@ export function NpdAppPendingApproval() {
         )}
       </div>
       <div className="mb-2 flex flex-wrap gap-2">
+        {(["Pending", "Approved", "Rejected"] as const).map((t) => (
+          <button key={t} type="button" onClick={() => { setStatusTab(t); setTicked(new Set()); }} className={`rounded-lg border-2 px-4 py-1.5 text-sm font-black ${statusTab === t ? (t === "Rejected" ? "border-red-700 bg-red-700 text-white" : t === "Approved" ? "border-emerald-700 bg-emerald-700 text-white" : "border-indigo-700 bg-indigo-700 text-white") : "border-slate-400 bg-white text-slate-800"}`}>{t === "Pending" ? "Pending Approval" : t} ({pending.filter((row) => statusOf(row) === t).length})</button>
+        ))}
+        <span className="mx-1 self-center text-slate-400">|</span>
         {(["All", "PHP", "Plate"] as const).map((t) => (
           <button key={t} type="button" onClick={() => { setTypeTab(t); setTicked(new Set()); }} className={`rounded-full border-2 px-4 py-1.5 text-sm font-black ${typeTab === t ? "border-orange-600 bg-orange-600 text-white" : "border-slate-400 bg-white text-slate-800"}`}>{t} ({t === "All" ? allRows.length : allRows.filter((row) => row.__type === t).length})</button>
         ))}
       </div>
       <NpdAppList
-        key={typeTab}
+        key={`${statusTab}-${typeTab}`}
         title="NPD APP – Item Pending Approval"
         rows={rows}
         loading={loading}
