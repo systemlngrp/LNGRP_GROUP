@@ -431,6 +431,93 @@ export function registerSalesAudit(app, deps) {
         }
     });
     // Page: app sale invoices + Tally vouchers of all firms for from..to.
+    // Owner, 26-Dec-2026: set invoice item rates to the Tally voucher's item rates (lines matched by item
+    // name, else by position), recalculate GST and totals, and log the old invoice. Admin only.
+    app.post("/api/sales-audit/apply-tally-item-rate", deps.requireAuth, async (req, res) => {
+        const user = await deps.getRequestUser(req).catch(() => null);
+        if (!user || !deps.canApplyRoundOff(user))
+            return res.status(403).json({ error: "Only Admin can change invoice rates." });
+        const invoiceId = s(req.body?.invoiceId);
+        const voucherId = s(req.body?.voucherId);
+        const preview = req.body?.preview === true;
+        const db = await deps.getPool();
+        if (!db)
+            return res.status(500).json({ error: "DB connection not available" });
+        const halfUp = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
+        try {
+            await ensureTables(db);
+            const conn = await db.getConnection();
+            try {
+                await conn.beginTransaction();
+                const [invoiceRows] = await conn.query("SELECT * FROM `invoices` WHERE id = ? FOR UPDATE", [invoiceId]);
+                const [voucherRows] = await conn.query("SELECT id, voucherNo, amount, detail FROM `tally_sales_audit` WHERE id = ?", [voucherId]);
+                const invoice = invoiceRows[0];
+                const voucher = voucherRows[0];
+                if (!invoice || !voucher) {
+                    await conn.rollback();
+                    return res.status(404).json({ error: "Invoice or Tally voucher not found" });
+                }
+                const detail = typeof voucher.detail === "string" ? JSON.parse(voucher.detail || "{}") : (voucher.detail || {});
+                const tItems = Array.isArray(detail.items) ? detail.items : [];
+                const [lineRows] = await conn.query("SELECT * FROM `invoice_line_items` WHERE invoiceId = ? ORDER BY id", [invoiceId]);
+                const lines = lineRows;
+                const [itemRows] = lines.length ? await conn.query("SELECT id, name FROM `materials` WHERE id IN (?)", [lines.map((l) => l.itemId).filter(Boolean).concat([""])]).catch(() => [[]]) : [[]];
+                const nameOf = new Map(itemRows.map((r) => [s(r.id), s(r.name)]));
+                const norm = (v) => s(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+                const interState = n(invoice.igst) > 0 && n(invoice.cgst) === 0;
+                const used = new Set();
+                const newLines = lines.map((line, index) => {
+                    let ti = tItems.findIndex((t, k) => !used.has(k) && norm(t.name) && norm(t.name) === norm(line.itemName || line.name || nameOf.get(s(line.itemId))));
+                    if (ti < 0 && tItems.length === lines.length && !used.has(index))
+                        ti = index;
+                    if (ti >= 0)
+                        used.add(ti);
+                    const rate = ti >= 0 && n(tItems[ti].rate) > 0 ? n(tItems[ti].rate) : n(line.rate);
+                    const gstRate = n(line.gstRate);
+                    const amount = halfUp(n(line.qty) * rate);
+                    const tax = interState ? { cgst: 0, sgst: 0, igst: halfUp((amount * gstRate) / 100) } : (() => { const half = halfUp((amount * gstRate) / 100 / 2); return { cgst: half, sgst: half, igst: 0 }; })();
+                    return { id: s(line.id), qty: n(line.qty), oldRate: n(line.rate), rate, gstRate, amount, ...tax };
+                });
+                const otherCharges = n(invoice.otherCharges);
+                const taxableOther = otherCharges !== 0 && n(invoice.otherChargesGstRate) > 0;
+                const totalBeforeGst = halfUp(newLines.reduce((sum, line) => sum + line.amount, 0) + (taxableOther ? otherCharges : 0));
+                const cgst = halfUp(newLines.reduce((sum, line) => sum + line.cgst, 0) + n(invoice.otherChargesCgst));
+                const sgst = halfUp(newLines.reduce((sum, line) => sum + line.sgst, 0) + n(invoice.otherChargesSgst));
+                const igst = halfUp(newLines.reduce((sum, line) => sum + line.igst, 0) + n(invoice.otherChargesIgst));
+                const totalAfterGst = halfUp(totalBeforeGst + cgst + sgst + igst);
+                const tcsRate = n(invoice.tcsRate);
+                const tcsAmount = tcsRate > 0 ? halfUp((totalBeforeGst * tcsRate) / 100) : n(invoice.tcsAmount);
+                const baseTotal = halfUp(totalAfterGst + (taxableOther ? 0 : otherCharges) + tcsAmount);
+                const tallyTotal = round2(n(voucher.amount));
+                const gap = halfUp(tallyTotal - baseTotal);
+                const roundOff = Math.abs(gap) < 1 ? gap : halfUp(Math.round(baseTotal) - baseTotal);
+                const summary = { invoiceNo: s(invoice.invoiceNo), tallyVoucherNo: s(voucher.voucherNo), oldTotal: invoiceGrandTotal(invoice), newTotal: halfUp(baseTotal + roundOff), tallyTotal, totalBeforeGst, cgst, sgst, igst, roundOff, lines: newLines.map((l) => ({ id: l.id, qty: l.qty, oldRate: l.oldRate, rate: l.rate })) };
+                if (preview) {
+                    await conn.rollback();
+                    return res.json({ ok: true, preview: true, ...summary });
+                }
+                const userName = s(user.name || user.userId || "User");
+                const now = new Date().toISOString();
+                for (const line of newLines)
+                    await conn.query("UPDATE `invoice_line_items` SET rate = ?, amount = ?, cgst = ?, sgst = ?, igst = ?, updateTimestamp = ? WHERE id = ?", [line.rate, line.amount, line.cgst, line.sgst, line.igst, now, line.id]);
+                await conn.query("UPDATE `invoices` SET totalBeforeGst = ?, cgst = ?, sgst = ?, igst = ?, totalAfterGst = ?, tcsAmount = ?, roundOff = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [totalBeforeGst, cgst, sgst, igst, totalAfterGst, tcsAmount, roundOff, `${userName} (Tally rate)`, now, invoiceId]);
+                await conn.query("INSERT INTO `sales_audit_rate_log` (id, invoiceId, invoiceNo, tallyVoucherNo, `before`, `after`, updatedBy, updateTimestamp) VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?)", [invoiceId, s(invoice.invoiceNo), s(voucher.voucherNo), JSON.stringify({ invoice, lines }), JSON.stringify(summary), userName, now]);
+                await conn.commit();
+                deps.publishRealtimeDataChange(["invoices", "invoice_line_items"]);
+                return res.json({ ok: true, ...summary });
+            }
+            catch (error) {
+                await conn.rollback().catch(() => undefined);
+                throw error;
+            }
+            finally {
+                conn.release();
+            }
+        }
+        catch (error) {
+            return res.status(500).json({ error: error.message });
+        }
+    });
     app.get("/api/sales-audit", deps.requireAuth, async (req, res) => {
         const user = await deps.getRequestUser(req).catch(() => null);
         if (!user || !deps.canView(user))
