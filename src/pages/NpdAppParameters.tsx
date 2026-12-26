@@ -283,6 +283,26 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
   );
 }
 
+// Owner, 26-Dec-2026: PDF of the NPD APP formulas only (no AppSheet columns).
+async function downloadParametersPdf(tab: Kind, rows: any[]) {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([import("jspdf"), import("jspdf-autotable")]);
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  doc.setFont("helvetica", "bold"); doc.setFontSize(13);
+  doc.text(`NPD APP – ${tab} Item Formulas`, 10, 12);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(8);
+  doc.text(`Downloaded ${new Date().toLocaleString("en-IN")}`, 10, 17);
+  autoTable(doc, {
+    startY: 21,
+    head: [["#", "Section", "Field", "Type", "NPD APP Formula", "Show If", "Required If"]],
+    body: rows.map((r, i) => [String(i + 1), r.section || "", r.field || "", r.type || "", r.appFormula || r.rule || "", r.appShowIf || "", r.appRequiredIf || ""]),
+    theme: "grid",
+    styles: { fontSize: 7, cellPadding: 1.2, lineColor: [0, 0, 0], lineWidth: 0.1, textColor: 0, overflow: "linebreak", valign: "top" },
+    headStyles: { fillColor: [194, 65, 12], textColor: 255, fontStyle: "bold" },
+    columnStyles: { 0: { cellWidth: 8 }, 1: { cellWidth: 24 }, 2: { cellWidth: 40 }, 3: { cellWidth: 18 }, 4: { cellWidth: 110 }, 5: { cellWidth: 40 }, 6: { cellWidth: 37 } },
+  });
+  doc.save(`NPD-APP-${tab}-formulas.pdf`);
+}
+
 async function downloadParametersExcel(tab: Kind, rows: any[], columns: Array<{ key: string; label: string }>) {
   const XLSX: any = await import("xlsx-js-style");
   const lib = XLSX.default || XLSX;
@@ -351,7 +371,9 @@ export function NpdAppParameters() {
       id: `${tab}-as-${col[0]}`, no: appRows.length + index + 1, section: "AppSheet only", field: "", type: "", rule: "", required: "", shown: "", change: "",
       match: "Not in NPD APP form", appFormula: "", appShowIf: "", appRequiredIf: "", ...appSheetCells(col),
     }));
-    return [...appRows, ...sheetOnly];
+    // Owner, 26-Dec-2026: "AppSheet only" rows removed from the list.
+    void sheetOnly;
+    return appRows;
   }, [tab, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
     { key: "no", label: "#" },
@@ -388,6 +410,7 @@ export function NpdAppParameters() {
           <div className="flex gap-2">
             {isAdmin && !editing && <button type="button" onClick={() => setEditing(true)} className="rounded border-2 border-orange-600 px-3 py-1 text-xs font-black text-orange-700">Edit fixed numbers</button>}
             <button type="button" onClick={() => void downloadParametersExcel(tab, rows, columns as any)} className="rounded bg-emerald-700 px-3 py-1 text-xs font-black text-white">Download Excel</button>
+            <button type="button" onClick={() => void downloadParametersPdf(tab, rows)} className="rounded bg-red-700 px-3 py-1 text-xs font-black text-white">Download PDF (App formulas)</button>
           </div>
         </div>
         <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[220px_1fr]">
