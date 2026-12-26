@@ -191,8 +191,30 @@ function FixedNumbersEditor({ onClose }: { onClose: () => void }) {
   );
 }
 
+// Owner, 26-Dec-2026: write the app's helper names out as plain formulas anyone can read.
+const PLAIN_BY_KEY: Record<string, string> = {
+  erp: "IF(saved item, keep its ERP, MAX(all NPD ERP, 94960026) + 1)",
+  erpItemCode: "IF(saved item, keep its code, MAX(all codes of this series, first code − 1) + 1)  (PHP from 78000007, Plate from 77000014)",
+};
+export function plainFormula(key: string, text?: string) {
+  if (!text) return text;
+  if (PLAIN_BY_KEY[key] && /=>|\.map\(|\.filter\(/.test(text)) return PLAIN_BY_KEY[key];
+  return text
+    .replace(/odOf\(row,\s*(\[[^\]]+\])\)/g, (_m, id) => `SWITCH([Ply], 3, ${id} + 3, 5, ${id} + 5, ${id})`)
+    .replace(/^plyOf$/, 'IFS(IN([Flute Type], {"A","B","C","E"}), 3, IN([Flute Type], {"B+C","B+E","B+B"}), 5)')
+    .replace(/TAKE_UP\(\[Flute Type\]\)/g, 'IFS([Flute Type] = "A", 1.5, [Flute Type] = "B", 1.35, [Flute Type] = "C", 1.42, [Flute Type] = "E", 1.26, [Flute Type] = "B+C", 1.33, [Flute Type] = "B+E", 1.3, [Flute Type] = "B+B", 1.38)  (values from the Take Up table in Parameters)')
+    .replace(/s\(company\(row\)\?\.(\w+)\)/g, (_m, f) => `[Company Id].[${f.replace(/([A-Z])/g, " $1").replace(/^./, (c: string) => c.toUpperCase())}]`)
+    .replace(/s\(npdOf\(row\)\?\.itemName OR npdOf\(row\)\?\.name\)/g, "[NPD].[Item Name]")
+    .replace(/s\(npdOf\(row\)\?\.(\w+)\)/g, (_m, f) => `[NPD].[${f.replace(/([A-Z])/g, " $1").replace(/^./, (c: string) => c.toUpperCase())}]`)
+    .replace(/^\[(.+), \[Category\]\]\.filter\(Boolean\)\.join\(" - "\)$/, (_m, first) => `CONCATENATE(${first}, " - ", [Category])`);
+}
 function exactRules(tab: Kind, labelByKey: Map<string, string>) {
-  return extractFieldRules(NPD_APP_SOURCE, tab === "NPD" ? "npdFields" : "partFields", labelByKey, tab === "NPD" ? "" : tab);
+  const rules = extractFieldRules(NPD_APP_SOURCE, tab === "NPD" ? "npdFields" : "partFields", labelByKey, tab === "NPD" ? "" : tab);
+  rules.forEach((rule: any, key: string) => {
+    rule.formula = plainFormula(key, rule.formula);
+    rule.start = plainFormula(key, rule.start);
+  });
+  return rules;
 }
 
 const SAMPLE: Record<Kind, Record<string, unknown>> = {
