@@ -37,7 +37,8 @@ export function SheetSpecCard({ phpRemark, onPhpRemarkChange, onPhpRemarkSave, q
   const plateList = (plates && plates.length ? plates : plate ? [plate] : []) as Row[];
   const phpList = (phps && phps.length ? phps : php ? [php] : []) as Row[];
   const slots: Array<{ label: string; p: Row | null }> = ["V PLATE", "H PLATE", "Z PLATE", "U PLATE", "C PLATE", "GAP FILLER", "2 PLY LINER"].map((label) => ({ label, p: null }));
-  const typeOf = (p: Row) => pick(p, "typeOfPlate").toUpperCase();
+  // Owner, 26-Dec-2026: plate type comes from Type of Plate, else the Plate item's Category (V PLATE, H PLATE…).
+  const typeOf = (p: Row) => (pick(p, "typeOfPlate") || pick(p, "category")).toUpperCase();
   const extra: Row[] = [];
   for (const p of plateList) {
     const t = typeOf(p);
@@ -119,7 +120,7 @@ export function SheetSpecCard({ phpRemark, onPhpRemarkChange, onPhpRemarkSave, q
     // Owner, 26-Dec-2026: PHP ERP moved to the yellow cell beside "PHP"; this row stays as a plain band.
     { r: 27, c: 0, cs: 4, t: "", bg: "#76a5ae", fs: 20 },
     { r: 28, c: 0, cs: 2, t: "NO.OF PLY", bg: "#a2c4c9", fs: 18 }, { r: 28, c: 2, cs: 2, t: pick(phpList[0], "noOfPly"), fs: 18 },
-    { r: 29, c: 0, cs: 2, t: "BS(BURSTING STRENGTH)", bg: "#a2c4c9", fs: 18 }, { r: 29, c: 2, cs: 2, t: pick(npd, "bsKgCm2Std"), fs: 18 },
+    { r: 29, c: 0, cs: 2, t: "BS(BURSTING STRENGTH)", bg: "#a2c4c9", fs: 18 }, { r: 29, c: 2, cs: 2, t: phpList.length ? pick(npd, "bsKgCm2Std") : "", fs: 18 },
     { r: 30, rs: 2, c: 0, cs: 2, t: "HOLES (LENGTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 30, rs: 2, c: 2, cs: 2, t: pick(phpList[0], "holesOrientationL", "numberOfHolesInPhp"), fs: 18 },
     { r: 32, c: 0, cs: 2, t: "HOLES (WIDTH WISE)", bg: "#a2c4c9", fs: 18 }, { r: 32, c: 2, cs: 2, t: pick(phpList[0], "holesOrientationW"), fs: 18 }, { r: 32, c: 4, cs: 9, t: "CREASER", bg: "#d4a6bd", fs: 20 },
     { r: 33, c: 0, cs: 2, t: "QTY/BOX", bg: "#a2c4c9", fs: 18 }, { r: 33, c: 2, cs: 2, t: pick(phpList[0], "numberOfSetsPerBox"), fs: 18 },
