@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useData } from "../hooks/useData";
 import { compileForFields } from "./npdExpr";
 
-export type FormulaOverride = { formula?: string; showIf?: string; required?: string; options?: string };
+export type FormulaOverride = { formula?: string; showIf?: string; required?: string; options?: string; hidden?: string };
 
 export type NpdParams = {
   takeUp: Record<string, number>;
@@ -57,7 +57,7 @@ export function parseNpdParams(raw: unknown): NpdParams {
     out.formulas = {};
     Object.entries(params.formulas).forEach(([key, value]: [string, any]) => {
       const clean: FormulaOverride = {};
-      (["formula", "showIf", "required", "options"] as const).forEach((part) => { if (typeof value?.[part] === "string" && value[part].trim()) clean[part] = value[part].trim(); });
+      (["formula", "showIf", "required", "options", "hidden"] as const).forEach((part) => { if (typeof value?.[part] === "string" && value[part].trim()) clean[part] = value[part].trim(); });
       if (Object.keys(clean).length) out.formulas[key] = clean;
     });
   }
@@ -81,6 +81,8 @@ export function applyFormulaOverrides<F extends { key: string; label: string; fo
     if (o.options && Array.isArray(field.options)) next.options = o.options.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const rq = compile(o.required);
     if (rq) next.required = (row: any) => Boolean(rq(row));
+    // Owner, 26-Dec-2026: "Show in Form = No" hides the field from the form.
+    if (o.hidden === "Yes") { next.showIf = () => false; next.required = false; }
     return next as F;
   });
 }
