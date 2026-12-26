@@ -8,7 +8,8 @@ export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => 
 export type NpdAppFilter<T> = { key: string; label: string; value?: (row: T) => unknown };
 export type NpdAppLinked<T> = { title: string; render: (row: T) => React.ReactNode };
 
-const PAGE_SIZES = [100, 500, 1000, 2000, 3000];
+// Owner, 26-Dec-2026: big pages (1000+ rows × many columns) froze the page; max 500, default 50.
+const PAGE_SIZES = [50, 100, 200, 500];
 
 const text = (value: unknown) => {
   if (value === null || value === undefined) return "";
@@ -100,7 +101,7 @@ export function NpdAppList<T extends { id?: string }>({
 
   // Owner, 10-Dec-2026: pages of 100 / 500 / 1000 / 2000 / 3000 rows (default 100, remembered per table).
   const sizeKey = `npd-app-page-size:${title}`;
-  const [pageSize, setPageSize] = useState<number>(() => { try { const saved = Number(window.localStorage.getItem(sizeKey)); return PAGE_SIZES.includes(saved) ? saved : 100; } catch { return 100; } });
+  const [pageSize, setPageSize] = useState<number>(() => { try { const saved = Number(window.localStorage.getItem(sizeKey)); return PAGE_SIZES.includes(saved) ? saved : 50; } catch { return 50; } });
   useEffect(() => { try { window.localStorage.setItem(sizeKey, String(pageSize)); } catch { /* storage unavailable */ } }, [pageSize, sizeKey]);
   const [page, setPage] = useState(1);
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
