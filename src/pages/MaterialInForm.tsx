@@ -210,8 +210,10 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const [suppliers] = useData<Supplier>("suppliers", []);
   const [companies] = useData<Company>("companies", []);
   const [gstRateMasters] = useData<GstRateMaster>("gst_rate_masters", []);
-  const [purchaseOrders] = useData<PurchaseOrder>("purchase-orders", []);
-  const [purchaseOrderLines, setPurchaseOrderLines] = useData<PurchaseOrderLine>("purchase-order-lines", []);
+  // Owner, 26-Dec-2026: load POs of every firm (the MRR's firm can differ from the top-bar firm) and
+  // match them to the MRR's own firm below.
+  const [purchaseOrdersAll] = useData<PurchaseOrder>("purchase-orders", [], { firmScope: "all" });
+  const [purchaseOrderLines, setPurchaseOrderLines] = useData<PurchaseOrderLine>("purchase-order-lines", [], { firmScope: "all" });
   const [indentLines, setIndentLines] = useData<IndentLine>("indent-lines", []);
   const [settings] = useData<Setting>("settings", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
@@ -225,6 +227,7 @@ export function MaterialInForm({ directService = false }: { directService?: bool
   const [invDate, setInvDate] = useState("");
   const [supplierId, setSupplierId] = useState("");
   const [firmId, setFirmId] = useState("");
+  const purchaseOrders = useMemo(() => purchaseOrdersAll.filter((order) => !firmId || !(order as any).firmId || String((order as any).firmId) === firmId), [purchaseOrdersAll, firmId]);
   const [invoiceCurrency, setInvoiceCurrency] = useState<InvoiceCurrency>("INR");
   const [exchangeRate, setExchangeRate] = useState<number | "">("");
   const [mrrType, setMrrType] = useState<MaterialIn["mrrType"]>("Others");
