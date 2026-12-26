@@ -19,7 +19,11 @@ export const PERMISSION_EDIT_ORDER = "permission:orders-edit-uninvoiced";
 // Owner, 10-Dec-2026: who may Approve / Reject PHP and Plate items in NPD APP → Item Pending Approval.
 export const PERMISSION_APPROVE_PHP_PLATE = "permission:npd-app-approve-php-plate";
 
+// Owner, 26-Dec-2026: only users given this may Download / Print in New Spec (others only view).
+export const PERMISSION_SPEC_DOWNLOAD = "permission:spec-download-print";
+
 export const SPECIAL_PERMISSIONS: Array<{ key: string; label: string }> = [
+  { key: PERMISSION_SPEC_DOWNLOAD, label: "Download / Print New Spec" },
   { key: PERMISSION_CANCEL_ORDER_QTY, label: "Cancel Order Qty (Orders Master / Pending Scheduling)" },
   { key: PERMISSION_APPROVE_VENDOR, label: "Approve Vendors (Approved By)" },
   { key: PERMISSION_APPROVE_PHP_PLATE, label: "Approve PHP / Plate items (NPD APP → Item Pending Approval)" },
