@@ -202,7 +202,8 @@ export function plainFormula(key: string, text?: string) {
   return text
     .replace(/odOf\(row,\s*(\[[^\]]+\])\)/g, (_m, id) => `SWITCH([Ply], 3, ${id} + 3, 5, ${id} + 5, ${id})`)
     .replace(/^plyOf$/, 'IFS(IN([Flute Type], {"A","B","C","E"}), 3, IN([Flute Type], {"B+C","B+E","B+B"}), 5)')
-    .replace(/TAKE_UP\(\[Flute Type\]\)/g, 'IFS([Flute Type] = "A", 1.5, [Flute Type] = "B", 1.35, [Flute Type] = "C", 1.42, [Flute Type] = "E", 1.26, [Flute Type] = "B+C", 1.33, [Flute Type] = "B+E", 1.3, [Flute Type] = "B+B", 1.38)  (values from the Take Up table in Parameters)')
+    // Take Up values are read live from the Parameters Take Up table.
+    .replace(/TAKE_UP\(\[Flute Type\]\)/g, () => `IFS(${Object.entries(getNpdParams().takeUp || {}).map(([flute, value]) => `[Flute Type] = "${flute}", ${value}`).join(", ")})  (values from the Take Up table in Parameters)`)
     .replace(/s\(company\(row\)\?\.(\w+)\)/g, (_m, f) => `[Company Id].[${f.replace(/([A-Z])/g, " $1").replace(/^./, (c: string) => c.toUpperCase())}]`)
     .replace(/s\(npdOf\(row\)\?\.itemName OR npdOf\(row\)\?\.name\)/g, "[NPD].[Item Name]")
     .replace(/s\(npdOf\(row\)\?\.(\w+)\)/g, (_m, f) => `[NPD].[${f.replace(/([A-Z])/g, " $1").replace(/^./, (c: string) => c.toUpperCase())}]`)
