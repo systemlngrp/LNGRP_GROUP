@@ -413,7 +413,14 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   // customer PO columns below (also left out of the details).
   const detail = useMemo(() => { const shown = NPD_COLUMNS.filter((column) => !STOCK_KEYS.has(column.key) && !NPD_HIDDEN_KEYS.has(column.key)); return [...shown.filter((column) => !NPD_LAST_KEYS.includes(column.key)), ...NPD_LAST_KEYS.map((key) => shown.find((column) => column.key === key)).filter((column): column is (typeof shown)[number] => Boolean(column))]; }, []);
   // Owner, 26-Dec-2026: all columns back in the table; pages of 50 keep it smooth.
-  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))], [detail]);
+  // Owner, 26-Dec-2026: Spec Card / Artwork show an Open button instead of the long link.
+  const openLink = (key: string): NpdAppColumn<any> => ({ key, label: key === "url" ? "Artwork" : "Spec Card", render: (row) => {
+    const link = s(row[key]);
+    return /^https?:\/\//i.test(link)
+      ? <a href={link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="inline-block rounded border-2 border-indigo-700 bg-indigo-50 px-2 py-0.5 text-xs font-black text-indigo-800 hover:bg-indigo-100">Open</a>
+      : <span className="text-slate-400">-</span>;
+  } });
+  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)), [detail]);
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || isIncompleteNpd(row)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
