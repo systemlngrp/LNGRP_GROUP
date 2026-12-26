@@ -277,33 +277,67 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
     void persist(all, `${tab} ${field?.label}: ${Object.keys(entry).length ? Object.entries(entry).map(([part, value]) => `${part} = ${value}`).join(" | ") : "back to app formula"}`);
   };
   const reset = () => { const all = { ...(getNpdParams().formulas || {}) }; delete all[`${tab}.${key}`]; void persist(all, `${tab} ${field?.label}: reset to app formula`); };
-  const box = "w-full rounded border-2 border-slate-300 p-2 font-mono text-xs text-black";
-  const res = (r: { ok: boolean; value: string }) => <div className={`text-xs font-bold ${r.ok ? "text-emerald-800" : "text-red-700"}`}>{r.ok ? `Result on sample: ${r.value}` : `Error: ${r.value}`}</div>;
+  const box = "w-full rounded-lg border-2 border-slate-300 bg-white p-2 font-mono text-xs text-black focus:border-indigo-600 focus:outline-none";
+  // Owner, 26-Dec-2026: tidier editor — field header, insert-field helper, status pills, sticky buttons.
+  const [focusPart, setFocusPart] = useState<"formula" | "showIf" | "required">("formula");
+  const insertField = (label: string) => { if (!label) return; setText((prev) => ({ ...prev, [focusPart]: `${prev[focusPart] || ""}${prev[focusPart] && !/\s$/.test(prev[focusPart]) ? " " : ""}[${label}]` })); };
+  const pill = (r: { ok: boolean; value: string }) => (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-black ${!r.ok ? "bg-red-100 text-red-800" : /not changed/.test(r.value) ? "bg-slate-100 text-slate-600" : "bg-emerald-100 text-emerald-800"}`}>
+      {!r.ok ? `Error: ${r.value}` : /not changed/.test(r.value) ? "App formula" : `Sample result: ${r.value}`}
+    </span>
+  );
+  const changed = Boolean((getNpdParams().formulas || {})[`${tab}.${key}`]);
+  const part = (id: "formula" | "showIf" | "required", title: string, hint: string, rows: number) => (
+    <div className="rounded-lg border border-slate-300 bg-white p-3">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2"><div className="text-xs font-black uppercase text-slate-800">{title} <span className="font-semibold normal-case text-slate-500">{hint}</span></div>{pill(results[id])}</div>
+      <textarea rows={rows} className={box} value={text[id]} onFocus={() => setFocusPart(id)} onChange={(e) => setText({ ...text, [id]: e.target.value })} />
+    </div>
+  );
   return (
     <div className="fixed inset-0 z-[130] flex items-start justify-center overflow-auto bg-black/40 p-4" onClick={onClose}>
-    <div className="mt-10 w-full max-w-3xl space-y-3 rounded-xl border-2 border-indigo-500 bg-indigo-50 p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
-      <div className="text-sm font-black uppercase text-black">Edit field (Admin) – formula style, e.g. IF([Ply] = 5, CEILING([Breadth (OD)] / 2 + 1), CEILING([Breadth (OD)] / 2))</div>
-      <label className="flex flex-wrap items-center gap-2 text-sm font-bold text-black">Field
-        <select value={key} onChange={(e) => { setKey(e.target.value); setMessage(""); }} className="rounded border-2 border-slate-300 px-2 py-1">
-          {editable.map((f) => <option key={f.key} value={f.key}>{f.label}{(getNpdParams().formulas || {})[`${tab}.${f.key}`] ? "  (changed by Admin)" : ""}</option>)}
-        </select>
-      </label>
-      {!canFormula && (field?.formula || field?.suggest) && <div className="rounded border border-amber-400 bg-amber-50 p-2 text-xs font-bold text-amber-900">This value is looked up from another list (e.g. the company or the NPD item), so its formula can't be changed here. Show If / Required If can still be changed.</div>}
-      {canFormula && <div><div className="text-xs font-black uppercase">{field?.formula ? "Formula" : "Starting value (editable)"}</div><textarea rows={3} className={box} value={text.formula} onChange={(e) => setText({ ...text, formula: e.target.value })} />{res(results.formula)}</div>}
-      {field?.type === "enum" && (isFixedList
-        ? <div><div className="text-xs font-black uppercase">Dropdown options (one per line)</div><textarea rows={5} className={box} value={text.options} onChange={(e) => setText({ ...text, options: e.target.value })} />{key === "boxType" || key === "fluteType" ? <div className="text-xs font-bold text-amber-800">Formulas use these names (e.g. "DIE CUT", "B+C"); renaming one changes how items are worked out.</div> : null}</div>
-        : <div className="rounded border border-slate-300 bg-white p-2 text-xs font-bold text-slate-700">Dropdown list comes from its master list (e.g. Companies / Printing Colour Master / item categories) – change it there.</div>)}
-      <label className="flex items-center gap-2 text-sm font-black text-black">Show in Form
-        <select value={text.hidden ? "No" : "Yes"} onChange={(e) => setText({ ...text, hidden: e.target.value === "No" })} className="rounded border-2 border-slate-300 px-2 py-1"><option>Yes</option><option>No</option></select>
-        <span className="text-xs font-semibold text-slate-600">No = the field is hidden from the form</span>
-      </label>
-      <div><div className="text-xs font-black uppercase">Show If (blank = always)</div><textarea rows={2} className={box} value={text.showIf} onChange={(e) => setText({ ...text, showIf: e.target.value })} />{res(results.showIf)}</div>
-      <div><div className="text-xs font-black uppercase">Required If (blank = app rule)</div><textarea rows={2} className={box} value={text.required} onChange={(e) => setText({ ...text, required: e.target.value })} />{res(results.required)}</div>
-      <div className="text-xs text-slate-700">Editing: <b>{field?.label}</b>. Sample item for the test: {Object.entries(SAMPLE[tab]).map(([k, v]) => `${k} ${v}`).join(", ")}. Current app value on it: <b>{String((sample as any)[key] ?? "")}</b></div>
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={saving} onClick={save} className="rounded bg-black px-4 py-2 text-sm font-bold text-white disabled:opacity-50">Save</button>
-        <button type="button" disabled={saving} onClick={reset} className="rounded border-2 border-black px-4 py-2 text-sm font-bold">Reset to app formula</button>
-        <button type="button" onClick={onClose} className="rounded border-2 border-slate-400 px-4 py-2 text-sm font-bold">Close</button>
+    <div className="mt-8 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border-2 border-indigo-600 bg-slate-50 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div className="flex items-start justify-between gap-3 border-b border-slate-300 bg-white px-5 py-3">
+        <div>
+          <div className="text-[11px] font-black uppercase tracking-wide text-indigo-700">{tab} · {String((field as any)?.section || "")}</div>
+          <div className="text-lg font-black text-black">Edit Field – {field?.label}{changed ? <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 align-middle text-[11px] font-black text-amber-900">Changed by Admin</span> : null}</div>
+        </div>
+        <button type="button" style={{ width: "auto" }} onClick={onClose} className="rounded border-2 border-slate-400 px-2 py-0.5 text-sm font-black">✕</button>
+      </div>
+      <div className="space-y-3 overflow-auto px-5 py-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm font-bold text-black">Field
+            <select value={key} onChange={(e) => { setKey(e.target.value); setMessage(""); }} className="rounded-lg border-2 border-slate-300 px-2 py-1">
+              {editable.map((f) => <option key={f.key} value={f.key}>{f.label}{(getNpdParams().formulas || {})[`${tab}.${f.key}`] ? "  (changed)" : ""}</option>)}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-sm font-bold text-black">Show in Form
+            <select value={text.hidden ? "No" : "Yes"} onChange={(e) => setText({ ...text, hidden: e.target.value === "No" })} className={`rounded-lg border-2 px-2 py-1 ${text.hidden ? "border-red-400 bg-red-50" : "border-slate-300"}`}><option>Yes</option><option>No</option></select>
+          </label>
+        </div>
+        {!canFormula && (field?.formula || field?.suggest) && <div className="rounded-lg border border-amber-400 bg-amber-50 p-2 text-xs font-bold text-amber-900">This value is looked up from another list (company / NPD item), so its formula can't be changed here.</div>}
+        {canFormula && part("formula", field?.formula ? "Formula" : "Starting value", field?.formula ? "(auto, read only in the form)" : "(can be typed over in the form)", 3)}
+        {field?.type === "enum" && (isFixedList
+          ? <div className="rounded-lg border border-slate-300 bg-white p-3"><div className="mb-1 text-xs font-black uppercase">Dropdown options <span className="font-semibold normal-case text-slate-500">(one per line)</span></div><textarea rows={5} className={box} value={text.options} onChange={(e) => setText({ ...text, options: e.target.value })} /></div>
+          : <div className="rounded-lg border border-slate-300 bg-white p-2 text-xs font-bold text-slate-700">Dropdown list comes from its master list – change it there.</div>)}
+        {part("showIf", "Show If", "(blank = always shown)", 2)}
+        {part("required", "Required If", "(blank = app rule)", 2)}
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-indigo-300 bg-indigo-50 p-2 text-xs">
+          <span className="font-black text-indigo-900">Insert field into {focusPart === "formula" ? "Formula" : focusPart === "showIf" ? "Show If" : "Required If"}:</span>
+          <select value="" onChange={(e) => insertField(e.target.value)} className="rounded border border-indigo-300 bg-white px-2 py-1 text-xs">
+            <option value="">Choose a field…</option>
+            {fields.filter((f) => f.type !== "custom").map((f) => <option key={f.key} value={f.label}>{f.label}</option>)}
+          </select>
+          <span className="text-slate-600">Functions: IF, IFS, AND, OR, ISBLANK, ROUND, CEILING, FLOOR, MIN, MAX, SWITCH, IN</span>
+        </div>
+        <details className="rounded-lg border border-slate-300 bg-white p-2 text-xs text-slate-700">
+          <summary className="cursor-pointer font-bold">Sample item used for the test · current app value: <b>{String((sample as any)[key] ?? "") || "-"}</b></summary>
+          <div className="mt-1">{Object.entries(SAMPLE[tab]).map(([k, v]) => `${k} ${v}`).join(" · ")}</div>
+        </details>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-slate-300 bg-white px-5 py-3">
+        <button type="button" disabled={saving} onClick={save} className="rounded-lg bg-indigo-700 px-5 py-2 text-sm font-black text-white disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
+        <button type="button" disabled={saving || !changed} onClick={reset} className="rounded-lg border-2 border-black px-4 py-2 text-sm font-bold disabled:opacity-40">Reset to app formula</button>
+        <button type="button" onClick={onClose} className="rounded-lg border-2 border-slate-400 px-4 py-2 text-sm font-bold">Close</button>
         {message && <span className="text-sm font-bold text-indigo-900">{message}</span>}
       </div>
     </div>
