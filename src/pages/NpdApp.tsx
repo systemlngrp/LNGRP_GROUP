@@ -351,8 +351,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
 }
 
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
-// Owner, 26-Dec-2026: exactly as written — RAPC 0 is not blank.
-export const isIncompleteNpd = (row: any) => !s(row.boxType) && !s(row.rapc);
+export { isIncompleteNpd } from "../lib/npdIncomplete";
+import { npdMissingFields } from "../lib/npdIncomplete";
 
 export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incomplete?: boolean; openForm?: boolean } = {}) {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData(openForm);
@@ -402,6 +402,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
     statusColumn,
+    ...(incomplete ? [{ key: "npdMissing", label: "Missing", value: (row: any) => npdMissingFields(row).join(", "), render: (row: any) => <span className="font-bold text-red-700">{npdMissingFields(row).join(", ")}</span> } as NpdAppColumn<any>] : []),
     { key: "erp", label: "ERP" },
     { key: "itemName", label: "Item Name", value: (row) => row.itemName || row.name },
     { key: "customerName", label: "Customer" },
@@ -423,7 +424,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
       : <span className="text-slate-400">-</span>;
   } });
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)), [detail]);
-  const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || isIncompleteNpd(row)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
+  const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || npdMissingFields(row).length > 0).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
     {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
