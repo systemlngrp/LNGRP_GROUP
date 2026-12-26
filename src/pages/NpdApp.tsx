@@ -616,6 +616,44 @@ export const NpdAppPlateItems = () => <PartItems kind="PLATE" />;
 // Item Pending Approval (owner, 10-Dec-2026): every PHP and Plate item with no Approval Timestamp.
 // Approve / Reject (with reason) for Admin and users given the permission. Trial mode: decisions stay
 // on this screen only; nothing is saved until switch-over from AppSheet.
+// Owner, 26-Dec-2026: Inactive Item Master — NPD items that are Inactive / Removed, and PHP / Plate
+// items that are inactive themselves or belong to such an NPD item; each row tagged NPD / PHP / PLATE.
+export function NpdAppInactiveItems() {
+  const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
+  const [tag, setTag] = useState<"ALL" | "NPD" | "PHP" | "PLATE">("ALL");
+  const ownInactive = (row: any) => ["inactive", "removed"].includes(s(row.syncStatus).toLowerCase()) || s(row.status).toLowerCase() === "inactive";
+  const rows = useMemo(() => {
+    const npdOff = npdItems.filter((row) => masterStatus(row) !== "Active").map((row) => ({ ...row, __tag: "NPD", __erp: s(row.erp), __name: s(row.itemName || row.name), __company: s(row.customerName), __status: masterStatus(row) }));
+    const offIds = new Set(npdOff.map((row) => s(row.id)));
+    const offErps = new Set(npdOff.map((row) => s(row.erp)).filter(Boolean));
+    const part = (list: any[], kind: string) => list
+      .filter((row) => ownInactive(row) || offIds.has(s(row.npdId)) || offErps.has(s(row.masterItemNameErpCode)))
+      .map((row) => ({ ...row, __tag: kind, __erp: s(row.erpItemCode), __name: s(row.itemName), __company: s(row.company), __status: ownInactive(row) ? "Inactive" : "NPD inactive" }));
+    return [...npdOff, ...part(phpItems, "PHP"), ...part(plateItems, "PLATE")].sort((a, b) => Number(b.__erp) - Number(a.__erp));
+  }, [npdItems, phpItems, plateItems]);
+  const shown = rows.filter((row) => tag === "ALL" || row.__tag === tag);
+  const count = (t: string) => rows.filter((row) => row.__tag === t).length;
+  const tagCls: Record<string, string> = { NPD: "bg-orange-100 text-orange-800 border-orange-500", PHP: "bg-sky-100 text-sky-800 border-sky-500", PLATE: "bg-amber-100 text-amber-900 border-amber-600" };
+  const columns: NpdAppColumn<any>[] = [
+    { key: "__tag", label: "Tag", render: (row) => <span className={`rounded border px-2 py-0.5 text-[11px] font-black ${tagCls[row.__tag]}`}>{row.__tag}</span> },
+    { key: "__erp", label: "ERP" },
+    { key: "__name", label: "Item Name" },
+    { key: "__company", label: "Customer" },
+    { key: "masterItemNameErpCode", label: "NPD ERP", value: (row) => (row.__tag === "NPD" ? "" : s(row.masterItemNameErpCode)) },
+    { key: "__status", label: "Status", render: (row) => <span className="font-bold text-red-700">{row.__status}</span> },
+  ];
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2">
+        {(["ALL", "NPD", "PHP", "PLATE"] as const).map((t) => (
+          <button key={t} type="button" onClick={() => setTag(t)} className={`rounded-full border-2 px-4 py-1.5 text-sm font-black ${tag === t ? "border-orange-600 bg-orange-600 text-white" : "border-slate-400 bg-white text-slate-800"}`}>{t === "ALL" ? "All" : t} ({t === "ALL" ? rows.length : count(t)})</button>
+        ))}
+      </div>
+      <NpdAppList key={tag} title="NPD APP – Inactive Item Master" rows={shown} loading={loading} columns={columns} detailColumns={columns} searchPlaceholder="Search ERP, item, customer…" titleOf={(row) => `${row.__tag} · ${row.__erp} · ${row.__name}`} />
+    </div>
+  );
+}
+
 export function NpdAppPendingApproval() {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const { user } = useAuth();

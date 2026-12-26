@@ -474,6 +474,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "PHP Item", href: "/npd-app/php-items", icon: Database },
       { name: "Plate Item", href: "/npd-app/plate-items", icon: Database },
       { name: "Incomplete Items", href: "/npd-app/incomplete-items", icon: Database },
+      { name: "Inactive Item Master", href: "/npd-app/inactive-items", icon: Database },
       { name: "Item Pending Approval", href: "/npd-app/pending-approval", icon: Database },
       { name: "Printing Colour Master", href: "/npd-app/printing-colours", icon: Database },
       { name: "NPD Parameters", href: "/npd-app/parameters", icon: Database },

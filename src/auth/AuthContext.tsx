@@ -204,6 +204,7 @@ const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   "/material-in/form": ["/material-receipt/pending-mrr", "/material-in/item-master", "/material-in/master"],
   "/material-in/direct-service": ["/material-in/form", "/material-receipt/pending-mrr"],
   "/masters/service-master": ["/masters/services"],
+  "/npd-app/inactive-items": ["/npd-app/npd-items", "/npd-app/incomplete-items"],
   "/orders/pending-cancel-approval": ["/orders/master", "/orders/pending-scheduling", "/orders/pending-qty-approval", "/orders/dashboard", "/orders/form"],
   "/truck/vehicle-docs": ["/truck/live-update", "/truck/dashboard", "/reports/truck-status"],
   "/material-in/direct-service-master": ["/material-in/master", "/material-in/form", "/material-receipt/pending-mrr"],

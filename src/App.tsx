@@ -120,6 +120,7 @@ const NewEntry = lazy(() => import("./pages/NewEntry").then((module) => ({ defau
 const NewSchedule = lazy(() => import("./pages/NewSchedule").then((module) => ({ default: module.NewSchedule })));
 const NpdAppCompanies = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppCompanies })));
 const NpdAppNpdItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppNpdItems })));
+const NpdAppInactiveItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppInactiveItems })));
 const NpdAppPhpItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPhpItems })));
 const NpdAppPlateItems = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPlateItems })));
 const NpdAppPendingApproval = lazy(() => import("./pages/NpdApp").then((module) => ({ default: module.NpdAppPendingApproval })));
@@ -493,6 +494,7 @@ export default function App() {
           <Route path="npd-app/php-items" element={<NpdAppPhpItems />} />
           <Route path="npd-app/plate-items" element={<NpdAppPlateItems />} />
           <Route path="npd-app/incomplete-items" element={<NpdAppNpdItems incomplete />} />
+          <Route path="npd-app/inactive-items" element={<NpdAppInactiveItems />} />
           <Route path="npd-app/pending-approval" element={<NpdAppPendingApproval />} />
           <Route path="npd-app/parameters" element={<NpdAppParameters />} />
           <Route path="quality/boardline-qc/pending" element={<QcPendingJobs stage="boardline" />} />
