@@ -351,7 +351,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
 }
 
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
-export const isIncompleteNpd = (row: any) => !s(row.boxType) && (!s(row.rapc) || Number(row.rapc) === 0);
+// Owner, 26-Dec-2026: exactly as written — RAPC 0 is not blank.
+export const isIncompleteNpd = (row: any) => !s(row.boxType) && !s(row.rapc);
 
 export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incomplete?: boolean; openForm?: boolean } = {}) {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData(openForm);
