@@ -495,6 +495,7 @@ export function OrdersPendingScheduling() {
       // Order-level cancel (owner, 8-Dec-2026): saved on the order itself, same as Orders Master.
       await cancelOrderQty(order.id, qty, cancelModal.remarks.trim(), "Pending Scheduling");
       setCancelModal(null);
+      window.alert("Cancel request sent. The qty is cancelled once a Salesman confirms it (Orders › Pending Cancel Approval).");
     } catch (error) {
       console.error("Cancel qty error:", error);
       setCancelModal({ ...cancelModal, error: (error as Error).message || "Could not save. Please try again." });

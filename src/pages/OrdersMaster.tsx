@@ -80,6 +80,7 @@ export function OrdersMaster() {
     try {
       await cancelOrderQty(orderCancel.order.id, qty, orderCancel.remark.trim(), "Orders Master");
       setOrderCancel(null);
+      window.alert("Cancel request sent. The qty is cancelled once a Salesman confirms it (Orders › Pending Cancel Approval).");
       scheduleCancels.reload();
     } catch (error) {
       setOrderCancel({ ...orderCancel, error: (error as Error).message || "Could not save." });

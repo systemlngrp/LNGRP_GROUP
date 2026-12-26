@@ -275,6 +275,7 @@ const TruckStatusUpdate = lazy(() => import("./pages/TruckStatusUpdate").then((m
 const TruckDashboard = lazy(() => import("./pages/TruckDashboard").then((module) => ({ default: module.TruckDashboard })));
 const TruckLogs = lazy(() => import("./pages/TruckLogs").then((module) => ({ default: module.TruckLogs })));
 import { PublicDriverStatus } from "./pages/PublicDriverStatus";
+const PendingCancelApproval = lazy(() => import("./pages/PendingCancelApproval").then((module) => ({ default: module.PendingCancelApproval })));
 const VehicleDocs = lazy(() => import("./pages/VehicleDocs").then((module) => ({ default: module.VehicleDocs })));
 const VehicleLiveUpdate = lazy(() => import("./pages/VehicleLiveUpdate").then((module) => ({ default: module.VehicleLiveUpdate })));
 
@@ -476,6 +477,7 @@ export default function App() {
           <Route path="orders/form" element={<OrderForm />} />
           <Route path="orders/pending-ph" element={<OrdersPendingPH />} />
           <Route path="orders/pending-qty-approval" element={<PendingQtyApproval />} />
+          <Route path="orders/pending-cancel-approval" element={<PendingCancelApproval />} />
           <Route path="orders/pending-ai-approval" element={<OrdersPendingAiApproval />} />
           <Route path="orders/dashboard" element={<OrdersDashboard />} />
           <Route path="receipts/pending-approval" element={<ReceiptsPendingApproval />} />

@@ -21321,6 +21321,56 @@ app.post("/api/orders/:id/reverse-cancel", async (req, res) => {
         conn.release();
     }
 });
+// Owner, 26-Dec-2026: an order Cancel Qty now needs the Salesman's confirmation. Cancel Qty saves a
+// request; a user with designation Salesman confirms (qty is cancelled then) or rejects it.
+async function performOrderCancel(db, orderId, qty, remark, source, who, userId) {
+    await ensureScheduleCancelTable(db);
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [orderRows] = await conn.query("SELECT id, orderNo, orderDate, qty, cancelledQty, status, firmId, companyId, erpCode, remarks FROM `orders` WHERE id = ? LIMIT 1 FOR UPDATE", [orderId]);
+        const order = orderRows[0];
+        if (!order) {
+            await conn.rollback();
+            return { ok: false, code: 404, error: "Order not found." };
+        }
+        if (String(order.status || "") === "Cancelled") {
+            await conn.rollback();
+            return { ok: false, code: 400, error: "The order is already cancelled." };
+        }
+        const [scheduleRows] = await conn.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [order.id]);
+        const use = orderScheduleUse(order, scheduleRows);
+        if (qty > use.yetToSchedule + 1e-9) {
+            await conn.rollback();
+            return { ok: false, code: 400, error: `Cannot cancel more than the ${Math.max(0, use.yetToSchedule)} not yet scheduled. Cancel the schedule first to free scheduled qty.` };
+        }
+        const at = new Date().toISOString();
+        const newCancelled = Number(order.cancelledQty || 0) + qty;
+        const fullyCovered = use.yetToSchedule - qty <= 1e-9;
+        const status = fullyCovered && String(order.status || "") === "Pending Scheduling" ? "Scheduled" : String(order.status || "");
+        const remarks = [String(order.remarks || "").trim(), `Cancelled ${qty} from order on ${at.slice(0, 10).split("-").reverse().join("-")} by ${who}: ${remark}`].filter(Boolean).join(" | ");
+        await conn.query("UPDATE `orders` SET cancelledQty = ?, status = ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newCancelled, status, remarks, who, at, order.id]);
+        await conn.query("INSERT INTO `schedule_cancel_logs` (id, at, firmId, scheduleId, scheduleNo, scheduledDate, orderId, orderNo, companyId, erpCode, qty, remark, source, byName, byUserId) VALUES (?, ?, ?, '', 'ORDER', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), at, order.firmId || null, order.id, order.orderNo || null, order.companyId || null, order.erpCode || null, qty, remark, source, who, userId || null]);
+        await conn.commit();
+        publishRealtimeDataChange(["orders"]);
+        return { ok: true, cancelledQty: newCancelled, status };
+    }
+    catch (error) {
+        try {
+            await conn.rollback();
+        }
+        catch { }
+        console.error("[order-cancel-qty] failed", error.message);
+        return { ok: false, code: 500, error: "Unable to cancel the qty." };
+    }
+    finally {
+        conn.release();
+    }
+}
+async function ensureOrderCancelRequests(db) {
+    await db.query("CREATE TABLE IF NOT EXISTS `order_cancel_requests` (`id` VARCHAR(36) PRIMARY KEY, `orderId` VARCHAR(64), `orderNo` VARCHAR(64), `firmId` VARCHAR(64), `companyId` VARCHAR(64), `erpCode` VARCHAR(64), `orderQty` DOUBLE, `qty` DOUBLE, `remark` VARCHAR(1000), `source` VARCHAR(80), `status` VARCHAR(20), `requestedBy` VARCHAR(255), `requestedById` VARCHAR(64), `requestedAt` VARCHAR(64), `decidedBy` VARCHAR(255), `decidedAt` VARCHAR(64), `rejectReason` VARCHAR(1000), KEY `idx_ocr_status` (`status`), KEY `idx_ocr_order` (`orderId`))");
+}
+const isSalesmanUser = (user) => /sales/i.test(String(user?.designation || ""));
 app.post("/api/orders/:id/cancel-qty", async (req, res) => {
     const user = await getRequestUser(req).catch(() => null);
     if (!user)
@@ -21338,48 +21388,86 @@ app.post("/api/orders/:id/cancel-qty", async (req, res) => {
     const db = await getPool().catch(() => null);
     if (!db)
         return res.status(503).json({ error: "DB connection not available" });
-    await ensureScheduleCancelTable(db);
-    const conn = await db.getConnection();
     try {
-        await conn.beginTransaction();
-        const [orderRows] = await conn.query("SELECT id, orderNo, orderDate, qty, cancelledQty, status, firmId, companyId, erpCode, remarks FROM `orders` WHERE id = ? LIMIT 1 FOR UPDATE", [String(req.params.id || "")]);
+        await ensureOrderCancelRequests(db);
+        const orderId = String(req.params.id || "");
+        const [orderRows] = await db.query("SELECT id, orderNo, orderDate, qty, cancelledQty, status, firmId, companyId, erpCode FROM `orders` WHERE id = ? LIMIT 1", [orderId]);
         const order = orderRows[0];
-        if (!order) {
-            await conn.rollback();
+        if (!order)
             return res.status(404).json({ error: "Order not found." });
-        }
-        if (String(order.status || "") === "Cancelled") {
-            await conn.rollback();
+        if (String(order.status || "") === "Cancelled")
             return res.status(400).json({ error: "The order is already cancelled." });
-        }
-        const [scheduleRows] = await conn.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [order.id]);
+        const [open] = await db.query("SELECT id FROM `order_cancel_requests` WHERE orderId = ? AND status = 'Pending' LIMIT 1", [orderId]);
+        if (open.length)
+            return res.status(400).json({ error: "A cancel request for this order is already waiting for Salesman confirmation." });
+        const [scheduleRows] = await db.query("SELECT qty, canceledQty FROM `orders_schedule` WHERE orderId = ?", [orderId]);
         const use = orderScheduleUse(order, scheduleRows);
-        if (qty > use.yetToSchedule + 1e-9) {
-            await conn.rollback();
+        if (qty > use.yetToSchedule + 1e-9)
             return res.status(400).json({ error: `Cannot cancel more than the ${Math.max(0, use.yetToSchedule)} not yet scheduled. Cancel the schedule first to free scheduled qty.` });
-        }
-        const who = String(user.name || user.email || "User");
-        const at = new Date().toISOString();
-        const newCancelled = Number(order.cancelledQty || 0) + qty;
-        const fullyCovered = use.yetToSchedule - qty <= 1e-9;
-        const status = fullyCovered && String(order.status || "") === "Pending Scheduling" ? "Scheduled" : String(order.status || "");
-        const remarks = [String(order.remarks || "").trim(), `Cancelled ${qty} from order on ${at.slice(0, 10).split("-").reverse().join("-")} by ${who}: ${remark}`].filter(Boolean).join(" | ");
-        await conn.query("UPDATE `orders` SET cancelledQty = ?, status = ?, remarks = ?, updatedBy = ?, updateTimestamp = ? WHERE id = ?", [newCancelled, status, remarks, who, at, order.id]);
-        await conn.query("INSERT INTO `schedule_cancel_logs` (id, at, firmId, scheduleId, scheduleNo, scheduledDate, orderId, orderNo, companyId, erpCode, qty, remark, source, byName, byUserId) VALUES (?, ?, ?, '', 'ORDER', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), at, order.firmId || null, order.id, order.orderNo || null, order.companyId || null, order.erpCode || null, qty, remark, source, who, String(user.id || "") || null]);
-        await conn.commit();
+        const id = crypto.randomUUID();
+        await db.query("INSERT INTO `order_cancel_requests` (id, orderId, orderNo, firmId, companyId, erpCode, orderQty, qty, remark, source, status, requestedBy, requestedById, requestedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)", [id, order.id, order.orderNo || null, order.firmId || null, order.companyId || null, order.erpCode || null, Number(order.qty || 0), qty, remark, source, String(user.name || user.email || "User"), String(user.id || ""), new Date().toISOString()]);
         publishRealtimeDataChange(["orders"]);
-        return res.json({ ok: true, cancelledQty: newCancelled, status });
+        return res.json({ ok: true, pending: true, requestId: id });
     }
     catch (error) {
-        try {
-            await conn.rollback();
-        }
-        catch { }
-        console.error("[order-cancel-qty] failed", error.message);
-        return res.status(500).json({ error: "Unable to cancel the qty." });
+        console.error("[order-cancel-request] failed", error.message);
+        return res.status(500).json({ error: "Unable to save the cancel request." });
     }
-    finally {
-        conn.release();
+});
+app.get("/api/order-cancel-requests", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    const db = await getPool().catch(() => null);
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    try {
+        await ensureOrderCancelRequests(db);
+        const status = String(req.query.status || "");
+        const [rows] = status ? await db.query("SELECT * FROM `order_cancel_requests` WHERE status = ? ORDER BY requestedAt DESC LIMIT 2000", [status]) : await db.query("SELECT * FROM `order_cancel_requests` ORDER BY requestedAt DESC LIMIT 2000");
+        return res.json({ rows, canDecide: isSalesmanUser(user) });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/order-cancel-requests/:id/decide", async (req, res) => {
+    const user = await getRequestUser(req).catch(() => null);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!isSalesmanUser(user))
+        return res.status(403).json({ error: "Only a Salesman can confirm or reject a cancel request." });
+    const action = String(req.body?.action || "");
+    const reason = String(req.body?.reason || "").trim().slice(0, 1000);
+    if (!["confirm", "reject"].includes(action))
+        return res.status(400).json({ error: "Bad action" });
+    if (action === "reject" && !reason)
+        return res.status(400).json({ error: "Reject reason is required." });
+    const db = await getPool().catch(() => null);
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    try {
+        await ensureOrderCancelRequests(db);
+        const [rows] = await db.query("SELECT * FROM `order_cancel_requests` WHERE id = ? LIMIT 1", [String(req.params.id || "")]);
+        const r = rows[0];
+        if (!r)
+            return res.status(404).json({ error: "Request not found." });
+        if (r.status !== "Pending")
+            return res.status(400).json({ error: `Already ${String(r.status).toLowerCase()}.` });
+        const who = String(user.name || user.email || "User");
+        const at = new Date().toISOString();
+        if (action === "confirm") {
+            const done = await performOrderCancel(db, r.orderId, Number(r.qty), `${r.remark} (asked by ${r.requestedBy}, confirmed by ${who})`, r.source || "Orders Master", who, String(user.id || ""));
+            if (done.ok === false)
+                return res.status(done.code).json({ error: done.error });
+        }
+        await db.query("UPDATE `order_cancel_requests` SET status = ?, decidedBy = ?, decidedAt = ?, rejectReason = ? WHERE id = ?", [action === "confirm" ? "Confirmed" : "Rejected", who, at, action === "reject" ? reason : null, r.id]);
+        publishRealtimeDataChange(["orders"]);
+        return res.json({ ok: true });
+    }
+    catch (error) {
+        console.error("[order-cancel-decide] failed", error.message);
+        return res.status(500).json({ error: "Unable to save the decision." });
     }
 });
 // Orders Master "Edit" for orders with invoiced qty 0 (owner, 9-Dec-2026): Admin + permission users.

@@ -142,6 +142,7 @@ const orderItems: NavItem[] = [
   { name: "Pending AI Approval", href: "/orders/pending-ai-approval", icon: UserCheck, countKey: "/orders/pending-ai-approval" },
   { name: "Pending Salesman Approval", href: "/orders/pending-ph", icon: UserCheck, countKey: "/orders/pending-ph" },
   { name: "Pending Qty Approval", href: "/orders/pending-qty-approval", icon: UserCheck },
+  { name: "Pending Cancel Approval", href: "/orders/pending-cancel-approval", icon: UserCheck },
   { name: "Total Pending PO", href: "/sales-analysis/pending-po", icon: AlertTriangle },
   { name: "Pending Scheduling", href: "/orders/pending-scheduling", icon: Activity, countKey: "/orders/pending-scheduling" },
   { name: "Pending Schedule Linking", href: "/orders/schedule-linking", icon: Link2 },
