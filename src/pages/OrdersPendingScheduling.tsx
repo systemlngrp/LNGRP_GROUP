@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { hasSpecialPermission, PERMISSION_CANCEL_ORDER_QTY } from "../lib/specialPermissions";
-import { orderScheduleTotals } from "../lib/orderCancelRule";
+import { orderScheduleTotals, usesOrderLevelCancel } from "../lib/orderCancelRule";
 import { cancelOrderQty } from "../lib/scheduleCancel";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
@@ -335,7 +335,11 @@ export function OrdersPendingScheduling() {
   // Initialize modalRows when opening modal for an order
   React.useEffect(() => {
     if (modalOpen && modalOrderId) {
-      const existing = rowsFor(modalOrderId).map(r => ({ ...r, qty: (r as any).qty != null ? String((r as any).qty) : '' }));
+      // Owner, 26-Dec-2026: a fully cancelled schedule is closed — it is not shown here (and is kept as it
+      // is on save), so the freed qty is scheduled on a new row instead of re-using the cancelled one.
+      const existing = rowsFor(modalOrderId)
+        .filter(r => !(usesOrderLevelCancel(orders.find(o => o.id === modalOrderId)) && Number((r as any).canceledQty || 0) > 0 && Number((r as any).canceledQty || 0) >= Number((r as any).qty || 0)))
+        .map(r => ({ ...r, qty: (r as any).qty != null ? String((r as any).qty) : '' }));
       setModalRows(existing);
       setModalError(null);
     }
@@ -451,8 +455,9 @@ export function OrdersPendingScheduling() {
 
         // Persist: Replace existing rows for this order with rowsToSave
         await setSchedules(prev => {
+          const closed = prev.filter(p => p.orderId === orderId && usesOrderLevelCancel(order) && Number((p as any).canceledQty || 0) > 0 && Number((p as any).canceledQty || 0) >= Number((p as any).qty || 0) && !rowsToSave.some(r => r.id === p.id));
           const others = prev.filter(p => p.orderId !== orderId);
-          return [...others, ...rowsToSave];
+          return [...others, ...closed, ...rowsToSave];
         });
 
         const nextStatus = modalTotals.yetToSchedule <= 1e-9 ? "Scheduled" : "Pending Scheduling";
