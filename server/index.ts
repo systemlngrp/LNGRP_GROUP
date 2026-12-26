@@ -21360,7 +21360,7 @@ async function performOrderCancel(db: any, orderId: string, qty: number, remark:
 async function ensureOrderCancelRequests(db: any) {
   await db.query("CREATE TABLE IF NOT EXISTS `order_cancel_requests` (`id` VARCHAR(36) PRIMARY KEY, `orderId` VARCHAR(64), `orderNo` VARCHAR(64), `firmId` VARCHAR(64), `companyId` VARCHAR(64), `erpCode` VARCHAR(64), `orderQty` DOUBLE, `qty` DOUBLE, `remark` VARCHAR(1000), `source` VARCHAR(80), `status` VARCHAR(20), `requestedBy` VARCHAR(255), `requestedById` VARCHAR(64), `requestedAt` VARCHAR(64), `decidedBy` VARCHAR(255), `decidedAt` VARCHAR(64), `rejectReason` VARCHAR(1000), KEY `idx_ocr_status` (`status`), KEY `idx_ocr_order` (`orderId`))");
 }
-const isSalesmanUser = (user: any) => /sales/i.test(String(user?.designation || ""));
+const isSalesmanUser = (user: any) => String(user?.role || "") === "Salesman" || /sales/i.test(String(user?.designation || ""));
 
 app.post("/api/orders/:id/cancel-qty", async (req, res) => {
   const user = await getRequestUser(req).catch(() => null);
