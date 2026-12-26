@@ -670,7 +670,10 @@ export function NpdAppPendingApproval() {
     ...phpItems.map((row: any) => ({ ...row, __type: "PHP" })),
     ...plateItems.map((row: any) => ({ ...row, __type: "Plate" })),
   ].filter((row) => !s(row.approvalTimestamp)).sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [phpItems, plateItems]);
-  const rows = pending.filter((row) => !decided[keyOf(row)]);
+  const allRows = pending.filter((row) => !decided[keyOf(row)]);
+  // Owner, 26-Dec-2026: tabs All / PHP / Plate.
+  const [typeTab, setTypeTab] = useState<"All" | "PHP" | "Plate">("All");
+  const rows = typeTab === "All" ? allRows : allRows.filter((row) => row.__type === typeTab);
   const decide = (keys: string[], action: "Approved" | "Rejected", why?: string) => {
     setDecided((prev) => { const next = { ...prev }; keys.forEach((key) => { next[key] = { action, reason: why }; }); return next; });
     setTicked(new Set());
@@ -719,7 +722,13 @@ export function NpdAppPendingApproval() {
           </div>
         )}
       </div>
+      <div className="mb-2 flex flex-wrap gap-2">
+        {(["All", "PHP", "Plate"] as const).map((t) => (
+          <button key={t} type="button" onClick={() => { setTypeTab(t); setTicked(new Set()); }} className={`rounded-full border-2 px-4 py-1.5 text-sm font-black ${typeTab === t ? "border-orange-600 bg-orange-600 text-white" : "border-slate-400 bg-white text-slate-800"}`}>{t} ({t === "All" ? allRows.length : allRows.filter((row) => row.__type === t).length})</button>
+        ))}
+      </div>
       <NpdAppList
+        key={typeTab}
         title="NPD APP – Item Pending Approval"
         rows={rows}
         loading={loading}
