@@ -447,7 +447,7 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
       const orig = s(c.orig);
       if (!orig) continue;
       const inv = byNo.get(invKey(orig)) || exact.get(`${pk}|${invKey(orig)}`) || (tails.get(`${pk}|${invTail(orig)}`) || []).filter((x) => x.d <= c.d).slice(-1)[0];
-      if (inv) inv.total -= amt;
+      if (inv) { inv.total -= amt; c.linkParty = inv.party; } // totals too go to the invoice's company
     }
     const sums: any[] = [];
     const monthStart = `${month}-01`, prevStart = `${previous}-01`, prevEnd = lastDay(previous);
@@ -462,9 +462,9 @@ export function registerCompanyTargets(app: Express, deps: Deps) {
     for (const v of vouchers as any[]) {
       const credit = v.type === "Credit Note";
       if (credit && !settings.creditNotes) continue;
-      const pk = nameKey(v.party); const amt = (credit ? -1 : 1) * Number(v.total || 0);
-      const a = totals.get(pk) || { party: s(v.party), total: 0 }; a.total += amt; totals.set(pk, a);
-      if (v.d >= from) { const f = fyTotals.get(pk) || { party: s(v.party), total: 0 }; f.total += amt; fyTotals.set(pk, f); }
+      const party = s(v.linkParty || v.party); const pk = nameKey(party); const amt = (credit ? -1 : 1) * Number(v.total || 0);
+      const a = totals.get(pk) || { party, total: 0 }; a.total += amt; totals.set(pk, a);
+      if (v.d >= from) { const f = fyTotals.get(pk) || { party, total: 0 }; f.total += amt; fyTotals.set(pk, f); }
     }
     for (const a of totals.values()) sums.push({ party: a.party, type: "Sale", monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: 0, total: a.total });
     for (const a of fyTotals.values()) sums.push({ party: a.party, type: "Sale", monthSales: 0, toYesterday: 0, day: 0, lastMonth: 0, ytd: a.total, total: 0 });
