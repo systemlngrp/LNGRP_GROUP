@@ -425,12 +425,10 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const detail = useMemo(() => { const shown = NPD_COLUMNS.filter((column) => !STOCK_KEYS.has(column.key) && !NPD_HIDDEN_KEYS.has(column.key)); return [...shown.filter((column) => !NPD_LAST_KEYS.includes(column.key)), ...NPD_LAST_KEYS.map((key) => shown.find((column) => column.key === key)).filter((column): column is (typeof shown)[number] => Boolean(column))]; }, []);
   // Owner, 26-Dec-2026: all columns back in the table; pages of 50 keep it smooth.
   // Owner, 26-Dec-2026: Spec Card / Artwork show an Open button instead of the long link.
-  const openLink = (key: string): NpdAppColumn<any> => ({ key, label: key === "url" ? "Artwork" : "Spec Card", render: (row) => {
-    const link = s(row[key]);
-    return /^https?:\/\//i.test(link)
-      ? <a href={link} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} className="inline-block rounded border-2 border-indigo-700 bg-indigo-50 px-2 py-0.5 text-xs font-black text-indigo-800 hover:bg-indigo-100">Open</a>
-      : <span className="text-slate-400">-</span>;
-  } });
+  // Owner, 28-Dec-2026: Spec Card / Artwork links are edited right here (Open + paste link + Save).
+  const openLink = (key: string): NpdAppColumn<any> => ({ key, label: key === "url" ? "Artwork" : "Spec Card", render: (row) => (
+    <div onClick={(event) => event.stopPropagation()}><LinkEditCell erp={s(row.erp)} field={key as "url" | "artworkUpload"} value={s(row[key])} /></div>
+  ) });
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)), [detail]);
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || (masterStatus(row) !== "Removed" && npdMissingFields(row).length > 0)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
@@ -834,18 +832,4 @@ function LinkEditCell({ erp, field, value }: { erp: string; field: "url" | "artw
       <button type="button" disabled={!dirty || busy} onClick={() => void save()} className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">{busy ? "…" : "Save"}</button>
     </div>
   );
-}
-
-export function NpdAppUpdateLinks() {
-  const { npdItems, loading } = useNpdAppData();
-  const rows = useMemo(() => npdItems.filter((row) => s(row.erp)).slice().sort((a, b) => Number(b.erp) - Number(a.erp)), [npdItems]);
-  const columns: NpdAppColumn<any>[] = [
-    { key: "erp", label: "ERP" },
-    { key: "itemName", label: "Item Name", value: (row) => s(row.itemName || row.name) },
-    { key: "nickName", label: "Nick Name" },
-    { key: "customerName", label: "Customer" },
-    { key: "artworkUpload", label: "Spec Card", render: (row) => <LinkEditCell erp={s(row.erp)} field="artworkUpload" value={s(row.artworkUpload)} /> },
-    { key: "url", label: "Artwork", render: (row) => <LinkEditCell erp={s(row.erp)} field="url" value={s(row.url)} /> },
-  ];
-  return <NpdAppList title="NPD APP – Update Spec Card & Artwork" rows={rows} loading={loading} columns={columns} detailColumns={columns} searchPlaceholder="Search ERP, item, nick name, customer…" titleOf={(row) => `${s(row.erp)} · ${s(row.itemName || row.name)}`} />;
 }
