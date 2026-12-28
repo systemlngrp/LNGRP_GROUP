@@ -3240,13 +3240,13 @@ app.post("/api/npd-sheet-import", requireAuth, async (req, res) => {
     const grid = parseCsvRows(await r.text());
     const headers = (grid[0] || []).map((h) => String(h || "").trim());
     const rows = grid.slice(1).filter((row) => row.some((c) => String(c || "").trim())).map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i] ?? ""])));
-    const fake: any = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true } };
+    const fake: any = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true, onlyNew: req.body?.onlyNew === true, onlyFields: Array.isArray(req.body?.onlyFields) ? req.body.onlyFields.map(String) : undefined } };
     await npdSyncHandler(fake, res);
   } catch (error) { if (!res.headersSent) res.status(500).json({ error: (error as Error).message }); }
 });
 
 const npdSyncHandler = async (req: any, res: any) => {
-  const importOpts: { dryRun?: boolean; forceAll?: boolean } = req.__npdImport || {};
+  const importOpts: { dryRun?: boolean; forceAll?: boolean; onlyNew?: boolean; onlyFields?: string[] } = req.__npdImport || {};
   const providedSecret = stringOrEmpty(
     req.headers["x-npd-sync-secret"] ||
       req.headers["x-sync-secret"] ||
@@ -3532,6 +3532,16 @@ const npdSyncHandler = async (req: any, res: any) => {
         const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
         const businessKey = resolveSheetSyncBusinessKey_(config, entry.mapped);
         const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null);
+        // Owner, 28-Dec-2026 (safe import): new rows only, or only the named fields of existing rows.
+        if (existing && importOpts.onlyNew) continue;
+        if (existing && importOpts.onlyFields?.length) {
+          const keys = importOpts.onlyFields.filter((k) => k in entry.mapped);
+          if (!keys.length) continue;
+          const [done] = await conn.query(`UPDATE \`${config.table}\` SET ${keys.map((k) => `\`${k}\` = ?`).join(", ")}, updatedBy = 'AppSheet import', updateTimestamp = ? WHERE id = ? AND (${keys.map((k) => `NOT (\`${k}\` <=> ?)`).join(" OR ")})`, [...keys.map((k) => entry.mapped[k]), syncTimestamp, existing.id, ...keys.map((k) => entry.mapped[k])]);
+          if ((done as any)?.affectedRows) updated++;
+          continue;
+        }
+        if (!existing && importOpts.onlyFields?.length) continue;
         const payload: Record<string, any> = {
           id: stringOrEmpty(existing?.id) || (config.idColumn === 'id' ? syncId : null) || crypto.randomUUID(),
           ...entry.mapped,
