@@ -3274,13 +3274,13 @@ app.post("/api/npd-sheet-import", requireAuth, async (req, res) => {
     const grid = parseCsvRows(await r.text());
     const headers = (grid[0] || []).map((h) => String(h || "").trim());
     const rows = grid.slice(1).filter((row) => row.some((c) => String(c || "").trim())).map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i] ?? ""])));
-    const fake: any = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true, onlyNew: req.body?.onlyNew === true, onlyFields: Array.isArray(req.body?.onlyFields) ? req.body.onlyFields.map(String) : undefined } };
+    const fake: any = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true, onlyNew: req.body?.onlyNew === true, onlyFields: Array.isArray(req.body?.onlyFields) ? req.body.onlyFields.map(String) : undefined, onlyBlank: req.body?.onlyBlank === true } };
     await npdSyncHandler(fake, res);
   } catch (error) { if (!res.headersSent) res.status(500).json({ error: (error as Error).message }); }
 });
 
 const npdSyncHandler = async (req: any, res: any) => {
-  const importOpts: { dryRun?: boolean; forceAll?: boolean; onlyNew?: boolean; onlyFields?: string[] } = req.__npdImport || {};
+  const importOpts: { dryRun?: boolean; forceAll?: boolean; onlyNew?: boolean; onlyFields?: string[]; onlyBlank?: boolean } = req.__npdImport || {};
   const providedSecret = stringOrEmpty(
     req.headers["x-npd-sync-secret"] ||
       req.headers["x-sync-secret"] ||
@@ -3571,7 +3571,7 @@ const npdSyncHandler = async (req: any, res: any) => {
         if (existing && importOpts.onlyFields?.length) {
           const keys = importOpts.onlyFields.filter((k) => k in entry.mapped);
           if (!keys.length) continue;
-          const [done] = await conn.query(`UPDATE \`${config.table}\` SET ${keys.map((k) => `\`${k}\` = ?`).join(", ")}, updatedBy = 'AppSheet import', updateTimestamp = ? WHERE id = ? AND (${keys.map((k) => `NOT (\`${k}\` <=> ?)`).join(" OR ")})`, [...keys.map((k) => entry.mapped[k]), syncTimestamp, existing.id, ...keys.map((k) => entry.mapped[k])]);
+          const [done] = await conn.query(`UPDATE \`${config.table}\` SET ${keys.map((k) => importOpts.onlyBlank ? `\`${k}\` = IF(COALESCE(\`${k}\`, '') = '', ?, \`${k}\`)` : `\`${k}\` = ?`).join(", ")}, updatedBy = IF(${importOpts.onlyBlank ? 1 : 0}, updatedBy, 'AppSheet import'), updateTimestamp = ? WHERE id = ? AND (${keys.map((k) => importOpts.onlyBlank ? `(COALESCE(\`${k}\`, '') = '' AND ? <> '')` : `NOT (\`${k}\` <=> ?)`).join(" OR ")})`, [...keys.map((k) => entry.mapped[k]), syncTimestamp, existing.id, ...keys.map((k) => String(entry.mapped[k] ?? ""))]);
           if ((done as any)?.affectedRows) updated++;
           continue;
         }
