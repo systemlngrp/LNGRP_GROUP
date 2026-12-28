@@ -12709,6 +12709,8 @@ await db.query(`
         // Owner, 28-Dec-2026: Truck Status — Current Location and Fuel (typed in for now; GPS API later).
         { table: "trucks", column: "currentLocation", type: "VARCHAR(500)" },
         { table: "trucks", column: "fuel", type: "VARCHAR(100)" },
+        // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
+        { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
         { table: "truck_categories", column: "name", type: "VARCHAR(255) NOT NULL" },
         { table: "truck_categories", column: "description", type: "VARCHAR(500)" },
         { table: "truck_categories", column: "active", type: "VARCHAR(10) NOT NULL DEFAULT 'Yes'" },

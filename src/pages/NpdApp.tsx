@@ -419,7 +419,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     const erp = s(row.erp);
     if (!erp) throw new Error("ERP is missing.");
     const { nickName, ...rest } = clean(row) as any;
-    await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, ...(s(row.id) ? {} : { timestamp: now }) });
+    await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, ...(s(row.id) ? {} : { timestamp: now, createdBy: by }) });
     for (const draft of drafts) {
       const table = draft.kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master";
       await post(table, { ...clean(draft.row), id: crypto.randomUUID(), npdId: id, masterItemNameErpCode: erp, syncSource: "app", syncStatus: "active", updatedBy: by, updateTimestamp: now, timestamp: now });
@@ -456,7 +456,11 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const openLink = (key: string): NpdAppColumn<any> => ({ key, label: key === "url" ? "Artwork" : "Spec Card", render: (row) => (
     <div onClick={(event) => event.stopPropagation()}><LinkEditCell erp={s(row.erp)} field={key as "url" | "artworkUpload"} value={s(row[key])} /></div>
   ) });
-  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)), [detail]);
+  const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)).concat([
+    // Owner, 28-Dec-2026: Created By and Time at the end.
+    { key: "createdBy", label: "Created By", value: (row: any) => s(row.createdBy) || (s(row.syncSource) === "google_sheets" ? "AppSheet" : s(row.updatedBy)) },
+    { key: "timestamp", label: "Time", value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
+  ] as NpdAppColumn<any>[]), [detail]);
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || (masterStatus(row) !== "Removed" && npdMissingFields(row).length > 0)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
