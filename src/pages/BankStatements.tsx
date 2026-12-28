@@ -6,22 +6,20 @@ import { authHeaders, rupees } from "../components/ReceiptEditor";
 import type { Firm } from "../types";
 
 // Bank Statements (owner, 28-Dec-2026), in the Receipts section: upload the daily statement of a Bank Master account
-// (Excel, CSV or PDF), check it on screen, and save its lines. Reference is a free text box on every line.
+// (Excel, CSV or PDF), check it on screen, and save the money received in it (no payments, no balances). Reference is a free text box on every line.
 // Server: server/bankStatements.ts.
 
-export type Account = { id: string; firmId: string; firmName: string; bankName: string; masked: string; active: string; lastDate: string; lastBalance: number | null };
-type Gap = { bankAccountId: string; afterDate: string; beforeDate: string; closing: number; opening: number };
-type Line = { date: string; valueDate: string; narration: string; chequeNo: string; debit: number; credit: number; balance: number; type: string; isNew: boolean };
-export type SavedLine = { id: number; bankAccountId: string; txnDate: string; valueDate: string | null; narration: string | null; chequeNo: string | null; debit: string; credit: string; balance: string; reference: string | null; txnType: string | null };
-type UploadRow = { id: string; bankAccountId: string; fromDate: string; toDate: string; openingBalance: string; closingBalance: string; totalDebit: string; totalCredit: string; lineCount: number; addedCount: number; skippedCount: number; fileName: string; uploadedBy: string; uploadedAt: string };
+export type Account = { id: string; firmId: string; firmName: string; bankName: string; masked: string; active: string; lastDate: string };
+type Line = { date: string; narration: string; chequeNo: string; credit: number; type: string; isNew: boolean };
+export type SavedLine = { id: number; bankAccountId: string; txnDate: string; valueDate: string | null; narration: string | null; chequeNo: string | null; credit: string; reference: string | null; txnType: string | null };
+type UploadRow = { id: string; bankAccountId: string; fromDate: string; toDate: string; totalCredit: string; lineCount: number; addedCount: number; skippedCount: number; fileName: string; uploadedBy: string; uploadedAt: string };
 type WaitingRow = { id: string; bankAccountId: string; fileName: string; note: string | null; uploadedAt: string; sender: string | null; subject: string | null };
 type Choose = { rows: (string | number)[][]; mapping: { headerRow: number; columns: Record<string, number | undefined> }; message: string };
-type Preview = { draftId: string; choose?: Choose | null; fromDate: string; toDate: string; opening: number; closing: number; totalDebit: number; totalCredit: number; added: number; skipped: number; accountNote: string; gap: string; lines: Line[] };
+type Preview = { draftId: string; choose?: Choose | null; fromDate: string; toDate: string; totalCredit: number; added: number; skipped: number; accountNote: string; lines: Line[] };
 
-const FIELDS: [string, string][] = [["date", "Date"], ["valueDate", "Value Date"], ["narration", "Narration"], ["chequeNo", "Cheque / UTR No."], ["debit", "Debit"], ["credit", "Credit"], ["amount", "Amount (one column)"], ["drcr", "Dr / Cr of amount"], ["balance", "Balance"], ["balanceDrcr", "Dr / Cr of balance"]];
+const FIELDS: [string, string][] = [["date", "Date"], ["valueDate", "Value Date"], ["narration", "Narration"], ["chequeNo", "Cheque / UTR No."], ["debit", "Debit"], ["credit", "Credit"], ["amount", "Amount (one column)"], ["drcr", "Dr / Cr of amount"], ["balance", "Balance (if any)"]];
 export const dmy = (date?: string | null) => (date ? `${date.slice(8, 10)}-${date.slice(5, 7)}-${date.slice(0, 4)}` : "");
 export const amount = (value: number | string) => (Number(value) ? Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "");
-export const balanceText = (value: number | string) => Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const columnName = (index: number) => (index < 26 ? String.fromCharCode(65 + index) : `${String.fromCharCode(64 + Math.floor(index / 26))}${String.fromCharCode(65 + (index % 26))}`);
 
 export async function api(path: string, method = "GET", body?: unknown) {
@@ -60,10 +58,9 @@ export function BankStatements() {
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const firmShort = (id: string, name: string) => String((firms.find((firm) => firm.id === id) as any)?.shortName || "").trim() || name;
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [gaps, setGaps] = useState<Gap[]>([]);
   const [tab, setTab] = useState<"lines" | "uploads">("lines");
   const [lines, setLines] = useState<SavedLine[]>([]);
-  const [totals, setTotals] = useState({ total: 0, debit: 0, credit: 0, pageSize: 100 });
+  const [totals, setTotals] = useState({ total: 0, credit: 0, pageSize: 100 });
   const [uploads, setUploads] = useState<UploadRow[]>([]);
   const [filter, setFilter] = useState({ accountId: "", from: "", to: "", search: "" });
   const [typed, setTyped] = useState("");
@@ -76,7 +73,6 @@ export function BankStatements() {
   const [uploadAccount, setUploadAccount] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [choose, setChoose] = useState<Choose | null>(null);
-  const [allowGap, setAllowGap] = useState(false);
   const [waiting, setWaiting] = useState<WaitingRow[]>([]);
   const [opened, setOpened] = useState<WaitingRow | null>(null); // a statement from an email being checked
   const [reload, setReload] = useState(0);
@@ -86,7 +82,7 @@ export function BankStatements() {
   const accountLabel = (id: string) => { const account = accounts.find((row) => row.id === id); return account ? `${firmShort(account.firmId, account.firmName)} · ${account.bankName} ${account.masked}` : "-"; };
 
   useEffect(() => {
-    api("accounts").then((body) => { setAccounts(body.accounts || []); setGaps(body.gaps || []); }).catch((err) => setError((err as Error).message));
+    api("accounts").then((body) => { setAccounts(body.accounts || []); }).catch((err) => setError((err as Error).message));
     api("waiting").then((body) => setWaiting(body.waiting || [])).catch((err) => setError((err as Error).message));
   }, [reload]);
   useEffect(() => { const timer = window.setTimeout(() => { setFilter((current) => (current.search === typed.trim() ? current : { ...current, search: typed.trim() })); setPage(1); }, 400); return () => window.clearTimeout(timer); }, [typed]);
@@ -100,14 +96,14 @@ export function BankStatements() {
         if (mine === request.current) setUploads(body.uploads || []);
       } else {
         const body = await api(`lines?${new URLSearchParams({ ...filter, page: String(page) })}`);
-        if (mine === request.current) { setLines(body.lines || []); setTotals({ total: body.total, debit: body.debit, credit: body.credit, pageSize: body.pageSize }); }
+        if (mine === request.current) { setLines(body.lines || []); setTotals({ total: body.total, credit: body.credit, pageSize: body.pageSize }); }
       }
     } catch (err) { if (mine === request.current) setError((err as Error).message); } finally { if (mine === request.current) setLoading(false); }
   }, [tab, filter, page]);
   useEffect(() => { void load(); }, [load, reload]);
 
-  const show = (body: Preview) => { setAllowGap(false); if (body.choose) { setChoose(body.choose); setPreview(body); } else { setChoose(null); setPreview(body); } };
-  const closeUpload = () => { setUploading(false); setOpened(null); setPreview(null); setChoose(null); setAllowGap(false); if (fileInput.current) fileInput.current.value = ""; };
+  const show = (body: Preview) => { if (body.choose) { setChoose(body.choose); setPreview(body); } else { setChoose(null); setPreview(body); } };
+  const closeUpload = () => { setUploading(false); setOpened(null); setPreview(null); setChoose(null); if (fileInput.current) fileInput.current.value = ""; };
   const pickFile = async (file?: File) => {
     if (!file) return;
     setError(""); setMessage(""); setPreview(null); setChoose(null);
@@ -136,8 +132,8 @@ export function BankStatements() {
     if (!preview) return;
     setError(""); setBusy("Saving…");
     try {
-      const body = await api(`${preview.draftId}/save`, "POST", { allowGap });
-      setMessage(`Saved ${body.added} ${body.added === 1 ? "line" : "lines"}.${body.skipped ? ` ${body.skipped} already saved, skipped.` : ""}`);
+      const body = await api(`${preview.draftId}/save`, "POST", {});
+      setMessage(`Saved ${body.added} ${body.added === 1 ? "receipt" : "receipts"}.${body.skipped ? ` ${body.skipped} already saved, skipped.` : ""}`);
       closeUpload(); setPage(1); setReload((count) => count + 1);
     } catch (err) { setError((err as Error).message); } finally { setBusy(""); }
   };
@@ -153,7 +149,6 @@ export function BankStatements() {
   };
   const setFilterValue = (patch: Partial<typeof filter>) => { setFilter((current) => ({ ...current, ...patch })); setPage(1); };
   const pages = Math.max(1, Math.ceil(totals.total / totals.pageSize));
-  const shownGaps = gaps.filter((gap) => !filter.accountId || gap.bankAccountId === filter.accountId);
   const width = choose ? Math.max(...choose.rows.map((row) => row.length), 1) : 0;
 
   return (
@@ -199,20 +194,19 @@ export function BankStatements() {
 
           {preview && !choose ? (
             <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-                {[["Period", preview.fromDate === preview.toDate ? dmy(preview.fromDate) : `${dmy(preview.fromDate)} to ${dmy(preview.toDate)}`], ["Opening", rupees(preview.opening)], ["Total debit", rupees(preview.totalDebit)], ["Total credit", rupees(preview.totalCredit)], ["Closing", rupees(preview.closing)], ["New lines", `${preview.added}${preview.skipped ? ` (${preview.skipped} already saved)` : ""}`]].map(([label, value]) => (
+              <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+                {[["Period", preview.fromDate === preview.toDate ? dmy(preview.fromDate) : `${dmy(preview.fromDate)} to ${dmy(preview.toDate)}`], ["Total received", rupees(preview.totalCredit)], ["New receipts", `${preview.added}${preview.skipped ? ` (${preview.skipped} already saved)` : ""}`]].map(([label, value]) => (
                   <div key={label} className="rounded border-2 border-black bg-white p-2"><div className="text-[10px] font-black uppercase text-black">{label}</div><div className="text-sm font-bold tabular-nums text-black">{value}</div></div>
                 ))}
               </div>
               {preview.accountNote ? <div className="rounded border-2 border-amber-600 bg-amber-50 p-2 text-sm font-semibold text-black">{preview.accountNote}</div> : null}
-              {preview.gap ? <div className="rounded border-2 border-amber-600 bg-amber-50 p-2 text-sm font-semibold text-black">{preview.gap}<label className="mt-1 flex items-center gap-2"><input type="checkbox" checked={allowGap} onChange={(event) => setAllowGap(event.target.checked)} /> Save anyway, the missing statement will be uploaded later</label></div> : null}
               <div data-plain-table className="max-h-96 overflow-auto rounded border-2 border-black bg-white">
-                <table className="w-full min-w-[860px] text-xs"><thead className="sticky top-0 bg-emerald-700 text-white"><tr>{["Date", "Narration", "Cheque / UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Debit", "Credit", "Balance"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>Status</th></tr></thead>
-                  <tbody>{preview.lines.slice(0, 500).map((line, index) => <tr key={index} className={line.isNew ? "" : "bg-slate-200"}><td className={`${TD} whitespace-nowrap`}>{dmy(line.date)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.type}</td><td className={NUM}>{amount(line.debit)}</td><td className={NUM}>{amount(line.credit)}</td><td className={NUM}>{balanceText(line.balance)}</td><td className={`${TD} whitespace-nowrap font-bold`}>{line.isNew ? "New" : "Already saved"}</td></tr>)}</tbody></table>
+                <table className="w-full min-w-[680px] text-xs"><thead className="sticky top-0 bg-emerald-700 text-white"><tr>{["Date", "Narration", "Cheque / UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Status</th></tr></thead>
+                  <tbody>{preview.lines.slice(0, 500).map((line, index) => <tr key={index} className={line.isNew ? "" : "bg-slate-200"}><td className={`${TD} whitespace-nowrap`}>{dmy(line.date)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.type}</td><td className={NUM}>{amount(line.credit)}</td><td className={`${TD} whitespace-nowrap font-bold`}>{line.isNew ? "New" : "Already saved"}</td></tr>)}</tbody></table>
               </div>
-              {preview.lines.length > 500 ? <p className="text-xs font-bold text-black">Showing the first 500 of {preview.lines.length} lines. All are saved.</p> : null}
+              {preview.lines.length > 500 ? <p className="text-xs font-bold text-black">Showing the first 500 of {preview.lines.length} receipts. All are saved.</p> : null}
               <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={Boolean(busy) || !preview.added || (Boolean(preview.gap) && !allowGap)} onClick={() => void save()} className={`${BUTTON} bg-emerald-600 text-white`}>{preview.added ? `Save ${preview.added} ${preview.added === 1 ? "line" : "lines"}` : "All lines already saved"}</button>
+                <button type="button" disabled={Boolean(busy) || !preview.added} onClick={() => void save()} className={`${BUTTON} bg-emerald-600 text-white`}>{preview.added ? `Save ${preview.added} ${preview.added === 1 ? "receipt" : "receipts"}` : "All already saved"}</button>
                 <button type="button" disabled={Boolean(busy)} onClick={closeUpload} className={`${BUTTON} bg-white text-black`}>Cancel</button>
               </div>
             </div>
@@ -233,15 +227,8 @@ export function BankStatements() {
         </div>
       ) : null}
 
-      {shownGaps.length ? (
-        <div className="rounded border-2 border-red-600 bg-red-50 p-2 text-sm font-semibold text-red-800">
-          <div className="font-black uppercase">Statement missing</div>
-          <ul className="max-h-32 list-disc overflow-auto pl-5">{shownGaps.map((gap, index) => <li key={index}>{accountLabel(gap.bankAccountId)}: between {dmy(gap.afterDate)} (balance {rupees(gap.closing)}) and {dmy(gap.beforeDate)} (opening {rupees(gap.opening)})</li>)}</ul>
-        </div>
-      ) : null}
-
       <div className="flex flex-wrap items-center gap-2">
-        {([["lines", "Transactions"], ["uploads", "Uploads"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => { setTab(key); setPage(1); }} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>)}
+        {([["lines", "Money Received"], ["uploads", "Uploads"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => { setTab(key); setPage(1); }} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>)}
         <select aria-label="Bank account" value={filter.accountId} onChange={(event) => setFilterValue({ accountId: event.target.value })} className={`${INPUT} max-w-full bg-white`}><option value="">All bank accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{accountLabel(account.id)}</option>)}</select>
         {tab === "lines" ? <>
           <input type="date" aria-label="From date" value={filter.from} onChange={(event) => setFilterValue({ from: event.target.value })} className={`${INPUT} bg-white`} />
@@ -252,25 +239,25 @@ export function BankStatements() {
 
       {tab === "lines" ? <>
         <div data-plain-table className="max-h-[calc(100vh-240px)] overflow-auto rounded border-2 border-black bg-white">
-          <table className="w-full min-w-[1040px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Date", "Bank Account", "Narration", "Cheque / UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Debit", "Credit", "Balance"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>Reference</th></tr></thead>
+          <table className="w-full min-w-[860px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Date", "Bank Account", "Narration", "Cheque / UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Reference</th></tr></thead>
             <tbody>
-              {loading && !lines.length ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : null}
-              {!loading && !lines.length ? <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">No bank transactions found.</td></tr> : null}
-              {lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`} title={line.valueDate ? `Value date ${dmy(line.valueDate)}` : undefined}>{dmy(line.txnDate)}</td><td className={TD}>{accountLabel(line.bankAccountId)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.txnType}</td><td className={NUM}>{amount(line.debit)}</td><td className={NUM}>{amount(line.credit)}</td><td className={NUM}>{balanceText(line.balance)}</td>
+              {loading && !lines.length ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : null}
+              {!loading && !lines.length ? <tr><td colSpan={7} className="h-16 text-center font-semibold text-black">No money received found.</td></tr> : null}
+              {lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`} title={line.valueDate ? `Value date ${dmy(line.valueDate)}` : undefined}>{dmy(line.txnDate)}</td><td className={TD}>{accountLabel(line.bankAccountId)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.txnType}</td><td className={NUM}>{amount(line.credit)}</td>
                 <td className={TD}><ReferenceCell line={line} onError={setError} onSaved={(id, value) => setLines((list) => list.map((row) => (row.id === id ? { ...row, reference: value } : row)))} /></td></tr>)}
             </tbody></table>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-black">
-          <span>{totals.total} {totals.total === 1 ? "line" : "lines"}</span><span>Debit {rupees(totals.debit)}</span><span>Credit {rupees(totals.credit)}</span>
+          <span>{totals.total} {totals.total === 1 ? "receipt" : "receipts"}</span><span>Total {rupees(totals.credit)}</span>
           <span className="ml-auto flex items-center gap-2"><button type="button" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)} className={`${BUTTON} bg-white`}>Prev</button>Page {page} of {pages}<button type="button" disabled={page >= pages || loading} onClick={() => setPage(page + 1)} className={`${BUTTON} bg-white`}>Next</button></span>
         </div>
       </> : (
         <div data-plain-table className="max-h-[calc(100vh-240px)] overflow-auto rounded border-2 border-black bg-white">
-          <table className="w-full min-w-[1100px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Bank Account", "From", "To"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Opening", "Debit", "Credit", "Closing", "New lines", "Skipped"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}{["Uploaded by", "Uploaded at", "File"].map((head) => <th key={head} className={TH}>{head}</th>)}</tr></thead>
+          <table className="w-full min-w-[900px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Bank Account", "From", "To"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Total received", "New", "Already saved"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}{["Uploaded by", "Uploaded at", "File"].map((head) => <th key={head} className={TH}>{head}</th>)}</tr></thead>
             <tbody>
-              {loading && !uploads.length ? <tr><td colSpan={12} className="h-16 text-center"><Spinner /></td></tr> : null}
-              {!loading && !uploads.length ? <tr><td colSpan={12} className="h-16 text-center font-semibold text-black">No statements uploaded yet.</td></tr> : null}
-              {uploads.map((row) => <tr key={row.id}><td className={`${TD} font-bold`}>{accountLabel(row.bankAccountId)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.fromDate)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.toDate)}</td><td className={NUM}>{balanceText(row.openingBalance)}</td><td className={NUM}>{balanceText(row.totalDebit)}</td><td className={NUM}>{balanceText(row.totalCredit)}</td><td className={NUM}>{balanceText(row.closingBalance)}</td><td className={NUM}>{row.addedCount}</td><td className={NUM}>{row.skippedCount}</td><td className={TD}>{row.uploadedBy}</td><td className={`${TD} whitespace-nowrap`}>{new Date(row.uploadedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</td><td className={TD}><button type="button" onClick={() => void download(row)} className="flex items-center gap-1 text-left font-bold text-indigo-700 underline"><Download size={12} /> {row.fileName}</button></td></tr>)}
+              {loading && !uploads.length ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : null}
+              {!loading && !uploads.length ? <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">No statements uploaded yet.</td></tr> : null}
+              {uploads.map((row) => <tr key={row.id}><td className={`${TD} font-bold`}>{accountLabel(row.bankAccountId)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.fromDate)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.toDate)}</td><td className={NUM}>{amount(row.totalCredit)}</td><td className={NUM}>{row.addedCount}</td><td className={NUM}>{row.skippedCount}</td><td className={TD}>{row.uploadedBy}</td><td className={`${TD} whitespace-nowrap`}>{new Date(row.uploadedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</td><td className={TD}><button type="button" onClick={() => void download(row)} className="flex items-center gap-1 text-left font-bold text-indigo-700 underline"><Download size={12} /> {row.fileName}</button></td></tr>)}
             </tbody></table>
         </div>
       )}

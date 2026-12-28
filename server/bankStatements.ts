@@ -1,15 +1,18 @@
 /**
- * Bank Statements (owner, 28-Dec-2026), in the Receipts section: the daily bank statement of each account in
- * the Bank Master is uploaded (Excel, CSV or PDF), checked, and its lines saved in one common format.
+ * Bank Statements (owner, 28-Dec-2026), in the Receipts section: the daily bank statement of each account in the Bank
+ * Master is uploaded or comes by email (Excel, CSV or PDF), and the money received in it is saved. Payments are not
+ * saved and balances are not checked (owner); the original files are kept, so payments can be read from them later.
  *
- * bank_statement_uploads  one row per upload. status Draft = read and shown, not saved yet; Saved = lines are in;
- *                         Waiting = came by email and needs a person's check; Ignored = not needed.
- * bank_statement_files    the original file, compressed.
- * bank_statement_lines    one row per bank transaction, once only, however often a day is uploaded.
- * bank_statement_layouts  columns matched by hand for a bank whose headings are not recognised.
+ * bank_statement_uploads    one row per statement. Draft = read and shown, not saved yet; Saved = its credits are in;
+ *                           Waiting = came by email and needs a person's check; Ignored = not needed.
+ * bank_statement_files      the original file, compressed.
+ * bank_statement_lines      one row per credit, once only, however often a day is uploaded.
+ * bank_statement_layouts    columns matched by hand for a bank whose headings are not recognised.
+ * bank_statement_mail_jobs  the mail attachments already looked at.
  *
- * Reference is a free text column (owner will say its use later). Every saved line waits in Pending Bank Tally Posting
- * (tallyStatus Pending); credits are linked with AI Receipts there (bankReceiptLink.ts). Bank statements are private: only Admins and users given this menu.
+ * Reference is a free text column (owner will say its use later). Every saved credit waits in Pending Bank Tally
+ * Posting (tallyStatus Pending) and is linked with its AI receipt (bankReceiptLink.ts). Bank statements are private:
+ * only Admins and users given these menus.
  */
 import crypto from "node:crypto";
 import zlib from "node:zlib";
@@ -21,7 +24,7 @@ import { isUnlockedCopy, loadPasswords, pdfIsLocked, unlockedName, unlockPdf } f
 import { storedFilePath } from "./mailIntake.js";
 import { linkByHand, linkReceipts, receiptsWithoutBankLine, unlink, withReceipts } from "./bankReceiptLink.js";
 import {
-  accountInText, accountNamed, checkStatement, columnsOf, findMapping, gridsOfFile, headingKey, linesOfAi, linesOfGrid, mappingProblem, PDF_PROMPT, rupeeText, STATEMENT_FIELDS,
+  accountInText, accountNamed, columnsOf, creditsOf, findMapping, gridsOfFile, headingKey, linesOfAi, linesOfGrid, mappingProblem, PDF_PROMPT, STATEMENT_FIELDS,
   type Cell, type ParsedStatement, type StatementLine, type StatementMapping,
 } from "./bankStatementParse.js";
 
@@ -32,7 +35,7 @@ export const BANK_STATEMENTS_MENU = "/receipts/bank-statements";
 export const BANK_TALLY_MENU = "/receipts/bank-pending-tally";
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const PAGE = 100;
-const LINE_COLUMNS = "l.id, l.uploadId, l.bankAccountId, DATE_FORMAT(l.txnDate, '%Y-%m-%d') AS txnDate, DATE_FORMAT(l.valueDate, '%Y-%m-%d') AS valueDate, l.narration, l.chequeNo, l.debit, l.credit, l.balance, l.reference, l.txnType, l.partyName, l.matchedWith, l.matchStatus, l.tallyStatus, l.tallyVoucherNo, l.firmId, l.receiptId, l.notReceiptId";
+const LINE_COLUMNS = "l.id, l.uploadId, l.bankAccountId, DATE_FORMAT(l.txnDate, '%Y-%m-%d') AS txnDate, DATE_FORMAT(l.valueDate, '%Y-%m-%d') AS valueDate, l.narration, l.chequeNo, l.credit, l.reference, l.txnType, l.partyName, l.matchedWith, l.matchStatus, l.tallyStatus, l.tallyVoucherNo, l.firmId, l.receiptId, l.notReceiptId";
 
 class UserError extends Error { constructor(message: string, readonly status = 400) { super(message); } }
 const clip = (value: unknown, max: number) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -40,7 +43,6 @@ const isDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value);
 const paise = (value: unknown) => Math.round(Number(value || 0) * 100);
 const money = (value: number) => (value / 100).toFixed(2);
 const todayIndia = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-const dmy = (date: string) => `${date.slice(8, 10)}-${date.slice(5, 7)}-${date.slice(0, 4)}`;
 
 export function canUseBankStatements(user: User | null | undefined) {
   if (!user) return false;
@@ -56,7 +58,7 @@ export function ensureStatementSchema(db: Conn) {
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_uploads\` (
         \`id\` VARCHAR(36) NOT NULL PRIMARY KEY, \`bankAccountId\` VARCHAR(36) NOT NULL, \`firmId\` VARCHAR(64) NOT NULL,
         \`status\` VARCHAR(10) NOT NULL DEFAULT 'Draft', \`fromDate\` DATE NULL, \`toDate\` DATE NULL,
-        \`openingBalance\` DECIMAL(18,2) NULL, \`closingBalance\` DECIMAL(18,2) NULL, \`totalDebit\` DECIMAL(18,2) NULL, \`totalCredit\` DECIMAL(18,2) NULL,
+        \`totalCredit\` DECIMAL(18,2) NULL,
         \`lineCount\` INT NOT NULL DEFAULT 0, \`addedCount\` INT NOT NULL DEFAULT 0, \`skippedCount\` INT NOT NULL DEFAULT 0,
         \`fileName\` VARCHAR(255) NULL, \`fileType\` VARCHAR(10) NULL, \`draftJson\` LONGTEXT NULL,
         \`uploadedBy\` VARCHAR(255) NULL, \`uploadedById\` VARCHAR(64) NULL, \`uploadedAt\` VARCHAR(40) NOT NULL,
@@ -70,12 +72,12 @@ export function ensureStatementSchema(db: Conn) {
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_lines\` (
         \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY, \`uploadId\` VARCHAR(36) NOT NULL, \`bankAccountId\` VARCHAR(36) NOT NULL, \`firmId\` VARCHAR(64) NOT NULL,
         \`txnDate\` DATE NOT NULL, \`daySeq\` INT NOT NULL, \`valueDate\` DATE NULL, \`narration\` VARCHAR(1000) NULL, \`chequeNo\` VARCHAR(100) NULL,
-        \`debit\` DECIMAL(18,2) NOT NULL DEFAULT 0, \`credit\` DECIMAL(18,2) NOT NULL DEFAULT 0, \`balance\` DECIMAL(18,2) NOT NULL,
+        \`credit\` DECIMAL(18,2) NOT NULL, \`balance\` DECIMAL(18,2) NULL,
         \`reference\` VARCHAR(255) NULL, \`txnType\` VARCHAR(20) NULL, \`partyName\` VARCHAR(255) NULL, \`matchedWith\` VARCHAR(100) NULL,
         \`matchStatus\` VARCHAR(20) NOT NULL DEFAULT 'Unmatched', \`tallyStatus\` VARCHAR(20) NOT NULL DEFAULT 'Pending', \`tallyVoucherNo\` VARCHAR(100) NULL,
         \`receiptId\` VARCHAR(36) NULL, \`notReceiptId\` VARCHAR(36) NULL,
-        \`lineKey\` VARCHAR(100) NOT NULL, \`createdAt\` VARCHAR(40) NULL, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
-        UNIQUE KEY \`uq_bsl_line\` (\`bankAccountId\`, \`lineKey\`), UNIQUE KEY \`uq_bsl_receipt\` (\`receiptId\`),
+        \`createdAt\` VARCHAR(40) NULL, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
+        UNIQUE KEY \`uq_bsl_receipt\` (\`receiptId\`),
         KEY \`idx_bsl_order\` (\`bankAccountId\`, \`txnDate\`, \`daySeq\`), KEY \`idx_bsl_upload\` (\`uploadId\`)
       ) DEFAULT CHARSET=utf8mb4`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_layouts\` (
@@ -92,74 +94,35 @@ export function ensureStatementSchema(db: Conn) {
   return ready;
 }
 
-/**
- * What makes a bank line the same line in another upload: date, amounts and balance, and for exact repeats their
- * count within the file. Narration is left out because banks print it differently in Excel and PDF.
- */
-export function lineKeys(lines: StatementLine[]): string[] {
-  const seen = new Map<string, number>();
+type SavedLine = { date: string; credit: number; balance: number | null; narration: string; chequeNo: string };
+const loose = (value: string) => value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+/** Numbers long enough to be a UTR or cheque number. */
+const refs = (line: { narration: string; chequeNo: string }) => `${line.chequeNo} ${line.narration}`.toUpperCase().split(/[^A-Z0-9]+/).filter((word) => word.length >= 6 && /\d{4}/.test(word)).map((word) => word.replace(/^0+/, ""));
+
+/** The same bank entry read again: same day and amount, and the same printed balance or, without one, the same UTR or text. */
+export function sameEntry(a: SavedLine, b: SavedLine): boolean {
+  if (a.date !== b.date || a.credit !== b.credit) return false;
+  if (a.balance !== null && b.balance !== null) return Math.abs(a.balance) === Math.abs(b.balance);
+  const [x, y] = [loose(a.narration), loose(b.narration)];
+  if (x === y || (x.length >= 8 && y.includes(x)) || (y.length >= 8 && x.includes(y))) return true;
+  const other = new Set(refs(b));
+  return refs(a).some((ref) => other.has(ref));
+}
+
+/** For each line, whether it is new. Each saved line answers for one line only, so real repeats are kept. */
+export function newLines(lines: StatementLine[], saved: SavedLine[]): boolean[] {
+  const left = [...saved];
   return lines.map((line) => {
-    const key = `${line.date}|${line.debit}|${line.credit}|${line.balance}`;
-    const count = (seen.get(key) || 0) + 1;
-    seen.set(key, count);
-    return `${key}|${count}`;
+    const at = left.findIndex((row) => sameEntry(line, row));
+    if (at < 0) return true;
+    left.splice(at, 1);
+    return false;
   });
 }
 
-type SavedLine = { date: string; seq: number; key: string; opening: number; balance: number };
-export type Plan = { fresh: Array<StatementLine & { key: string; seq: number }>; skipped: number; gap: { savedDate: string; savedBalance: number } | null };
-
-/** Which lines are new, their place in the day, and whether the statement carries on from what is saved. */
-export function planLines(lines: StatementLine[], saved: SavedLine[], before: { date: string; balance: number } | null): Plan {
-  const keys = lineKeys(lines);
-  const savedKeys = new Map(saved.map((row) => [row.key, row]));
-  const byDay = new Map<string, number[]>();
-  lines.forEach((line, index) => byDay.set(line.date, [...(byDay.get(line.date) || []), index]));
-  const fresh: Plan["fresh"] = [];
-  let gap: Plan["gap"] = null;
-  let firstDay = true;
-  for (const [day, indexes] of byDay) {
-    const there = saved.filter((row) => row.date === day).sort((a, b) => a.seq - b.seq);
-    const known = indexes.findIndex((index) => savedKeys.has(keys[index]));
-    let offset = 0;
-    let previous = before;
-    if (known >= 0) offset = savedKeys.get(keys[indexes[known]])!.seq - known;
-    else if (there.length) {
-      // Another part of a day already saved: before its first line, or after its last one.
-      const ends = lines[indexes[indexes.length - 1]].balance;
-      const starts = lines[indexes[0]].balance - lines[indexes[0]].credit + lines[indexes[0]].debit;
-      const after = there[there.length - 1];
-      if (ends === there[0].opening && starts !== after.balance) offset = there[0].seq - indexes.length;
-      else { offset = after.seq + 1; previous = { date: day, balance: after.balance }; }
-    }
-    if (firstDay && known !== 0 && previous) {
-      const line = lines[indexes[0]];
-      if (line.balance - line.credit + line.debit !== previous.balance) gap = { savedDate: previous.date, savedBalance: previous.balance };
-    }
-    firstDay = false;
-    indexes.forEach((index, place) => { if (!savedKeys.has(keys[index])) fresh.push({ ...lines[index], key: keys[index], seq: offset + place }); });
-  }
-  return { fresh, skipped: lines.length - fresh.length, gap };
-}
-
-async function planFor(db: Conn, accountId: string, parsed: ParsedStatement): Promise<Plan> {
-  const [rows] = await db.query("SELECT DATE_FORMAT(txnDate, '%Y-%m-%d') AS d, daySeq, lineKey, debit, credit, balance FROM `bank_statement_lines` WHERE bankAccountId = ? AND txnDate BETWEEN ? AND ?", [accountId, parsed.fromDate, parsed.toDate]);
-  const saved = (rows as any[]).map((row) => ({ date: row.d, seq: Number(row.daySeq), key: row.lineKey, balance: paise(row.balance), opening: paise(row.balance) - paise(row.credit) + paise(row.debit) }));
-  const [prior] = await db.query("SELECT DATE_FORMAT(txnDate, '%Y-%m-%d') AS d, balance FROM `bank_statement_lines` WHERE bankAccountId = ? AND txnDate < ? ORDER BY txnDate DESC, daySeq DESC, id DESC LIMIT 1", [accountId, parsed.fromDate]);
-  const before = (prior as any[])[0];
-  return planLines(parsed.lines, saved, before ? { date: before.d, balance: paise(before.balance) } : null);
-}
-
-/** Places where the saved balance does not carry on: a day's statement is missing there. */
-export async function findGaps(db: Conn, accountId?: string) {
-  const [rows] = await db.query(
-    `SELECT t.bankAccountId, DATE_FORMAT(t.prevDate, '%Y-%m-%d') AS afterDate, DATE_FORMAT(t.txnDate, '%Y-%m-%d') AS beforeDate, t.prevBalance, t.balance - t.credit + t.debit AS opening FROM (
-       SELECT bankAccountId, txnDate, debit, credit, balance,
-         LAG(balance) OVER (PARTITION BY bankAccountId ORDER BY txnDate, daySeq, id) AS prevBalance,
-         LAG(txnDate) OVER (PARTITION BY bankAccountId ORDER BY txnDate, daySeq, id) AS prevDate
-       FROM \`bank_statement_lines\` ${accountId ? "WHERE bankAccountId = ?" : ""}
-     ) t WHERE t.prevBalance IS NOT NULL AND t.prevBalance + t.credit - t.debit <> t.balance ORDER BY t.txnDate LIMIT 200`, accountId ? [accountId] : []);
-  return (rows as any[]).map((row) => ({ bankAccountId: String(row.bankAccountId), afterDate: row.afterDate, beforeDate: row.beforeDate, closing: Number(row.prevBalance), opening: Number(row.opening) }));
+async function newOf(db: Conn, accountId: string, parsed: ParsedStatement): Promise<boolean[]> {
+  const [rows] = await db.query("SELECT DATE_FORMAT(txnDate, '%Y-%m-%d') AS d, credit, balance, narration, chequeNo FROM `bank_statement_lines` WHERE bankAccountId = ? AND txnDate BETWEEN ? AND ? ORDER BY txnDate, id", [accountId, parsed.fromDate, parsed.toDate]);
+  return newLines(parsed.lines, (rows as any[]).map((row) => ({ date: row.d, credit: paise(row.credit), balance: row.balance === null ? null : paise(row.balance), narration: String(row.narration || ""), chequeNo: String(row.chequeNo || "") })));
 }
 
 type Deps = {
@@ -220,20 +183,21 @@ async function readFile(db: Conn, readPdf: Deps["readPdf"], fileName: string, da
   try { return { lines: linesOfGrid(grid, mapping), head: textOf(grid.slice(0, mapping.headerRow)), layout, choose: null }; } catch (error) { throw new UserError((error as Error).message); }
 }
 
-async function checkFor(db: Conn, accountId: string, lines: StatementLine[]): Promise<ParsedStatement> {
-  const [rows] = lines.length ? await db.query("SELECT balance FROM `bank_statement_lines` WHERE bankAccountId = ? AND txnDate <= ? ORDER BY txnDate DESC, daySeq DESC, id DESC LIMIT 1", [accountId, lines[0].date]) : [[]];
-  const last = (rows as any[])[0];
-  try { return checkStatement(lines, todayIndia(), last ? paise(last.balance) : null); } catch (error) { throw new UserError((error as Error).message); }
+function readCredits(lines: StatementLine[]): ParsedStatement {
+  try { return creditsOf(lines, todayIndia()); } catch (error) { throw new UserError((error as Error).message); }
 }
 
+/** The bare address of a mail's sender. */
+export const senderAddress = (value: unknown) => { const text = String(value ?? ""); return (text.match(/<([^<>]+)>\s*$/)?.[1] || text).trim().toLowerCase(); };
+
 class NeedsCheck extends Error {}
-class NothingNew extends UserError { constructor() { super("Every line of this statement is already saved.", 409); } }
+class NothingNew extends UserError { constructor() { super("There is nothing new to save in this statement.", 409); } }
 
 /**
- * Saves a read statement. By a person (user), or by itself from an email (user null): then only when it carries on
- * exactly from the balance already saved, and leaves no new break anywhere in the account.
+ * Saves the credits of a read statement. By a person (user), or by itself from an email (user null): then only when a
+ * statement of this account from the same sender was accepted before, so a stranger's mail never goes in by itself.
  */
-async function saveUpload(db: mysql.Pool, id: string, user: User | null, by: string, allowGap: boolean) {
+async function saveUpload(db: mysql.Pool, id: string, user: User | null, by: string) {
   const conn = await db.getConnection();
   try {
     await conn.beginTransaction();
@@ -246,27 +210,29 @@ async function saveUpload(db: mysql.Pool, id: string, user: User | null, by: str
     if (!parsed?.lines?.length || !upload.bankAccountId) throw new UserError("Open the statement and check it first.");
     // One save at a time per account, so two people cannot place the same day twice.
     await conn.query("SELECT id FROM `bank_accounts` WHERE id = ? FOR UPDATE", [upload.bankAccountId]);
-    const plan = await planFor(conn, upload.bankAccountId, parsed);
-    if (!plan.fresh.length) throw new NothingNew();
-    let gapsBefore = 0;
+    const isNew = await newOf(conn, upload.bankAccountId, parsed);
+    const fresh = parsed.lines.filter((_, index) => isNew[index]);
+    if (!fresh.length) throw new NothingNew();
     if (!user) {
-      const [[have]] = await conn.query("SELECT COUNT(*) AS n FROM (SELECT id FROM `bank_statement_lines` WHERE bankAccountId = ? LIMIT 1) t", [upload.bankAccountId]) as any;
-      if (!Number(have.n)) throw new NeedsCheck("First statement of this account: check it once. Later ones are saved by themselves.");
-      if (plan.gap) throw new NeedsCheck(`The opening balance ${rupeeText(parsed.opening)} does not match the last saved balance ${rupeeText(plan.gap.savedBalance)} of ${dmy(plan.gap.savedDate)}.`);
-      gapsBefore = (await findGaps(conn, upload.bankAccountId)).length;
-    } else if (plan.gap && !allowGap) throw new UserError("The opening balance does not match the last saved balance. Tick the box to save anyway.", 409);
-    const at = new Date().toISOString();
-    const values = plan.fresh.map((line) => [id, upload.bankAccountId, upload.firmId, line.date, line.seq, line.valueDate || null, line.narration || null, line.chequeNo || null, money(line.debit), money(line.credit), money(line.balance), line.type, line.key, at]);
-    for (let i = 0; i < values.length; i += 500) {
-      await conn.query("INSERT INTO `bank_statement_lines` (uploadId, bankAccountId, firmId, txnDate, daySeq, valueDate, narration, chequeNo, debit, credit, balance, txnType, lineKey, createdAt) VALUES ?", [values.slice(i, i + 500)]);
+      const [mails] = await conn.query("SELECT id, sender FROM `mail_messages` WHERE id = ? OR id IN (SELECT mailId FROM `bank_statement_uploads` WHERE bankAccountId = ? AND status = 'Saved' AND mailId IS NOT NULL)", [upload.mailId, upload.bankAccountId]);
+      const from = senderAddress((mails as any[]).find((row) => row.id === upload.mailId)?.sender);
+      if (!from || !(mails as any[]).some((row) => row.id !== upload.mailId && senderAddress(row.sender) === from)) throw new NeedsCheck("First statement of this account from this sender: check it once. Later ones are saved by themselves.");
     }
-    if (!user && (await findGaps(conn, upload.bankAccountId)).length > gapsBefore) throw new NeedsCheck("The balances do not carry on to the statements already saved.");
-    await conn.query("UPDATE `bank_statement_uploads` SET status = 'Saved', note = NULL, fromDate = ?, toDate = ?, openingBalance = ?, closingBalance = ?, totalDebit = ?, totalCredit = ?, lineCount = ?, addedCount = ?, skippedCount = ?, draftJson = NULL, uploadedBy = ?, uploadedAt = ? WHERE id = ?",
-      [parsed.fromDate, parsed.toDate, money(parsed.opening), money(parsed.closing), money(parsed.totalDebit), money(parsed.totalCredit), parsed.lines.length, plan.fresh.length, plan.skipped, by, at, id]);
+    const at = new Date().toISOString();
+    const place = new Map<string, number>();
+    const values = fresh.map((line) => {
+      const seq = (place.get(line.date) || 0) + 1; place.set(line.date, seq);
+      return [id, upload.bankAccountId, upload.firmId, line.date, seq, line.valueDate || null, line.narration || null, line.chequeNo || null, money(line.credit), line.balance === null ? null : money(line.balance), line.type, at];
+    });
+    for (let i = 0; i < values.length; i += 500) {
+      await conn.query("INSERT INTO `bank_statement_lines` (uploadId, bankAccountId, firmId, txnDate, daySeq, valueDate, narration, chequeNo, credit, balance, txnType, createdAt) VALUES ?", [values.slice(i, i + 500)]);
+    }
+    await conn.query("UPDATE `bank_statement_uploads` SET status = 'Saved', note = NULL, fromDate = ?, toDate = ?, totalCredit = ?, lineCount = ?, addedCount = ?, skippedCount = ?, draftJson = NULL, uploadedBy = ?, uploadedAt = ? WHERE id = ?",
+      [parsed.fromDate, parsed.toDate, money(parsed.totalCredit), parsed.lines.length, fresh.length, parsed.lines.length - fresh.length, by, at, id]);
     if (draft.layout) await conn.query("INSERT INTO `bank_statement_layouts` (bankAccountId, headingKey, columnsJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE headingKey = VALUES(headingKey), columnsJson = VALUES(columnsJson), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)",
       [upload.bankAccountId, draft.layout.headingKey, JSON.stringify(draft.layout.columns), by, at]);
     await conn.commit();
-    return { ok: true, added: plan.fresh.length, skipped: plan.skipped };
+    return { ok: true, added: fresh.length, skipped: parsed.lines.length - fresh.length };
   } catch (error) {
     await conn.rollback().catch(() => undefined);
     throw error;
@@ -296,7 +262,7 @@ export function statementHint(mail: { fileName: string; subject: string; sender:
 
 type MailFile = { attachmentId: string; mailId: string; fileName: string; subject: string; sender: string; data: Buffer };
 
-/** Reads one file from a mail: saves it by itself when everything matches, keeps it waiting for a check, or leaves it. Returns what happened. */
+/** Reads one file from a mail: saves it by itself when it is surely ours, keeps it waiting for a check, or leaves it. Returns what happened. */
 export async function takeMailFile(db: mysql.Pool, readPdf: Deps["readPdf"], file: MailFile, lastTry = true): Promise<string> {
   const accounts = (await loadBankAccounts(db as any)).filter((account) => account.active === "Yes");
   const hint = statementHint(file, accounts);
@@ -330,7 +296,8 @@ export async function takeMailFile(db: mysql.Pool, readPdf: Deps["readPdf"], fil
     if (raw.choose) note = "The columns were not recognised. Open it and match them once.";
     else if (!account) note = raw.lines.length || !isPdf ? `The account number in it is not in the Bank Master, or it shows none.` : "No transactions were found in it.";
     else {
-      draft.parsed = await checkFor(db, account.id, raw.lines);
+      draft.parsed = readCredits(raw.lines);
+      if (inFile && !draft.parsed.lines.length) return "No money received in it";
       if (!inFile) note = "The file does not show its account number. Check the account.";
     }
   } catch (error) {
@@ -363,10 +330,10 @@ async function ignoreUpload(db: Conn, id: string, note: string) {
 
 async function trySaveWaiting(db: mysql.Pool, id: string): Promise<string> {
   try {
-    const saved = await saveUpload(db, id, null, AI_NAME, false);
-    return `Saved ${saved.added} lines`;
+    const saved = await saveUpload(db, id, null, AI_NAME);
+    return `Saved ${saved.added} receipts`;
   } catch (error) {
-    if (error instanceof NothingNew) { await ignoreUpload(db, id, "Every line was already saved"); return "Every line was already saved"; }
+    if (error instanceof NothingNew) { await ignoreUpload(db, id, "Everything in it was already saved"); return "Everything in it was already saved"; }
     if (!(error instanceof NeedsCheck)) throw error;
     await db.query("UPDATE `bank_statement_uploads` SET note = ?, checkedAt = ? WHERE id = ? AND status = 'Waiting'", [clip(error.message, 500), new Date().toISOString(), id]);
     return `Waiting: ${error.message}`;
@@ -447,15 +414,13 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
 
   app.get("/api/bank-statements/accounts", route(async ({ db }) => {
     const accounts = await loadBankAccounts(db);
-    const [last] = await db.query(
-      `SELECT bankAccountId, d, balance FROM (SELECT bankAccountId, DATE_FORMAT(txnDate, '%Y-%m-%d') AS d, balance, ROW_NUMBER() OVER (PARTITION BY bankAccountId ORDER BY txnDate DESC, daySeq DESC, id DESC) AS n FROM \`bank_statement_lines\`) t WHERE n = 1`);
-    const lastOf = new Map((last as any[]).map((row) => [String(row.bankAccountId), row]));
+    const [last] = await db.query("SELECT bankAccountId, DATE_FORMAT(MAX(toDate), '%Y-%m-%d') AS d FROM `bank_statement_uploads` WHERE status = 'Saved' GROUP BY bankAccountId");
+    const lastOf = new Map((last as any[]).map((row) => [String(row.bankAccountId), String(row.d || "")]));
     return {
       accounts: accounts.filter((account) => account.active === "Yes" || lastOf.has(account.id)).map((account) => ({
         id: account.id, firmId: account.firmId, firmName: account.firmName, bankName: account.bankName, masked: maskAccountNo(account.accountNo), active: account.active,
-        lastDate: lastOf.get(account.id)?.d || "", lastBalance: lastOf.has(account.id) ? Number(lastOf.get(account.id).balance) : null,
+        lastDate: lastOf.get(account.id) || "",
       })),
-      gaps: await findGaps(db),
     };
   }));
 
@@ -487,8 +452,9 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
     const raw: RawRead = earlier.pdf?.lines?.length ? { ...earlier.pdf, layout: null, choose: null } : await readFile(db, deps.readPdf, fileName, data, account, body.mapping);
     const named = accountInText(raw.head, account.accountNo, accounts.filter((row) => row.id !== account.id).map((row) => row.accountNo));
     if (named === "other") throw new UserError(`This statement is of another account, not ${label(account)}. Pick the right bank account.`);
-    const parsed = raw.choose ? null : await checkFor(db, account.id, raw.lines);
-    const plan = parsed ? await planFor(db, account.id, parsed) : null;
+    const parsed = raw.choose ? null : readCredits(raw.lines);
+    if (parsed && !parsed.lines.length) throw new UserError("There is no money received in this statement.");
+    const isNew = parsed ? await newOf(db, account.id, parsed) : [];
 
     const at = new Date().toISOString();
     const draft = JSON.stringify({ parsed, layout: raw.layout, pdf: extOf(fileName) === "pdf" ? { lines: raw.lines, head: raw.head } : undefined } satisfies Draft);
@@ -503,19 +469,16 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
       await db.query("INSERT INTO `bank_statement_uploads` (id, bankAccountId, firmId, status, fileName, fileType, draftJson, uploadedBy, uploadedById, uploadedAt, fileHash) VALUES (?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?, ?)",
         [draftId, account.id, account.firmId, fileName, extOf(fileName), draft, who(user), String(user.id), at, crypto.createHash("sha256").update(data).digest("hex")]);
     }
-    if (raw.choose || !parsed || !plan) return { draftId, choose: raw.choose };
-    const fresh = new Set(plan.fresh.map((line) => line.key));
-    const keys = lineKeys(parsed.lines);
+    if (raw.choose || !parsed) return { draftId, choose: raw.choose };
+    const added = isNew.filter(Boolean).length;
     return {
-      draftId, fromDate: parsed.fromDate, toDate: parsed.toDate, opening: parsed.opening / 100, closing: parsed.closing / 100, totalDebit: parsed.totalDebit / 100, totalCredit: parsed.totalCredit / 100,
-      added: plan.fresh.length, skipped: plan.skipped,
+      draftId, fromDate: parsed.fromDate, toDate: parsed.toDate, totalCredit: parsed.totalCredit / 100, added, skipped: isNew.length - added,
       accountNote: named === "unknown" ? `The file does not show its account number. Check that it is the statement of ${label(account)}.` : "",
-      gap: plan.gap ? `The opening balance ${rupeeText(parsed.opening)} does not match the last saved balance ${rupeeText(plan.gap.savedBalance)} of ${dmy(plan.gap.savedDate)}. A statement in between is missing.` : "",
-      lines: parsed.lines.map((line, index) => ({ ...line, debit: line.debit / 100, credit: line.credit / 100, balance: line.balance / 100, isNew: fresh.has(keys[index]) })),
+      lines: parsed.lines.map((line, index) => ({ date: line.date, narration: line.narration, chequeNo: line.chequeNo, type: line.type, credit: line.credit / 100, isNew: isNew[index] })),
     };
   }));
 
-  app.post("/api/bank-statements/:id/save", route(({ db, user, req }) => saveUpload(db, clip(req.params.id, 36), user, who(user), req.body?.allowGap === true)));
+  app.post("/api/bank-statements/:id/save", route(({ db, user, req }) => saveUpload(db, clip(req.params.id, 36), user, who(user))));
 
   /** Statements from emails that wait for a check. */
   app.get("/api/bank-statements/waiting", route(async ({ db }) => {
@@ -531,7 +494,7 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
   app.get("/api/bank-statements/uploads", route(async ({ db, req }) => {
     const accountId = clip(req.query.accountId, 36);
     const [rows] = await db.query(
-      `SELECT id, bankAccountId, DATE_FORMAT(fromDate, '%Y-%m-%d') AS fromDate, DATE_FORMAT(toDate, '%Y-%m-%d') AS toDate, openingBalance, closingBalance, totalDebit, totalCredit, lineCount, addedCount, skippedCount, fileName, uploadedBy, uploadedAt
+      `SELECT id, bankAccountId, DATE_FORMAT(fromDate, '%Y-%m-%d') AS fromDate, DATE_FORMAT(toDate, '%Y-%m-%d') AS toDate, totalCredit, lineCount, addedCount, skippedCount, fileName, uploadedBy, uploadedAt
        FROM \`bank_statement_uploads\` WHERE status = 'Saved' ${accountId ? "AND bankAccountId = ?" : ""} ORDER BY uploadedAt DESC LIMIT 200`, accountId ? [accountId] : []);
     return { uploads: rows };
   }));
@@ -545,8 +508,8 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
     if (search) {
       const like = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
       const amount = Number(search.replace(/,/g, ""));
-      where.push(`(l.narration LIKE ? OR l.chequeNo LIKE ? OR l.reference LIKE ?${Number.isFinite(amount) ? " OR l.debit = ? OR l.credit = ?" : ""})`);
-      params.push(like, like, like, ...(Number.isFinite(amount) ? [amount, amount] : []));
+      where.push(`(l.narration LIKE ? OR l.chequeNo LIKE ? OR l.reference LIKE ?${Number.isFinite(amount) ? " OR l.credit = ?" : ""})`);
+      params.push(like, like, like, ...(Number.isFinite(amount) ? [amount] : []));
     }
     // Pending Bank Tally Posting: only what is not in Tally yet, with its AI receipt.
     const pending = req.query.pending === "1";
@@ -554,14 +517,13 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
       where.push("l.tallyStatus = 'Pending'");
       const show = String(req.query.show || "");
       if (show === "linked") where.push("l.receiptId IS NOT NULL");
-      if (show === "unlinked") where.push("l.credit > 0 AND l.receiptId IS NULL");
-      if (show === "debits") where.push("l.debit > 0");
+      if (show === "unlinked") where.push("l.receiptId IS NULL");
     }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const page = Math.max(1, Math.min(100000, Number.parseInt(String(req.query.page || "1"), 10) || 1));
-    const [[total]] = await db.query(`SELECT COUNT(*) AS n, COALESCE(SUM(l.debit), 0) AS debit, COALESCE(SUM(l.credit), 0) AS credit FROM \`bank_statement_lines\` l ${clause}`, params) as any;
+    const [[total]] = await db.query(`SELECT COUNT(*) AS n, COALESCE(SUM(l.credit), 0) AS credit FROM \`bank_statement_lines\` l ${clause}`, params) as any;
     const [rows] = await db.query(`SELECT ${LINE_COLUMNS} FROM \`bank_statement_lines\` l ${clause} ORDER BY l.txnDate DESC, l.bankAccountId, l.daySeq DESC, l.id DESC LIMIT ? OFFSET ?`, [...params, PAGE, (page - 1) * PAGE]);
-    return { lines: pending ? await withReceipts(db as any, rows as any[]) : rows, total: Number(total.n), debit: Number(total.debit), credit: Number(total.credit), page, pageSize: PAGE };
+    return { lines: pending ? await withReceipts(db as any, rows as any[]) : rows, total: Number(total.n), credit: Number(total.credit), page, pageSize: PAGE };
   }));
 
   /** Links what is sure (new statements, and receipts read or corrected since), then lists approved receipts with no bank line. */

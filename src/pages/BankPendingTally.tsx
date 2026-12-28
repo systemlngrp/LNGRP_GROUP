@@ -5,8 +5,8 @@ import { rupees } from "../components/ReceiptEditor";
 import type { Firm } from "../types";
 import { amount, api, BUTTON, dmy, INPUT, NUM, ReferenceCell, TD, TH, type Account, type SavedLine } from "./BankStatements";
 
-// Pending Bank Tally Posting (owner, 28-Dec-2026), in the Receipts section: every saved bank statement transaction not yet
-// in Tally. A credit is linked with its AI receipt (customer, invoices, TDS, deductions): by itself when bank account,
+// Pending Bank Tally Posting (owner, 28-Dec-2026), in the Receipts section: all money received in the saved bank statements, not
+// yet in Tally. Each line is linked with its AI receipt (customer, invoices, TDS, deductions): by itself when bank account,
 // UTR and amount are the same, otherwise picked here. Server: server/bankStatements.ts, server/bankReceiptLink.ts.
 
 type Receipt = { id: string; receiptNo: string | null; companyName: string; receiptDate: string | null; tdsAmount: number; otherDeductions: number; netAmount: number; status: string; invoices: { no: string; matched: boolean; net: number }[] };
@@ -16,7 +16,6 @@ type NoLine = { id: string; receiptNo: string; companyName: string; bankAccountI
 
 function ReceiptCell({ line, busy, onLink, onUnlink }: { line: Line; busy: boolean; onLink: (receiptId: string) => void; onUnlink: () => void }) {
   const [picked, setPicked] = useState("");
-  if (!Number(line.credit)) return <span>-</span>;
   const receipt = line.receipt;
   if (receipt) {
     const differs = Math.abs(receipt.netAmount - Number(line.credit)) > 0.004;
@@ -49,7 +48,7 @@ export function BankPendingTally() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [lines, setLines] = useState<Line[]>([]);
   const [noLine, setNoLine] = useState<NoLine[]>([]);
-  const [totals, setTotals] = useState({ total: 0, debit: 0, credit: 0, pageSize: 100 });
+  const [totals, setTotals] = useState({ total: 0, credit: 0, pageSize: 100 });
   const [filter, setFilter] = useState({ accountId: "", from: "", to: "", search: "", show: "" });
   const [typed, setTyped] = useState("");
   const [page, setPage] = useState(1);
@@ -73,7 +72,7 @@ export function BankPendingTally() {
     setLoading(true);
     try {
       const body = await api(`lines?${new URLSearchParams({ ...filter, pending: "1", page: String(page) })}`);
-      if (mine === request.current) { setLines(body.lines || []); setTotals({ total: body.total, debit: body.debit, credit: body.credit, pageSize: body.pageSize }); }
+      if (mine === request.current) { setLines(body.lines || []); setTotals({ total: body.total, credit: body.credit, pageSize: body.pageSize }); }
     } catch (err) { if (mine === request.current) setError((err as Error).message); } finally { if (mine === request.current) setLoading(false); }
   }, [filter, page]);
   useEffect(() => { if (ready) void load(); }, [load, ready]);
@@ -90,24 +89,24 @@ export function BankPendingTally() {
       <div className="border-b border-black pb-3"><h2 className="text-xl font-bold uppercase tracking-tight text-black">Pending Bank Tally Posting</h2></div>
       {error ? <div role="alert" className="rounded border-2 border-red-600 bg-red-50 p-2 text-sm font-semibold text-red-700">{error}</div> : null}
       <div className="flex flex-wrap items-center gap-2">
-        {[["", "All"], ["linked", "Linked"], ["unlinked", "Credits not linked"], ["debits", "Debits"]].map(([key, label]) => <button key={key} type="button" onClick={() => set({ show: key })} className={`${BUTTON} ${filter.show === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>)}
+        {[["", "All"], ["linked", "Linked"], ["unlinked", "Not linked"]].map(([key, label]) => <button key={key} type="button" onClick={() => set({ show: key })} className={`${BUTTON} ${filter.show === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>)}
         <select aria-label="Bank account" value={filter.accountId} onChange={(event) => set({ accountId: event.target.value })} className={`${INPUT} max-w-full`}><option value="">All bank accounts</option>{accounts.map((account) => <option key={account.id} value={account.id}>{firmOf(account.firmId)} · {bankOf(account.id)}</option>)}</select>
         <input type="date" aria-label="From date" value={filter.from} onChange={(event) => set({ from: event.target.value })} className={INPUT} />
         <input type="date" aria-label="To date" value={filter.to} onChange={(event) => set({ to: event.target.value })} className={INPUT} />
         <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Search narration, cheque / UTR, reference, amount" className={`${INPUT} w-80 max-w-full`} />
       </div>
       <div data-plain-table className="max-h-[calc(100vh-240px)] overflow-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[1080px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Date", "Firm / Bank", "Narration", "Cheque / UTR No."].map((head) => <th key={head} className={TH}>{head}</th>)}{["Debit", "Credit"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>AI Receipt</th><th className={TH}>Reference</th></tr></thead>
+        <table className="w-full min-w-[980px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Date", "Firm / Bank", "Narration", "Cheque / UTR No."].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>AI Receipt</th><th className={TH}>Reference</th></tr></thead>
           <tbody>
-            {loading && !lines.length ? <tr><td colSpan={8} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!loading && !lines.length ? <tr><td colSpan={8} className="h-16 text-center font-semibold text-black">No transactions pending for Tally.</td></tr> : null}
-            {lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={TD}><div className="font-bold">{firmOf(line.firmId)}</div>{bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={NUM}>{amount(line.debit)}</td><td className={NUM}>{amount(line.credit)}</td>
+            {loading && !lines.length ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!loading && !lines.length ? <tr><td colSpan={7} className="h-16 text-center font-semibold text-black">No receipts pending for Tally.</td></tr> : null}
+            {lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={TD}><div className="font-bold">{firmOf(line.firmId)}</div>{bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={NUM}>{amount(line.credit)}</td>
               <td className={TD}><ReceiptCell line={line} busy={busy === line.id} onLink={(receiptId) => void act(line, "link", { receiptId })} onUnlink={() => void act(line, "unlink", {})} /></td>
               <td className={TD}><ReferenceCell line={line} onError={setError} onSaved={(id, value) => setLines((list) => list.map((row) => (row.id === id ? { ...row, reference: value } : row)))} /></td></tr>)}
           </tbody></table>
       </div>
       <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-black">
-        <span>{totals.total} {totals.total === 1 ? "transaction" : "transactions"}</span><span>Debit {rupees(totals.debit)}</span><span>Credit {rupees(totals.credit)}</span>
+        <span>{totals.total} {totals.total === 1 ? "receipt" : "receipts"}</span><span>Total {rupees(totals.credit)}</span>
         <span className="ml-auto flex items-center gap-2"><button type="button" disabled={page <= 1 || loading} onClick={() => setPage(page - 1)} className={`${BUTTON} bg-white`}>Prev</button>Page {page} of {pages}<button type="button" disabled={page >= pages || loading} onClick={() => setPage(page + 1)} className={`${BUTTON} bg-white`}>Next</button></span>
       </div>
       {noLine.length ? (

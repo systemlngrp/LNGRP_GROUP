@@ -1,5 +1,5 @@
 /**
- * Bank statement credits linked with AI Receipts (owner, 28-Dec-2026). Every saved bank line waits for Tally; a credit
+ * Bank statement credits linked with AI Receipts (owner, 28-Dec-2026). Every saved credit waits for Tally; one
  * linked with a receipt takes its customer, invoices, TDS and deductions from there. One receipt fits one bank line.
  *
  * By itself: same bank account, same UTR / cheque no., same amount, and only one of each. Same amount alone is only
