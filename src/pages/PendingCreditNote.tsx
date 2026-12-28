@@ -21,6 +21,9 @@ function getCreditNoteTaxableAmount(mrr: MaterialIn) {
   }, 0);
 }
 
+// Owner, 28-Dec-2026: only MRRs past all approvals (PH, Accounts, MD) are shown for credit note posting.
+const approvedForCredit = (m: any) => ["Pending Tally", "Waiting Unit-1 Tally Inv", "Completed"].includes(String(m.status || ""));
+
 export function PendingCreditNote() {
   const confirm = useConfirm();
   const { user } = useAuth();
@@ -62,7 +65,7 @@ export function PendingCreditNote() {
   const creditNoteList = useMemo(() => {
     const words = searchWords(searchTerm);
     return materialIn
-      .filter((mrr) => mrr.mrrType === "Rejection In" && !mrr.creditTallyTimestamp)
+      .filter((mrr) => mrr.mrrType === "Rejection In" && !mrr.creditTallyTimestamp && approvedForCredit(mrr))
       .filter((mrr) => {
         const partyName = getPartyName(mrr.supplierId);
         const searchStr = `${mrr.transactionNo} ${partyName} ${mrr.invoiceNo}`.toLowerCase();
@@ -121,7 +124,7 @@ export function PendingCreditNote() {
         <h2 className="text-xl font-bold text-black uppercase tracking-tight">Pending Credit Note Tally Posting</h2>
       </div>
 
-      <MaterialReceiptFilters searchTerm={searchTerm} onSearchChange={setSearchTerm} firmFilter={firmFilter} onFirmChange={setFirmFilter} itemFilter={itemFilter} onItemChange={setItemFilter} supplierFilter={supplierFilter} onSupplierChange={setSupplierFilter} mrrFilter={mrrFilter} onMrrChange={setMrrFilter} firms={Array.from(new Set(materialIn.filter((m) => m.mrrType === "Rejection In" && !m.creditTallyTimestamp).map(getFirmName))).sort()} suppliers={Array.from(new Set(materialIn.filter((m) => m.mrrType === "Rejection In" && !m.creditTallyTimestamp).map((m) => getPartyName(m.supplierId)))).sort()} />
+      <MaterialReceiptFilters searchTerm={searchTerm} onSearchChange={setSearchTerm} firmFilter={firmFilter} onFirmChange={setFirmFilter} itemFilter={itemFilter} onItemChange={setItemFilter} supplierFilter={supplierFilter} onSupplierChange={setSupplierFilter} mrrFilter={mrrFilter} onMrrChange={setMrrFilter} firms={Array.from(new Set(materialIn.filter((m) => m.mrrType === "Rejection In" && !m.creditTallyTimestamp && approvedForCredit(m)).map(getFirmName))).sort()} suppliers={Array.from(new Set(materialIn.filter((m) => m.mrrType === "Rejection In" && !m.creditTallyTimestamp && approvedForCredit(m)).map((m) => getPartyName(m.supplierId)))).sort()} />
 
       <div className="bg-white border border-black rounded shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] overflow-hidden">
         <div className="max-h-[calc(100vh-300px)] overflow-auto">
