@@ -30,7 +30,12 @@ function gpsButton(link?: string) {
 
 export function TruckStatusReport() {
   const truckLabel = useTruckLabel();
-  const [trucks] = useData<Truck>("trucks", []);
+  const [trucks, , , trucksApi] = useData<Truck>("trucks", []);
+  // Owner, 28-Dec-2026: Current Location / Fuel typed in the table (Admin); saved on the truck.
+  const saveTruckField = async (truck: any, key: "currentLocation" | "fuel", value: string) => {
+    if (String(truck[key] || "") === value) return;
+    try { await trucksApi.saveItem({ ...truck, [key]: value } as any); } catch (e) { alert((e as Error).message || "Could not save"); }
+  };
   const [loadingSlips] = useData<LoadingSlip>("loading_slips", []);
   const [dispatchPlans] = useData<DispatchPlan>("dispatch_plans", []);
   const [orders] = useData<Order>("orders", []);
@@ -164,6 +169,8 @@ export function TruckStatusReport() {
       }
       case "driverName": return row.truck.driverName || "";
       case "mobileNo": return row.truck.mobileNo || "";
+      case "currentLocation": return (row.truck as any).currentLocation || "";
+      case "fuel": return (row.truck as any).fuel || "";
       default: return "";
     }
   }, [now]);
@@ -335,13 +342,15 @@ export function TruckStatusReport() {
                 <th className={TH}><SortHeader label={"Driver Name"} sortKey="driverName" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}><SortHeader label={"Driver Number"} sortKey="mobileNo" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}>GPS</th>
+                <th className={TH}><SortHeader label={"Current Location"} sortKey="currentLocation" sort={sort} onToggle={toggleSort} /></th>
+                <th className={TH}><SortHeader label={"Fuel"} sortKey="fuel" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}>Alarm</th>
               </tr>
             </thead>
             <tbody>
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
+                  <td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
                 </tr>
               ) : sortedRows.map(({ truck, liveStatus, party }) => {
                 const duration = formatTruckDuration(truck.statusUpdatedAt, now);
@@ -356,6 +365,8 @@ export function TruckStatusReport() {
                     <td className={`${TD} uppercase`}>{truck.driverName || "-"}</td>
                     <td className={`${TD} whitespace-nowrap`}>{truck.mobileNo || "-"}</td>
                     <td className={`${TD} whitespace-nowrap text-center`}>{gpsButton(truck.gpsLink)}</td>
+                    <td className={`${TD} min-w-[180px]`}><input key={`loc-${truck.id}-${(truck as any).currentLocation || ""}`} defaultValue={(truck as any).currentLocation || ""} placeholder="Location" onBlur={(e) => void saveTruckField(truck, "currentLocation", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-xs font-semibold uppercase" /></td>
+                    <td className={`${TD} min-w-[90px]`}><input key={`fuel-${truck.id}-${(truck as any).fuel || ""}`} defaultValue={(truck as any).fuel || ""} placeholder="Fuel" onBlur={(e) => void saveTruckField(truck, "fuel", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-center text-xs font-semibold" /></td>
                     <td className={`${TD} text-center text-xs font-black ${alarmFor(truck.truckNo) ? "bg-red-600 text-white" : alarmFor(truck.truckNo) === "" ? "bg-emerald-600 text-white" : ""}`}>{alarmFor(truck.truckNo) ?? "-"}{alarmFor(truck.truckNo) === "" ? "OK" : ""}</td>
                   </tr>
                 );

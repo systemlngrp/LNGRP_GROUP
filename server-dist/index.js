@@ -12613,6 +12613,9 @@ async function initDb(retries = 5) {
                 { table: "trucks", column: "updateTimestamp", type: "VARCHAR(255)" },
                 { table: "trucks", column: "categoryId", type: "VARCHAR(64)" },
                 { table: "trucks", column: "gpsLink", type: "VARCHAR(1000)" },
+                // Owner, 28-Dec-2026: Truck Status — Current Location and Fuel (typed in for now; GPS API later).
+                { table: "trucks", column: "currentLocation", type: "VARCHAR(500)" },
+                { table: "trucks", column: "fuel", type: "VARCHAR(100)" },
                 { table: "truck_categories", column: "name", type: "VARCHAR(255) NOT NULL" },
                 { table: "truck_categories", column: "description", type: "VARCHAR(500)" },
                 { table: "truck_categories", column: "active", type: "VARCHAR(10) NOT NULL DEFAULT 'Yes'" },
