@@ -16280,6 +16280,14 @@ const createHandlers = (tableName) => {
                         if (selected.length)
                             selectSql = selected.map((field) => `\`${field}\``).join(", ");
                     }
+                    else if (tableName === "invoices" && String(req.query.withQr || "") !== "1") {
+                        // Owner, 28-Dec-2026 (speed): the e-invoice QR image / signed QR text were ~77% of the invoice
+                        // list (26 MB). Lists get a "Y" marker; the invoice PDF asks for one invoice with ?withQr=1.
+                        const database = process.env.DB_NAME || "u380633007_Inpidata";
+                        const columns = await getExistingColumnNames(db, database, tableName);
+                        selectSql = [...columns].filter((c) => c !== "tallyQrImage" && c !== "tallySignedQr").map((c) => `\`${c}\``).join(", ")
+                            + (columns.has("tallySignedQr") ? ", IF(COALESCE(`tallySignedQr`, '') <> '', 'Y', '') AS `tallySignedQr`" : "");
+                    }
                     const [batchRows] = await db.query("SELECT " + selectSql + " FROM " + quotedTableName + " " + whereSql + " ORDER BY id ASC LIMIT ?", [...params, limit + 1]);
                     const batch = batchRows;
                     const hasMore = batch.length > limit;
