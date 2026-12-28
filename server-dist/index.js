@@ -3514,7 +3514,35 @@ One line per material consumed/issued. itemName exactly as written (expand obvio
         return res.status(code).json({ error: error.message || "AI read failed." });
     }
 });
-app.post("/api/npd-sync", async (req, res) => {
+// Owner, 28-Dec-2026: Admin import of the NPD / PHP ITEM MASTER / PLATE ITEM MASTER tabs straight from the
+// AppSheet Google Sheet (link-shared CSV export), through the same upsert as the sheet sync. Never removes rows.
+const NPD_IMPORT_SHEET = "https://docs.google.com/spreadsheets/d/11t8tbmpCv_YsWKKQ1iedj2XBpJJUdpeLY5_-lce3g0I/export?format=csv&gid=";
+const NPD_IMPORT_TABS = { NPD: "532111792", "PHP ITEM MASTER": "916130216", "PLATE ITEM MASTER": "823666353" };
+app.post("/api/npd-sheet-import", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Admin only." });
+    const tab = String(req.body?.tab || "");
+    const gid = NPD_IMPORT_TABS[tab];
+    if (!gid)
+        return res.status(400).json({ error: "tab must be NPD, PHP ITEM MASTER or PLATE ITEM MASTER" });
+    try {
+        const r = await fetch(NPD_IMPORT_SHEET + gid);
+        if (!r.ok)
+            return res.status(502).json({ error: `Sheet fetch failed (${r.status})` });
+        const grid = parseCsvRows(await r.text());
+        const headers = (grid[0] || []).map((h) => String(h || "").trim());
+        const rows = grid.slice(1).filter((row) => row.some((c) => String(c || "").trim())).map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i] ?? ""])));
+        const fake = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true } };
+        await npdSyncHandler(fake, res);
+    }
+    catch (error) {
+        if (!res.headersSent)
+            res.status(500).json({ error: error.message });
+    }
+});
+const npdSyncHandler = async (req, res) => {
+    const importOpts = req.__npdImport || {};
     const providedSecret = stringOrEmpty(req.headers["x-npd-sync-secret"] ||
         req.headers["x-sync-secret"] ||
         req.query.secret ||
@@ -3673,7 +3701,7 @@ app.post("/api/npd-sync", async (req, res) => {
         normalizedRows.some((entry) => stringOrEmpty(entry.mapped.hostingerSync) !== "")) {
         itemMasterExisting = await loadItemMasterSyncKeys_(db, config.table, config.idColumn);
     }
-    const eligibleRows = config.skipIfHostingerSynced
+    const eligibleRows = config.skipIfHostingerSynced && !importOpts.forceAll
         ? normalizedRows.filter((entry) => {
             if (stringOrEmpty(entry.mapped.hostingerSync) === "")
                 return true;
@@ -3742,6 +3770,34 @@ app.post("/api/npd-sync", async (req, res) => {
         });
         let inserted = 0;
         let updated = 0;
+        // Owner, 28-Dec-2026: admin import preview — count new rows and changed fields, write nothing.
+        if (importOpts.dryRun) {
+            const [fullRows] = await conn.query(`SELECT * FROM \`${config.table}\``);
+            const byId = new Map(fullRows.map((r) => [String(r.id), r]));
+            const norm = (v) => String(v ?? "").trim().replace(/\.0+$/, "");
+            let newRows = 0, changedRows = 0;
+            const fieldCounts = {};
+            const samples = [];
+            for (const entry of validRows) {
+                const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
+                const businessKey = resolveSheetSyncBusinessKey_(config, entry.mapped);
+                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null);
+                if (!existing) {
+                    newRows++;
+                    if (samples.length < 8)
+                        samples.push({ new: syncId, name: stringOrEmpty(entry.mapped.itemName || entry.mapped.name) });
+                    continue;
+                }
+                const full = byId.get(String(existing.id)) || {};
+                const diff = Object.keys(entry.mapped).filter((k) => k in full && norm(full[k]) !== norm(entry.mapped[k]));
+                if (diff.length) {
+                    changedRows++;
+                    diff.forEach((k) => { fieldCounts[k] = (fieldCounts[k] || 0) + 1; });
+                }
+            }
+            await conn.rollback();
+            return res.json({ preview: true, tab: tabName, sheetRows: rowsPayload.length, considered: validRows.length, skippedAppOwned: normalizedRows.length - eligibleRows.length, newRows, changedRows, unchangedRows: validRows.length - newRows - changedRows, topChangedFields: Object.entries(fieldCounts).sort((a, b) => b[1] - a[1]).slice(0, 15), newSamples: samples });
+        }
         if (syncMode !== "full_finalize") {
             for (const entry of validRows) {
                 const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
@@ -3840,7 +3896,8 @@ app.post("/api/npd-sync", async (req, res) => {
     finally {
         conn.release();
     }
-});
+};
+app.post("/api/npd-sync", npdSyncHandler);
 async function loadItemMasterSyncKeys_(db, table, idColumn) {
     const [rows] = await db.query(`SELECT \`${idColumn}\` AS syncId, \`erpItemCode\` AS code FROM \`${table}\``);
     const ids = new Set();
