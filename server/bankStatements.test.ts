@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as XLSX from "xlsx";
 import { accountInText, checkStatement, findMapping, gridsOfFile, linesOfAi, linesOfGrid, readAmount, readDate, typeOf } from "./bankStatementParse.js";
+import { fitOf, sureLinks } from "./bankReceiptLink.js";
 import { canUseBankStatements, planLines, statementHint } from "./bankStatements.js";
 
 const TODAY = "2026-12-28";
@@ -98,5 +99,23 @@ describe("statements in emails", () => {
     assert.equal(hint("statement.pdf", "State Bank statement of account"), "strong");
     assert.equal(hint("Ledger statement.xlsx", "Statement of account", "a@supplier.in"), "maybe");
     assert.equal(hint("PO 123.pdf", "New order"), "no"); assert.equal(hint("bank statement.jpg"), "no");
+  });
+});
+
+describe("linking credits with AI receipts", () => {
+  const line = (over: any = {}) => ({ id: 1, bankAccountId: "a", firmId: "f", date: "2026-12-28", credit: 15000000, chequeNo: "", narration: "NEFT-SBIN526362123456-ABC FOODS", notReceiptId: "", ...over });
+  const receipt = (over: any = {}) => ({ id: "r1", receiptNo: "", bankAccountId: "a", firmId: "f", companyName: "ABC Foods", date: "2026-12-27", reference: "SBIN526362123456", net: 15000000, status: "Pending", ...over });
+  it("is sure only with the same account, UTR and amount", () => {
+    assert.equal(fitOf(line(), receipt()), "sure");
+    assert.equal(fitOf(line(), receipt({ bankAccountId: "" })), "likely"); assert.equal(fitOf(line(), receipt({ reference: "X" })), "likely");
+    assert.equal(fitOf(line(), receipt({ reference: "", date: "2026-12-01" })), "possible");
+    for (const over of [{ bankAccountId: "b" }, { net: 15000001 }, { bankAccountId: "", firmId: "g" }, { date: "2026-08-01" }]) assert.equal(fitOf(line(), receipt(over)), null);
+    assert.equal(fitOf(line({ chequeNo: "000123", narration: "CLG" }), receipt({ reference: "123" })), "likely");
+    assert.equal(fitOf(line({ chequeNo: "4321", narration: "CLG" }), receipt({ reference: "004321" })), "sure");
+  });
+  it("never links when two fit, or again after a person unlinked it", () => {
+    assert.equal(sureLinks([line()], [receipt()]).length, 1);
+    assert.equal(sureLinks([line()], [receipt(), receipt({ id: "r2" })]).length, 0); assert.equal(sureLinks([line(), line({ id: 2 })], [receipt()]).length, 0);
+    assert.equal(sureLinks([line({ notReceiptId: "r1" })], [receipt()]).length, 0);
   });
 });

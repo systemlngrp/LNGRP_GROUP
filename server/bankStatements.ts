@@ -8,8 +8,8 @@
  * bank_statement_lines    one row per bank transaction, once only, however often a day is uploaded.
  * bank_statement_layouts  columns matched by hand for a bank whose headings are not recognised.
  *
- * Reference is a free text column (owner will say its use later). Party, matching and Tally columns are kept ready
- * and stay blank until the matching is built. Bank statements are private: only Admins and users given this menu.
+ * Reference is a free text column (owner will say its use later). Every saved line waits in Pending Bank Tally Posting
+ * (tallyStatus Pending); credits are linked with AI Receipts there (bankReceiptLink.ts). Bank statements are private: only Admins and users given this menu.
  */
 import crypto from "node:crypto";
 import zlib from "node:zlib";
@@ -19,6 +19,7 @@ import fs from "node:fs";
 import { loadBankAccounts, maskAccountNo, type BankAccount } from "./bankMaster.js";
 import { isUnlockedCopy, loadPasswords, pdfIsLocked, unlockedName, unlockPdf } from "./filePasswords.js";
 import { storedFilePath } from "./mailIntake.js";
+import { linkByHand, linkReceipts, receiptsWithoutBankLine, unlink, withReceipts } from "./bankReceiptLink.js";
 import {
   accountInText, accountNamed, checkStatement, columnsOf, findMapping, gridsOfFile, headingKey, linesOfAi, linesOfGrid, mappingProblem, PDF_PROMPT, rupeeText, STATEMENT_FIELDS,
   type Cell, type ParsedStatement, type StatementLine, type StatementMapping,
@@ -28,9 +29,10 @@ type User = { id: string; name?: string; email?: string | null; role?: string; s
 type Conn = Pick<mysql.PoolConnection, "query">;
 
 export const BANK_STATEMENTS_MENU = "/receipts/bank-statements";
+export const BANK_TALLY_MENU = "/receipts/bank-pending-tally";
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const PAGE = 100;
-const LINE_COLUMNS = "l.id, l.uploadId, l.bankAccountId, DATE_FORMAT(l.txnDate, '%Y-%m-%d') AS txnDate, DATE_FORMAT(l.valueDate, '%Y-%m-%d') AS valueDate, l.narration, l.chequeNo, l.debit, l.credit, l.balance, l.reference, l.txnType, l.partyName, l.matchedWith, l.matchStatus, l.tallyStatus, l.tallyVoucherNo";
+const LINE_COLUMNS = "l.id, l.uploadId, l.bankAccountId, DATE_FORMAT(l.txnDate, '%Y-%m-%d') AS txnDate, DATE_FORMAT(l.valueDate, '%Y-%m-%d') AS valueDate, l.narration, l.chequeNo, l.debit, l.credit, l.balance, l.reference, l.txnType, l.partyName, l.matchedWith, l.matchStatus, l.tallyStatus, l.tallyVoucherNo, l.firmId, l.receiptId, l.notReceiptId";
 
 class UserError extends Error { constructor(message: string, readonly status = 400) { super(message); } }
 const clip = (value: unknown, max: number) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -44,7 +46,7 @@ export function canUseBankStatements(user: User | null | undefined) {
   if (!user) return false;
   if (String(user.status || "Active") !== "Active") return false;
   const list = user.menuAccess || [];
-  return user.role === "Admin" || list.includes("*") || list.includes(BANK_STATEMENTS_MENU);
+  return user.role === "Admin" || list.includes("*") || list.includes(BANK_STATEMENTS_MENU) || list.includes(BANK_TALLY_MENU);
 }
 
 let ready: Promise<void> | null = null;
@@ -71,8 +73,9 @@ export function ensureStatementSchema(db: Conn) {
         \`debit\` DECIMAL(18,2) NOT NULL DEFAULT 0, \`credit\` DECIMAL(18,2) NOT NULL DEFAULT 0, \`balance\` DECIMAL(18,2) NOT NULL,
         \`reference\` VARCHAR(255) NULL, \`txnType\` VARCHAR(20) NULL, \`partyName\` VARCHAR(255) NULL, \`matchedWith\` VARCHAR(100) NULL,
         \`matchStatus\` VARCHAR(20) NOT NULL DEFAULT 'Unmatched', \`tallyStatus\` VARCHAR(20) NOT NULL DEFAULT 'Pending', \`tallyVoucherNo\` VARCHAR(100) NULL,
+        \`receiptId\` VARCHAR(36) NULL, \`notReceiptId\` VARCHAR(36) NULL,
         \`lineKey\` VARCHAR(100) NOT NULL, \`createdAt\` VARCHAR(40) NULL, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
-        UNIQUE KEY \`uq_bsl_line\` (\`bankAccountId\`, \`lineKey\`),
+        UNIQUE KEY \`uq_bsl_line\` (\`bankAccountId\`, \`lineKey\`), UNIQUE KEY \`uq_bsl_receipt\` (\`receiptId\`),
         KEY \`idx_bsl_order\` (\`bankAccountId\`, \`txnDate\`, \`daySeq\`), KEY \`idx_bsl_upload\` (\`uploadId\`)
       ) DEFAULT CHARSET=utf8mb4`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_layouts\` (
@@ -545,11 +548,32 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
       where.push(`(l.narration LIKE ? OR l.chequeNo LIKE ? OR l.reference LIKE ?${Number.isFinite(amount) ? " OR l.debit = ? OR l.credit = ?" : ""})`);
       params.push(like, like, like, ...(Number.isFinite(amount) ? [amount, amount] : []));
     }
+    // Pending Bank Tally Posting: only what is not in Tally yet, with its AI receipt.
+    const pending = req.query.pending === "1";
+    if (pending) {
+      where.push("l.tallyStatus = 'Pending'");
+      const show = String(req.query.show || "");
+      if (show === "linked") where.push("l.receiptId IS NOT NULL");
+      if (show === "unlinked") where.push("l.credit > 0 AND l.receiptId IS NULL");
+      if (show === "debits") where.push("l.debit > 0");
+    }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const page = Math.max(1, Math.min(100000, Number.parseInt(String(req.query.page || "1"), 10) || 1));
     const [[total]] = await db.query(`SELECT COUNT(*) AS n, COALESCE(SUM(l.debit), 0) AS debit, COALESCE(SUM(l.credit), 0) AS credit FROM \`bank_statement_lines\` l ${clause}`, params) as any;
     const [rows] = await db.query(`SELECT ${LINE_COLUMNS} FROM \`bank_statement_lines\` l ${clause} ORDER BY l.txnDate DESC, l.bankAccountId, l.daySeq DESC, l.id DESC LIMIT ? OFFSET ?`, [...params, PAGE, (page - 1) * PAGE]);
-    return { lines: rows, total: Number(total.n), debit: Number(total.debit), credit: Number(total.credit), page, pageSize: PAGE };
+    return { lines: pending ? await withReceipts(db as any, rows as any[]) : rows, total: Number(total.n), debit: Number(total.debit), credit: Number(total.credit), page, pageSize: PAGE };
+  }));
+
+  /** Links what is sure (new statements, and receipts read or corrected since), then lists approved receipts with no bank line. */
+  app.post("/api/bank-statements/link-receipts", route(async ({ db }) => ({ linked: await linkReceipts(db as any), noBankLine: await receiptsWithoutBankLine(db as any) })));
+  app.post("/api/bank-statements/lines/:id/link", route(async ({ db, user, req }) => {
+    const problem = await linkByHand(db as any, Number.parseInt(req.params.id, 10) || 0, clip(req.body?.receiptId, 36), who(user));
+    if (problem) throw new UserError(problem, 409);
+    return { ok: true };
+  }));
+  app.post("/api/bank-statements/lines/:id/unlink", route(async ({ db, user, req }) => {
+    if (!(await unlink(db as any, Number.parseInt(req.params.id, 10) || 0, who(user)))) throw new UserError("This transaction is not linked. Refresh the page.", 409);
+    return { ok: true };
   }));
 
   app.put("/api/bank-statements/lines/:id/reference", route(async ({ db, user, req }) => {
