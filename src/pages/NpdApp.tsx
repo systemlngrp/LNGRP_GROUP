@@ -212,9 +212,11 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "contactNumber", label: "Contact Number", formula: (row) => s(company(row)?.contactNumber) },
       { key: "email", label: "Email", formula: (row) => s(company(row)?.email) },
       // Owner, 26-Dec-2026 (option B): Nick Name + Upload Artwork / Spec Card, saved at once in the app.
-      { key: "npdExtras", label: "Nick Name & Files", type: "custom", render: (row) => <NpdExtras row={row} /> },
+      { key: "npdExtras", label: "Artwork / Spec Card Files", type: "custom", render: (row) => <NpdExtras row={row} /> },
+      // Owner, 28-Dec-2026: Nick Name or Item Name — one of the two is enough.
+      { key: "nickName", label: "Nick Name", required: (row) => !s(row.itemName) },
       {
-        key: "itemName", label: "Item Name", required: req,
+        key: "itemName", label: "Item Name", required: (row) => !s(row.nickName),
         // Owner, 14-Dec-2026: no duplicate Item Name (spaces and capital/small letters ignored, removed items included).
         validIf: (row) => {
           const name = norm(row.itemName);
@@ -626,11 +628,10 @@ function NpdExtras({ row }: { row: any }) {
   const erp = s(row.erp);
   const overlay = useNpdOverlay();
   const saved = overlay.get(`NPD|${erp}`) || {};
-  const [nick, setNick] = useState("");
+  const nick = s(row.nickName);
   const [msg, setMsg] = useState("");
-  React.useEffect(() => { setNick(saved.nickName || s(row.nickName)); }, [erp, saved.nickName]);
-  if (!erp || !row.id) return <div className="rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold text-slate-600">Nick Name and Artwork / Spec Card upload open once the item has an ERP (saved items only).</div>;
-  const saveNick = async () => { try { await saveNpdOverlay("NPD", erp, { nickName: nick.trim() }); setMsg("Nick Name saved"); } catch (e) { setMsg((e as Error).message); } };
+  if (!erp || !row.id) return <div className="rounded border border-slate-300 bg-slate-50 p-2 text-xs font-bold text-slate-600">Artwork / Spec Card upload opens once the item has an ERP (saved items only).</div>;
+  const saveNick = async () => { try { await saveNpdOverlay("NPD", erp, { nickName: nick }); setMsg("Nick Name saved"); } catch (e) { setMsg((e as Error).message); } };
   const upload = async (field: "url" | "artworkUpload", file?: File | null) => {
     if (!file) return; setMsg("Uploading…");
     try { await uploadNpdFile(erp, field, file); setMsg(`${field === "url" ? "Artwork" : "Spec Card"} uploaded`); } catch (e) { setMsg((e as Error).message); }
@@ -638,10 +639,9 @@ function NpdExtras({ row }: { row: any }) {
   const link = (v?: string) => (v && /^https?:\/\//i.test(v) ? <a href={v} target="_blank" rel="noreferrer" className="text-xs font-bold text-indigo-700 underline">Open</a> : <span className="text-xs text-slate-400">none</span>);
   return (
     <div className="grid grid-cols-1 gap-3 rounded-lg border-2 border-indigo-200 bg-indigo-50 p-3 sm:grid-cols-3">
-      <label className="text-xs font-black uppercase text-black">Nick Name
-        <div className="mt-1 flex gap-1"><input value={nick} onChange={(e) => setNick(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveNick(); } }} placeholder="Short name" className="h-9 w-full rounded border-2 border-slate-300 px-2 text-sm normal-case" />
-        <button type="button" style={{ width: "auto" }} onClick={() => void saveNick()} className="rounded bg-indigo-700 px-3 text-xs font-bold text-white">Save</button></div>
-      </label>
+      <div className="text-xs font-black uppercase text-black">Nick Name (saved item)
+        <button type="button" onClick={() => void saveNick()} className="mt-1 flex h-9 w-full items-center justify-center rounded bg-indigo-700 px-3 text-xs font-bold text-white">Save Nick Name now</button>
+      </div>
       {(["artworkUpload", "url"] as const).map((field) => (
         <div key={field} className="text-xs font-black uppercase text-black">{field === "url" ? "Artwork" : "Spec Card"} <span className="ml-1 normal-case">{link(saved[field] || s(row[field]))}</span>
           <label className="mt-1 flex h-9 cursor-pointer items-center justify-center rounded border-2 border-indigo-700 bg-white text-xs font-bold text-indigo-800">Upload {field === "url" ? "Artwork" : "Spec Card"}
