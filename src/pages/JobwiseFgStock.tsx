@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { Boxes, Clock, History, Info, Layers, PackageOpen, PackagePlus, RefreshCw, Search, TriangleAlert, Warehouse, X } from "lucide-react";
+import { Boxes, Clock, Eye, EyeOff, History, Info, Layers, PackageOpen, PackagePlus, RefreshCw, Search, TriangleAlert, Warehouse, X } from "lucide-react";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -117,6 +117,9 @@ export function JobwiseFgStock() {
     return { ...line, age, ageBucket: bucketOf(age) };
   }).sort(defaultOrder), [rows, dateByRef, openingDay]);
   const [ageFilter, setAgeFilter] = useState("");
+  // Owner, 28-Dec-2026: hide / show the tiles and filters (remembered on this device).
+  const [panelsHidden, setPanelsHidden] = useState(() => { try { return localStorage.getItem("jobwiseFgPanelsHidden") === "1"; } catch { return false; } });
+  const togglePanels = () => setPanelsHidden((v) => { try { localStorage.setItem("jobwiseFgPanelsHidden", v ? "0" : "1"); } catch { /* ignore */ } return !v; });
   const companyOptions = useMemo(() => [...new Set(allLines.map((line) => line.company).filter(Boolean))].sort().map((value) => ({ value, label: value })), [allLines]);
 
   const filtered = useMemo(() => {
@@ -243,6 +246,7 @@ export function JobwiseFgStock() {
           {isAdmin ? <button type="button" onClick={() => setAddOpen(true)} className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-2 text-sm font-black text-white shadow hover:bg-emerald-800"><PackagePlus size={16} /> Add / Reduce Opening</button> : null}
           {isSystemAdmin ? <button type="button" onClick={() => setHistoryOpen(true)} className="inline-flex items-center gap-1.5 rounded-md border-2 border-black bg-white px-3 py-2 text-sm font-bold hover:bg-slate-50"><History size={16} /> Opening History</button> : null}
           {exportsAllowed() ? <><button type="button" onClick={downloadExcel} className="rounded-md border-2 border-emerald-700 px-3 py-2 text-sm font-bold text-emerald-700">Excel</button><button type="button" onClick={downloadPdf} className="rounded-md border-2 border-red-700 px-3 py-2 text-sm font-bold text-red-700">PDF</button></> : null}
+          <button type="button" onClick={togglePanels} title={panelsHidden ? "Show tiles & filters" : "Hide tiles & filters"} className={`inline-flex items-center gap-1.5 rounded-md border-2 border-black px-3 py-2 text-sm font-bold ${panelsHidden ? "bg-indigo-700 text-white" : "bg-white"}`}>{panelsHidden ? <Eye size={15} /> : <EyeOff size={15} />} {panelsHidden ? "Show filters" : "Hide filters"}</button>
           <button type="button" data-export="refresh" onClick={() => void load()} disabled={loading} className="inline-flex items-center gap-1.5 rounded-md border-2 border-black bg-white px-3 py-2 text-sm font-bold"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /> Refresh</button>
         </div>
       </div>
@@ -250,6 +254,8 @@ export function JobwiseFgStock() {
       {notice ? <div className="flex items-center justify-between rounded-md border-2 border-emerald-600 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800"><span>{notice}</span><button type="button" onClick={() => setNotice("")}><X size={16} /></button></div> : null}
       {error ? <div className="rounded-md border-2 border-red-600 bg-red-50 p-3 text-sm font-bold text-red-700">{error}</div> : null}
 
+      {panelsHidden && (search || company || sourceFilter || range || ageFilter) ? <div className="flex items-center gap-2 rounded-md border-2 border-amber-500 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900">Filters are applied (hidden). <button type="button" onClick={() => { setSearch(""); setCompany(""); setSourceFilter(""); setRange(""); setAgeFilter(""); }} className="rounded border border-amber-700 bg-white px-2 py-0.5">Clear all</button></div> : null}
+      {panelsHidden ? null : <>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
         {TILES.map((tile) => (
           <button key={tile.label} type="button" onClick={tile.onClick} className={`rounded-lg bg-gradient-to-br ${tile.tone} px-3 py-2 text-left text-white shadow transition ${tile.onClick ? "hover:shadow-lg" : "cursor-default"} ${tile.label === "Negative Rows" && range === "neg" ? "ring-4 ring-black" : ""}`}>
@@ -288,6 +294,8 @@ export function JobwiseFgStock() {
           <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Group by</span><Select compact value={groupBy} onChange={(value) => { setGroupBy((value || "none") as GroupBy); setCollapsed(new Set()); }} options={[{ value: "none", label: "No grouping" }, { value: "erp", label: "ERP" }, { value: "company", label: "Company" }]} placeholder="No grouping" /></div>
         </div>
       </div>
+
+      </>}
 
       <div className="overflow-auto rounded-lg border-2 border-black bg-white shadow-sm">
         <table className="min-w-[1100px] w-full border-collapse text-sm">
