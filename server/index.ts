@@ -23,6 +23,7 @@ import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkRea
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { canUseReceipts, registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
 import { registerBankMaster } from "./bankMaster.js";
+import { registerBankStatements } from "./bankStatements.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
 import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
@@ -27655,6 +27656,23 @@ setAiReceiptDeps({
 registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard });
 // Bank Master (owner, 11-Dec-2026), in the Receipts section.
 registerBankMaster(app, { getPool, getRequestUser, canSee: canUseReceipts });
+// Bank Statements (owner, 28-Dec-2026): daily statements uploaded, checked and saved line by line.
+registerBankStatements(app, {
+  getPool, getRequestUser,
+  readPdf: async (prompt, pdf) => {
+    if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured on the server.");
+    let timer: NodeJS.Timeout | undefined;
+    const response = await Promise.race([
+      new GoogleGenAI({ apiKey: GEMINI_API_KEY }).models.generateContent({
+        model: resolveGeminiModel(),
+        contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: { mimeType: "application/pdf", data: pdf.toString("base64") } }] }],
+        config: { responseMimeType: "application/json" },
+      }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("it took too long. Upload fewer days, or the Excel or CSV statement.")), 50_000); }),
+    ]).finally(() => clearTimeout(timer));
+    return String(response.text || "");
+  },
+});
 registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));

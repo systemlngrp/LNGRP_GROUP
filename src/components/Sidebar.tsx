@@ -524,6 +524,7 @@ export const NAVIGATION: NavGroup[] = [
       { name: "Pending Receipt Approval", href: "/receipts/pending-approval", icon: UserCheck },
       { name: "AI Receipts Register", href: "/receipts/register", icon: Database },
       { name: "Pending Tally Posting", href: "/receipts/pending-tally", icon: FileText },
+      { name: "Bank Statements", href: "/receipts/bank-statements", icon: Landmark },
       { name: "Bank Master", href: "/receipts/bank-master", icon: Database },
     ],
   },
