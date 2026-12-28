@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as XLSX from "xlsx";
 import { accountInText, checkStatement, findMapping, gridsOfFile, linesOfAi, linesOfGrid, readAmount, readDate, typeOf } from "./bankStatementParse.js";
-import { canUseBankStatements, planLines } from "./bankStatements.js";
+import { canUseBankStatements, planLines, statementHint } from "./bankStatements.js";
 
 const TODAY = "2026-12-28";
 const xl: any = (XLSX as any).default || XLSX;
@@ -86,5 +86,17 @@ describe("saving only new lines", () => {
     assert.equal(canUseBankStatements({ id: "1", role: "Employee", menuAccess: ["/receipts/register"] }), false);
     assert.equal(canUseBankStatements({ id: "1", role: "Employee", menuAccess: ["/receipts/bank-statements"] }), true);
     assert.equal(canUseBankStatements({ id: "1", role: "Admin", status: "Inactive" }), false);
+  });
+});
+
+describe("statements in emails", () => {
+  const accounts = [{ accountNo: "12345678901", bankName: "State Bank of India" }];
+  const hint = (fileName: string, subject = "", sender = "") => statementHint({ fileName, subject, sender }, accounts);
+  it("tells a likely bank statement from other files before opening it", () => {
+    assert.equal(hint("AcctStmt_XX8901_28122026.xls"), "strong");
+    assert.equal(hint("OpTransactionHistory.xls", "Daily", "alerts@demobank.in <alerts@icicibank.com>"), "strong");
+    assert.equal(hint("statement.pdf", "State Bank statement of account"), "strong");
+    assert.equal(hint("Ledger statement.xlsx", "Statement of account", "a@supplier.in"), "maybe");
+    assert.equal(hint("PO 123.pdf", "New order"), "no"); assert.equal(hint("bank statement.jpg"), "no");
   });
 });

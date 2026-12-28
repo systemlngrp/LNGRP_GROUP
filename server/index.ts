@@ -23,7 +23,7 @@ import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkRea
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { canUseReceipts, registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
 import { registerBankMaster } from "./bankMaster.js";
-import { registerBankStatements } from "./bankStatements.js";
+import { registerBankStatements, startBankStatementMails } from "./bankStatements.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
 import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
@@ -59,6 +59,8 @@ import {
   APP_BUILD_MARKER,
   AUTH_SECRET,
   AUTH_TTL_SECONDS,
+  BANK_STATEMENT_MAILS_ENABLED,
+  BANK_STATEMENT_MAILS_FROM,
   DEFAULT_GEMINI_MODEL,
   GEMINI_API_KEY,
   GLOBAL_ITEM_RENAME_ALLOWED_EMAIL,
@@ -27657,9 +27659,9 @@ registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGu
 // Bank Master (owner, 11-Dec-2026), in the Receipts section.
 registerBankMaster(app, { getPool, getRequestUser, canSee: canUseReceipts });
 // Bank Statements (owner, 28-Dec-2026): daily statements uploaded, checked and saved line by line.
-registerBankStatements(app, {
+const bankStatementDeps = {
   getPool, getRequestUser,
-  readPdf: async (prompt, pdf) => {
+  readPdf: async (prompt: string, pdf: Buffer) => {
     if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not configured on the server.");
     let timer: NodeJS.Timeout | undefined;
     const response = await Promise.race([
@@ -27672,7 +27674,10 @@ registerBankStatements(app, {
     ]).finally(() => clearTimeout(timer));
     return String(response.text || "");
   },
-});
+};
+registerBankStatements(app, bankStatementDeps);
+// Statements that come by email are read and saved by themselves when everything matches.
+if (BANK_STATEMENT_MAILS_ENABLED) startBankStatementMails(bankStatementDeps, BANK_STATEMENT_MAILS_FROM);
 registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool as any, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));

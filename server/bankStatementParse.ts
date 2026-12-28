@@ -241,7 +241,7 @@ export function checkStatement(input: StatementLine[], today: string, lastClosin
 /** Which account the file names above its transactions: "same", "other" (another account's number) or "unknown". */
 export function accountInText(head: string, own: string, others: string[]): "same" | "other" | "unknown" {
   const bare = (value: string) => value.replace(/\D/g, "").replace(/^0+/, "");
-  const runs = (head.match(/\d(?:[ -]?\d){7,}/g) || []).map(bare);
+  const runs = [...(head.match(/\d(?:[ -]?\d){7,}/g) || []), ...(head.match(/\d{8,}/g) || [])].map(bare);
   const masked = (head.match(/[xX*]{2,}[ -]?\d{4,}/g) || []).map((value) => value.replace(/\D/g, ""));
   const named = (account: string) => { const key = bare(account); return key.length >= 6 && (runs.some((run) => run === key) || masked.some((tail) => key.endsWith(tail))); };
   if (named(own)) return "same";
@@ -299,4 +299,10 @@ export function linesOfAi(answer: string): { accountNo: string; lines: Statement
     return { date, valueDate: readDate(row?.valueDate), narration: text(row?.narration), chequeNo: text(row?.chequeNo), debit: Math.abs(debit?.paise || 0), credit: Math.abs(credit?.paise || 0), balance: balance.mark === "dr" ? -Math.abs(balance.paise) : balance.paise, type: "" };
   }).filter((line) => line.debit || line.credit);
   return { accountNo: text(body?.accountNo), lines };
+}
+
+/** The one bank account a text names, by its account number; null when none or more than one fits. */
+export function accountNamed<T extends { accountNo: string }>(text: string, accounts: T[]): T | null {
+  const found = accounts.filter((account) => accountInText(text, account.accountNo, []) === "same");
+  return found.length === 1 ? found[0] : null;
 }

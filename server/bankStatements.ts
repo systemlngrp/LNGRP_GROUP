@@ -2,7 +2,8 @@
  * Bank Statements (owner, 28-Dec-2026), in the Receipts section: the daily bank statement of each account in
  * the Bank Master is uploaded (Excel, CSV or PDF), checked, and its lines saved in one common format.
  *
- * bank_statement_uploads  one row per upload. status Draft = read and shown, not saved yet; Saved = lines are in.
+ * bank_statement_uploads  one row per upload. status Draft = read and shown, not saved yet; Saved = lines are in;
+ *                         Waiting = came by email and needs a person's check; Ignored = not needed.
  * bank_statement_files    the original file, compressed.
  * bank_statement_lines    one row per bank transaction, once only, however often a day is uploaded.
  * bank_statement_layouts  columns matched by hand for a bank whose headings are not recognised.
@@ -14,10 +15,12 @@ import crypto from "node:crypto";
 import zlib from "node:zlib";
 import type express from "express";
 import type mysql from "mysql2/promise";
+import fs from "node:fs";
 import { loadBankAccounts, maskAccountNo, type BankAccount } from "./bankMaster.js";
-import { loadPasswords, pdfIsLocked, unlockPdf } from "./filePasswords.js";
+import { isUnlockedCopy, loadPasswords, pdfIsLocked, unlockedName, unlockPdf } from "./filePasswords.js";
+import { storedFilePath } from "./mailIntake.js";
 import {
-  accountInText, checkStatement, columnsOf, findMapping, gridsOfFile, headingKey, linesOfAi, linesOfGrid, mappingProblem, PDF_PROMPT, rupeeText, STATEMENT_FIELDS,
+  accountInText, accountNamed, checkStatement, columnsOf, findMapping, gridsOfFile, headingKey, linesOfAi, linesOfGrid, mappingProblem, PDF_PROMPT, rupeeText, STATEMENT_FIELDS,
   type Cell, type ParsedStatement, type StatementLine, type StatementMapping,
 } from "./bankStatementParse.js";
 
@@ -55,7 +58,9 @@ export function ensureStatementSchema(db: Conn) {
         \`lineCount\` INT NOT NULL DEFAULT 0, \`addedCount\` INT NOT NULL DEFAULT 0, \`skippedCount\` INT NOT NULL DEFAULT 0,
         \`fileName\` VARCHAR(255) NULL, \`fileType\` VARCHAR(10) NULL, \`draftJson\` LONGTEXT NULL,
         \`uploadedBy\` VARCHAR(255) NULL, \`uploadedById\` VARCHAR(64) NULL, \`uploadedAt\` VARCHAR(40) NOT NULL,
-        KEY \`idx_bsu_account\` (\`bankAccountId\`, \`status\`, \`toDate\`)
+        \`mailId\` VARCHAR(36) NULL, \`attachmentId\` VARCHAR(36) NULL, \`fileHash\` VARCHAR(64) NULL, \`note\` VARCHAR(500) NULL,
+        \`autoReady\` TINYINT NOT NULL DEFAULT 0, \`checkedAt\` VARCHAR(40) NULL,
+        KEY \`idx_bsu_hash\` (\`fileHash\`), KEY \`idx_bsu_account\` (\`bankAccountId\`, \`status\`, \`toDate\`)
       ) DEFAULT CHARSET=utf8mb4`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_files\` (
         \`uploadId\` VARCHAR(36) NOT NULL PRIMARY KEY, \`data\` LONGBLOB NOT NULL
@@ -73,6 +78,11 @@ export function ensureStatementSchema(db: Conn) {
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_layouts\` (
         \`bankAccountId\` VARCHAR(36) NOT NULL PRIMARY KEY, \`headingKey\` VARCHAR(500) NOT NULL, \`columnsJson\` TEXT NOT NULL,
         \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL
+      ) DEFAULT CHARSET=utf8mb4`);
+      // One row per mail attachment looked at, so each is read once.
+      await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_mail_jobs\` (
+        \`attachmentId\` VARCHAR(36) NOT NULL PRIMARY KEY, \`status\` VARCHAR(20) NOT NULL, \`attempts\` INT NOT NULL DEFAULT 0,
+        \`note\` VARCHAR(500) NULL, \`updatedAt\` VARCHAR(40) NOT NULL
       ) DEFAULT CHARSET=utf8mb4`);
     })().catch((error) => { ready = null; throw error; });
   }
@@ -156,6 +166,262 @@ type Deps = {
   readPdf: (prompt: string, pdf: Buffer) => Promise<string>;
 };
 
+const label = (account: BankAccount) => `${account.bankName} ${maskAccountNo(account.accountNo)}`;
+const extOf = (fileName: string) => (fileName.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
+const FILE_TYPES = ["xlsx", "xls", "csv", "txt", "pdf"];
+
+type RawRead = {
+  lines: StatementLine[]; head: string;
+  layout: { headingKey: string; columns: StatementMapping["columns"] } | null;
+  choose: { rows: Cell[][]; mapping: StatementMapping; message: string } | null;
+};
+type Draft = { parsed?: ParsedStatement | null; layout?: RawRead["layout"]; pdf?: { lines: StatementLine[]; head: string } };
+
+/** The lines printed in a file, before any check of balances. account = whose remembered columns to use, when known. */
+async function readFile(db: Conn, readPdf: Deps["readPdf"], fileName: string, data: Buffer, account: BankAccount | null, sentMapping?: any): Promise<RawRead> {
+  if (extOf(fileName) === "pdf") {
+    let pdf: Buffer | null = data;
+    if (pdfIsLocked(data)) {
+      pdf = await unlockPdf(data, await loadPasswords(db as any));
+      if (!pdf) throw new UserError("This PDF is password-protected. Save its password in the Password Master (Document Type: Bank Statement) and try again.");
+    }
+    const answer = await readPdf(PDF_PROMPT, pdf).catch((error) => { throw new UserError(`The PDF could not be read: ${clip((error as Error).message, 200)}`, 502); });
+    try { const read = linesOfAi(answer); return { lines: read.lines, head: read.accountNo, layout: null, choose: null }; } catch (error) { throw new UserError((error as Error).message); }
+  }
+  const grids = await gridsOfFile(data).catch((error) => { throw new UserError((error as Error).message); });
+  if (!grids.length) throw new UserError("The file is empty.");
+  let grid = grids[0];
+  let mapping: StatementMapping | null = null;
+  let layout: RawRead["layout"] = null;
+  if (sentMapping) {
+    const columns: StatementMapping["columns"] = {};
+    for (const field of STATEMENT_FIELDS) { const value = sentMapping?.columns?.[field]; if (Number.isInteger(value) && value >= 0 && value <= 60) columns[field] = value; }
+    mapping = { headerRow: Math.max(0, Math.min(grid.length - 1, Number.parseInt(sentMapping.headerRow, 10) || 0)), columns };
+    const problem = mappingProblem(mapping);
+    if (problem) throw new UserError(problem);
+    layout = { headingKey: headingKey(grid[mapping.headerRow]), columns };
+  } else {
+    const [layoutRows] = account ? await db.query("SELECT headingKey, columnsJson FROM `bank_statement_layouts` WHERE bankAccountId = ?", [account.id]) : [[]];
+    const saved = (layoutRows as any[])[0];
+    for (const sheet of grids) {
+      const remembered = saved ? sheet.slice(0, 80).findIndex((row) => headingKey(row) === saved.headingKey) : -1;
+      mapping = remembered >= 0 ? { headerRow: remembered, columns: JSON.parse(saved.columnsJson) } : findMapping(sheet);
+      if (mapping) { grid = sheet; break; }
+    }
+  }
+  const textOf = (rows: Cell[][]) => rows.map((row) => row.map(String).join(" ")).join("\n");
+  if (!mapping) {
+    const guess = grid.slice(0, 80).map((row, index) => ({ index, columns: columnsOf(row) })).sort((a, b) => Object.keys(b.columns).length - Object.keys(a.columns).length)[0];
+    return { lines: [], head: textOf(grid.slice(0, 20)), layout: null, choose: { rows: grid.slice(0, 40), mapping: { headerRow: guess?.index || 0, columns: guess?.columns || {} }, message: "This bank's columns were not recognised. Match them once; the app will remember them for this account." } };
+  }
+  try { return { lines: linesOfGrid(grid, mapping), head: textOf(grid.slice(0, mapping.headerRow)), layout, choose: null }; } catch (error) { throw new UserError((error as Error).message); }
+}
+
+async function checkFor(db: Conn, accountId: string, lines: StatementLine[]): Promise<ParsedStatement> {
+  const [rows] = lines.length ? await db.query("SELECT balance FROM `bank_statement_lines` WHERE bankAccountId = ? AND txnDate <= ? ORDER BY txnDate DESC, daySeq DESC, id DESC LIMIT 1", [accountId, lines[0].date]) : [[]];
+  const last = (rows as any[])[0];
+  try { return checkStatement(lines, todayIndia(), last ? paise(last.balance) : null); } catch (error) { throw new UserError((error as Error).message); }
+}
+
+class NeedsCheck extends Error {}
+class NothingNew extends UserError { constructor() { super("Every line of this statement is already saved.", 409); } }
+
+/**
+ * Saves a read statement. By a person (user), or by itself from an email (user null): then only when it carries on
+ * exactly from the balance already saved, and leaves no new break anywhere in the account.
+ */
+async function saveUpload(db: mysql.Pool, id: string, user: User | null, by: string, allowGap: boolean) {
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [rows] = await conn.query("SELECT * FROM `bank_statement_uploads` WHERE id = ? FOR UPDATE", [id]);
+    const upload = (rows as any[])[0];
+    if (upload?.status === "Saved") throw new UserError("This statement is already saved.", 409);
+    if (!upload || !(upload.status === "Waiting" || (upload.status === "Draft" && user && String(upload.uploadedById) === String(user.id)))) throw new UserError("This upload is no longer open. Choose the file again.", 404);
+    const draft: Draft = JSON.parse(upload.draftJson || "{}");
+    const parsed = draft.parsed;
+    if (!parsed?.lines?.length || !upload.bankAccountId) throw new UserError("Open the statement and check it first.");
+    // One save at a time per account, so two people cannot place the same day twice.
+    await conn.query("SELECT id FROM `bank_accounts` WHERE id = ? FOR UPDATE", [upload.bankAccountId]);
+    const plan = await planFor(conn, upload.bankAccountId, parsed);
+    if (!plan.fresh.length) throw new NothingNew();
+    let gapsBefore = 0;
+    if (!user) {
+      const [[have]] = await conn.query("SELECT COUNT(*) AS n FROM (SELECT id FROM `bank_statement_lines` WHERE bankAccountId = ? LIMIT 1) t", [upload.bankAccountId]) as any;
+      if (!Number(have.n)) throw new NeedsCheck("First statement of this account: check it once. Later ones are saved by themselves.");
+      if (plan.gap) throw new NeedsCheck(`The opening balance ${rupeeText(parsed.opening)} does not match the last saved balance ${rupeeText(plan.gap.savedBalance)} of ${dmy(plan.gap.savedDate)}.`);
+      gapsBefore = (await findGaps(conn, upload.bankAccountId)).length;
+    } else if (plan.gap && !allowGap) throw new UserError("The opening balance does not match the last saved balance. Tick the box to save anyway.", 409);
+    const at = new Date().toISOString();
+    const values = plan.fresh.map((line) => [id, upload.bankAccountId, upload.firmId, line.date, line.seq, line.valueDate || null, line.narration || null, line.chequeNo || null, money(line.debit), money(line.credit), money(line.balance), line.type, line.key, at]);
+    for (let i = 0; i < values.length; i += 500) {
+      await conn.query("INSERT INTO `bank_statement_lines` (uploadId, bankAccountId, firmId, txnDate, daySeq, valueDate, narration, chequeNo, debit, credit, balance, txnType, lineKey, createdAt) VALUES ?", [values.slice(i, i + 500)]);
+    }
+    if (!user && (await findGaps(conn, upload.bankAccountId)).length > gapsBefore) throw new NeedsCheck("The balances do not carry on to the statements already saved.");
+    await conn.query("UPDATE `bank_statement_uploads` SET status = 'Saved', note = NULL, fromDate = ?, toDate = ?, openingBalance = ?, closingBalance = ?, totalDebit = ?, totalCredit = ?, lineCount = ?, addedCount = ?, skippedCount = ?, draftJson = NULL, uploadedBy = ?, uploadedAt = ? WHERE id = ?",
+      [parsed.fromDate, parsed.toDate, money(parsed.opening), money(parsed.closing), money(parsed.totalDebit), money(parsed.totalCredit), parsed.lines.length, plan.fresh.length, plan.skipped, by, at, id]);
+    if (draft.layout) await conn.query("INSERT INTO `bank_statement_layouts` (bankAccountId, headingKey, columnsJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE headingKey = VALUES(headingKey), columnsJson = VALUES(columnsJson), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)",
+      [upload.bankAccountId, draft.layout.headingKey, JSON.stringify(draft.layout.columns), by, at]);
+    await conn.commit();
+    return { ok: true, added: plan.fresh.length, skipped: plan.skipped };
+  } catch (error) {
+    await conn.rollback().catch(() => undefined);
+    throw error;
+  } finally { conn.release(); }
+}
+
+// ---------- statements that come by email (owner, 28-Dec-2026) ----------
+
+const AI_NAME = "AI (email)";
+const MAIL_ATTEMPTS = 3;
+const STATEMENT_WORDS = /statement|\bstmt|e-?stmt|passbook|transaction|account ?activity|\btxns?\b/i;
+
+/** How likely a mail's file is one of our bank statements, from its name, subject and sender, before it is opened. */
+export function statementHint(mail: { fileName: string; subject: string; sender: string }, accounts: Pick<BankAccount, "accountNo" | "bankName">[]): "strong" | "maybe" | "no" {
+  if (!FILE_TYPES.includes(extOf(mail.fileName))) return "no";
+  const name = mail.fileName.replace(/[_.]+/g, " ");
+  const words = `${name} ${mail.subject}`;
+  if (accountNamed(words, accounts)) return "strong";
+  const statement = STATEMENT_WORDS.test(words);
+  const all = `${words} ${mail.sender}`.toLowerCase();
+  const bank = /\bbank\b|bank\.(in|com|co|net)|e-?statement/.test(all) || accounts.some((account) => {
+    const key = account.bankName.toLowerCase().replace(/\b(bank|ltd|limited|the|of)\b/g, " ").replace(/\s+/g, " ").trim();
+    return key.length > 2 && new RegExp(`\\b${key.replace(/[^a-z0-9 ]/g, ".")}`).test(all);
+  });
+  return statement && bank ? "strong" : statement || bank ? "maybe" : "no";
+}
+
+type MailFile = { attachmentId: string; mailId: string; fileName: string; subject: string; sender: string; data: Buffer };
+
+/** Reads one file from a mail: saves it by itself when everything matches, keeps it waiting for a check, or leaves it. Returns what happened. */
+export async function takeMailFile(db: mysql.Pool, readPdf: Deps["readPdf"], file: MailFile, lastTry = true): Promise<string> {
+  const accounts = (await loadBankAccounts(db as any)).filter((account) => account.active === "Yes");
+  const hint = statementHint(file, accounts);
+  const isPdf = extOf(file.fileName) === "pdf";
+  // A PDF is sent to the AI, so only one that looks like a bank statement; Excel and CSV are opened here.
+  if (hint === "no" || (isPdf && hint !== "strong") || !file.data.length || file.data.length > MAX_FILE_BYTES) return "Not a bank statement";
+  const hash = crypto.createHash("sha256").update(file.data).digest("hex");
+  const [same] = await db.query("SELECT id FROM `bank_statement_uploads` WHERE status <> 'Draft' AND (fileHash = ? OR attachmentId = ?) LIMIT 1", [hash, file.attachmentId]);
+  if ((same as any[]).length) return "Same file already received";
+
+  if (isPdf && pdfIsLocked(file.data)) {
+    const [opened] = await db.query("SELECT id FROM `mail_attachments` WHERE mailId = ? AND filename = ? LIMIT 1", [file.mailId, unlockedName(file.fileName)]);
+    if ((opened as any[]).length) return "Its opened copy is read instead";
+  }
+
+  let account: BankAccount | null = null;
+  let inFile = false;
+  let draft: Draft = {};
+  let note = "";
+  try {
+    let raw = await readFile(db, readPdf, file.fileName, file.data, null);
+    account = accountNamed(raw.head, accounts);
+    if (!account) account = accountNamed(file.fileName.replace(/[_.]+/g, " "), accounts);
+    inFile = Boolean(account);
+    if (!account) account = accountNamed(file.subject, accounts);
+    // Not named anywhere: kept only when it clearly is a bank statement (a supplier's ledger has the same columns).
+    if (!account && hint !== "strong") return "Not a bank statement";
+    if (account && !isPdf) raw = await readFile(db, readPdf, file.fileName, file.data, account); // with its remembered columns
+    if (raw.choose && hint !== "strong") return "Not a bank statement";
+    if (isPdf) draft.pdf = { lines: raw.lines, head: raw.head };
+    if (raw.choose) note = "The columns were not recognised. Open it and match them once.";
+    else if (!account) note = raw.lines.length || !isPdf ? `The account number in it is not in the Bank Master, or it shows none.` : "No transactions were found in it.";
+    else {
+      draft.parsed = await checkFor(db, account.id, raw.lines);
+      if (!inFile) note = "The file does not show its account number. Check the account.";
+    }
+  } catch (error) {
+    if (!(error instanceof UserError)) throw error;
+    if (error.status === 502 && !lastTry) throw error; // the AI did not answer: tried again
+    if (hint !== "strong") return "Not a bank statement";
+    note = error.message;
+  }
+
+  const id = crypto.randomUUID();
+  const at = new Date().toISOString();
+  const autoReady = Boolean(draft.parsed && inFile);
+  await db.query("INSERT INTO `bank_statement_files` (uploadId, data) VALUES (?, ?)", [id, zlib.gzipSync(file.data)]);
+  await db.query("INSERT INTO `bank_statement_uploads` (id, bankAccountId, firmId, status, fileName, fileType, draftJson, uploadedBy, uploadedAt, mailId, attachmentId, fileHash, note, autoReady, checkedAt) VALUES (?, ?, ?, 'Waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [id, account?.id || "", account?.firmId || "", clip(file.fileName, 255), extOf(file.fileName), JSON.stringify(draft), AI_NAME, at, file.mailId, file.attachmentId, hash, clip(note, 500) || null, autoReady ? 1 : 0, at]);
+  // The opened copy of a locked PDF replaces the locked one that was waiting.
+  if (isUnlockedCopy(file.fileName)) {
+    const [locked] = await db.query("SELECT id, fileName FROM `bank_statement_uploads` WHERE mailId = ? AND status = 'Waiting' AND id <> ?", [file.mailId, id]);
+    for (const row of locked as any[]) if (unlockedName(String(row.fileName)) === file.fileName) await ignoreUpload(db, String(row.id), "Opened with its password");
+  }
+  return autoReady ? trySaveWaiting(db, id) : `Waiting: ${note}`;
+}
+
+async function ignoreUpload(db: Conn, id: string, note: string) {
+  const [result] = await db.query("UPDATE `bank_statement_uploads` SET status = 'Ignored', draftJson = NULL, note = ? WHERE id = ? AND status = 'Waiting'", [clip(note, 500), id]);
+  if (!(result as any).affectedRows) return false;
+  await db.query("DELETE FROM `bank_statement_files` WHERE uploadId = ?", [id]);
+  return true;
+}
+
+async function trySaveWaiting(db: mysql.Pool, id: string): Promise<string> {
+  try {
+    const saved = await saveUpload(db, id, null, AI_NAME, false);
+    return `Saved ${saved.added} lines`;
+  } catch (error) {
+    if (error instanceof NothingNew) { await ignoreUpload(db, id, "Every line was already saved"); return "Every line was already saved"; }
+    if (!(error instanceof NeedsCheck)) throw error;
+    await db.query("UPDATE `bank_statement_uploads` SET note = ?, checkedAt = ? WHERE id = ? AND status = 'Waiting'", [clip(error.message, 500), new Date().toISOString(), id]);
+    return `Waiting: ${error.message}`;
+  }
+}
+
+/** One round: new files from mails received on or after `from`, oldest first; then waiting ones a later save may have cleared. */
+export async function runMailStatements(db: mysql.Pool, readPdf: Deps["readPdf"], from: string, limit = 40) {
+  await ensureStatementSchema(db);
+  const stale = new Date(Date.now() - 15 * 60_000).toISOString();
+  // WhatsApp files (stored under wa/) are not taken.
+  const [rows] = await db.query(
+    `SELECT a.id, a.mailId, a.filename, a.localPath, a.sizeBytes, m.subject, m.sender, j.attempts FROM \`mail_attachments\` a JOIN \`mail_messages\` m ON m.id = a.mailId
+     LEFT JOIN \`bank_statement_mail_jobs\` j ON j.attachmentId = a.id
+     WHERE m.receivedAt >= ? AND a.localPath IS NOT NULL AND a.localPath <> '' AND a.localPath NOT LIKE 'wa/%'
+       AND (j.attachmentId IS NULL OR (j.attempts < ${MAIL_ATTEMPTS} AND (j.status = 'Retry' OR (j.status = 'Working' AND j.updatedAt < ?))))
+     ORDER BY m.receivedAt, a.filename LIMIT ?`, [from, stale, limit]);
+  for (const row of rows as any[]) {
+    const id = String(row.id);
+    const now = () => new Date().toISOString();
+    // Claimed first, so two server processes never read the same file.
+    const [claim] = row.attempts === null
+      ? await db.query("INSERT IGNORE INTO `bank_statement_mail_jobs` (attachmentId, status, attempts, updatedAt) VALUES (?, 'Working', 1, ?)", [id, now()])
+      : await db.query("UPDATE `bank_statement_mail_jobs` SET status = 'Working', attempts = attempts + 1, updatedAt = ? WHERE attachmentId = ? AND attempts = ?", [now(), id, Number(row.attempts)]);
+    if (!(claim as any).affectedRows) continue;
+    const lastTry = Number(row.attempts || 0) + 1 >= MAIL_ATTEMPTS;
+    let status = "Done"; let note = "";
+    try {
+      const fileName = String(row.filename || "");
+      if (!FILE_TYPES.includes(extOf(fileName)) || Number(row.sizeBytes) > MAX_FILE_BYTES) note = "Not a bank statement";
+      else {
+        const full = storedFilePath(row.localPath);
+        const data = full && fs.existsSync(full) ? fs.readFileSync(full) : null;
+        note = data ? await takeMailFile(db, readPdf, { attachmentId: id, mailId: String(row.mailId), fileName, subject: String(row.subject || ""), sender: String(row.sender || ""), data }, lastTry) : "The file is not on the server";
+      }
+    } catch (error) {
+      status = lastTry ? "Failed" : "Retry"; note = (error as Error).message;
+      console.warn("[bank-statements] mail file:", note);
+    }
+    await db.query("UPDATE `bank_statement_mail_jobs` SET status = ?, note = ?, updatedAt = ? WHERE attachmentId = ?", [status, clip(note, 500), now(), id]);
+  }
+  const [again] = await db.query("SELECT u.id FROM `bank_statement_uploads` u WHERE u.status = 'Waiting' AND u.autoReady = 1 AND EXISTS (SELECT 1 FROM `bank_statement_uploads` s WHERE s.bankAccountId = u.bankAccountId AND s.status = 'Saved' AND s.uploadedAt > u.checkedAt) ORDER BY u.uploadedAt LIMIT 20");
+  for (const row of again as any[]) await trySaveWaiting(db, String(row.id)).catch((error) => console.warn("[bank-statements] waiting file:", (error as Error).message));
+}
+
+/** Looks for bank statements in the collected mails every minute. */
+export function startBankStatementMails(deps: Pick<Deps, "getPool" | "readPdf">, from: string) {
+  let running = false;
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try { const db = await deps.getPool(); if (db) await runMailStatements(db, deps.readPdf, from); }
+    catch (error) { if ((error as any)?.code !== "ER_NO_SUCH_TABLE") console.warn("[bank-statements] mail round:", (error as Error).message); }
+    finally { running = false; }
+  };
+  setInterval(run, 60_000).unref();
+}
+
 export function registerBankStatements(app: express.Express, deps: Deps) {
   const who = (user: User) => String(user.name || user.email || "User").slice(0, 255);
   const route = (handler: (ctx: { db: mysql.Pool; user: User; req: express.Request; res: express.Response }) => Promise<unknown>) => async (req: express.Request, res: express.Response) => {
@@ -175,7 +441,6 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
       return res.status(500).json({ error: "Something went wrong with the bank statements. Nothing was saved. Please try again." });
     }
   };
-  const label = (account: BankAccount) => `${account.bankName} ${maskAccountNo(account.accountNo)}`;
 
   app.get("/api/bank-statements/accounts", route(async ({ db }) => {
     const accounts = await loadBankAccounts(db);
@@ -191,87 +456,40 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
     };
   }));
 
-  /** Reads the file (first time, or again with columns matched by hand) and shows what will be saved. */
+  /** Reads the file (first time, again with columns matched by hand, or one that came by email) and shows what will be saved. */
   app.post("/api/bank-statements/preview", route(async ({ db, user, req }) => {
     const body = req.body || {};
     let draftId = clip(body.draftId, 36);
     let accountId = clip(body.accountId, 36);
     let fileName = clip(body.fileName, 255);
     let data: Buffer;
+    let earlier: Draft = {};
     if (draftId) {
-      const [rows] = await db.query("SELECT u.bankAccountId, u.fileName, f.data FROM `bank_statement_uploads` u JOIN `bank_statement_files` f ON f.uploadId = u.id WHERE u.id = ? AND u.status = 'Draft' AND u.uploadedById = ?", [draftId, String(user.id)]);
+      const [rows] = await db.query("SELECT u.bankAccountId, u.fileName, u.status, u.draftJson, f.data FROM `bank_statement_uploads` u JOIN `bank_statement_files` f ON f.uploadId = u.id WHERE u.id = ? AND (u.status = 'Waiting' OR (u.status = 'Draft' AND u.uploadedById = ?))", [draftId, String(user.id)]);
       const row = (rows as any[])[0];
       if (!row) throw new UserError("This upload is no longer open. Choose the file again.", 404);
-      accountId = String(row.bankAccountId); fileName = String(row.fileName || ""); data = zlib.gunzipSync(row.data);
+      if (row.status === "Draft" || !accountId) accountId = String(row.bankAccountId);
+      fileName = String(row.fileName || ""); data = zlib.gunzipSync(row.data); earlier = JSON.parse(row.draftJson || "{}");
     } else {
       data = Buffer.from(String(body.base64 || "").replace(/^data:[^,]*,/, ""), "base64");
       if (!data.length) throw new UserError("Choose the statement file.");
       if (data.length > MAX_FILE_BYTES) throw new UserError("The file is bigger than 5 MB. Upload a shorter period.");
     }
-    const accounts = await loadBankAccounts(db);
+    const accounts = await loadBankAccounts(db as any);
     const account = accounts.find((row) => row.id === accountId);
     if (!account || account.active !== "Yes") throw new UserError("Pick the bank account.");
-    const ext = (fileName.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
-    if (!["xlsx", "xls", "csv", "txt", "pdf"].includes(ext)) throw new UserError("Upload the statement as Excel, CSV or PDF.");
-    const others = accounts.filter((row) => row.id !== account.id).map((row) => row.accountNo);
+    if (!FILE_TYPES.includes(extOf(fileName))) throw new UserError("Upload the statement as Excel, CSV or PDF.");
 
-    let lines: StatementLine[] = [];
-    let head = "";
-    let usedMapping: { mapping: StatementMapping; row: Cell[] } | null = null;
-    let choose: { rows: Cell[][]; mapping: StatementMapping; message: string } | null = null;
-    if (ext === "pdf") {
-      let pdf: Buffer | null = data;
-      if (pdfIsLocked(data)) {
-        pdf = await unlockPdf(data, await loadPasswords(db as any));
-        if (!pdf) throw new UserError("This PDF is password-protected. Save its password in the Password Master (Document Type: Bank Statement) and upload it again.");
-      }
-      const answer = await deps.readPdf(PDF_PROMPT, pdf).catch((error) => { throw new UserError(`The PDF could not be read: ${clip((error as Error).message, 200)}`, 502); });
-      try { const read = linesOfAi(answer); lines = read.lines; head = read.accountNo; } catch (error) { throw new UserError((error as Error).message); }
-    } else {
-      const grids = await gridsOfFile(data).catch((error) => { throw new UserError((error as Error).message); });
-      if (!grids.length) throw new UserError("The file is empty.");
-      const [layoutRows] = await db.query("SELECT headingKey, columnsJson FROM `bank_statement_layouts` WHERE bankAccountId = ?", [account.id]);
-      const layout = (layoutRows as any[])[0];
-      let grid = grids[0];
-      let mapping: StatementMapping | null = null;
-      if (body.mapping) {
-        const columns: StatementMapping["columns"] = {};
-        for (const field of STATEMENT_FIELDS) { const value = body.mapping?.columns?.[field]; if (Number.isInteger(value) && value >= 0 && value <= 60) columns[field] = value; }
-        mapping = { headerRow: Math.max(0, Math.min(grid.length - 1, Number.parseInt(body.mapping.headerRow, 10) || 0)), columns };
-        const problem = mappingProblem(mapping);
-        if (problem) throw new UserError(problem);
-        usedMapping = { mapping, row: grid[mapping.headerRow] };
-      } else {
-        for (const sheet of grids) {
-          const remembered = layout ? sheet.slice(0, 80).findIndex((row) => headingKey(row) === layout.headingKey) : -1;
-          mapping = remembered >= 0 ? { headerRow: remembered, columns: JSON.parse(layout.columnsJson) } : findMapping(sheet);
-          if (mapping) { grid = sheet; break; }
-        }
-      }
-      if (!mapping) {
-        const guess = grid.slice(0, 80).map((row, index) => ({ index, columns: columnsOf(row) })).sort((a, b) => Object.keys(b.columns).length - Object.keys(a.columns).length)[0];
-        choose = { rows: grid.slice(0, 40), mapping: { headerRow: guess?.index || 0, columns: guess?.columns || {} }, message: "This bank's columns were not recognised. Match them once; the app will remember them for this account." };
-      } else {
-        head = grid.slice(0, mapping.headerRow).map((row) => row.map(String).join(" ")).join("\n");
-        try { lines = linesOfGrid(grid, mapping); } catch (error) { throw new UserError((error as Error).message); }
-      }
-    }
-
-    const named = accountInText(head, account.accountNo, others);
+    // A PDF the AI has already read is not sent again.
+    const raw: RawRead = earlier.pdf?.lines?.length ? { ...earlier.pdf, layout: null, choose: null } : await readFile(db, deps.readPdf, fileName, data, account, body.mapping);
+    const named = accountInText(raw.head, account.accountNo, accounts.filter((row) => row.id !== account.id).map((row) => row.accountNo));
     if (named === "other") throw new UserError(`This statement is of another account, not ${label(account)}. Pick the right bank account.`);
-
-    let parsed: ParsedStatement | null = null;
-    let plan: Plan | null = null;
-    if (!choose) {
-      const [lastRows] = lines.length ? await db.query("SELECT balance FROM `bank_statement_lines` WHERE bankAccountId = ? AND txnDate <= ? ORDER BY txnDate DESC, daySeq DESC, id DESC LIMIT 1", [account.id, lines[0].date]) : [[]];
-      const last = (lastRows as any[])[0];
-      try { parsed = checkStatement(lines, todayIndia(), last ? paise(last.balance) : null); } catch (error) { throw new UserError((error as Error).message); }
-      plan = await planFor(db, account.id, parsed);
-    }
+    const parsed = raw.choose ? null : await checkFor(db, account.id, raw.lines);
+    const plan = parsed ? await planFor(db, account.id, parsed) : null;
 
     const at = new Date().toISOString();
-    const draft = JSON.stringify({ parsed, layout: usedMapping ? { headingKey: headingKey(usedMapping.row), columns: usedMapping.mapping.columns } : null });
-    if (draftId) await db.query("UPDATE `bank_statement_uploads` SET draftJson = ?, uploadedAt = ? WHERE id = ? AND status = 'Draft'", [draft, at, draftId]);
+    const draft = JSON.stringify({ parsed, layout: raw.layout, pdf: extOf(fileName) === "pdf" ? { lines: raw.lines, head: raw.head } : undefined } satisfies Draft);
+    if (draftId) await db.query("UPDATE `bank_statement_uploads` SET draftJson = ?, autoReady = IF(bankAccountId = ?, autoReady, 0), bankAccountId = ?, firmId = ? WHERE id = ? AND status IN ('Draft', 'Waiting')", [draft, account.id, account.id, account.firmId, draftId]);
     else {
       // Uploads that were read but never saved are cleared after a day.
       const old = new Date(Date.now() - 864e5).toISOString();
@@ -279,10 +497,10 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
       await db.query("DELETE FROM `bank_statement_uploads` WHERE status = 'Draft' AND uploadedAt < ?", [old]);
       draftId = crypto.randomUUID();
       await db.query("INSERT INTO `bank_statement_files` (uploadId, data) VALUES (?, ?)", [draftId, zlib.gzipSync(data)]);
-      await db.query("INSERT INTO `bank_statement_uploads` (id, bankAccountId, firmId, status, fileName, fileType, draftJson, uploadedBy, uploadedById, uploadedAt) VALUES (?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?)",
-        [draftId, account.id, account.firmId, fileName, ext, draft, who(user), String(user.id), at]);
+      await db.query("INSERT INTO `bank_statement_uploads` (id, bankAccountId, firmId, status, fileName, fileType, draftJson, uploadedBy, uploadedById, uploadedAt, fileHash) VALUES (?, ?, ?, 'Draft', ?, ?, ?, ?, ?, ?, ?)",
+        [draftId, account.id, account.firmId, fileName, extOf(fileName), draft, who(user), String(user.id), at, crypto.createHash("sha256").update(data).digest("hex")]);
     }
-    if (choose || !parsed || !plan) return { draftId, choose };
+    if (raw.choose || !parsed || !plan) return { draftId, choose: raw.choose };
     const fresh = new Set(plan.fresh.map((line) => line.key));
     const keys = lineKeys(parsed.lines);
     return {
@@ -294,38 +512,17 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
     };
   }));
 
-  app.post("/api/bank-statements/:id/save", route(async ({ db, user, req }) => {
-    const id = clip(req.params.id, 36);
-    const conn = await db.getConnection();
-    try {
-      await conn.beginTransaction();
-      const [rows] = await conn.query("SELECT * FROM `bank_statement_uploads` WHERE id = ? AND uploadedById = ? FOR UPDATE", [id, String(user.id)]);
-      const upload = (rows as any[])[0];
-      if (!upload) throw new UserError("This upload is no longer open. Choose the file again.", 404);
-      if (upload.status === "Saved") throw new UserError("This statement is already saved.", 409);
-      const draft = JSON.parse(upload.draftJson || "{}");
-      const parsed: ParsedStatement | null = draft.parsed;
-      if (!parsed?.lines?.length) throw new UserError("Match the columns first.");
-      // One save at a time per account, so two people cannot place the same day twice.
-      await conn.query("SELECT id FROM `bank_accounts` WHERE id = ? FOR UPDATE", [upload.bankAccountId]);
-      const plan = await planFor(conn, upload.bankAccountId, parsed);
-      if (plan.gap && req.body?.allowGap !== true) throw new UserError("The opening balance does not match the last saved balance. Tick the box to save anyway.", 409);
-      if (!plan.fresh.length) throw new UserError("Every line of this statement is already saved.", 409);
-      const at = new Date().toISOString();
-      const values = plan.fresh.map((line) => [id, upload.bankAccountId, upload.firmId, line.date, line.seq, line.valueDate || null, line.narration || null, line.chequeNo || null, money(line.debit), money(line.credit), money(line.balance), line.type, line.key, at]);
-      for (let i = 0; i < values.length; i += 500) {
-        await conn.query("INSERT INTO `bank_statement_lines` (uploadId, bankAccountId, firmId, txnDate, daySeq, valueDate, narration, chequeNo, debit, credit, balance, txnType, lineKey, createdAt) VALUES ?", [values.slice(i, i + 500)]);
-      }
-      await conn.query("UPDATE `bank_statement_uploads` SET status = 'Saved', fromDate = ?, toDate = ?, openingBalance = ?, closingBalance = ?, totalDebit = ?, totalCredit = ?, lineCount = ?, addedCount = ?, skippedCount = ?, draftJson = NULL, uploadedAt = ? WHERE id = ?",
-        [parsed.fromDate, parsed.toDate, money(parsed.opening), money(parsed.closing), money(parsed.totalDebit), money(parsed.totalCredit), parsed.lines.length, plan.fresh.length, plan.skipped, at, id]);
-      if (draft.layout) await conn.query("INSERT INTO `bank_statement_layouts` (bankAccountId, headingKey, columnsJson, updatedBy, updatedAt) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE headingKey = VALUES(headingKey), columnsJson = VALUES(columnsJson), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)",
-        [upload.bankAccountId, draft.layout.headingKey, JSON.stringify(draft.layout.columns), who(user), at]);
-      await conn.commit();
-      return { ok: true, added: plan.fresh.length, skipped: plan.skipped };
-    } catch (error) {
-      await conn.rollback().catch(() => undefined);
-      throw error;
-    } finally { conn.release(); }
+  app.post("/api/bank-statements/:id/save", route(({ db, user, req }) => saveUpload(db, clip(req.params.id, 36), user, who(user), req.body?.allowGap === true)));
+
+  /** Statements from emails that wait for a check. */
+  app.get("/api/bank-statements/waiting", route(async ({ db }) => {
+    const [rows] = await db.query("SELECT u.id, u.bankAccountId, u.fileName, u.note, u.uploadedAt, m.sender, m.subject FROM `bank_statement_uploads` u LEFT JOIN `mail_messages` m ON m.id = u.mailId WHERE u.status = 'Waiting' ORDER BY u.uploadedAt LIMIT 200")
+      .catch((error: any) => { if (error?.code === "ER_NO_SUCH_TABLE") return [[]] as any; throw error; });
+    return { waiting: rows };
+  }));
+  app.post("/api/bank-statements/:id/ignore", route(async ({ db, user, req }) => {
+    if (!(await ignoreUpload(db, clip(req.params.id, 36), `Ignored by ${who(user)}`))) throw new UserError("This statement is no longer waiting.", 404);
+    return { ok: true };
   }));
 
   app.get("/api/bank-statements/uploads", route(async ({ db, req }) => {

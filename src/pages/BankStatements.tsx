@@ -14,6 +14,7 @@ type Gap = { bankAccountId: string; afterDate: string; beforeDate: string; closi
 type Line = { date: string; valueDate: string; narration: string; chequeNo: string; debit: number; credit: number; balance: number; type: string; isNew: boolean };
 type SavedLine = { id: number; bankAccountId: string; txnDate: string; valueDate: string | null; narration: string | null; chequeNo: string | null; debit: string; credit: string; balance: string; reference: string | null; txnType: string | null };
 type UploadRow = { id: string; bankAccountId: string; fromDate: string; toDate: string; openingBalance: string; closingBalance: string; totalDebit: string; totalCredit: string; lineCount: number; addedCount: number; skippedCount: number; fileName: string; uploadedBy: string; uploadedAt: string };
+type WaitingRow = { id: string; bankAccountId: string; fileName: string; note: string | null; uploadedAt: string; sender: string | null; subject: string | null };
 type Choose = { rows: (string | number)[][]; mapping: { headerRow: number; columns: Record<string, number | undefined> }; message: string };
 type Preview = { draftId: string; choose?: Choose | null; fromDate: string; toDate: string; opening: number; closing: number; totalDebit: number; totalCredit: number; added: number; skipped: number; accountNote: string; gap: string; lines: Line[] };
 
@@ -76,6 +77,8 @@ export function BankStatements() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [choose, setChoose] = useState<Choose | null>(null);
   const [allowGap, setAllowGap] = useState(false);
+  const [waiting, setWaiting] = useState<WaitingRow[]>([]);
+  const [opened, setOpened] = useState<WaitingRow | null>(null); // a statement from an email being checked
   const [reload, setReload] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const request = useRef(0);
@@ -84,6 +87,7 @@ export function BankStatements() {
 
   useEffect(() => {
     api("accounts").then((body) => { setAccounts(body.accounts || []); setGaps(body.gaps || []); }).catch((err) => setError((err as Error).message));
+    api("waiting").then((body) => setWaiting(body.waiting || [])).catch((err) => setError((err as Error).message));
   }, [reload]);
   useEffect(() => { const timer = window.setTimeout(() => { setFilter((current) => (current.search === typed.trim() ? current : { ...current, search: typed.trim() })); setPage(1); }, 400); return () => window.clearTimeout(timer); }, [typed]);
 
@@ -103,7 +107,7 @@ export function BankStatements() {
   useEffect(() => { void load(); }, [load, reload]);
 
   const show = (body: Preview) => { setAllowGap(false); if (body.choose) { setChoose(body.choose); setPreview(body); } else { setChoose(null); setPreview(body); } };
-  const closeUpload = () => { setUploading(false); setPreview(null); setChoose(null); setAllowGap(false); if (fileInput.current) fileInput.current.value = ""; };
+  const closeUpload = () => { setUploading(false); setOpened(null); setPreview(null); setChoose(null); setAllowGap(false); if (fileInput.current) fileInput.current.value = ""; };
   const pickFile = async (file?: File) => {
     if (!file) return;
     setError(""); setMessage(""); setPreview(null); setChoose(null);
@@ -111,10 +115,22 @@ export function BankStatements() {
     setBusy("Reading the statement…");
     try { show(await api("preview", "POST", { accountId: uploadAccount, fileName: file.name, base64: await readFile(file) })); } catch (err) { setError((err as Error).message); } finally { setBusy(""); if (fileInput.current) fileInput.current.value = ""; }
   };
+  const readWaiting = async (row: WaitingRow, accountId: string) => {
+    setError(""); setMessage(""); setPreview(null); setChoose(null);
+    if (!accountId) return;
+    setBusy("Reading the statement…");
+    try { show(await api("preview", "POST", { draftId: row.id, accountId })); } catch (err) { setError((err as Error).message); } finally { setBusy(""); }
+  };
+  const openWaiting = (row: WaitingRow) => { setOpened(row); setUploading(true); setUploadAccount(row.bankAccountId || ""); void readWaiting(row, row.bankAccountId || ""); };
+  const ignore = async (row: WaitingRow) => {
+    if (!window.confirm(`Ignore "${row.fileName}"? It will not be saved.`)) return;
+    setError("");
+    try { await api(`${row.id}/ignore`, "POST", {}); if (opened?.id === row.id) closeUpload(); setReload((count) => count + 1); } catch (err) { setError((err as Error).message); }
+  };
   const applyMapping = async () => {
     if (!preview || !choose) return;
     setError(""); setBusy("Reading the statement…");
-    try { show(await api("preview", "POST", { draftId: preview.draftId, mapping: choose.mapping })); } catch (err) { setError((err as Error).message); } finally { setBusy(""); }
+    try { show(await api("preview", "POST", { draftId: preview.draftId, accountId: uploadAccount, mapping: choose.mapping })); } catch (err) { setError((err as Error).message); } finally { setBusy(""); }
   };
   const save = async () => {
     if (!preview) return;
@@ -151,13 +167,13 @@ export function BankStatements() {
 
       {uploading ? (
         <div className="space-y-3 rounded border-2 border-emerald-700 bg-emerald-50/40 p-3">
-          <div className="flex items-center justify-between"><span className="text-sm font-black uppercase text-black">Upload Statement</span><button type="button" title="Close" aria-label="Close" onClick={closeUpload} disabled={Boolean(busy)}><X size={18} /></button></div>
+          <div className="flex items-center justify-between"><span className="text-sm font-black uppercase text-black">{opened ? "Check Statement From Email" : "Upload Statement"}</span><button type="button" title="Close" aria-label="Close" onClick={closeUpload} disabled={Boolean(busy)}><X size={18} /></button></div>
           <div className="flex flex-wrap items-end gap-2">
-            <Field label="Bank account"><select value={uploadAccount} disabled={Boolean(busy)} onChange={(event) => { setUploadAccount(event.target.value); setPreview(null); setChoose(null); }} className={`${INPUT} max-w-full`}>
+            <Field label="Bank account"><select value={uploadAccount} disabled={Boolean(busy)} onChange={(event) => { setUploadAccount(event.target.value); setPreview(null); setChoose(null); if (opened) void readWaiting(opened, event.target.value); }} className={`${INPUT} max-w-full`}>
               <option value="">Select bank account</option>
               {accounts.filter((account) => account.active === "Yes").map((account) => <option key={account.id} value={account.id}>{accountLabel(account.id)}{account.lastDate ? ` (saved up to ${dmy(account.lastDate)})` : ""}</option>)}
             </select></Field>
-            <Field label="Statement file (Excel, CSV or PDF)"><input ref={fileInput} type="file" accept=".xlsx,.xls,.csv,.txt,.pdf" disabled={!uploadAccount || Boolean(busy)} onChange={(event) => void pickFile(event.target.files?.[0])} className="h-9 max-w-full rounded border-2 border-black bg-yellow-50 p-1 text-xs font-semibold text-black disabled:bg-slate-200" /></Field>
+            {opened ? <Field label="File"><span className="flex h-9 items-center text-xs font-bold text-black">{opened.fileName}</span></Field> : <Field label="Statement file (Excel, CSV or PDF)"><input ref={fileInput} type="file" accept=".xlsx,.xls,.csv,.txt,.pdf" disabled={!uploadAccount || Boolean(busy)} onChange={(event) => void pickFile(event.target.files?.[0])} className="h-9 max-w-full rounded border-2 border-black bg-yellow-50 p-1 text-xs font-semibold text-black disabled:bg-slate-200" /></Field>}
             {busy ? <span className="flex h-9 items-center gap-2 text-xs font-bold text-black"><Spinner /> {busy}</span> : null}
           </div>
 
@@ -201,6 +217,19 @@ export function BankStatements() {
               </div>
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {waiting.length && !uploading ? (
+        <div className="space-y-2 rounded border-2 border-amber-600 bg-amber-50 p-2">
+          <div className="text-sm font-black uppercase text-black">From email, waiting for your check ({waiting.length})</div>
+          {waiting.map((row) => (
+            <div key={row.id} className="flex flex-wrap items-center gap-2 rounded border border-black bg-white p-2 text-xs text-black">
+              <div className="min-w-0 flex-1 basis-64 break-words"><div className="font-bold">{row.fileName}{row.bankAccountId ? ` · ${accountLabel(row.bankAccountId)}` : ""}</div><div>{[row.sender, row.subject].filter(Boolean).join(" · ")}</div>{row.note ? <div className="font-bold text-red-700">{row.note}</div> : null}</div>
+              <button type="button" onClick={() => openWaiting(row)} className={`${BUTTON} bg-emerald-600 text-white`}>Open</button>
+              <button type="button" onClick={() => void ignore(row)} className={`${BUTTON} bg-white text-black`}>Ignore</button>
+            </div>
+          ))}
         </div>
       ) : null}
 
