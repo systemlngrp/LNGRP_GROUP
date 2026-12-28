@@ -212,7 +212,6 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "contactNumber", label: "Contact Number", formula: (row) => s(company(row)?.contactNumber) },
       { key: "email", label: "Email", formula: (row) => s(company(row)?.email) },
       // Owner, 26-Dec-2026 (option B): Nick Name + Upload Artwork / Spec Card, saved at once in the app.
-      { key: "npdExtras", label: "Artwork / Spec Card Files", type: "custom", render: (row) => <NpdExtras row={row} /> },
       // Owner, 28-Dec-2026: Nick Name or Item Name — one of the two is enough.
       { key: "nickName", label: "Nick Name", required: (row) => !s(row.itemName) },
       {
@@ -355,6 +354,11 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       },
       { key: "reelSize", label: "Reel Size", formula: (row) => ((2 * n(row.flapSize) + n(row.heightOd)) * n(row.ups) + P().reelAdd) },
     ]),
+    // Owner, 28-Dec-2026: Spec Card / Artwork links typed in the form (saved with Save); upload box removed.
+    ...sec("Spec Card & Artwork", [
+      { key: "artworkUpload", label: "Spec Card (paste link)", validIf: (row) => (s(row.artworkUpload) && !/^https?:\/\//i.test(s(row.artworkUpload)) ? "Spec Card link must start with http:// or https://" : "") },
+      { key: "url", label: "Artwork (paste link)", validIf: (row) => (s(row.url) && !/^https?:\/\//i.test(s(row.url)) ? "Artwork link must start with http:// or https://" : "") },
+    ]),
   ]).map((field) => (field.key === "status" || !field.required ? field : { ...field, required: (row: any) => !inactive(row) && (typeof field.required === "function" ? Boolean((field.required as any)(row)) : Boolean(field.required)) }));
 }
 
@@ -418,13 +422,17 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     const id = s(row.id) || crypto.randomUUID();
     const erp = s(row.erp);
     if (!erp) throw new Error("ERP is missing.");
-    const { nickName, ...rest } = clean(row) as any;
+    const { nickName, url, artworkUpload, ...rest } = clean(row) as any;
     await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, ...(s(row.id) ? {} : { timestamp: now, createdBy: by }) });
     for (const draft of drafts) {
       const table = draft.kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master";
       await post(table, { ...clean(draft.row), id: crypto.randomUUID(), npdId: id, masterItemNameErpCode: erp, syncSource: "app", syncStatus: "active", updatedBy: by, updateTimestamp: now, timestamp: now });
     }
-    if (s(nickName) !== s(form?.record?.nickName)) await saveNpdOverlay("NPD", erp, { nickName: s(nickName) });
+    const overlayUpdates: Record<string, string> = {};
+    if (s(nickName) !== s(form?.record?.nickName)) overlayUpdates.nickName = s(nickName);
+    if (s(url) !== s(form?.record?.url)) overlayUpdates.url = s(url);
+    if (s(artworkUpload) !== s(form?.record?.artworkUpload)) overlayUpdates.artworkUpload = s(artworkUpload);
+    if (Object.keys(overlayUpdates).length) await saveNpdOverlay("NPD", erp, overlayUpdates);
     ["npd", "php_item_master", "plate_item_master"].forEach((k) => window.dispatchEvent(new CustomEvent(`sync-data-${k}`)));
     setDrafts([]);
   };
