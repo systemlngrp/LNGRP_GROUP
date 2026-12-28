@@ -107,7 +107,7 @@ export function JobwiseFgStock() {
   const [mrrs] = useData<any>("material_in", [], { fields: ["id", "transactionNo", "date"], firmScope: "all", cacheToLocalStorage: false } as any);
   const dateByRef = useMemo(() => {
     const map = new Map<string, number>();
-    for (const p of productions as any[]) { const d = parseDay(p.date); if (d == null) continue; for (const k of [p.transactionNo, p.jobCardNo]) if (String(k ?? "").trim()) map.set(String(k).trim(), d); }
+    for (const p of productions as any[]) { const d = parseDay(p.date); if (d == null) continue; for (const k of [p.transactionNo, p.jobCardNo, String(p.transactionNo || "").split("/").pop()]) { const key = String(k ?? "").trim(); if (key && !map.has(key)) map.set(key, d); } }
     for (const m of (Array.isArray(mrrs) ? mrrs : (mrrs as any)?.rows || []) as any[]) { const d = parseDay(m.date); if (d != null && String(m.transactionNo || "").trim()) map.set(String(m.transactionNo).trim(), d); }
     return map;
   }, [productions, mrrs]);
