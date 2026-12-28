@@ -403,6 +403,31 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     });
     setPartForm(null);
   };
+  // Owner, 28-Dec-2026: trial mode removed — the NPD item (and its new PHP / Plate lines) save in the ERP.
+  // The AppSheet sync stays on; Nick Name goes to the app's own table.
+  const { user } = useAuth();
+  const saveNpd = async (row: any) => {
+    const clean = (r: any) => Object.fromEntries(Object.entries(r).filter(([k, v]) => !k.startsWith("__") && k !== "draftKey" && k !== "npdExtras" && (v === null || typeof v !== "object")));
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` };
+    const post = async (url: string, body: any) => {
+      const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || `Save failed (${r.status})`); }
+    };
+    const by = s((user as any)?.name || (user as any)?.email || "User");
+    const now = new Date().toISOString();
+    const id = s(row.id) || crypto.randomUUID();
+    const erp = s(row.erp);
+    if (!erp) throw new Error("ERP is missing.");
+    const { nickName, ...rest } = clean(row) as any;
+    await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, ...(s(row.id) ? {} : { timestamp: now }) });
+    for (const draft of drafts) {
+      const table = draft.kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master";
+      await post(table, { ...clean(draft.row), id: crypto.randomUUID(), npdId: id, masterItemNameErpCode: erp, syncSource: "app", syncStatus: "active", updatedBy: by, updateTimestamp: now, timestamp: now });
+    }
+    if (s(nickName) !== s(form?.record?.nickName)) await saveNpdOverlay("NPD", erp, { nickName: s(nickName) });
+    ["npd", "php_item_master", "plate_item_master"].forEach((k) => window.dispatchEvent(new CustomEvent(`sync-data-${k}`)));
+    setDrafts([]);
+  };
   const paramsVersion = useNpdParams();
   const [gstMasters] = useData<any>("gst_rate_masters", []);
   const gstRates = useMemo(() => [...new Set(gstMasters.filter((entry: any) => entry.active !== "No" && !isExportGstRateMaster(entry)).map((entry: any) => Number(entry.rate || 0)).filter((rate: number) => Number.isFinite(rate)))].sort((a, b) => a - b).map(String), [gstMasters]);
@@ -435,7 +460,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || (masterStatus(row) !== "Removed" && npdMissingFields(row).length > 0)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
-    {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
+    {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} saveEnabled onSave={saveNpd} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
     {openForm && !form && <div className="p-6 text-sm font-semibold text-slate-700">Loading NPD Item form…</div>}
     {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
     {!openForm && (

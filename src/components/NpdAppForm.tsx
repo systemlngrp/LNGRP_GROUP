@@ -66,6 +66,7 @@ export function NpdAppForm({
   prefill,
   onAccept,
   acceptLabel = "Add",
+  onSave,
 }: {
   title: string;
   fields: NpdField[];
@@ -77,6 +78,8 @@ export function NpdAppForm({
   /** Child line mode: when the checks pass, hands the row back (e.g. a PHP line added to its NPD). */
   onAccept?: (row: NpdRow) => void;
   acceptLabel?: string;
+  /** Owner, 28-Dec-2026 (switch-over): saves the checked row; the form closes when it resolves. */
+  onSave?: (row: NpdRow) => Promise<void>;
 }) {
   const isNew = !record;
   const [values, setValues] = useState<NpdRow>(() => {
@@ -103,6 +106,8 @@ export function NpdAppForm({
     });
   }, [fields, isNew]);
   const [tried, setTried] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const row = useMemo(() => computeNpdRow(fields, values), [fields, values]);
 
   const visible = fields.filter((field) => !field.showIf || field.showIf(row));
@@ -124,6 +129,12 @@ export function NpdAppForm({
     setTried(true);
     const first = visible.find((field) => fieldProblem(field));
     if (!first && onAccept) { onAccept(row); return; }
+    if (!first && saveEnabled && onSave) {
+      if (saving) return;
+      setSaving(true); setSaveError("");
+      onSave(row).then(() => onClose()).catch((e) => setSaveError((e as Error).message || "Could not save")).finally(() => setSaving(false));
+      return;
+    }
     if (first) window.setTimeout(() => bodyRef.current?.querySelector(`[data-field="${first.key}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
   };
 
@@ -200,9 +211,10 @@ export function NpdAppForm({
         </div>
         <div className="flex flex-col gap-2 border-t-2 border-slate-300 bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-end">
           {tried && problems.length > 0 && <div className="text-sm font-bold text-red-700 sm:mr-auto">{problems.length} problem(s): {problems.slice(0, 2).join(" ")}</div>}
+          {saveError && <div className="text-sm font-bold text-red-700 sm:mr-auto">{saveError}</div>}
           {tried && problems.length === 0 && !saveEnabled && !onAccept && <div className="text-sm font-bold text-emerald-800 sm:mr-auto">All checks pass. Saving opens at switch-over.</div>}
           <button type="button" onClick={onClose} className="rounded-lg border-2 border-black px-5 py-2.5 text-sm font-bold text-black">Close</button>
-          <button type="button" onClick={check} className="rounded-lg bg-orange-600 px-6 py-2.5 text-sm font-bold text-white">{onAccept ? acceptLabel : saveEnabled ? "Save" : "Check"}</button>
+          <button type="button" onClick={check} className="rounded-lg bg-orange-600 px-6 py-2.5 text-sm font-bold text-white">{onAccept ? acceptLabel : saveEnabled ? (saving ? "Saving…" : "Save") : "Check"}</button>
         </div>
       </div>
     </div>
