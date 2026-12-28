@@ -310,6 +310,63 @@ export async function buildLiveStock(db) {
             jobOutputs.push({ entity: table, id: s(row.id), date: s(row.date), itemType: type, erp: master?.erp || s(row.erpCode) || "", itemName: master?.name, output: n(row.productionOutputQty), ref: s(row.transactionNo) });
         }
     }
+    // Owner, 28-Dec-2026: FG loading not linked to a job / MRR ("old stock") is taken from Opening only
+    // while Opening has stock; the rest comes from the item's purchase MRR lots (oldest first).
+    {
+        const counts = (m) => m.always || countsAfterCutoff(cutoff, m.entity, m.id, m.date);
+        const opening = new Map();
+        for (const o of openings)
+            if (o.itemType === "FG")
+                opening.set(o.erp, (opening.get(o.erp) || 0) + o.qty);
+        const lots = new Map();
+        const sign = (m) => (m.kind === "dispatched" || m.kind === "loadingWastage" ? -1 : 1);
+        for (const m of movements) {
+            if (m.itemType !== "FG" || !counts(m))
+                continue;
+            const bucket = m.bucket || "Opening";
+            if (bucket === "Opening") {
+                if (!/\(old stock\)$/.test(String(m.ref || "")))
+                    opening.set(m.erp, (opening.get(m.erp) || 0) + sign(m) * m.qty);
+                continue;
+            }
+            if (!/\/MRR\//i.test(bucket))
+                continue;
+            const byLot = lots.get(m.erp) || new Map();
+            const lot = byLot.get(bucket) || { qty: 0, date: "" };
+            lot.qty += sign(m) * m.qty;
+            if (m.kind === "receiptPurchase" && (!lot.date || s(m.date) < lot.date))
+                lot.date = s(m.date);
+            byLot.set(bucket, lot);
+            lots.set(m.erp, byLot);
+        }
+        const oldStock = movements.filter((m) => m.itemType === "FG" && m.bucket === "Opening" && /\(old stock\)$/.test(String(m.ref || "")) && counts(m)).sort((x, y) => s(x.date).localeCompare(s(y.date)));
+        const extra = [];
+        for (const m of oldStock) {
+            const free = Math.max(0, opening.get(m.erp) || 0);
+            let need = m.qty - Math.min(free, m.qty);
+            opening.set(m.erp, (opening.get(m.erp) || 0) - Math.min(free, m.qty));
+            const byLot = lots.get(m.erp);
+            if (need <= 0.0001 || !byLot)
+                continue;
+            for (const [mrrNo, lot] of [...byLot.entries()].sort((x, y) => x[1].date.localeCompare(y[1].date))) {
+                if (need <= 0.0001)
+                    break;
+                const take = Math.min(need, Math.max(0, lot.qty));
+                if (take <= 0.0001)
+                    continue;
+                lot.qty -= take;
+                need -= take;
+                m.qty -= take;
+                extra.push({ ...m, qty: take, ref: String(m.ref).replace(/\(old stock\)$/, `(${mrrNo})`), bucket: mrrNo, always: true });
+            }
+            if (need > 0.0001)
+                opening.set(m.erp, (opening.get(m.erp) || 0) - need);
+        }
+        for (let i = movements.length - 1; i >= 0; i--)
+            if (movements[i].qty <= 0.0001 && /\(old stock\)$/.test(String(movements[i].ref || "")))
+                movements.splice(i, 1);
+        movements.push(...extra);
+    }
     const rows = computeLiveStock({ cutoff, openings, movements, jobOutputs, itemNames })
         .map((row) => {
         if (row.itemType === "FG")
