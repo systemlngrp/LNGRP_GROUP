@@ -3514,6 +3514,50 @@ One line per material consumed/issued. itemName exactly as written (expand obvio
         return res.status(code).json({ error: error.message || "AI read failed." });
     }
 });
+// Owner, 28-Dec-2026: API keys set from Settings (Admin). Values stay on the server; GET shows only the last 4 chars.
+const APP_SECRET_NAMES = { VIVI_TRACK_API_KEY: "Vivi Track GPS API Key", VIVI_TRACK_API_URL: "Vivi Track API URL" };
+async function ensureAppSecrets(db) {
+    await db.query("CREATE TABLE IF NOT EXISTS `app_secrets` (name VARCHAR(100) PRIMARY KEY, value TEXT, updatedBy VARCHAR(255), updatedAt VARCHAR(40))");
+}
+async function getAppSecret(name) {
+    const db = await getPool();
+    if (!db)
+        return "";
+    await ensureAppSecrets(db);
+    const [rows] = await db.query("SELECT value FROM `app_secrets` WHERE name = ?", [name]);
+    return String(rows[0]?.value || "");
+}
+app.get("/api/app-secrets", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Admin only." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureAppSecrets(db);
+    const [rows] = await db.query("SELECT name, value, updatedBy, updatedAt FROM `app_secrets`");
+    const byName = new Map(rows.map((r) => [String(r.name), r]));
+    res.json(Object.entries(APP_SECRET_NAMES).map(([name, label]) => {
+        const r = byName.get(name) || {};
+        const v = String(r.value || "");
+        return { name, label, masked: v ? `••••${v.slice(-4)}` : "", updatedBy: String(r.updatedBy || ""), updatedAt: String(r.updatedAt || "") };
+    }));
+});
+app.post("/api/app-secrets", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (user?.role !== "Admin")
+        return res.status(403).json({ error: "Admin only." });
+    const name = String(req.body?.name || "");
+    const value = String(req.body?.value ?? "").trim().slice(0, 4000);
+    if (!APP_SECRET_NAMES[name])
+        return res.status(400).json({ error: "Unknown key" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureAppSecrets(db);
+    await db.query("INSERT INTO `app_secrets` (name, value, updatedBy, updatedAt) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE value = VALUES(value), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)", [name, value, String(user.name || user.email || "Admin"), new Date().toISOString()]);
+    res.json({ ok: true });
+});
 // Owner, 28-Dec-2026: Admin import of the NPD / PHP ITEM MASTER / PLATE ITEM MASTER tabs straight from the
 // AppSheet Google Sheet (link-shared CSV export), through the same upsert as the sheet sync. Never removes rows.
 const NPD_IMPORT_SHEET = "https://docs.google.com/spreadsheets/d/11t8tbmpCv_YsWKKQ1iedj2XBpJJUdpeLY5_-lce3g0I/export?format=csv&gid=";

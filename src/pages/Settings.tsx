@@ -14,6 +14,7 @@ import { PO_MANDATORY_MRR_TYPES, parsePoMandatoryMrrTypes } from "../lib/materia
 import { DEFAULT_PDI_CS_MARGIN_PERCENT, parsePdiCsMarginPercent } from "../lib/pdiResult";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useAuth } from "../auth/AuthContext";
+import { ApiKeySettings } from "../components/ApiKeySettings";
 import { parseRealizationTargets } from "../lib/realizationTargets";
 import { useOrderItemCatalog } from "../hooks/useOrderItemCatalog";
 import { getOrderItemSourceLabel, OrderCatalogItem } from "../lib/orderItems";
@@ -987,6 +988,8 @@ export function SettingsPage() {
         <h2 className="text-xl font-bold text-black uppercase tracking-tight">Settings</h2>
       </div>
 
+
+      {user?.role === "Admin" ? <ApiKeySettings /> : null}
 
       <div id="role-setup" className="space-y-4 border-b border-dashed border-black pb-5">
         <div>
