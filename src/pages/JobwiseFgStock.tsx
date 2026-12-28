@@ -17,7 +17,7 @@ import { useData } from "../hooks/useData";
 
 type Movement = { kind: string; qty: number; bucket?: string };
 type LiveRow = { itemType: string; erp: string; itemName: string; company?: string; opening: number; live: number; movements: Movement[] };
-type StockLine = { key: string; company: string; erp: string; itemName: string; source: "Opening" | "Job" | "Purchase"; jobNo: string; qty: number; age?: number | null; ageBucket?: string };
+type StockLine = { key: string; company: string; erp: string; itemName: string; source: "Opening" | "Job" | "Purchase"; jobNo: string; qty: number; age?: number | null; ageBucket?: string; rate?: number | null; amount?: number };
 type GroupBy = "none" | "erp" | "company";
 
 // Owner, 28-Dec-2026: ageing — days since the job date / MRR date / opening count date.
@@ -40,6 +40,7 @@ function parseDay(value: unknown): number | null {
 }
 const ageDays = (day: number | null) => (day == null ? null : Math.max(0, Math.floor((Date.now() - day) / 86400000)));
 
+const rs = (value: number) => `₹${Math.round(value).toLocaleString("en-IN")}`;
 const n0 = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
 function splitRow(row: LiveRow): StockLine[] {
@@ -103,8 +104,30 @@ export function JobwiseFgStock() {
   };
   useEffect(() => { void load(); }, []);
 
-  const [productions] = useData<any>("productions", [], { fields: ["id", "transactionNo", "jobCardNo", "date"], firmScope: "all", cacheToLocalStorage: false } as any);
+  const [productions] = useData<any>("productions", [], { fields: ["id", "transactionNo", "jobCardNo", "date", "scheduleId"], firmScope: "all", cacheToLocalStorage: false } as any);
   const [mrrs] = useData<any>("material_in", [], { fields: ["id", "transactionNo", "date"], firmScope: "all", cacheToLocalStorage: false } as any);
+  // Owner, 28-Dec-2026: Rate = the job's order rate (job → schedule → order). Opening / purchase rows
+  // (no job) use the item's latest order rate.
+  const [schedules] = useData<any>("orders_schedule", [], { fields: ["id", "orderId"], firmScope: "all", cacheToLocalStorage: false } as any);
+  const [orders] = useData<any>("orders", [], { fields: ["id", "rate", "erpCode", "date"], firmScope: "all", cacheToLocalStorage: false } as any);
+  const rateLookup = useMemo(() => {
+    const orderById = new Map<string, any>((orders as any[]).map((o) => [String(o.id), o]));
+    const orderBySchedule = new Map<string, any>();
+    for (const sc of schedules as any[]) { const o = orderById.get(String(sc.orderId)); if (o) orderBySchedule.set(String(sc.id), o); }
+    const byJob = new Map<string, number>();
+    for (const p of productions as any[]) {
+      const rate = Number(orderBySchedule.get(String(p.scheduleId))?.rate || 0);
+      if (!rate) continue;
+      for (const k of [p.transactionNo, p.jobCardNo, String(p.transactionNo || "").split("/").pop()]) { const key = String(k ?? "").trim(); if (key && !byJob.has(key)) byJob.set(key, rate); }
+    }
+    const byErp = new Map<string, { rate: number; day: number }>();
+    for (const o of orders as any[]) {
+      const rate = Number(o.rate || 0); const erp = String(o.erpCode ?? "").trim(); if (!rate || !erp) continue;
+      const day = parseDay(o.date) ?? 0; const cur = byErp.get(erp);
+      if (!cur || day >= cur.day) byErp.set(erp, { rate, day });
+    }
+    return { byJob, byErp };
+  }, [orders, schedules, productions]);
   const dateByRef = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of productions as any[]) { const d = parseDay(p.date); if (d == null) continue; for (const k of [p.transactionNo, p.jobCardNo, String(p.transactionNo || "").split("/").pop()]) { const key = String(k ?? "").trim(); if (key && !map.has(key)) map.set(key, d); } }
@@ -114,8 +137,9 @@ export function JobwiseFgStock() {
   const openingDay = useMemo(() => parseDay(asOn.split(" ")[0]) ?? Date.UTC(2026, 10, 26), [asOn]);
   const allLines = useMemo(() => rows.flatMap(splitRow).map((line) => {
     const age = ageDays(line.source === "Opening" ? openingDay : dateByRef.get(line.jobNo) ?? null);
-    return { ...line, age, ageBucket: bucketOf(age) };
-  }).sort(defaultOrder), [rows, dateByRef, openingDay]);
+    const rate = (line.source === "Job" ? rateLookup.byJob.get(line.jobNo) : undefined) ?? rateLookup.byErp.get(line.erp)?.rate ?? null;
+    return { ...line, age, ageBucket: bucketOf(age), rate, amount: rate ? Math.round(rate * line.qty * 100) / 100 : 0 };
+  }).sort(defaultOrder), [rows, dateByRef, openingDay, rateLookup]);
   const [ageFilter, setAgeFilter] = useState("");
   // Owner, 28-Dec-2026: hide / show the tiles and filters (remembered on this device).
   const [panelsHidden, setPanelsHidden] = useState(() => { try { return localStorage.getItem("jobwiseFgPanelsHidden") === "1"; } catch { return false; } });
@@ -145,7 +169,13 @@ export function JobwiseFgStock() {
     const total = filtered.reduce((sum, line) => sum + line.qty, 0);
     const opening = filtered.filter((line) => line.source === "Opening").reduce((sum, line) => sum + line.qty, 0);
     const purchases = filtered.filter((line) => line.source === "Purchase").reduce((sum, line) => sum + line.qty, 0);
+    const amt = (list: StockLine[]) => list.reduce((sum, line) => sum + (line.amount || 0), 0);
     return {
+      amount: amt(filtered),
+      amountOpening: amt(filtered.filter((line) => line.source === "Opening")),
+      amountJobs: amt(filtered.filter((line) => line.source === "Job")),
+      amountPurchases: amt(filtered.filter((line) => line.source === "Purchase")),
+      noRate: filtered.filter((line) => !line.rate).length,
       total,
       opening,
       purchases,
@@ -153,7 +183,7 @@ export function JobwiseFgStock() {
       items: new Set(filtered.map((line) => line.erp)).size,
       jobCount: filtered.filter((line) => line.source === "Job" && line.qty > 0).length,
       negative: filtered.filter((line) => line.qty < 0).length,
-      ageing: AGE_BUCKETS.map((b) => ({ ...b, qty: allLines.filter((line) => line.ageBucket === b.key && line.qty > 0 && (!company || line.company === company) && (!sourceFilter || line.source === sourceFilter)).reduce((sum, line) => sum + line.qty, 0) })),
+      ageing: AGE_BUCKETS.map((b) => ({ ...b, qty: allLines.filter((line) => line.ageBucket === b.key && line.qty > 0 && (!company || line.company === company) && (!sourceFilter || line.source === sourceFilter)).reduce((sum, line) => sum + line.qty, 0), amount: allLines.filter((line) => line.ageBucket === b.key && line.qty > 0 && (!company || line.company === company) && (!sourceFilter || line.source === sourceFilter)).reduce((sum, line) => sum + (line.amount || 0), 0) })),
     };
   }, [filtered, allLines, company, sourceFilter]);
 
@@ -173,10 +203,10 @@ export function JobwiseFgStock() {
 
   const toggleGroup = (key: string) => setCollapsed((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
 
-  const exportRows = () => sorted.map((line, index) => ({ "Sl No": index + 1, "Opening / Job No.": line.source === "Opening" ? "Opening" : line.source === "Purchase" ? `Purchase ${line.jobNo}` : line.jobNo, Company: line.company, ERP: line.erp, Item: line.itemName, Stock: line.qty, "Age (days)": line.age ?? "", Ageing: line.ageBucket || "" }));
+  const exportRows = () => sorted.map((line, index) => ({ "Sl No": index + 1, "Opening / Job No.": line.source === "Opening" ? "Opening" : line.source === "Purchase" ? `Purchase ${line.jobNo}` : line.jobNo, Company: line.company, ERP: line.erp, Item: line.itemName, Stock: line.qty, Rate: line.rate ?? "", Amount: line.amount || 0, "Age (days)": line.age ?? "", Ageing: line.ageBucket || "" }));
   const downloadExcel = () => {
     const sheet = XLSX.utils.json_to_sheet(exportRows());
-    sheet["!cols"] = [{ wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 12 }, { wch: 55 }, { wch: 12 }, { wch: 10 }, { wch: 10 }];
+    sheet["!cols"] = [{ wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 12 }, { wch: 55 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 10 }, { wch: 10 }];
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, "Job-wise FG Stock");
     XLSX.writeFile(book, `Jobwise_FG_Stock_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -188,8 +218,8 @@ export function JobwiseFgStock() {
     doc.setFontSize(9);
     doc.text(`Total ${n0(tiles.total)} · Opening ${n0(tiles.opening)} · In jobs ${n0(tiles.jobs)} · ${tiles.items} items · ${new Date().toLocaleString("en-IN")}`, 14, 20);
     autoTable(doc, {
-      head: [["Sl", "Opening / Job No.", "Company", "ERP", "Item", "Stock", "Age", "Ageing"]],
-      body: exportRows().map((row) => [row["Sl No"], row["Opening / Job No."], row.Company, row.ERP, row.Item, n0(row.Stock), String(row["Age (days)"]), row.Ageing]),
+      head: [["Sl", "Opening / Job No.", "Company", "ERP", "Item", "Stock", "Rate", "Amount", "Age", "Ageing"]],
+      body: exportRows().map((row) => [row["Sl No"], row["Opening / Job No."], row.Company, row.ERP, row.Item, n0(row.Stock), String(row.Rate), row.Rate ? rs(Number(row.Amount)) : "", String(row["Age (days)"]), row.Ageing]),
       startY: 24,
       theme: "grid",
       styles: { fontSize: 7.5, cellPadding: 1.5 },
@@ -221,16 +251,19 @@ export function JobwiseFgStock() {
       <td className={`${td} text-center font-mono text-xs font-bold`}>{line.erp}</td>
       <td className={`${td} text-left text-xs font-semibold`} style={{ textAlign: "left" }}>{line.itemName}</td>
       <td style={{ textAlign: "right" }} className={`${td} text-right text-sm font-black ${line.qty < 0 ? "text-red-700" : "text-slate-900"}`}>{n0(line.qty)}</td>
+      <td className={`${td} text-right text-xs font-semibold`} style={{ textAlign: "right" }}>{line.rate ? line.rate.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : <span className="text-slate-400">-</span>}</td>
+      <td className={`${td} text-right text-sm font-black ${(line.amount || 0) < 0 ? "text-red-700" : ""}`} style={{ textAlign: "right" }}>{line.rate ? rs(line.amount || 0) : "-"}</td>
       <td className={`${td} text-right text-xs font-bold`} style={{ textAlign: "right" }}>{line.age ?? "-"}</td>
       <td className={`${td} text-center`}>{line.ageBucket ? <span className={`inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-black ${AGE_BUCKETS.find((b) => b.key === line.ageBucket)!.pill}`}>{line.ageBucket}</span> : "-"}</td>
     </tr>
   );
 
   const TILES = [
-    { label: "Total FG Stock", value: n0(tiles.total), icon: Warehouse, tone: "from-indigo-600 to-violet-600" },
-    { label: "Opening (old stock)", value: n0(tiles.opening), icon: PackageOpen, tone: "from-amber-500 to-orange-600" },
-    { label: "In Jobs", value: n0(tiles.jobs), icon: Boxes, tone: "from-emerald-600 to-teal-600" },
-    { label: "In Purchases", value: n0(tiles.purchases), icon: PackageOpen, tone: "from-violet-600 to-purple-700" },
+    { label: "Total Amount", value: rs(tiles.amount), sub: tiles.noRate ? `${tiles.noRate} rows without rate` : "", icon: Warehouse, tone: "from-slate-800 to-slate-900" },
+    { label: "Total FG Stock", value: n0(tiles.total), sub: rs(tiles.amount), icon: Warehouse, tone: "from-indigo-600 to-violet-600" },
+    { label: "Opening (old stock)", value: n0(tiles.opening), sub: rs(tiles.amountOpening), icon: PackageOpen, tone: "from-amber-500 to-orange-600" },
+    { label: "In Jobs", value: n0(tiles.jobs), sub: rs(tiles.amountJobs), icon: Boxes, tone: "from-emerald-600 to-teal-600" },
+    { label: "In Purchases", value: n0(tiles.purchases), sub: rs(tiles.amountPurchases), icon: PackageOpen, tone: "from-violet-600 to-purple-700" },
     { label: "Items", value: String(tiles.items), icon: Layers, tone: "from-sky-600 to-cyan-600" },
     { label: "Jobs with Stock", value: String(tiles.jobCount), icon: Boxes, tone: "from-fuchsia-600 to-pink-600" },
     { label: "Negative Rows", value: String(tiles.negative), icon: TriangleAlert, tone: tiles.negative ? "from-red-600 to-rose-700" : "from-slate-500 to-slate-600", onClick: () => setRange(range === "neg" ? "" : "neg") },
@@ -256,11 +289,12 @@ export function JobwiseFgStock() {
 
       {panelsHidden && (search || company || sourceFilter || range || ageFilter) ? <div className="flex items-center gap-2 rounded-md border-2 border-amber-500 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900">Filters are applied (hidden). <button type="button" onClick={() => { setSearch(""); setCompany(""); setSourceFilter(""); setRange(""); setAgeFilter(""); }} className="rounded border border-amber-700 bg-white px-2 py-0.5">Clear all</button></div> : null}
       {panelsHidden ? null : <>
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
         {TILES.map((tile) => (
           <button key={tile.label} type="button" onClick={tile.onClick} className={`rounded-lg bg-gradient-to-br ${tile.tone} px-3 py-2 text-left text-white shadow transition ${tile.onClick ? "hover:shadow-lg" : "cursor-default"} ${tile.label === "Negative Rows" && range === "neg" ? "ring-4 ring-black" : ""}`}>
             <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wide opacity-90"><span>{tile.label}</span><tile.icon size={14} /></div>
             <div className="text-xl font-black leading-tight">{tile.value}</div>
+            {(tile as any).sub ? <div className="text-[11px] font-bold opacity-90">{(tile as any).sub}</div> : null}
           </button>
         ))}
       </div>
@@ -274,6 +308,7 @@ export function JobwiseFgStock() {
               <button key={b.key} type="button" onClick={() => setAgeFilter(ageFilter === b.key ? "" : b.key)} className={`rounded-lg bg-gradient-to-br ${b.tone} px-3 py-2 text-left text-white shadow transition hover:shadow-lg ${ageFilter === b.key ? "ring-4 ring-black" : ""}`}>
                 <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wide opacity-90"><span>{b.label}</span><span>{Math.round((b.qty / total) * 100)}%</span></div>
                 <div className="text-xl font-black leading-tight">{n0(b.qty)}</div>
+                <div className="text-[11px] font-bold opacity-90">{rs(b.amount)}</div>
                 <div className="mt-1 h-1.5 w-full rounded bg-white/30"><div className="h-1.5 rounded bg-white" style={{ width: `${(b.qty / total) * 100}%` }} /></div>
               </button>
             );
@@ -298,7 +333,7 @@ export function JobwiseFgStock() {
       </>}
 
       <div className="overflow-auto rounded-lg border-2 border-black bg-white shadow-sm">
-        <table className="min-w-[1100px] w-full border-collapse text-sm">
+        <table className="min-w-[1250px] w-full border-collapse text-sm">
           <thead className="sticky top-0 z-10">
             <tr className="bg-gradient-to-r from-[#0b4773] via-[#1d4ed8] to-[#0f766e] text-white">
               <th className={`${th} w-14 text-center`}>Sl</th>
@@ -307,13 +342,15 @@ export function JobwiseFgStock() {
               <th className={`${th} text-center`}><SortHeader label="ERP" sortKey="erp" sort={sort} onToggle={toggle} align="center" /></th>
               <th className={`${th} text-left`} style={{ textAlign: "left" }}><SortHeader label="Item" sortKey="itemName" sort={sort} onToggle={toggle} /></th>
               <th className={`${th} text-right`}><SortHeader label="Stock" sortKey="qty" sort={sort} onToggle={toggle} align="right" /></th>
+              <th className={`${th} text-right`}><SortHeader label="Rate" sortKey="rate" sort={sort} onToggle={toggle} align="right" /></th>
+              <th className={`${th} text-right`}><SortHeader label="Amount" sortKey="amount" sort={sort} onToggle={toggle} align="right" /></th>
               <th className={`${th} text-right`}><SortHeader label="Age (days)" sortKey="age" sort={sort} onToggle={toggle} align="right" /></th>
               <th className={`${th} text-center`}>Ageing</th>
             </tr>
           </thead>
           <tbody>
-            {loading && !rows.length ? <tr><td colSpan={8} className="p-8 text-center font-bold text-slate-500">Loading…</td></tr> : null}
-            {!loading && !sorted.length ? <tr><td colSpan={8} className="p-8 text-center font-bold text-slate-500">No stock rows match.</td></tr> : null}
+            {loading && !rows.length ? <tr><td colSpan={10} className="p-8 text-center font-bold text-slate-500">Loading…</td></tr> : null}
+            {!loading && !sorted.length ? <tr><td colSpan={10} className="p-8 text-center font-bold text-slate-500">No stock rows match.</td></tr> : null}
             {groupBy === "none"
               ? sorted.map((line, index) => lineRow(line, index))
               : groups.map((group) => {
@@ -329,6 +366,8 @@ export function JobwiseFgStock() {
                           <span className="ml-2 rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-bold">{group.lines.length} rows</span>
                         </td>
                         <td className={`${td} text-right font-black ${subtotal < 0 ? "text-red-300" : ""}`}>{n0(subtotal)}</td>
+                        <td className={td} />
+                        <td className={`${td} text-right font-black ${group.lines.reduce((a, l) => a + (l.amount || 0), 0) < 0 ? "text-red-300" : "text-amber-200"}`}>{rs(group.lines.reduce((a, l) => a + (l.amount || 0), 0))}</td>
                         <td className={td} colSpan={2} />
                       </tr>
                       {isCollapsed ? null : group.lines.map((line, index) => lineRow(line, index))}
