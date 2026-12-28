@@ -216,15 +216,15 @@ export function JobwiseFgStock() {
     doc.setFontSize(14);
     doc.text("Job-wise FG Stock", 14, 14);
     doc.setFontSize(9);
-    doc.text(`Total ${n0(tiles.total)} · Opening ${n0(tiles.opening)} · In jobs ${n0(tiles.jobs)} · ${tiles.items} items · ${new Date().toLocaleString("en-IN")}`, 14, 20);
+    doc.text(`Total ${n0(tiles.total)} · Opening ${n0(tiles.opening)} · In jobs ${n0(tiles.jobs)} · ${tiles.items} items · Amount Rs ${Math.round(tiles.amount).toLocaleString("en-IN")} · ${new Date().toLocaleString("en-IN")}`, 14, 20);
     autoTable(doc, {
-      head: [["Sl", "Opening / Job No.", "Company", "ERP", "Item", "Stock", "Rate", "Amount", "Age", "Ageing"]],
-      body: exportRows().map((row) => [row["Sl No"], row["Opening / Job No."], row.Company, row.ERP, row.Item, n0(row.Stock), String(row.Rate), row.Rate ? rs(Number(row.Amount)) : "", String(row["Age (days)"]), row.Ageing]),
+      head: [["Sl", "Opening / Job No.", "Company", "ERP", "Item", "Stock", "Rate", "Amount (Rs)", "Age", "Ageing"]],
+      body: exportRows().map((row) => [row["Sl No"], row["Opening / Job No."], row.Company, row.ERP, row.Item, n0(row.Stock), String(row.Rate), row.Rate ? Math.round(Number(row.Amount)).toLocaleString("en-IN") : "", String(row["Age (days)"]), row.Ageing]),
       startY: 24,
       theme: "grid",
       styles: { fontSize: 7.5, cellPadding: 1.5 },
       headStyles: { fillColor: [11, 71, 115], textColor: 255 },
-      columnStyles: { 0: { cellWidth: 10 }, 5: { halign: "right" } },
+      columnStyles: { 0: { cellWidth: 10 }, 5: { halign: "right" }, 6: { halign: "right" }, 7: { halign: "right", cellWidth: 24 }, 8: { halign: "right" } },
       didParseCell: (data) => {
         if (data.section !== "body") return;
         const raw = sorted[data.row.index];
