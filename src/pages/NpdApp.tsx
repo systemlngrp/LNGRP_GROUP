@@ -813,3 +813,39 @@ export function NpdAppPendingApproval() {
     </>
   );
 }
+
+// Owner, 28-Dec-2026: update the Spec Card (artworkUpload) and Artwork (url) links of NPD items.
+// Saved in the app's own table (npd_app_overlay); the AppSheet sheet stays untouched.
+function LinkEditCell({ erp, field, value }: { erp: string; field: "url" | "artworkUpload"; value: string }) {
+  const [text, setText] = useState(value);
+  const [busy, setBusy] = useState(false);
+  React.useEffect(() => setText(value), [value]);
+  const dirty = text.trim() !== value.trim();
+  const save = async () => {
+    const link = text.trim();
+    if (link && !/^https?:\/\//i.test(link)) { alert("Please enter a full link starting with http:// or https://"); return; }
+    setBusy(true);
+    try { await saveNpdOverlay("NPD", erp, { [field]: link }); } catch (e) { alert((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="flex min-w-[260px] items-center gap-1">
+      {value ? <a href={value} target="_blank" rel="noopener noreferrer" className="rounded border border-blue-700 px-2 py-0.5 text-[11px] font-bold text-blue-700">Open</a> : null}
+      <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Paste link" className="min-w-0 flex-1 rounded border border-slate-400 px-1.5 py-1 text-[11px]" />
+      <button type="button" disabled={!dirty || busy} onClick={() => void save()} className="rounded bg-emerald-700 px-2 py-1 text-[11px] font-bold text-white disabled:opacity-40">{busy ? "…" : "Save"}</button>
+    </div>
+  );
+}
+
+export function NpdAppUpdateLinks() {
+  const { npdItems, loading } = useNpdAppData();
+  const rows = useMemo(() => npdItems.filter((row) => s(row.erp)).slice().sort((a, b) => Number(b.erp) - Number(a.erp)), [npdItems]);
+  const columns: NpdAppColumn<any>[] = [
+    { key: "erp", label: "ERP" },
+    { key: "itemName", label: "Item Name", value: (row) => s(row.itemName || row.name) },
+    { key: "nickName", label: "Nick Name" },
+    { key: "customerName", label: "Customer" },
+    { key: "artworkUpload", label: "Spec Card", render: (row) => <LinkEditCell erp={s(row.erp)} field="artworkUpload" value={s(row.artworkUpload)} /> },
+    { key: "url", label: "Artwork", render: (row) => <LinkEditCell erp={s(row.erp)} field="url" value={s(row.url)} /> },
+  ];
+  return <NpdAppList title="NPD APP – Update Spec Card & Artwork" rows={rows} loading={loading} columns={columns} detailColumns={columns} searchPlaceholder="Search ERP, item, nick name, customer…" titleOf={(row) => `${s(row.erp)} · ${s(row.itemName || row.name)}`} />;
+}
