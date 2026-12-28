@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { Boxes, History, Layers, PackageOpen, PackagePlus, RefreshCw, Search, TriangleAlert, Warehouse, X } from "lucide-react";
+import { Boxes, Clock, History, Info, Layers, PackageOpen, PackagePlus, RefreshCw, Search, TriangleAlert, Warehouse, X } from "lucide-react";
 import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -9,6 +9,7 @@ import { Select } from "../components/Select";
 import { SortHeader, useTableSort } from "../lib/tableSort";
 import { exportsAllowed } from "../lib/exportPolicy";
 import { AddToOpeningDialog } from "../components/AddToOpeningDialog";
+import { useData } from "../hooks/useData";
 
 // Job-wise FG stock: each FG item's live stock split into Opening (older stock from the
 // physical count, less what is loaded from it since) and each job's balance (printed −
@@ -16,8 +17,28 @@ import { AddToOpeningDialog } from "../components/AddToOpeningDialog";
 
 type Movement = { kind: string; qty: number; bucket?: string };
 type LiveRow = { itemType: string; erp: string; itemName: string; company?: string; opening: number; live: number; movements: Movement[] };
-type StockLine = { key: string; company: string; erp: string; itemName: string; source: "Opening" | "Job" | "Purchase"; jobNo: string; qty: number };
+type StockLine = { key: string; company: string; erp: string; itemName: string; source: "Opening" | "Job" | "Purchase"; jobNo: string; qty: number; age?: number | null; ageBucket?: string };
 type GroupBy = "none" | "erp" | "company";
+
+// Owner, 28-Dec-2026: ageing — days since the job date / MRR date / opening count date.
+const AGE_BUCKETS = [
+  { key: "0-15", label: "0–15 days", max: 15, tone: "from-emerald-600 to-green-600", pill: "border-emerald-500 bg-emerald-100 text-emerald-800" },
+  { key: "16-30", label: "16–30 days", max: 30, tone: "from-sky-600 to-blue-600", pill: "border-sky-500 bg-sky-100 text-sky-800" },
+  { key: "31-60", label: "31–60 days", max: 60, tone: "from-amber-500 to-orange-600", pill: "border-amber-500 bg-amber-100 text-amber-900" },
+  { key: "60+", label: "60+ days", max: Infinity, tone: "from-red-600 to-rose-700", pill: "border-red-500 bg-red-100 text-red-800" },
+];
+const bucketOf = (age: number | null | undefined) => (age == null ? "" : AGE_BUCKETS.find((b) => age <= b.max)!.key);
+function parseDay(value: unknown): number | null {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  let m = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (m) return Date.UTC(+m[3], +m[2] - 1, +m[1]);
+  m = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  const t = Date.parse(text);
+  return Number.isFinite(t) ? t : null;
+}
+const ageDays = (day: number | null) => (day == null ? null : Math.max(0, Math.floor((Date.now() - day) / 86400000)));
 
 const n0 = (value: number) => value.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 
@@ -82,7 +103,20 @@ export function JobwiseFgStock() {
   };
   useEffect(() => { void load(); }, []);
 
-  const allLines = useMemo(() => rows.flatMap(splitRow).sort(defaultOrder), [rows]);
+  const [productions] = useData<any>("productions", [], { fields: ["id", "transactionNo", "jobCardNo", "date"], firmScope: "all", cacheToLocalStorage: false } as any);
+  const [mrrs] = useData<any>("material_in", [], { fields: ["id", "transactionNo", "date"], firmScope: "all", cacheToLocalStorage: false } as any);
+  const dateByRef = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of productions as any[]) { const d = parseDay(p.date); if (d == null) continue; for (const k of [p.transactionNo, p.jobCardNo]) if (String(k ?? "").trim()) map.set(String(k).trim(), d); }
+    for (const m of (Array.isArray(mrrs) ? mrrs : (mrrs as any)?.rows || []) as any[]) { const d = parseDay(m.date); if (d != null && String(m.transactionNo || "").trim()) map.set(String(m.transactionNo).trim(), d); }
+    return map;
+  }, [productions, mrrs]);
+  const openingDay = useMemo(() => parseDay(asOn.split(" ")[0]) ?? Date.UTC(2026, 10, 26), [asOn]);
+  const allLines = useMemo(() => rows.flatMap(splitRow).map((line) => {
+    const age = ageDays(line.source === "Opening" ? openingDay : dateByRef.get(line.jobNo) ?? null);
+    return { ...line, age, ageBucket: bucketOf(age) };
+  }).sort(defaultOrder), [rows, dateByRef, openingDay]);
+  const [ageFilter, setAgeFilter] = useState("");
   const companyOptions = useMemo(() => [...new Set(allLines.map((line) => line.company).filter(Boolean))].sort().map((value) => ({ value, label: value })), [allLines]);
 
   const filtered = useMemo(() => {
@@ -90,6 +124,7 @@ export function JobwiseFgStock() {
     return allLines.filter((line) => {
       if (company && line.company !== company) return false;
       if (sourceFilter && line.source !== sourceFilter) return false;
+      if (ageFilter && line.ageBucket !== ageFilter) return false;
       if (range === "neg" && line.qty >= 0) return false;
       if (range === "upto100" && (line.qty <= 0 || line.qty > 100)) return false;
       if (range === "over100" && line.qty <= 100) return false;
@@ -99,7 +134,7 @@ export function JobwiseFgStock() {
       }
       return true;
     });
-  }, [allLines, search, company, sourceFilter, range]);
+  }, [allLines, search, company, sourceFilter, range, ageFilter]);
 
   const { sorted, sort, toggle } = useTableSort(filtered, (line, key) => (key === "source" ? (line.source === "Opening" ? "" : line.jobNo) : (line as any)[key]));
 
@@ -115,8 +150,9 @@ export function JobwiseFgStock() {
       items: new Set(filtered.map((line) => line.erp)).size,
       jobCount: filtered.filter((line) => line.source === "Job" && line.qty > 0).length,
       negative: filtered.filter((line) => line.qty < 0).length,
+      ageing: AGE_BUCKETS.map((b) => ({ ...b, qty: allLines.filter((line) => line.ageBucket === b.key && line.qty > 0 && (!company || line.company === company) && (!sourceFilter || line.source === sourceFilter)).reduce((sum, line) => sum + line.qty, 0) })),
     };
-  }, [filtered]);
+  }, [filtered, allLines, company, sourceFilter]);
 
   // Groups (by ERP or company) keep the sorted order inside each group.
   const groups = useMemo(() => {
@@ -134,10 +170,10 @@ export function JobwiseFgStock() {
 
   const toggleGroup = (key: string) => setCollapsed((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
 
-  const exportRows = () => sorted.map((line, index) => ({ "Sl No": index + 1, "Opening / Job No.": line.source === "Opening" ? "Opening" : line.source === "Purchase" ? `Purchase ${line.jobNo}` : line.jobNo, Company: line.company, ERP: line.erp, Item: line.itemName, Stock: line.qty }));
+  const exportRows = () => sorted.map((line, index) => ({ "Sl No": index + 1, "Opening / Job No.": line.source === "Opening" ? "Opening" : line.source === "Purchase" ? `Purchase ${line.jobNo}` : line.jobNo, Company: line.company, ERP: line.erp, Item: line.itemName, Stock: line.qty, "Age (days)": line.age ?? "", Ageing: line.ageBucket || "" }));
   const downloadExcel = () => {
     const sheet = XLSX.utils.json_to_sheet(exportRows());
-    sheet["!cols"] = [{ wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 12 }, { wch: 55 }, { wch: 12 }];
+    sheet["!cols"] = [{ wch: 6 }, { wch: 18 }, { wch: 34 }, { wch: 12 }, { wch: 55 }, { wch: 12 }, { wch: 10 }, { wch: 10 }];
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, sheet, "Job-wise FG Stock");
     XLSX.writeFile(book, `Jobwise_FG_Stock_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -149,8 +185,8 @@ export function JobwiseFgStock() {
     doc.setFontSize(9);
     doc.text(`Total ${n0(tiles.total)} · Opening ${n0(tiles.opening)} · In jobs ${n0(tiles.jobs)} · ${tiles.items} items · ${new Date().toLocaleString("en-IN")}`, 14, 20);
     autoTable(doc, {
-      head: [["Sl", "Opening / Job No.", "Company", "ERP", "Item", "Stock"]],
-      body: exportRows().map((row) => [row["Sl No"], row["Opening / Job No."], row.Company, row.ERP, row.Item, n0(row.Stock)]),
+      head: [["Sl", "Opening / Job No.", "Company", "ERP", "Item", "Stock", "Age", "Ageing"]],
+      body: exportRows().map((row) => [row["Sl No"], row["Opening / Job No."], row.Company, row.ERP, row.Item, n0(row.Stock), String(row["Age (days)"]), row.Ageing]),
       startY: 24,
       theme: "grid",
       styles: { fontSize: 7.5, cellPadding: 1.5 },
@@ -182,6 +218,8 @@ export function JobwiseFgStock() {
       <td className={`${td} text-center font-mono text-xs font-bold`}>{line.erp}</td>
       <td className={`${td} text-left text-xs font-semibold`} style={{ textAlign: "left" }}>{line.itemName}</td>
       <td style={{ textAlign: "right" }} className={`${td} text-right text-sm font-black ${line.qty < 0 ? "text-red-700" : "text-slate-900"}`}>{n0(line.qty)}</td>
+      <td className={`${td} text-right text-xs font-bold`} style={{ textAlign: "right" }}>{line.age ?? "-"}</td>
+      <td className={`${td} text-center`}>{line.ageBucket ? <span className={`inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-black ${AGE_BUCKETS.find((b) => b.key === line.ageBucket)!.pill}`}>{line.ageBucket}</span> : "-"}</td>
     </tr>
   );
 
@@ -196,11 +234,10 @@ export function JobwiseFgStock() {
   ];
 
   return (
-    <div className="space-y-4 p-4 text-black">
+    <div className="space-y-3 p-4 text-black">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b-2 border-black pb-3">
         <div>
-          <h1 className="text-xl font-black uppercase tracking-tight">Job-wise FG Stock</h1>
-          <p className="text-xs font-semibold text-slate-600">Jobs from 17-Nov: printed − loaded − loading wastage. Opening: older stock from the physical count{asOn ? ` as on ${asOn}` : ""}, less what is loaded from it since. Purchase: each FG Purchase MRR, received − loaded against it.</p>
+          <h1 className="flex items-center gap-2 text-xl font-black uppercase tracking-tight">Job-wise FG Stock <span className="group relative inline-flex cursor-help text-slate-500"><Info size={16} /><span className="pointer-events-none absolute left-0 top-6 z-30 hidden w-80 rounded-md border-2 border-black bg-white p-2 text-[11px] font-semibold normal-case tracking-normal text-slate-700 shadow-lg group-hover:block">Jobs from 17-Nov: printed − loaded − loading wastage. Opening: older stock from the physical count{asOn ? ` as on ${asOn}` : ""}, less what is loaded from it since. Purchase: each FG Purchase MRR, received − loaded against it. Age: days since the job date, MRR date or opening count date.</span></span></h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {isAdmin ? <button type="button" onClick={() => setAddOpen(true)} className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-2 text-sm font-black text-white shadow hover:bg-emerald-800"><PackagePlus size={16} /> Add / Reduce Opening</button> : null}
@@ -213,30 +250,47 @@ export function JobwiseFgStock() {
       {notice ? <div className="flex items-center justify-between rounded-md border-2 border-emerald-600 bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800"><span>{notice}</span><button type="button" onClick={() => setNotice("")}><X size={16} /></button></div> : null}
       {error ? <div className="rounded-md border-2 border-red-600 bg-red-50 p-3 text-sm font-bold text-red-700">{error}</div> : null}
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
         {TILES.map((tile) => (
-          <button key={tile.label} type="button" onClick={tile.onClick} className={`rounded-xl bg-gradient-to-br ${tile.tone} p-3 text-left text-white shadow-md transition ${tile.onClick ? "hover:scale-[1.02] hover:shadow-lg" : "cursor-default"}`}>
-            <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wide opacity-90"><span>{tile.label}</span><tile.icon size={16} /></div>
-            <div className="mt-1 text-2xl font-black">{tile.value}</div>
+          <button key={tile.label} type="button" onClick={tile.onClick} className={`rounded-lg bg-gradient-to-br ${tile.tone} px-3 py-2 text-left text-white shadow transition ${tile.onClick ? "hover:shadow-lg" : "cursor-default"} ${tile.label === "Negative Rows" && range === "neg" ? "ring-4 ring-black" : ""}`}>
+            <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wide opacity-90"><span>{tile.label}</span><tile.icon size={14} /></div>
+            <div className="text-xl font-black leading-tight">{tile.value}</div>
           </button>
         ))}
       </div>
 
-      <div className="space-y-2 rounded-lg border-2 border-black bg-white p-3">
+      <div className="rounded-lg border-2 border-black bg-white p-2">
+        <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wide text-slate-700"><Clock size={14} /> Stock ageing (positive stock) {ageFilter ? <button type="button" onClick={() => setAgeFilter("")} className="ml-auto rounded border border-black px-2 py-0.5 text-[10px] font-bold normal-case">Clear ageing filter</button> : null}</div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {tiles.ageing.map((b) => {
+            const total = tiles.ageing.reduce((sum, x) => sum + x.qty, 0) || 1;
+            return (
+              <button key={b.key} type="button" onClick={() => setAgeFilter(ageFilter === b.key ? "" : b.key)} className={`rounded-lg bg-gradient-to-br ${b.tone} px-3 py-2 text-left text-white shadow transition hover:shadow-lg ${ageFilter === b.key ? "ring-4 ring-black" : ""}`}>
+                <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wide opacity-90"><span>{b.label}</span><span>{Math.round((b.qty / total) * 100)}%</span></div>
+                <div className="text-xl font-black leading-tight">{n0(b.qty)}</div>
+                <div className="mt-1 h-1.5 w-full rounded bg-white/30"><div className="h-1.5 rounded bg-white" style={{ width: `${(b.qty / total) * 100}%` }} /></div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2 rounded-lg border-2 border-black bg-white p-2 lg:grid-cols-[minmax(220px,1.4fr)_4fr] lg:items-end">
         <div className="relative">
           <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search company, ERP, item or job no." className="w-full rounded border-2 border-black py-2 pl-9 pr-3 text-sm" />
         </div>
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
           <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Company</span><Select compact value={company} onChange={setCompany} options={[{ value: "", label: "All" }, ...companyOptions]} placeholder="All" /></div>
           <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Opening / Job</span><Select compact value={sourceFilter} onChange={setSourceFilter} options={[{ value: "", label: "All" }, { value: "Opening", label: "Opening only" }, { value: "Job", label: "Jobs only" }, { value: "Purchase", label: "Purchases only" }]} placeholder="All" /></div>
           <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Stock</span><Select compact value={range} onChange={setRange} options={[{ value: "", label: "All" }, { value: "neg", label: "Negative" }, { value: "upto100", label: "Up to 100" }, { value: "over100", label: "More than 100" }]} placeholder="All" /></div>
+          <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Ageing</span><Select compact value={ageFilter} onChange={setAgeFilter} options={[{ value: "", label: "All" }, ...AGE_BUCKETS.map((b) => ({ value: b.key, label: b.label }))]} placeholder="All" /></div>
           <div className="min-w-0"><span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide text-slate-600">Group by</span><Select compact value={groupBy} onChange={(value) => { setGroupBy((value || "none") as GroupBy); setCollapsed(new Set()); }} options={[{ value: "none", label: "No grouping" }, { value: "erp", label: "ERP" }, { value: "company", label: "Company" }]} placeholder="No grouping" /></div>
         </div>
       </div>
 
       <div className="overflow-auto rounded-lg border-2 border-black bg-white shadow-sm">
-        <table className="min-w-[960px] w-full border-collapse text-sm">
+        <table className="min-w-[1100px] w-full border-collapse text-sm">
           <thead className="sticky top-0 z-10">
             <tr className="bg-gradient-to-r from-[#0b4773] via-[#1d4ed8] to-[#0f766e] text-white">
               <th className={`${th} w-14 text-center`}>Sl</th>
@@ -245,11 +299,13 @@ export function JobwiseFgStock() {
               <th className={`${th} text-center`}><SortHeader label="ERP" sortKey="erp" sort={sort} onToggle={toggle} align="center" /></th>
               <th className={`${th} text-left`} style={{ textAlign: "left" }}><SortHeader label="Item" sortKey="itemName" sort={sort} onToggle={toggle} /></th>
               <th className={`${th} text-right`}><SortHeader label="Stock" sortKey="qty" sort={sort} onToggle={toggle} align="right" /></th>
+              <th className={`${th} text-right`}><SortHeader label="Age (days)" sortKey="age" sort={sort} onToggle={toggle} align="right" /></th>
+              <th className={`${th} text-center`}>Ageing</th>
             </tr>
           </thead>
           <tbody>
-            {loading && !rows.length ? <tr><td colSpan={6} className="p-8 text-center font-bold text-slate-500">Loading…</td></tr> : null}
-            {!loading && !sorted.length ? <tr><td colSpan={6} className="p-8 text-center font-bold text-slate-500">No stock rows match.</td></tr> : null}
+            {loading && !rows.length ? <tr><td colSpan={8} className="p-8 text-center font-bold text-slate-500">Loading…</td></tr> : null}
+            {!loading && !sorted.length ? <tr><td colSpan={8} className="p-8 text-center font-bold text-slate-500">No stock rows match.</td></tr> : null}
             {groupBy === "none"
               ? sorted.map((line, index) => lineRow(line, index))
               : groups.map((group) => {
@@ -265,6 +321,7 @@ export function JobwiseFgStock() {
                           <span className="ml-2 rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-bold">{group.lines.length} rows</span>
                         </td>
                         <td className={`${td} text-right font-black ${subtotal < 0 ? "text-red-300" : ""}`}>{n0(subtotal)}</td>
+                        <td className={td} colSpan={2} />
                       </tr>
                       {isCollapsed ? null : group.lines.map((line, index) => lineRow(line, index))}
                     </Fragment>
