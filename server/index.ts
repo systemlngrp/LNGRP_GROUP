@@ -16309,8 +16309,9 @@ const createHandlers = (tableName: string) => {
               extraConditions.push("`invoiceId` IN (SELECT id FROM `invoices` WHERE COALESCE(`date`, '') >= ? OR COALESCE(`updateTimestamp`, '') >= ?)");
               extraParams.push(cutoff, cutoff);
             } else if (columns.has("date")) {
-              extraConditions.push(columns.has("updateTimestamp") ? "(COALESCE(`date`, '') >= ? OR COALESCE(`updateTimestamp`, '') >= ?)" : "COALESCE(`date`, '') >= ?");
-              extraParams.push(cutoff); if (columns.has("updateTimestamp")) extraParams.push(cutoff);
+              // By record date only: many old rows carry a recent updateTimestamp from bulk data fixes.
+              extraConditions.push("COALESCE(`date`, '') >= ?");
+              extraParams.push(cutoff);
             }
           }
           const extraWhere = extraConditions.join(" AND ");
