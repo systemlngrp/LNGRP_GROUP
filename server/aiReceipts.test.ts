@@ -74,7 +74,7 @@ describe("AI receipts", () => {
     assert.equal(receipts.matchInvoice("2113", [...invoices, { ...invoices[0], id: "d", tallyInvNo: "LNKI/26-27/2113" }], "2026-12-04").status, "Check invoice");
   });
 
-  it("reads a payment advice into Pending Receipt Approval, once", async () => {
+  it("reads a payment advice and keeps it waiting for the bank, once", async () => {
     receipts.resetAiReceiptSchemaForTests();
     const { db, sqlite } = makeDb();
     const reply = JSON.stringify({ payments: [{ payerName: "Joyshree Assam Industries", payeeName: "Laxmi Narayan Corrugated Boards LLP Unit II", payeeAccountNo: "XXXXXXX4567", payeeBank: "SBI", paymentDate: "2026-12-03", mode: "neft", reference: "UTIBR52026120300123", documentNo: "1500012345", gross: 100300, tds: 100.3, otherDeductions: 0, net: 100199.7,
@@ -91,7 +91,7 @@ describe("AI receipts", () => {
     const lines = sqlite.prepare("SELECT invoiceText, tallyInvNo, matchStatus FROM receipt_lines ORDER BY lineNo").all() as any[];
     // 2115 is another customer's invoice: not matched here.
     assert.deepEqual(lines.map((line) => [line.tallyInvNo, line.matchStatus]), [["LNCB2/26-27/2113", "Matched"], ["LNCB2/26-27/2114", "Matched"], [null, "Not found"]]);
-    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't1'").all() as any[]).some((row) => /Pending Receipt Approval/.test(row.remark)));
+    assert.ok((sqlite.prepare("SELECT remark FROM task_remarks WHERE taskId = 't1'").all() as any[]).some((row) => /waits for the money in the bank statement/.test(row.remark)));
     // The same payment again (forward, re-read): not added twice.
     sqlite.exec("INSERT INTO task_mails VALUES ('m2', 't1'); INSERT INTO mail_messages VALUES ('m2', 'x', 'Fwd: Payment advice', 'fwd', '2026-12-05T10:00:00Z', 'k2', 'misdesk');");
     await receipts.processReceiptQueue(db, generate, async () => [], () => false);

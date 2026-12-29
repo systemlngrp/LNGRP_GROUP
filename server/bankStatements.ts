@@ -10,9 +10,9 @@
  * bank_statement_layouts    columns matched by hand for a bank whose headings are not recognised.
  * bank_statement_mail_jobs  the mail attachments already looked at.
  *
- * Reference is a free text column (owner will say its use later). Every saved credit waits in Pending Bank Tally
- * Posting (tallyStatus Pending) and is linked with its AI receipt (bankReceiptLink.ts). Bank statements are private:
- * only Admins and users given these menus.
+ * Reference is a free text column (owner will say its use later). Every saved credit is linked with its
+ * AI receipts and approved in Bank Receipt Approval (bankReceipts.ts). Bank statements are private:
+ * only Admins and users given this menu.
  */
 import crypto from "node:crypto";
 import zlib from "node:zlib";
@@ -22,7 +22,6 @@ import fs from "node:fs";
 import { loadBankAccounts, maskAccountNo, type BankAccount } from "./bankMaster.js";
 import { isUnlockedCopy, loadPasswords, pdfIsLocked, unlockedName, unlockPdf } from "./filePasswords.js";
 import { storedFilePath } from "./mailIntake.js";
-import { linkByHand, linkReceipts, receiptsWithoutBankLine, unlink, withReceipts } from "./bankReceiptLink.js";
 import {
   accountInText, accountNamed, columnsOf, creditsOf, findMapping, gridsOfFile, headingKey, linesOfAi, linesOfGrid, mappingProblem, PDF_PROMPT, STATEMENT_FIELDS,
   type Cell, type ParsedStatement, type StatementLine, type StatementMapping,
@@ -32,10 +31,9 @@ type User = { id: string; name?: string; email?: string | null; role?: string; s
 type Conn = Pick<mysql.PoolConnection, "query">;
 
 export const BANK_STATEMENTS_MENU = "/receipts/bank-statements";
-export const BANK_TALLY_MENU = "/receipts/bank-pending-tally";
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const PAGE = 100;
-const LINE_COLUMNS = "l.id, l.uploadId, l.bankAccountId, DATE_FORMAT(l.txnDate, '%Y-%m-%d') AS txnDate, DATE_FORMAT(l.valueDate, '%Y-%m-%d') AS valueDate, l.narration, l.chequeNo, l.credit, l.reference, l.txnType, l.partyName, l.matchedWith, l.matchStatus, l.tallyStatus, l.tallyVoucherNo, l.firmId, l.receiptId, l.notReceiptId";
+const LINE_COLUMNS = "l.id, l.uploadId, l.bankAccountId, DATE_FORMAT(l.txnDate, '%Y-%m-%d') AS txnDate, DATE_FORMAT(l.valueDate, '%Y-%m-%d') AS valueDate, l.narration, l.chequeNo, l.credit, l.reference, l.txnType, l.partyName, l.matchedWith, l.matchStatus, l.tallyStatus, l.tallyVoucherNo, l.firmId";
 
 class UserError extends Error { constructor(message: string, readonly status = 400) { super(message); } }
 const clip = (value: unknown, max: number) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -48,7 +46,7 @@ export function canUseBankStatements(user: User | null | undefined) {
   if (!user) return false;
   if (String(user.status || "Active") !== "Active") return false;
   const list = user.menuAccess || [];
-  return user.role === "Admin" || list.includes("*") || list.includes(BANK_STATEMENTS_MENU) || list.includes(BANK_TALLY_MENU);
+  return user.role === "Admin" || list.includes("*") || list.includes(BANK_STATEMENTS_MENU);
 }
 
 let ready: Promise<void> | null = null;
@@ -65,30 +63,30 @@ export function ensureStatementSchema(db: Conn) {
         \`mailId\` VARCHAR(36) NULL, \`attachmentId\` VARCHAR(36) NULL, \`fileHash\` VARCHAR(64) NULL, \`note\` VARCHAR(500) NULL,
         \`autoReady\` TINYINT NOT NULL DEFAULT 0, \`checkedAt\` VARCHAR(40) NULL,
         KEY \`idx_bsu_hash\` (\`fileHash\`), KEY \`idx_bsu_account\` (\`bankAccountId\`, \`status\`, \`toDate\`)
-      ) DEFAULT CHARSET=utf8mb4`);
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_files\` (
         \`uploadId\` VARCHAR(36) NOT NULL PRIMARY KEY, \`data\` LONGBLOB NOT NULL
-      ) DEFAULT CHARSET=utf8mb4`);
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_lines\` (
         \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY, \`uploadId\` VARCHAR(36) NOT NULL, \`bankAccountId\` VARCHAR(36) NOT NULL, \`firmId\` VARCHAR(64) NOT NULL,
         \`txnDate\` DATE NOT NULL, \`daySeq\` INT NOT NULL, \`valueDate\` DATE NULL, \`narration\` VARCHAR(1000) NULL, \`chequeNo\` VARCHAR(100) NULL,
         \`credit\` DECIMAL(18,2) NOT NULL, \`balance\` DECIMAL(18,2) NULL,
         \`reference\` VARCHAR(255) NULL, \`txnType\` VARCHAR(20) NULL, \`partyName\` VARCHAR(255) NULL, \`matchedWith\` VARCHAR(100) NULL,
         \`matchStatus\` VARCHAR(20) NOT NULL DEFAULT 'Unmatched', \`tallyStatus\` VARCHAR(20) NOT NULL DEFAULT 'Pending', \`tallyVoucherNo\` VARCHAR(100) NULL,
-        \`receiptId\` VARCHAR(36) NULL, \`notReceiptId\` VARCHAR(36) NULL,
+        \`approvalStatus\` VARCHAR(12) NOT NULL DEFAULT 'Pending', \`approvedBy\` VARCHAR(255) NULL, \`approvedAt\` VARCHAR(40) NULL,
         \`createdAt\` VARCHAR(40) NULL, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
-        UNIQUE KEY \`uq_bsl_receipt\` (\`receiptId\`),
+       
         KEY \`idx_bsl_order\` (\`bankAccountId\`, \`txnDate\`, \`daySeq\`), KEY \`idx_bsl_upload\` (\`uploadId\`)
-      ) DEFAULT CHARSET=utf8mb4`);
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_layouts\` (
         \`bankAccountId\` VARCHAR(36) NOT NULL PRIMARY KEY, \`headingKey\` VARCHAR(500) NOT NULL, \`columnsJson\` TEXT NOT NULL,
         \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL
-      ) DEFAULT CHARSET=utf8mb4`);
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       // One row per mail attachment looked at, so each is read once.
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_mail_jobs\` (
         \`attachmentId\` VARCHAR(36) NOT NULL PRIMARY KEY, \`status\` VARCHAR(20) NOT NULL, \`attempts\` INT NOT NULL DEFAULT 0,
         \`note\` VARCHAR(500) NULL, \`updatedAt\` VARCHAR(40) NOT NULL
-      ) DEFAULT CHARSET=utf8mb4`);
+      ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     })().catch((error) => { ready = null; throw error; });
   }
   return ready;
@@ -214,7 +212,9 @@ async function saveUpload(db: mysql.Pool, id: string, user: User | null, by: str
     const fresh = parsed.lines.filter((_, index) => isNew[index]);
     if (!fresh.length) throw new NothingNew();
     if (!user) {
-      const [mails] = await conn.query("SELECT id, sender FROM `mail_messages` WHERE id = ? OR id IN (SELECT mailId FROM `bank_statement_uploads` WHERE bankAccountId = ? AND status = 'Saved' AND mailId IS NOT NULL)", [upload.mailId, upload.bankAccountId]);
+      // No JOIN between these and the mail tables: their collations can differ on the live database.
+      const [accepted] = await conn.query("SELECT DISTINCT mailId FROM `bank_statement_uploads` WHERE bankAccountId = ? AND status = 'Saved' AND mailId IS NOT NULL", [upload.bankAccountId]);
+      const [mails] = await conn.query("SELECT id, sender FROM `mail_messages` WHERE id IN (?)", [[upload.mailId, ...(accepted as any[]).map((row) => row.mailId)]]);
       const from = senderAddress((mails as any[]).find((row) => row.id === upload.mailId)?.sender);
       if (!from || !(mails as any[]).some((row) => row.id !== upload.mailId && senderAddress(row.sender) === from)) throw new NeedsCheck("First statement of this account from this sender: check it once. Later ones are saved by themselves.");
     }
@@ -347,7 +347,7 @@ export async function runMailStatements(db: mysql.Pool, readPdf: Deps["readPdf"]
   // WhatsApp files (stored under wa/) are not taken.
   const [rows] = await db.query(
     `SELECT a.id, a.mailId, a.filename, a.localPath, a.sizeBytes, m.subject, m.sender, j.attempts FROM \`mail_attachments\` a JOIN \`mail_messages\` m ON m.id = a.mailId
-     LEFT JOIN \`bank_statement_mail_jobs\` j ON j.attachmentId = a.id
+     LEFT JOIN \`bank_statement_mail_jobs\` j ON j.attachmentId = CONVERT(a.id USING utf8mb4) COLLATE utf8mb4_unicode_ci
      WHERE m.receivedAt >= ? AND a.localPath IS NOT NULL AND a.localPath <> '' AND a.localPath NOT LIKE 'wa/%'
        AND (j.attachmentId IS NULL OR (j.attempts < ${MAIL_ATTEMPTS} AND (j.status = 'Retry' OR (j.status = 'Working' AND j.updatedAt < ?))))
      ORDER BY m.receivedAt, a.filename LIMIT ?`, [from, stale, limit]);
@@ -482,8 +482,11 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
 
   /** Statements from emails that wait for a check. */
   app.get("/api/bank-statements/waiting", route(async ({ db }) => {
-    const [rows] = await db.query("SELECT u.id, u.bankAccountId, u.fileName, u.note, u.uploadedAt, m.sender, m.subject FROM `bank_statement_uploads` u LEFT JOIN `mail_messages` m ON m.id = u.mailId WHERE u.status = 'Waiting' ORDER BY u.uploadedAt LIMIT 200")
-      .catch((error: any) => { if (error?.code === "ER_NO_SUCH_TABLE") return [[]] as any; throw error; });
+    const [found] = await db.query("SELECT id, bankAccountId, fileName, note, uploadedAt, mailId FROM `bank_statement_uploads` WHERE status = 'Waiting' ORDER BY uploadedAt LIMIT 200");
+    const ids = (found as any[]).map((row) => row.mailId).filter(Boolean);
+    const [mails] = ids.length ? await db.query("SELECT id, sender, subject FROM `mail_messages` WHERE id IN (?)", [ids]) : [[]];
+    const mailOf = new Map((mails as any[]).map((row) => [String(row.id), row]));
+    const rows = (found as any[]).map(({ mailId, ...row }) => ({ ...row, sender: mailOf.get(String(mailId))?.sender || null, subject: mailOf.get(String(mailId))?.subject || null }));
     return { waiting: rows };
   }));
   app.post("/api/bank-statements/:id/ignore", route(async ({ db, user, req }) => {
@@ -511,31 +514,11 @@ export function registerBankStatements(app: express.Express, deps: Deps) {
       where.push(`(l.narration LIKE ? OR l.chequeNo LIKE ? OR l.reference LIKE ?${Number.isFinite(amount) ? " OR l.credit = ?" : ""})`);
       params.push(like, like, like, ...(Number.isFinite(amount) ? [amount] : []));
     }
-    // Pending Bank Tally Posting: only what is not in Tally yet, with its AI receipt.
-    const pending = req.query.pending === "1";
-    if (pending) {
-      where.push("l.tallyStatus = 'Pending'");
-      const show = String(req.query.show || "");
-      if (show === "linked") where.push("l.receiptId IS NOT NULL");
-      if (show === "unlinked") where.push("l.receiptId IS NULL");
-    }
     const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const page = Math.max(1, Math.min(100000, Number.parseInt(String(req.query.page || "1"), 10) || 1));
     const [[total]] = await db.query(`SELECT COUNT(*) AS n, COALESCE(SUM(l.credit), 0) AS credit FROM \`bank_statement_lines\` l ${clause}`, params) as any;
     const [rows] = await db.query(`SELECT ${LINE_COLUMNS} FROM \`bank_statement_lines\` l ${clause} ORDER BY l.txnDate DESC, l.bankAccountId, l.daySeq DESC, l.id DESC LIMIT ? OFFSET ?`, [...params, PAGE, (page - 1) * PAGE]);
-    return { lines: pending ? await withReceipts(db as any, rows as any[]) : rows, total: Number(total.n), credit: Number(total.credit), page, pageSize: PAGE };
-  }));
-
-  /** Links what is sure (new statements, and receipts read or corrected since), then lists approved receipts with no bank line. */
-  app.post("/api/bank-statements/link-receipts", route(async ({ db }) => ({ linked: await linkReceipts(db as any), noBankLine: await receiptsWithoutBankLine(db as any) })));
-  app.post("/api/bank-statements/lines/:id/link", route(async ({ db, user, req }) => {
-    const problem = await linkByHand(db as any, Number.parseInt(req.params.id, 10) || 0, clip(req.body?.receiptId, 36), who(user));
-    if (problem) throw new UserError(problem, 409);
-    return { ok: true };
-  }));
-  app.post("/api/bank-statements/lines/:id/unlink", route(async ({ db, user, req }) => {
-    if (!(await unlink(db as any, Number.parseInt(req.params.id, 10) || 0, who(user)))) throw new UserError("This transaction is not linked. Refresh the page.", 409);
-    return { ok: true };
+    return { lines: rows, total: Number(total.n), credit: Number(total.credit), page, pageSize: PAGE };
   }));
 
   app.put("/api/bank-statements/lines/:id/reference", route(async ({ db, user, req }) => {

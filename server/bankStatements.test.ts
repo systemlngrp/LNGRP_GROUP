@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as XLSX from "xlsx";
 import { accountInText, creditsOf, findMapping, gridsOfFile, linesOfAi, linesOfGrid, readAmount, readDate, typeOf } from "./bankStatementParse.js";
-import { fitOf, sureLinks } from "./bankReceiptLink.js";
+import { onAccountOf } from "./aiReceipts.js";
+import { canApproveOnBank, canSeeBankReceipts, fitOf, sureLinks } from "./bankReceipts.js";
 import { canUseBankStatements, newLines, senderAddress, statementHint } from "./bankStatements.js";
 
 const TODAY = "2026-12-28";
@@ -91,20 +92,35 @@ describe("statements in emails", () => {
   });
 });
 
-describe("linking credits with AI receipts", () => {
-  const line = (over: any = {}) => ({ id: 1, bankAccountId: "a", firmId: "f", date: "2026-12-28", credit: 15000000, chequeNo: "", narration: "NEFT-SBIN526362123456-ABC FOODS", notReceiptId: "", ...over });
-  const receipt = (over: any = {}) => ({ id: "r1", receiptNo: "", bankAccountId: "a", firmId: "f", companyName: "ABC Foods", date: "2026-12-27", reference: "SBIN526362123456", net: 15000000, status: "Pending", ...over });
-  it("is sure only with the same account, UTR and amount", () => {
-    assert.equal(fitOf(line(), receipt()), "sure");
-    assert.equal(fitOf(line(), receipt({ bankAccountId: "" })), "likely"); assert.equal(fitOf(line(), receipt({ reference: "X" })), "likely");
-    assert.equal(fitOf(line(), receipt({ reference: "", date: "2026-12-01" })), "possible");
-    for (const over of [{ bankAccountId: "b" }, { net: 15000001 }, { bankAccountId: "", firmId: "g" }, { date: "2026-08-01" }]) assert.equal(fitOf(line(), receipt(over)), null);
-    assert.equal(fitOf(line({ chequeNo: "000123", narration: "CLG" }), receipt({ reference: "123" })), "likely");
-    assert.equal(fitOf(line({ chequeNo: "4321", narration: "CLG" }), receipt({ reference: "004321" })), "sure");
+describe("linking bank lines with payment advices", () => {
+  const line = (over: any = {}) => ({ id: 1, bankAccountId: "a", firmId: "f", date: "2026-12-28", credit: 15000000, chequeNo: "", narration: "NEFT-SBIN526362123456-ABC FOODS", ...over });
+  const receipt = (over: any = {}) => ({ id: "r1", bankAccountId: "a", firmId: "f", companyId: "c", date: "2026-12-27", reference: "SBIN526362123456", net: 15000000, ...over });
+  const links = (lines: any[], receipts: any[], off = new Set<string>()) => sureLinks(lines, receipts, off).map((link) => [link.lineId, ...link.receiptIds]);
+  it("by itself only with the same account, UTR and amount", () => {
+    assert.deepEqual(links([line()], [receipt()]), [[1, "r1"]]);
+    for (const over of [{ bankAccountId: "" }, { bankAccountId: "b" }, { reference: "X" }, { net: 1 }, { date: "2026-08-01" }]) assert.deepEqual(links([line()], [receipt(over)]), []);
+    assert.deepEqual(links([line({ chequeNo: "4321", narration: "CLG" })], [receipt({ reference: "004321" })]), [[1, "r1"]]);
   });
-  it("never links when two fit, or again after a person unlinked it", () => {
-    assert.equal(sureLinks([line()], [receipt()]).length, 1);
-    assert.equal(sureLinks([line()], [receipt(), receipt({ id: "r2" })]).length, 0); assert.equal(sureLinks([line(), line({ id: 2 })], [receipt()]).length, 0);
-    assert.equal(sureLinks([line({ notReceiptId: "r1" })], [receipt()]).length, 0);
+  it("several advices of one transfer, only when all of them add up exactly", () => {
+    const two = [receipt({ net: 10000000 }), receipt({ id: "r2", net: 5000000 })];
+    assert.deepEqual(links([line()], two), [[1, "r1", "r2"]]);
+    assert.deepEqual(links([line()], [...two, receipt({ id: "r3", net: 100 })]), []); assert.deepEqual(links([line()], [two[0]]), []);
+  });
+  it("never when in doubt, or again after a person unlinked it", () => {
+    assert.deepEqual(links([line()], [receipt(), receipt({ id: "r2" })]), []); assert.deepEqual(links([line(), line({ id: 2 })], [receipt()]), []);
+    assert.deepEqual(links([line()], [receipt()], new Set(["1|r1"])), []);
+  });
+  it("suggests by UTR, or by amount and date; never more than is open", () => {
+    assert.equal(fitOf(line(), receipt({ bankAccountId: "" })), "likely"); assert.equal(fitOf(line(), receipt({ reference: "" })), "likely");
+    assert.equal(fitOf(line(), receipt({ reference: "", net: 5 })), "possible"); assert.equal(fitOf(line(), receipt({ net: 15000001 })), null);
+    assert.equal(fitOf(line(), receipt(), 100), null); assert.equal(fitOf(line(), receipt({ bankAccountId: "", firmId: "g" })), null);
+  });
+  it("counts what is not set against an invoice as On Account", () => {
+    assert.equal(onAccountOf(100, []), 100); assert.equal(onAccountOf(90, [{ invoiceId: "i", net: 100 }, { invoiceId: "", net: -10 }]), 0);
+    assert.equal(onAccountOf(100, [{ invoiceId: "i", net: 60 }, { invoiceId: null, net: 40 }]), 40);
+  });
+  it("who may approve and who may only see", () => {
+    const user = (menu: string) => ({ id: "1", role: "Employee", menuAccess: [menu] });
+    assert.deepEqual([canApproveOnBank(user("/receipts/pending-approval")), canApproveOnBank(user("/receipts/pending-tally")), canSeeBankReceipts(user("/receipts/pending-tally")), canSeeBankReceipts(user("/receipts/bank-statements"))], [true, false, true, false]);
   });
 });

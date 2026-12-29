@@ -9,9 +9,9 @@ import type { Firm } from "../types";
 // (Excel, CSV or PDF), check it on screen, and save the money received in it (no payments, no balances). Reference is a free text box on every line.
 // Server: server/bankStatements.ts.
 
-export type Account = { id: string; firmId: string; firmName: string; bankName: string; masked: string; active: string; lastDate: string };
+type Account = { id: string; firmId: string; firmName: string; bankName: string; masked: string; active: string; lastDate: string };
 type Line = { date: string; narration: string; chequeNo: string; credit: number; type: string; isNew: boolean };
-export type SavedLine = { id: number; bankAccountId: string; txnDate: string; valueDate: string | null; narration: string | null; chequeNo: string | null; credit: string; reference: string | null; txnType: string | null };
+type SavedLine = { id: number; bankAccountId: string; txnDate: string; valueDate: string | null; narration: string | null; chequeNo: string | null; credit: string; reference: string | null; txnType: string | null };
 type UploadRow = { id: string; bankAccountId: string; fromDate: string; toDate: string; totalCredit: string; lineCount: number; addedCount: number; skippedCount: number; fileName: string; uploadedBy: string; uploadedAt: string };
 type WaitingRow = { id: string; bankAccountId: string; fileName: string; note: string | null; uploadedAt: string; sender: string | null; subject: string | null };
 type Choose = { rows: (string | number)[][]; mapping: { headerRow: number; columns: Record<string, number | undefined> }; message: string };
@@ -22,7 +22,7 @@ export const dmy = (date?: string | null) => (date ? `${date.slice(8, 10)}-${dat
 export const amount = (value: number | string) => (Number(value) ? Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "");
 const columnName = (index: number) => (index < 26 ? String.fromCharCode(65 + index) : `${String.fromCharCode(64 + Math.floor(index / 26))}${String.fromCharCode(65 + (index % 26))}`);
 
-export async function api(path: string, method = "GET", body?: unknown) {
+async function api(path: string, method = "GET", body?: unknown) {
   const response = await fetch(`/api/bank-statements/${path}`, { method, headers: authHeaders(body !== undefined), body: body === undefined ? undefined : JSON.stringify(body) });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result?.error || "The server did not answer. Please try again.");
@@ -42,7 +42,7 @@ export const INPUT = "h-9 rounded border-2 border-black bg-yellow-50 px-2 text-x
 export const BUTTON = "flex h-9 items-center gap-1 rounded border-2 border-black px-3 text-xs font-black uppercase disabled:opacity-50";
 const Field = ({ label, children }: { label: string; children: React.ReactNode }) => <label className="flex flex-col gap-0.5"><span className="text-[10px] font-black uppercase tracking-wide text-black">{label}</span>{children}</label>;
 
-export function ReferenceCell({ line, onSaved, onError }: { line: SavedLine; onSaved: (id: number, value: string) => void; onError: (message: string) => void }) {
+function ReferenceCell({ line, onSaved, onError }: { line: SavedLine; onSaved: (id: number, value: string) => void; onError: (message: string) => void }) {
   const [value, setValue] = useState(line.reference || "");
   const [saving, setSaving] = useState(false);
   useEffect(() => setValue(line.reference || ""), [line.reference]);

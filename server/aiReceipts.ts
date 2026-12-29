@@ -3,15 +3,18 @@
  *
  * Money we RECEIVE from customers. A mail or WhatsApp tagged "Customer Payment Received" is read
  * by the AI (mail text and its PDF / Excel files): payer, date, mode, UTR / cheque no., gross,
- * TDS, other deductions, net and the invoices it settles. The receipt waits in Pending Receipt
- * Approval; the accountant corrects it (a remark for every correction) and approves it (it gets
- * the firm's Receipt No.) or rejects it. Approved receipts wait in Pending Tally Posting until
- * the Tally script on the office PC posts them and reports back (voucher no. / ID, or the error).
+ * TDS, other deductions, net and the invoices it settles. The receipt is kept ready until the money
+ * shows in the bank statement; it is approved only there, on the bank line (owner, 29-Dec-2026,
+ * bankReceipts.ts), where the accountant corrects it (a remark for every correction) and it gets the
+ * firm's Receipt No. What is not set against an invoice is On Account and can be set against invoices
+ * later. Approved lines wait in Pending Tally Posting until the Tally script on the office PC posts
+ * them and reports back (voucher no. / ID, or the error).
  *
  * Invoices are matched ONLY by the Tally Invoice No. of the customer's invoices (owner): spaces,
  * dashes, slashes and the year part do not matter; a line that fits no invoice, or more than one,
- * is marked for the accountant. A receipt with the same customer and UTR, or the same customer,
- * net amount and date, is not added twice.
+ * is marked for the accountant. A receipt with the same UTR and net amount, or the same customer,
+ * net amount and date, is not added twice; one transfer can carry several advices (same UTR,
+ * different amounts).
  */
 import crypto from "node:crypto";
 import type express from "express";
@@ -286,12 +289,11 @@ export async function duplicateReceipt(db: Db, input: { companyId: string; refer
     ? await db.query("SELECT `id`, `receiptNo`, `reference`, `netAmount`, `receiptDate`, `status` FROM `receipts` WHERE `companyId` = ? AND `status` <> 'Rejected' AND `id` <> ?", [input.companyId, input.excludeId || ""])
     : await db.query("SELECT `id`, `receiptNo`, `reference`, `netAmount`, `receiptDate`, `status`, `companyId` FROM `receipts` WHERE `status` <> 'Rejected' AND `id` <> ?", [input.excludeId || ""]);
   const ref = looseRef(input.reference);
-  if (!input.companyId) {
-    return (rows as any[]).find((row) => (ref.length >= 6 && looseRef(row.reference) === ref)
-      || (!String(row.companyId || "") && Math.abs(num(row.netAmount) - input.net) < 0.01 && input.net > 0 && String(row.receiptDate || "") === input.date && Boolean(input.date))) || null;
-  }
-  return (rows as any[]).find((row) => (ref.length >= 6 && looseRef(row.reference) === ref)
-    || (Math.abs(num(row.netAmount) - input.net) < 0.01 && input.net > 0 && String(row.receiptDate || "") === input.date && Boolean(input.date))) || null;
+  const sameNet = (row: any) => Math.abs(num(row.netAmount) - input.net) < 0.01;
+  // One transfer can settle two advices (owner, 29-Dec-2026): the same UTR with another amount is another advice.
+  const sameRef = (row: any) => ref.length >= 6 && looseRef(row.reference) === ref && (sameNet(row) || !(input.net > 0));
+  const sameDay = (row: any) => sameNet(row) && input.net > 0 && String(row.receiptDate || "") === input.date && Boolean(input.date);
+  return (rows as any[]).find((row) => sameRef(row) || ((input.companyId || !String(row.companyId || "")) && sameDay(row))) || null;
 }
 
 /** The firm a payment went to: the firm of its matched invoices, else the payee name. */
@@ -378,7 +380,7 @@ async function savePayment(db: Db, job: { mailId: string; taskId: string }, paym
   {
     const dup = await duplicateReceipt(db, { companyId: company?.id || "", reference: payment.reference, net: payment.net, date });
     if (dup) {
-      await taskRemark(db, job.taskId, `AI: payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the payer"}${payment.reference ? ` (ref ${payment.reference})` : ""} is already in the receipts (${dup.receiptNo || "pending approval"}); not added again.`);
+      await taskRemark(db, job.taskId, `AI: payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the payer"}${payment.reference ? ` (ref ${payment.reference})` : ""} is already in the receipts (${dup.receiptNo || "waiting for the bank"}); not added again.`);
       return "duplicate";
     }
   }
@@ -407,7 +409,7 @@ async function savePayment(db: Db, job: { mailId: string; taskId: string }, paym
   const savedLines = payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, deductionReason: line.deductionReason || "", note: [line.note, matched[index].note].filter(Boolean).join("; ") }));
   await saveLines(db, id, savedLines);
   await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [buildNarration({ companyName: company?.name, payerText: payment.payerName, mode: payment.mode, reference: payment.reference, documentNo: payment.documentNo }, savedLines), id]);
-  await taskRemark(db, job.taskId, `AI read a payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the customer"}${payment.reference ? ` (${payment.mode || "ref"} ${payment.reference})` : ""}${date ? ` on ${date}` : ""}; it waits in Pending Receipt Approval.${notes ? ` ${notes}` : ""}`);
+  await taskRemark(db, job.taskId, `AI read a payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the customer"}${payment.reference ? ` (${payment.mode || "ref"} ${payment.reference})` : ""}${date ? ` on ${date}` : ""}; it waits for the money in the bank statement (Bank Receipt Approval).${notes ? ` ${notes}` : ""}`);
   return "saved";
 }
 
@@ -493,6 +495,10 @@ type RouteDeps = {
   getPool: () => Promise<any>;
   getRequestUser: (req: express.Request) => Promise<User | null>;
   tallyGuard: express.RequestHandler;
+  /** Receipts approved on their bank line: only these go to Tally. */
+  approvedOnBank: (db: Db) => Promise<Set<string>>;
+  /** A receipt was posted to Tally: its bank line follows. */
+  postedToTally: (db: Db, receiptId: string) => Promise<void>;
 };
 
 const fieldsOf = (row: any) => ({
@@ -500,7 +506,7 @@ const fieldsOf = (row: any) => ({
   grossAmount: num(row.grossAmount), tdsAmount: num(row.tdsAmount), otherDeductions: num(row.otherDeductions), netAmount: num(row.netAmount), tallyAttempts: Number(row.tallyAttempts || 0),
 });
 
-async function receiptsWithLines(db: Db, where: string, params: any[]) {
+export async function receiptsWithLines(db: Db, where: string, params: any[]) {
   const [rows] = await db.query(`SELECT * FROM \`receipts\` WHERE ${where} ORDER BY COALESCE(\`receiptDate\`, '') DESC, \`createdAt\` DESC LIMIT 1000`, params);
   const list = (rows as any[]).map(fieldsOf);
   const ids = list.map((row) => row.id);
@@ -515,13 +521,13 @@ async function receiptsWithLines(db: Db, where: string, params: any[]) {
   return list.map((row) => ({ ...row, lines: lines.get(row.id) || [] }));
 }
 
-type Input = {
+export type ReceiptInput = {
   bankAccountId: string; firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
   grossAmount: number; tdsAmount: number; otherDeductions: number; netAmount: number;
   lines: { invoiceText: string; invoiceId: string; amount: number; tds: number; deductions: number; net: number; note: string; deductionReason: string }[];
 };
 
-function readInput(body: any): Input {
+function readInput(body: any): ReceiptInput {
   return {
     bankAccountId: clean(body?.bankAccountId, 36), firmId: clean(body?.firmId, 64), companyId: clean(body?.companyId, 64), receiptDate: toDate(body?.receiptDate), mode: MODES.includes(String(body?.mode)) ? String(body.mode) : "",
     reference: clean(body?.reference, 100), documentNo: clean(body?.documentNo, 100),
@@ -533,12 +539,15 @@ function readInput(body: any): Input {
   };
 }
 
-/** Checks a receipt before it is approved or entered; resolves its lines' invoices. */
-async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ error: string } | { firmName: string; companyName: string; bankName: string; lines: any[] }> {
+/**
+ * Checks a receipt before it is approved or entered; resolves its lines' invoices. onBankLine: the money is on the bank
+ * statement, so it is no duplicate, and a line that fits no invoice or several stays On Account.
+ */
+async function checkInput(db: Db, input: ReceiptInput, excludeId: string, onBankLine = false): Promise<{ error: string } | { firmName: string; companyName: string; bankName: string; lines: any[] }> {
   if (!input.firmId) return { error: "Pick the firm." };
   if (!input.companyId) return { error: "Pick the customer." };
   if (!input.receiptDate) return { error: "Enter the receipt date." };
-  if (input.receiptDate > nowIso().slice(0, 10)) return { error: "The receipt date cannot be in the future." };
+  if (input.receiptDate > new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)) return { error: "The receipt date cannot be in the future." };
   if (!input.mode) return { error: "Pick the mode." };
   if (!(input.netAmount > 0)) return { error: "Enter the net amount received." };
   const gross = input.grossAmount || input.netAmount + input.tdsAmount + input.otherDeductions;
@@ -555,7 +564,7 @@ async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ er
   const companies = await loadCompanies(db);
   const company = companies.find((row) => row.id === input.companyId);
   if (!company) return { error: "Customer not found." };
-  const dup = await duplicateReceipt(db, { companyId: input.companyId, reference: input.reference, net: input.netAmount, date: input.receiptDate, excludeId });
+  const dup = onBankLine ? null : await duplicateReceipt(db, { companyId: input.companyId, reference: input.reference, net: input.netAmount, date: input.receiptDate, excludeId });
   if (dup) return { error: `This payment is already in the receipts (${dup.receiptNo || "pending approval"}, ${rupees(num(dup.netAmount))}${dup.reference ? `, ref ${dup.reference}` : ""}).` };
   const invoices = await loadInvoices(db, gstSiblings(companies, company).map((row) => row.id));
   const lines = input.lines.map((line) => {
@@ -563,9 +572,87 @@ async function checkInput(db: Db, input: Input, excludeId: string): Promise<{ er
     const found = picked ? { invoice: picked, status: "Matched" as const, note: "" } : line.invoiceText ? matchInvoice(line.invoiceText, invoices, input.receiptDate) : { status: "Not found" as const, note: "" };
     return { ...line, invoiceText: line.invoiceText || found.invoice?.tallyInvNo || "", invoiceId: found.invoice?.id || "", tallyInvNo: found.invoice?.tallyInvNo || "", invoiceDate: found.invoice ? (found.invoice.tallyInvDate || found.invoice.date) : "", matchStatus: found.status, note: [line.note, found.invoice ? "" : found.note].filter(Boolean).join("; ") };
   });
-  if (needsPick(lines)) return { error: `Invoice line "${needsPick(lines)}" fits more than one invoice; pick the invoice.` };
+  if (!onBankLine && needsPick(lines)) return { error: `Invoice line "${needsPick(lines)}" fits more than one invoice; pick the invoice.` };
   return { firmName: String((firmRows as any[])[0].firmName || ""), companyName: company.name, bankName: bank ? `${bank.bankName} ${maskAccountNo(bank.accountNo)}` : "", lines };
 }
+
+/** The part of a receipt not set against an invoice of ours. A deduction without an invoice counts as adjusted. */
+export function onAccountOf(net: number, lines: Array<{ invoiceId?: string | null; net: number }>): number {
+  return money(num(net) - lines.reduce((sum, line) => sum + (line.invoiceId || num(line.net) < 0 ? num(line.net) : 0), 0));
+}
+const fullNarration = (receipt: Parameters<typeof buildNarration>[0], net: number, lines: any[]) => {
+  const open = onAccountOf(net, lines);
+  return `${buildNarration(receipt, lines.filter((line) => line.invoiceId || num(line.net) < 0))}${open > 0.004 ? `, On Account ${rupees(open)}` : ""}`.slice(0, 1000);
+};
+const overset = (net: number, lines: any[]) => onAccountOf(net, lines) < -1 ? `The invoice lines add up to ${rupees(net - onAccountOf(net, lines))}, more than the net ${rupees(net)}.` : "";
+const allocationText = (net: number, lines: any[]) => [...lines.filter((line) => line.invoiceId).map((line) => `${line.tallyInvNo} ${rupees(num(line.net))}`), ...(onAccountOf(net, lines) > 0.004 ? [`On Account ${rupees(onAccountOf(net, lines))}`] : [])].join(", ") || "-";
+
+/**
+ * Approves a receipt on its bank line: bank account, firm and date are the bank line's. receipt null = no advice came;
+ * a receipt is made from what the accountant entered. Runs in the caller's transaction.
+ */
+export async function approveOnBankLine(db: Db, receipt: any | null, body: any, bank: { bankAccountId: string; firmId: string; date: string }, by: string): Promise<{ error: string } | { id: string; receiptNo: string; net: number; summary: string }> {
+  if (!deps) return { error: "Receipts are not available." };
+  const input = readInput({ ...body, bankAccountId: bank.bankAccountId, firmId: bank.firmId, receiptDate: bank.date });
+  const checked = await checkInput(db, input, String(receipt?.id || ""), true);
+  if ("error" in checked) return checked;
+  const over = overset(input.netAmount, checked.lines);
+  if (over) return { error: over };
+  const remark = clean(body?.remark, 1000);
+  const changes: string[] = [];
+  if (receipt) {
+    // Every correction of what the AI read needs a remark (owner, 11-Dec-2026); filling in what it left blank does not.
+    const was = (label: string, before: unknown, after: unknown) => { if (String(before ?? "") && String(before ?? "") !== String(after ?? "")) changes.push(`${label} ${String(after ?? "") || "-"} (was ${String(before ?? "") || "-"})`); };
+    was("Customer", receipt.companyName, checked.companyName);
+    was("Mode", receipt.mode, input.mode);
+    was("Ref", receipt.reference || "", input.reference);
+    const moneyWas = (label: string, before: unknown, after: number) => { if (Math.abs(num(before) - after) > 0.004) changes.push(`${label} ${rupees(after)} (was ${rupees(num(before))})`); };
+    moneyWas("Gross", receipt.grossAmount, input.grossAmount);
+    moneyWas("TDS", receipt.tdsAmount, input.tdsAmount);
+    moneyWas("Deductions", receipt.otherDeductions, input.otherDeductions);
+    moneyWas("Net", receipt.netAmount, input.netAmount);
+    const [oldLines] = await db.query("SELECT `invoiceText`, `invoiceId`, `net` FROM `receipt_lines` WHERE `receiptId` = ? ORDER BY `lineNo`", [receipt.id]);
+    const sig = (list: any[]) => list.map((line) => `${line.invoiceId || line.invoiceText}|${money(num(line.net))}`).join(";");
+    if (sig(oldLines as any[]) !== sig(checked.lines)) changes.push("Invoice lines changed");
+    if (changes.length && !remark) return { error: "Enter a remark for the corrections before approving." };
+  }
+  // The remark box carries the narration (owner, 15-Dec-2026); left as the app wrote it, it is written again from the approved figures.
+  const narration = remark && remark !== clean(receipt?.narration, 1000) ? remark : fullNarration({ companyName: checked.companyName, mode: input.mode, reference: input.reference, documentNo: input.documentNo }, input.netAmount, checked.lines);
+  const kept = receipt?.receiptNo && String(receipt.firmId || "") === input.firmId ? String(receipt.receiptNo) : "";
+  const receiptNo = kept || await deps.newReceiptNo(input.firmId, input.receiptDate);
+  const now = nowIso();
+  const id = String(receipt?.id || crypto.randomUUID());
+  const values: Record<string, unknown> = {
+    receiptNo, bankAccountId: input.bankAccountId, firmId: input.firmId, firmName: checked.firmName, companyId: input.companyId, companyName: checked.companyName, receiptDate: input.receiptDate, mode: input.mode,
+    reference: input.reference || null, documentNo: input.documentNo || null, grossAmount: input.grossAmount, tdsAmount: input.tdsAmount, otherDeductions: input.otherDeductions, netAmount: input.netAmount,
+    status: "Approved", approvedBy: by, approvedAt: now, remark: remark || null, corrections: changes.join("; ") || null, narration, tallyStatus: "Pending", tallyError: null, updatedAt: now,
+    ...(receipt ? {} : { id, source: "Bank", createdBy: by, createdAt: now }),
+  };
+  const names = Object.keys(values);
+  if (receipt) await db.query(`UPDATE \`receipts\` SET ${names.map((name) => `\`${name}\` = ?`).join(", ")} WHERE \`id\` = ?`, [...Object.values(values), id]);
+  else await db.query(`INSERT INTO \`receipts\` (${names.map((name) => `\`${name}\``).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`, Object.values(values));
+  await saveLines(db, id, checked.lines);
+  await taskRemark(db, String(receipt?.taskId || ""), `Receipt ${receiptNo} (${rupees(input.netAmount)} from ${checked.companyName}) approved on its bank statement line by ${by}.${changes.length ? ` Corrected: ${changes.join("; ")}.` : ""} Now in Pending Tally Posting.`);
+  return { id, receiptNo, net: input.netAmount, summary: `${receiptNo}, ${checked.companyName}: ${allocationText(input.netAmount, checked.lines)}${changes.length ? `. Corrected: ${changes.join("; ")}` : ""}` };
+}
+
+/** Sets an approved receipt against other invoices (On Account money adjusted later). Amounts of the receipt stay. */
+export async function allocateReceipt(db: Db, id: string, lines: any[]): Promise<{ error: string } | { before: string; after: string }> {
+  const [receipt] = await receiptsWithLines(db, "`id` = ? AND `status` = 'Approved'", [id]);
+  if (!receipt) return { error: "Approved receipt not found. Refresh the page." };
+  const input = readInput({ ...receipt, lines });
+  const checked = await checkInput(db, input, id, true);
+  if ("error" in checked) return checked;
+  const over = overset(input.netAmount, checked.lines);
+  if (over) return { error: over };
+  const before = allocationText(receipt.netAmount, receipt.lines); const after = allocationText(receipt.netAmount, checked.lines);
+  if (before === after) return { error: "Nothing was changed." };
+  await saveLines(db, id, checked.lines);
+  if (clean(receipt.narration, 1000) === fullNarration(receipt, receipt.netAmount, receipt.lines)) await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [fullNarration(receipt, receipt.netAmount, checked.lines), id]);
+  await db.query("UPDATE `receipts` SET `updatedAt` = ? WHERE `id` = ?", [nowIso(), id]);
+  return { before, after };
+}
+
 const needsPick = (lines: any[]) => lines.find((line) => line.matchStatus === "Check invoice")?.invoiceText || "";
 
 export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
@@ -609,7 +696,7 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
     }
   });
 
-  // A receipt entered by hand: approved at once by the person entering it.
+  // A payment advice entered by hand: like one read by the AI, it waits for its bank line (owner, 29-Dec-2026).
   app.post("/api/receipts", async (req, res) => {
     const ctx = await guard(req, res);
     if (!ctx) return;
@@ -619,21 +706,20 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       const checked = await checkInput(ctx.db, input, "");
       if ("error" in checked) return res.status(400).json({ error: checked.error });
       const id = crypto.randomUUID();
-      const receiptNo = await deps.newReceiptNo(input.firmId, input.receiptDate);
       const now = nowIso();
       await ctx.db.query(
-        "INSERT INTO `receipts` (`id`, `bankAccountId`, `receiptNo`, `firmId`, `firmName`, `companyId`, `companyName`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `status`, `createdBy`, `createdAt`, `updatedAt`, `approvedBy`, `approvedAt`, `remark`, `tallyStatus`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', 'Approved', ?, ?, ?, ?, ?, ?, 'Pending')",
-        [id, input.bankAccountId || null, receiptNo, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
-          input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, now, who(ctx.user), now, clean(req.body?.remark, 500) || null],
+        "INSERT INTO `receipts` (`id`, `bankAccountId`, `firmId`, `firmName`, `companyId`, `companyName`, `receiptDate`, `mode`, `reference`, `documentNo`, `grossAmount`, `tdsAmount`, `otherDeductions`, `netAmount`, `source`, `status`, `createdBy`, `createdAt`, `updatedAt`, `narration`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Manual', 'Pending', ?, ?, ?, ?)",
+        [id, input.bankAccountId || null, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
+          input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, now, clean(req.body?.remark, 500) || buildNarration({ companyName: checked.companyName, mode: input.mode, reference: input.reference, documentNo: input.documentNo }, checked.lines)],
       );
       await saveLines(ctx.db, id, checked.lines);
-      return res.json({ ok: true, id, receiptNo });
+      return res.json({ ok: true, id });
     } catch (error) {
       return res.status(500).json({ error: `Unable to save the receipt: ${String((error as Error).message || "").slice(0, 200)}` });
     }
   });
 
-  // Approve (with corrections and a remark for them) or reject a receipt read by the AI.
+  // Reject a payment advice. Approval is only on the bank line (bankReceipts.ts).
   app.post("/api/receipts/:id/decision", async (req, res) => {
     const ctx = await guard(req, res);
     if (!ctx) return;
@@ -652,39 +738,7 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
         await taskRemark(ctx.db, String(receipt.taskId || ""), `Receipt of ${rupees(num(receipt.netAmount))} from ${receipt.companyName || receipt.payerText || "the customer"} rejected by ${who(ctx.user)}: ${remark}`);
         return res.json({ ok: true, status: "Rejected" });
       }
-      if (decision !== "Approve") return res.status(400).json({ error: "Decision must be Approve or Reject." });
-      const input = readInput(req.body);
-      const checked = await checkInput(ctx.db, input, String(receipt.id));
-      if ("error" in checked) return res.status(400).json({ error: checked.error });
-      // Every correction of what the AI read needs a remark (owner, 11-Dec-2026).
-      const changes: string[] = [];
-      const was = (label: string, before: unknown, after: unknown, show = (v: unknown) => String(v ?? "") || "-") => { if (String(before ?? "") !== String(after ?? "")) changes.push(`${label} ${show(after)} (was ${show(before)})`); };
-      was("Firm", receipt.firmName, checked.firmName);
-      if (String(receipt.bankAccountId || "") !== input.bankAccountId && receipt.bankAccountId) changes.push(`Bank ${checked.bankName || "-"}`);
-      was("Customer", receipt.companyName, checked.companyName);
-      was("Date", receipt.receiptDate, input.receiptDate);
-      was("Mode", receipt.mode, input.mode);
-      was("Ref", receipt.reference || "", input.reference);
-      const moneyWas = (label: string, before: unknown, after: number) => { if (Math.abs(num(before) - after) > 0.004) changes.push(`${label} ${rupees(after)} (was ${rupees(num(before))})`); };
-      moneyWas("Gross", receipt.grossAmount, input.grossAmount);
-      moneyWas("TDS", receipt.tdsAmount, input.tdsAmount);
-      moneyWas("Deductions", receipt.otherDeductions, input.otherDeductions);
-      moneyWas("Net", receipt.netAmount, input.netAmount);
-      const [oldLines] = await ctx.db.query("SELECT `invoiceText`, `invoiceId`, `net` FROM `receipt_lines` WHERE `receiptId` = ? ORDER BY `lineNo`", [receipt.id]);
-      const sig = (list: any[]) => list.map((line) => `${line.invoiceId || line.invoiceText}|${money(num(line.net))}`).join(";");
-      if (sig(oldLines as any[]) !== sig(checked.lines)) changes.push("Invoice lines changed");
-      if (changes.length && !clean(req.body?.correctionRemark, 500) && !remark) return res.status(400).json({ error: "Enter a remark for the corrections before approving." });
-      const receiptNo = String(receipt.receiptNo || "") || await deps.newReceiptNo(input.firmId, input.receiptDate);
-      await ctx.db.query(
-        "UPDATE `receipts` SET `receiptNo` = ?, `bankAccountId` = ?, `firmId` = ?, `firmName` = ?, `companyId` = ?, `companyName` = ?, `receiptDate` = ?, `mode` = ?, `reference` = ?, `documentNo` = ?, `grossAmount` = ?, `tdsAmount` = ?, `otherDeductions` = ?, `netAmount` = ?, `status` = 'Approved', `approvedBy` = ?, `approvedAt` = ?, `remark` = ?, `corrections` = ?, `tallyStatus` = 'Pending', `updatedAt` = ? WHERE `id` = ? AND `status` = 'Pending'",
-        [receiptNo, input.bankAccountId || null, input.firmId, checked.firmName, input.companyId, checked.companyName, input.receiptDate, input.mode, input.reference || null, input.documentNo || null,
-          input.grossAmount, input.tdsAmount, input.otherDeductions, input.netAmount, who(ctx.user), now, remark || null, changes.join("; ") || null, now, receipt.id],
-      );
-      await saveLines(ctx.db, String(receipt.id), checked.lines);
-      // The remark box carries the narration (owner, 15-Dec-2026): what is in it on approval goes to Tally.
-      await ctx.db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [remark || buildNarration({ ...checked, companyName: checked.companyName, mode: input.mode, reference: input.reference, documentNo: input.documentNo }, checked.lines), receipt.id]);
-      await taskRemark(ctx.db, String(receipt.taskId || ""), `Receipt ${receiptNo} (${rupees(input.netAmount)} from ${checked.companyName}) approved by ${who(ctx.user)}.${changes.length ? ` Corrected: ${changes.join("; ")}. Remark: ${remark}.` : ""} Now in Pending Tally Posting.`);
-      return res.json({ ok: true, receiptNo });
+      return res.status(400).json({ error: "Receipts are approved on their bank statement line (Bank Receipt Approval)." });
     } catch (error) {
       return res.status(500).json({ error: `Unable to save the decision: ${String((error as Error).message || "").slice(0, 200)}` });
     }
@@ -719,7 +773,7 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       const db = await routeDeps.getPool();
       if (!db) return res.status(500).json({ error: "DB connection not available" });
       await ensureReceiptSchema(db);
-      const list = await receiptsWithLines(db, "`status` = 'Approved' AND COALESCE(`tallyStatus`, 'Pending') = 'Pending'", []);
+      const list = await receiptsWithLines(db, "`status` = 'Approved' AND COALESCE(`tallyStatus`, 'Pending') = 'Pending'", []).then(async (rows) => { const ready = await routeDeps.approvedOnBank(db); return rows.filter((row) => ready.has(String(row.id))); });
       const companyIds = [...new Set(list.map((row) => String(row.companyId || "")).filter(Boolean))];
       const ledgers = new Map<string, any>();
       if (companyIds.length) {
@@ -757,6 +811,7 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       if (status === "Posted") {
         await db.query("UPDATE `receipts` SET `tallyStatus` = 'Posted', `tallyVoucherNo` = ?, `tallyVoucherId` = ?, `tallyVoucherDate` = ?, `tallyPostedAt` = ?, `tallyError` = NULL, `tallyAttempts` = `tallyAttempts` + 1, `updatedAt` = ? WHERE `id` = ?",
           [clean(req.body?.voucherNo, 100) || null, clean(req.body?.voucherId, 100) || null, clean(req.body?.voucherDate, 20) || null, now, now, id]);
+        await routeDeps.postedToTally(db, id);
       } else {
         await db.query("UPDATE `receipts` SET `tallyStatus` = 'Failed', `tallyError` = ?, `tallyAttempts` = `tallyAttempts` + 1, `updatedAt` = ? WHERE `id` = ?", [clean(req.body?.error, 2000) || "Tally refused the voucher.", now, id]);
       }

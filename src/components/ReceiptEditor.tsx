@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { Company, Firm } from "../types";
 
-// One receipt's fields and invoice lines, used in Pending Receipt Approval and New Receipt
+// One receipt's fields and invoice lines, used in Bank Receipt Approval and New Receipt
 // (owner, 11-Dec-2026). Invoice lines are matched by the customer's Tally Invoice No. only.
 
 export const RECEIPT_MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Other"];
@@ -104,14 +104,9 @@ function receiptFields(draft: ReceiptDraft, onChange: (next: ReceiptDraft) => vo
   ];
 }
 
-/** The receipt's fields as table cells, for the Pending Receipt Approval table. */
-export function ReceiptFieldCells({ draft, onChange, firms, companies, cellClass }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[]; cellClass: string }) {
-  const { banks, firmBanks } = useReceiptOptions(draft);
-  return <>{receiptFields(draft, onChange, firms, companies, banks, firmBanks).map((field, index) => <td key={index} className={cellClass}>{field}</td>)}</>;
-}
-
 /** The invoice lines of a receipt, with "+ Invoice line". */
-export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; hideAdd?: boolean }) {
+export const onAccountOf = (draft: Pick<ReceiptDraft, "netAmount" | "lines">) => Math.round((Number(draft.netAmount || 0) - draft.lines.reduce((sum, line) => sum + (line.invoiceId || Number(line.net || 0) < 0 ? Number(line.net || 0) : 0), 0)) * 100) / 100;
+export function ReceiptLines({ draft, onChange, hideAdd = false, onAccount = false }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; hideAdd?: boolean; onAccount?: boolean }) {
   const { invoices } = useReceiptOptions(draft);
   const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });
   const setLine = (index: number, patch: Partial<ReceiptLine>) => set({ lines: draft.lines.map((line, at) => (at === index ? { ...line, ...patch } : line)) });
@@ -131,7 +126,11 @@ export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: Rece
                 <tr key={index}>
                   <td className="border border-slate-400 p-0.5"><input value={line.invoiceText} onChange={(event) => setLine(index, { invoiceText: event.target.value })} className="h-7 w-full min-w-0 rounded border border-slate-500 bg-yellow-50 px-1" /></td>
                   <td className="border border-slate-400 p-0.5">
-                    <select value={line.invoiceId} onChange={(event) => { const picked = invoices.find((row) => row.id === event.target.value); setLine(index, { invoiceId: event.target.value, tallyInvNo: picked?.tallyInvNo || "", matchStatus: picked ? "Matched" : "" }); }} className={`h-7 w-full min-w-0 truncate rounded border px-1 ${line.invoiceId ? "border-slate-500 bg-yellow-50" : "border-red-600 bg-red-50"}`}>
+                    <select value={line.invoiceId} onChange={(event) => { const picked = invoices.find((row) => row.id === event.target.value); 
+                      // Money on account: an empty line takes what is still open, up to the invoice's total.
+                      const open = onAccountOf(draft);
+                      const fill = onAccount && picked && !Number(line.net || 0) && !Number(line.amount || 0) && open > 0 ? String(Math.min(open, Number(picked.total) || open)) : "";
+                      setLine(index, { invoiceId: event.target.value, tallyInvNo: picked?.tallyInvNo || "", matchStatus: picked ? "Matched" : "", ...(fill ? { invoiceText: line.invoiceText || picked!.tallyInvNo, amount: fill, net: fill } : {}) }); }} className={`h-7 w-full min-w-0 truncate rounded border px-1 ${line.invoiceId ? "border-slate-500 bg-yellow-50" : "border-red-600 bg-red-50"}`}>
                       <option value="">{line.matchStatus === "Check invoice" ? "Fits several: pick" : "Not found: pick"}</option>
                       {line.invoiceId && !invoices.some((row) => row.id === line.invoiceId) ? <option value={line.invoiceId}>{line.tallyInvNo || line.invoiceId}</option> : null}
                       {invoices.map((row) => <option key={row.id} value={row.id}>{row.tallyInvNo} · {row.tallyInvDate || row.date} · {rupees(row.total)}</option>)}
@@ -156,24 +155,25 @@ export function ReceiptLines({ draft, onChange, hideAdd = false }: { draft: Rece
       ) : null}
       {!hideAdd || (draft.lines.length && Math.abs(gap) > 1) ? <div className="flex flex-wrap items-center gap-3 text-[11px]">
         {hideAdd ? null : <button type="button" onClick={() => set({ lines: [...draft.lines, emptyLine()] })} className="font-bold text-indigo-700 underline">+ Invoice line</button>}
-        {draft.lines.length && Math.abs(gap) > 1 ? <span className="font-bold text-amber-700">Lines {rupees(linesNet)} ≠ net</span> : null}
+        {onAccount ? <span className={`font-bold ${onAccountOf(draft) < -1 ? "text-red-700" : "text-black"}`}>{onAccountOf(draft) < -1 ? `Invoices are ${rupees(-onAccountOf(draft))} more than the net` : `On Account ${rupees(Math.max(0, onAccountOf(draft)))}`}</span> : null}
+        {!onAccount && draft.lines.length && Math.abs(gap) > 1 ? <span className="font-bold text-amber-700">Lines {rupees(linesNet)} ≠ net</span> : null}
       </div> : null}
     </div>
   );
 }
 
-/** The receipt as a form (New Receipt in the AI Receipts Register). */
-export function ReceiptEditor({ draft, onChange, firms, companies }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
+/** The receipt as a form (New Receipt in the AI Receipts Register, and Bank Receipt Approval, which hides what the bank line gives). */
+export function ReceiptEditor({ draft, onChange, firms, companies, hide = [], onAccount = false }: { hide?: string[]; onAccount?: boolean; draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
   const { banks, firmBanks } = useReceiptOptions(draft);
   const fields = receiptFields(draft, onChange, firms, companies, banks, firmBanks);
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-x-1.5 gap-y-1.5">
-        {RECEIPT_FIELD_HEADS.map(([text, width], index) => (
+        {RECEIPT_FIELD_HEADS.map(([text, width], index) => hide.includes(text) ? null : (
           <label key={text} style={{ width }} className="flex min-w-0 shrink-0 flex-col gap-0.5"><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{fields[index]}</label>
         ))}
       </div>
-      <ReceiptLines draft={draft} onChange={onChange} />
+      <ReceiptLines draft={draft} onChange={onChange} onAccount={onAccount} />
     </div>
   );
 }

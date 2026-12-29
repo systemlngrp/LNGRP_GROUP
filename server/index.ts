@@ -23,6 +23,7 @@ import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkRea
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { canUseReceipts, registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
 import { registerBankMaster } from "./bankMaster.js";
+import { approvedOnBank, postedToTally, registerBankReceipts } from "./bankReceipts.js";
 import { registerBankStatements, startBankStatementMails } from "./bankStatements.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
 import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
@@ -27655,7 +27656,7 @@ setAiReceiptDeps({
     return generateFirmDocumentNo(db, firmId, "RCPT", date);
   },
 });
-registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard });
+registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard, approvedOnBank, postedToTally });
 // Bank Master (owner, 11-Dec-2026), in the Receipts section.
 registerBankMaster(app, { getPool, getRequestUser, canSee: canUseReceipts });
 // Bank Statements (owner, 28-Dec-2026): daily statements uploaded, checked and saved line by line.
@@ -27676,6 +27677,8 @@ const bankStatementDeps = {
   },
 };
 registerBankStatements(app, bankStatementDeps);
+// Bank Receipt Approval (owner, 29-Dec-2026): receipts are approved on their bank statement line.
+registerBankReceipts(app, { getPool, getRequestUser });
 // Statements that come by email are read and saved by themselves when everything matches.
 if (BANK_STATEMENT_MAILS_ENABLED) startBankStatementMails(bankStatementDeps, BANK_STATEMENT_MAILS_FROM);
 registerAiKnowledge(app, { getPool, getRequestUser });

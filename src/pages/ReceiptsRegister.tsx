@@ -9,7 +9,7 @@ import type { Company, Firm } from "../types";
 
 // AI Receipts Register (owner, 11-Dec-2026): money received from customers, approved receipts
 // (read by AI or entered by hand) with their invoice lines and Tally status. New Receipt enters a
-// payment by hand (approved at once).
+// payment advice by hand. All are approved on their bank statement line (owner, 29-Dec-2026).
 
 export function ReceiptsRegister() {
   const [companies] = useData<Company>("companies", [], { firmScope: "all" });
@@ -82,7 +82,7 @@ export function ReceiptsRegister() {
       const response = await fetch("/api/receipts", { method: "POST", headers: authHeaders(true), body: JSON.stringify({ ...payloadOf(creating), remark: newRemark }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || "Unable to save the receipt.");
-      setMessage(`Receipt ${body.receiptNo} saved; it is now in Pending Tally Posting.`);
+      setMessage("Payment saved. It is approved on its bank statement line, in Bank Receipt Approval.");
       setCreating(null);
       setNewRemark("");
       void load();
@@ -120,11 +120,11 @@ export function ReceiptsRegister() {
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search receipt, customer, UTR, invoice" className="h-9 w-64 rounded border-2 border-black bg-white px-2 text-xs" />
-        <select value={status} onChange={(event) => setStatus(event.target.value)} className={select} aria-label="Status"><option value="Approved">Approved</option><option value="Rejected">Rejected</option><option value="All">All</option></select>
+        <select value={status} onChange={(event) => setStatus(event.target.value)} className={select} aria-label="Status"><option value="Approved">Approved</option><option value="Pending">Not approved yet</option><option value="Rejected">Rejected</option><option value="All">All</option></select>
         <select value={firmId} onChange={(event) => setFirmId(event.target.value)} className={select} aria-label="Firm"><option value="">All firms</option>{firms.map((firm) => <option key={firm.id} value={firm.id}>{firm.firmName}</option>)}</select>
         <select value={companyId} onChange={(event) => setCompanyId(event.target.value)} className={`${select} max-w-[220px]`} aria-label="Customer"><option value="">All customers</option>{customerOptions.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>
         <select value={mode} onChange={(event) => setMode(event.target.value)} className={select} aria-label="Mode"><option value="">All modes</option>{RECEIPT_MODES.map((value) => <option key={value}>{value}</option>)}</select>
-        <select value={source} onChange={(event) => setSource(event.target.value)} className={select} aria-label="Source"><option value="">All sources</option>{["Email", "WhatsApp", "Manual"].map((value) => <option key={value}>{value}</option>)}</select>
+        <select value={source} onChange={(event) => setSource(event.target.value)} className={select} aria-label="Source"><option value="">All sources</option>{["Email", "WhatsApp", "Manual", "Bank"].map((value) => <option key={value}>{value}</option>)}</select>
         <select value={tally} onChange={(event) => setTally(event.target.value)} className={select} aria-label="Tally"><option value="">Tally: all</option>{["Pending", "Posted", "Failed"].map((value) => <option key={value}>{value}</option>)}</select>
         <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className={select} aria-label="From date" />
         <input type="date" value={to} onChange={(event) => setTo(event.target.value)} className={select} aria-label="To date" />
