@@ -12673,6 +12673,8 @@ async function initDb(retries = 5) {
                 // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
                 { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
                 // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.
+                { table: "php_item_master", column: "createdBy", type: "VARCHAR(255)" },
+                { table: "plate_item_master", column: "createdBy", type: "VARCHAR(255)" },
                 ...["php_item_master", "plate_item_master"].flatMap((table) => ["item9001", "item9002", "item9003", "item9004"].map((column) => ({ table, column, type: "VARCHAR(40)" }))),
                 { table: "truck_categories", column: "name", type: "VARCHAR(255) NOT NULL" },
                 { table: "truck_categories", column: "description", type: "VARCHAR(500)" },
