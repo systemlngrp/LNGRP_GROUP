@@ -13,7 +13,7 @@ import { BUTTON, dmy, INPUT, NUM, TD, TH } from "./BankStatements";
 
 type Receipt = ReceiptRow & { onAccount: number; creditNotePending: number };
 type Option = { id: string; companyName: string; date: string; reference: string; net: number; suggested: boolean };
-type Line = { id: number; bankAccountId: string; firmId: string; txnDate: string; credit: number; chequeNo: string | null; narration: string | null; reference: string | null; txnType: string | null; approvedBy: string | null; receipts: Receipt[]; open: number; options: Option[] };
+type Line = { id: number; bankAccountId: string; firmId: string; txnDate: string; credit: number; chequeNo: string | null; narration: string | null; reference: string | null; txnType: string | null; approvedBy: string | null; tallyStatus: string; tallyVoucherNo: string | null; tallyNote: string | null; tallyBy: string | null; tallyAt: string | null; receipts: Receipt[]; open: number; options: Option[] };
 type Account = { id: string; firmId: string; firmName: string; bankName: string; masked: string };
 type LogRow = { at: string; byName: string | null; what: string; detail: string | null };
 
@@ -68,7 +68,7 @@ function ReceiptSummary({ receipt }: { receipt: Receipt }) {
   );
 }
 
-function useLines(status: "Pending" | "Approved", setError: (text: string) => void) {
+function useLines(status: "Pending" | "Approved", setError: (text: string) => void, tally = "") {
   const [lines, setLines] = useState<Line[]>([]);
   const [totals, setTotals] = useState({ total: 0, credit: 0, pageSize: 50 });
   const [filter, setFilter] = useState({ accountId: "", from: "", to: "", search: "" });
@@ -84,10 +84,10 @@ function useLines(status: "Pending" | "Approved", setError: (text: string) => vo
     const mine = ++request.current;
     setLoading(true);
     try {
-      const body = await api(`lines?${new URLSearchParams({ ...filter, status, page: String(page) })}`);
+      const body = await api(`lines?${new URLSearchParams({ ...filter, status, tally, page: String(page) })}`);
       if (mine === request.current) { setLines(body.lines || []); setTotals({ total: body.total, credit: body.credit, pageSize: body.pageSize }); }
     } catch (err) { if (mine === request.current) setError((err as Error).message); } finally { if (mine === request.current) setLoading(false); }
-  }, [filter, page, status]);
+  }, [filter, page, status, tally]);
   useEffect(() => { if (ready) void load(); }, [load, ready]);
   const set = (patch: Partial<typeof filter>) => { setFilter((current) => ({ ...current, ...patch })); setPage(1); };
   return { lines, totals, filter, set, typed, setTyped, page, setPage, loading, load };
@@ -254,6 +254,7 @@ function OnAccount({ names, notes = false }: { names: ReturnType<typeof useNames
               <tr><td className={`${TD} font-bold`}>{row.receiptNo || "-"}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.receiptDate)}</td><td className={`${TD} font-bold`}>{row.companyName}</td><td className={`${TD} font-bold`}>{names.firmOf(row.firmId)}</td><td className={TD}>{row.bankAccountId ? names.bankOf(row.bankAccountId) : "-"}</td><td className={`${TD} break-all`}>{row.reference || "-"}</td><td className={NUM}>{rupees(row.netAmount)}</td><td className={`${NUM} font-bold`}>{rupees(amountOf(row))}</td><td className={TD}><button type="button" onClick={() => open(row)} className={`${BUTTON} ${openId === row.id ? "bg-white text-black" : "bg-emerald-600 text-white"}`}>{openId === row.id ? "Close" : notes ? "Set credit note" : "Set invoices"}</button></td></tr>
               {openId === row.id && draft ? <tr><td colSpan={9} className="space-y-2 border border-black bg-emerald-50/40 p-2 text-black">
                 <ReceiptLines draft={draft} onChange={setDraft} onAccount receiptId={row.id} />
+                {row.tallyStatus === "Posted" ? <div className="font-bold text-red-700">This receipt is already in Tally{row.tallyVoucherNo ? ` (voucher ${row.tallyVoucherNo})` : ""}. Saving here does not change Tally: set it against the invoices there too.</div> : null}
                 <div className="flex flex-wrap gap-2"><input value={remark} onChange={(event) => setRemark(event.target.value)} maxLength={300} placeholder="Remark (optional)" className={`${INPUT} w-72 max-w-full`} /><button type="button" disabled={busy} onClick={() => void save(row)} className={`${BUTTON} bg-emerald-600 text-white`}>Save</button></div>
                 <History query={`receiptId=${encodeURIComponent(row.id)}`} />
               </td></tr> : null}
@@ -292,27 +293,67 @@ export function BankCreditNotePending() {
   return <div className="space-y-3"><Title>Credit Note Pending</Title><OnAccount names={names} notes /></div>;
 }
 
+/** Approved lines on their way to Tally, and in the second tab those the script leaves alone. */
 export function BankPendingTally() {
   const names = useNames();
+  const [tab, setTab] = useState<"" | "off">("");
+  const tabs = ([["", "To post"], ["off", "Not to post"]] as const).map(([key, label]) => <button key={label} type="button" onClick={() => setTab(key)} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>);
+  return <div className="space-y-3"><Title>Pending Tally Posting</Title><TallyLines key={tab} off={tab === "off"} names={names} tabs={tabs} /></div>;
+}
+
+const TALLY_COLOUR: Record<string, string> = { Failed: "text-red-700", "Possible duplicate": "text-red-700" };
+function TallyLines({ off, names, tabs }: { off: boolean; names: ReturnType<typeof useNames>; tabs: React.ReactNode }) {
   const [error, setError] = useState(""); const [message, setMessage] = useState("");
-  const list = useLines("Approved", setError);
-  const back = async (line: Line) => {
-    const reason = window.prompt(`Send ${rupees(line.credit)} of ${dmy(line.txnDate)} back to Bank Receipt Approval? Write the reason:`);
-    if (!reason?.trim()) return;
-    setError(""); setMessage("");
-    try { await api(`lines/${line.id}/send-back`, "POST", { reason }); setMessage("Sent back to Bank Receipt Approval."); await list.load(); } catch (err) { setError((err as Error).message); }
+  const [ticked, setTicked] = useState<number[]>([]);
+  const [asking, setAsking] = useState(false); const [reason, setReason] = useState("Already entered by hand"); const [voucherNo, setVoucherNo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const list = useLines("Approved", setError, off ? "off" : "");
+  // Only what is on the screen can be ticked.
+  useEffect(() => { setTicked((ids) => ids.filter((id) => list.lines.some((line) => line.id === id && line.tallyStatus !== "Posting"))); }, [list.lines]);
+  const run = async (work: () => Promise<unknown>, done: string) => { setBusy(true); setError(""); setMessage(""); try { await work(); setMessage(done); await list.load(); } catch (err) { setError((err as Error).message); } finally { setBusy(false); } };
+  const back = (line: Line) => {
+    const why = window.prompt(`Send ${rupees(line.credit)} of ${dmy(line.txnDate)} back to Bank Receipt Approval? Write the reason:`);
+    if (why?.trim()) void run(() => api(`lines/${line.id}/send-back`, "POST", { reason: why }), "Sent back to Bank Receipt Approval.");
   };
+  const again = (line: Line) => {
+    const anyway = ["Possible duplicate", "Already in Tally"].includes(line.tallyStatus);
+    if (anyway && !window.confirm(`Have you checked in Tally that ${rupees(line.credit)} of ${dmy(line.txnDate)} is not entered there? It will be posted without the duplicate check.`)) return;
+    void run(() => api(`lines/${line.id}/post-again`, "POST", { anyway }), "It will be posted in the next round of the Tally script.");
+  };
+  const mark = () => run(async () => { await api("dont-post", "POST", { lineIds: ticked, reason, voucherNo: ticked.length === 1 ? voucherNo : "" }); setTicked([]); setAsking(false); setVoucherNo(""); }, "Marked. The Tally script will leave them alone. See the tab Not to post.");
+  const open = list.lines.filter((line) => line.tallyStatus !== "Posting");
+  const all = open.length > 0 && open.every((line) => ticked.includes(line.id));
+  const againLabel = (status: string) => (status === "Failed" ? "Try again" : status === "Not to post" ? "Put back" : ["Possible duplicate", "Already in Tally"].includes(status) ? "Post anyway" : "");
+  const heads = ["Date", "Firm", "Bank", "Narration", "Cheque or UTR No.", "Reference"];
+  const columns = heads.length + 5 + (off ? 0 : 1);
   return (
     <div className="space-y-3">
-      <Title>Pending Tally Posting</Title>
       <Message error={error} message={message} />
-      <Filters list={list} names={names} />
+      <Filters list={list} names={names} lead={tabs} />
+      {ticked.length ? (
+        <div className="flex flex-wrap items-end gap-2 rounded border-2 border-black bg-white p-2 text-xs text-black">
+          <b className="self-center">{ticked.length} ticked</b>
+          {asking ? <>
+            <label className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5"><span className="text-[10px] font-black uppercase">Reason</span><input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} className={INPUT} /></label>
+            {ticked.length === 1 ? <label className="flex flex-col gap-0.5"><span className="text-[10px] font-black uppercase">Tally voucher no. (optional)</span><input value={voucherNo} onChange={(event) => setVoucherNo(event.target.value)} maxLength={100} className={`${INPUT} w-40`} /></label> : null}
+            <button type="button" disabled={busy || !reason.trim()} onClick={() => void mark()} className={`${BUTTON} bg-emerald-600 text-white`}>Save</button>
+            <button type="button" onClick={() => setAsking(false)} className={`${BUTTON} bg-white text-black`}>Cancel</button>
+          </> : <button type="button" onClick={() => setAsking(true)} className={`${BUTTON} bg-white text-black`}>Don't post to Tally</button>}
+        </div>
+      ) : null}
       <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[960px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Firm", "Bank", "Narration", "Reference"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Receipt</th><th className={TH}>Approved by</th><th className={TH}>Action</th></tr></thead>
+        <table className="w-full min-w-[1040px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{off ? null : <th className={TH}><input type="checkbox" aria-label="Tick all" checked={all} onChange={() => setTicked(all ? [] : open.map((line) => line.id))} /></th>}{heads.map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Receipt</th><th className={TH}>Approved by</th><th className={TH}>Tally</th><th className={TH}>Action</th></tr></thead>
           <tbody>
-            {list.loading && !list.lines.length ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!list.loading && !list.lines.length ? <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">Nothing waiting for Tally.</td></tr> : null}
-            {list.lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={`${TD} font-bold`}>{names.firmOf(line.firmId)}</td><td className={TD}>{names.bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}{line.chequeNo ? <div>{line.chequeNo}</div> : null}</td><td className={TD}>{line.reference}</td><td className={`${NUM} font-bold`}>{rupees(line.credit)}</td><td className={TD}><div className="space-y-1">{line.receipts.map((receipt) => <React.Fragment key={receipt.id}><ReceiptSummary receipt={receipt} />{receipt.tallyError ? <div className="font-bold text-red-700">{receipt.tallyError}</div> : null}</React.Fragment>)}</div></td><td className={TD}>{line.approvedBy}<History query={`lineId=${line.id}`} /></td><td className={TD}><button type="button" onClick={() => void back(line)} className={`${BUTTON} bg-white text-black`}>Send back</button></td></tr>)}
+            {list.loading && !list.lines.length ? <tr><td colSpan={columns} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!list.loading && !list.lines.length ? <tr><td colSpan={columns} className="h-16 text-center font-semibold text-black">{off ? "Nothing is marked." : "Nothing waiting for Tally."}</td></tr> : null}
+            {list.lines.map((line) => <tr key={line.id}>
+              {off ? null : <td className={TD}><input type="checkbox" aria-label="Tick this line" disabled={line.tallyStatus === "Posting"} checked={ticked.includes(line.id)} onChange={() => setTicked((ids) => (ids.includes(line.id) ? ids.filter((id) => id !== line.id) : [...ids, line.id]))} /></td>}
+              <td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={`${TD} font-bold`}>{names.firmOf(line.firmId)}</td><td className={TD}>{names.bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.reference}</td><td className={`${NUM} font-bold`}>{rupees(line.credit)}</td>
+              <td className={TD}><div className="space-y-1">{line.receipts.map((receipt) => <React.Fragment key={receipt.id}><ReceiptSummary receipt={receipt} /></React.Fragment>)}</div></td>
+              <td className={TD}>{line.approvedBy}<History query={`lineId=${line.id}`} /></td>
+              <td className={`${TD} max-w-xs break-words`}><div className={`font-bold ${TALLY_COLOUR[line.tallyStatus] || ""}`}>{line.tallyStatus === "Posting" ? "Posting now" : line.tallyStatus}</div>{line.tallyNote ? <div>{line.tallyNote}</div> : null}{line.tallyVoucherNo ? <div>Voucher {line.tallyVoucherNo}</div> : null}{off && line.tallyAt ? <div>{line.tallyBy}, {when(line.tallyAt)}</div> : null}</td>
+              <td className={TD}><div className="flex flex-col items-start gap-1">{againLabel(line.tallyStatus) ? <button type="button" disabled={busy} onClick={() => again(line)} className={`${BUTTON} bg-emerald-600 text-white`}>{againLabel(line.tallyStatus)}</button> : null}{off || line.tallyStatus === "Posting" ? null : <button type="button" disabled={busy} onClick={() => back(line)} className={`${BUTTON} bg-white text-black`}>Send back</button>}</div></td>
+            </tr>)}
           </tbody></table>
       </div>
       <Pager list={list} />

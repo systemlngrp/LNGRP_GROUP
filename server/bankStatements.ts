@@ -73,9 +73,9 @@ export function ensureStatementSchema(db: Conn) {
         \`credit\` DECIMAL(18,2) NOT NULL, \`balance\` DECIMAL(18,2) NULL,
         \`reference\` VARCHAR(255) NULL, \`txnType\` VARCHAR(20) NULL, \`partyName\` VARCHAR(255) NULL, \`matchedWith\` VARCHAR(100) NULL,
         \`matchStatus\` VARCHAR(20) NOT NULL DEFAULT 'Unmatched', \`tallyStatus\` VARCHAR(20) NOT NULL DEFAULT 'Pending', \`tallyVoucherNo\` VARCHAR(100) NULL,
+        \`tallyNote\` VARCHAR(1000) NULL, \`tallyBy\` VARCHAR(255) NULL, \`tallyAt\` VARCHAR(40) NULL, \`tallyAnyway\` TINYINT NOT NULL DEFAULT 0,
         \`approvalStatus\` VARCHAR(12) NOT NULL DEFAULT 'Pending', \`approvedBy\` VARCHAR(255) NULL, \`approvedAt\` VARCHAR(40) NULL,
         \`createdAt\` VARCHAR(40) NULL, \`updatedBy\` VARCHAR(255) NULL, \`updatedAt\` VARCHAR(40) NULL,
-       
         KEY \`idx_bsl_order\` (\`bankAccountId\`, \`txnDate\`, \`daySeq\`), KEY \`idx_bsl_upload\` (\`uploadId\`)
       ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_statement_layouts\` (

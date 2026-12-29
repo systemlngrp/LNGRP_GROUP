@@ -125,7 +125,7 @@ export function ReceiptsRegister() {
         <select value={companyId} onChange={(event) => setCompanyId(event.target.value)} className={`${select} max-w-[220px]`} aria-label="Customer"><option value="">All customers</option>{customerOptions.map((company) => <option key={company.id} value={company.id}>{company.name}</option>)}</select>
         <select value={mode} onChange={(event) => setMode(event.target.value)} className={select} aria-label="Mode"><option value="">All modes</option>{RECEIPT_MODES.map((value) => <option key={value}>{value}</option>)}</select>
         <select value={source} onChange={(event) => setSource(event.target.value)} className={select} aria-label="Source"><option value="">All sources</option>{["Email", "WhatsApp", "Manual", "Bank"].map((value) => <option key={value}>{value}</option>)}</select>
-        <select value={tally} onChange={(event) => setTally(event.target.value)} className={select} aria-label="Tally"><option value="">Tally: all</option>{["Pending", "Posted", "Failed"].map((value) => <option key={value}>{value}</option>)}</select>
+        <select value={tally} onChange={(event) => setTally(event.target.value)} className={select} aria-label="Tally"><option value="">Tally: all</option>{["Pending", "Posted", "Failed", "Possible duplicate", "Already in Tally", "Not to post"].map((value) => <option key={value}>{value}</option>)}</select>
         <input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className={select} aria-label="From date" />
         <input type="date" value={to} onChange={(event) => setTo(event.target.value)} className={select} aria-label="To date" />
       </div>

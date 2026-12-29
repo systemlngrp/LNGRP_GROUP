@@ -21,7 +21,7 @@ import type express from "express";
 import { AI_RECEIPTS_ENABLED, AI_RECEIPTS_FROM } from "./config.js";
 import { gstSiblings, loadCompanies, matchCompany, normalizeParty, type CompanyRow } from "./aiOrders.js";
 import { linkedAmount, linkSure, loadCreditNotes, notesJson, notesProblem, pendingAmount, readNotes, type LineNotes } from "./creditNotes.js";
-import { accountFromAdvice, loadBankAccounts, loadTdsLedgers, maskAccountNo } from "./bankMaster.js";
+import { accountFromAdvice, loadBankAccounts, maskAccountNo } from "./bankMaster.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
 type Part = { text: string } | { inlineData: { mimeType: string; data: string } };
@@ -518,9 +518,7 @@ type RouteDeps = {
   getRequestUser: (req: express.Request) => Promise<User | null>;
   tallyGuard: express.RequestHandler;
   /** Receipts approved on their bank line: only these go to Tally. */
-  approvedOnBank: (db: Db) => Promise<Set<string>>;
   /** A receipt was posted to Tally: its bank line follows. */
-  postedToTally: (db: Db, receiptId: string) => Promise<void>;
 };
 
 const fieldsOf = (row: any) => ({
@@ -708,6 +706,25 @@ export async function allocateReceipt(db: Db, id: string, lines: any[]): Promise
 
 const needsPick = (lines: any[]) => lines.find((line) => line.matchStatus === "Check invoice")?.invoiceText || "";
 
+/** What the Tally script needs to post these receipts (see TallyCodes/receipt and server/bankReceipts.ts). */
+export async function receiptsForTally(db: Db, ids: string[]): Promise<Map<string, any>> {
+  if (!ids.length) return new Map();
+  const list = await receiptsWithLines(db, "`id` IN (?) AND `status` = 'Approved'", [ids]);
+  const companyIds = [...new Set(list.map((row) => String(row.companyId || "")).filter(Boolean))];
+  const ledgers = new Map<string, any>();
+  if (companyIds.length) {
+    const [rows] = await db.query("SELECT * FROM `companies` WHERE `id` IN (?)", [companyIds]);
+    for (const row of rows as any[]) ledgers.set(String(row.id), { name: row.name, tallyLedgerName: row.tallyLedgerName || row.tallyName || row.name });
+  }
+  return new Map(list.map((row) => [String(row.id), {
+    id: row.id, receiptNo: row.receiptNo, mode: row.mode || "", reference: row.reference || "",
+    customer: ledgers.get(String(row.companyId)) || { name: row.companyName || "", tallyLedgerName: "" },
+    tdsAmount: row.tdsAmount, netAmount: row.netAmount, narration: String(row.narration || "").trim() || [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
+    // Credit notes are in Tally already: never posted again. The rest of a deduction has no credit note.
+    bills: row.lines.filter((line: any) => line.tallyInvNo).map((line: any) => ({ tallyInvNo: line.tallyInvNo, tds: line.tds, net: line.net, deductionReason: line.deductionReason || "", creditNotes: readNotes(line.creditNotes).items.filter((item) => item.key).map((item) => ({ creditNoteNo: item.no, amount: item.amount })), deductionWithoutCreditNote: money(line.deductions - linkedAmount(readNotes(line.creditNotes))) })),
+  }]));
+}
+
 export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
   const guard = async (req: express.Request, res: express.Response) => {
     const user = await routeDeps.getRequestUser(req).catch(() => null);
@@ -823,69 +840,5 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
     await ctx.db.query("UPDATE `receipts` SET `status` = 'Rejected', `remark` = 'Read again by the AI', `updatedAt` = ? WHERE `id` IN (?)", [nowIso(), ids]);
     await ctx.db.query("DELETE FROM `ai_receipt_jobs` WHERE `mailId` = ?", [receipt.mailId]);
     return res.json({ ok: true, rejected: ids.length });
-  });
-
-  // A receipt that failed in Tally is sent again.
-  app.post("/api/receipts/:id/tally-retry", async (req, res) => {
-    const ctx = await guard(req, res);
-    if (!ctx) return;
-    await ctx.db.query("UPDATE `receipts` SET `tallyStatus` = 'Pending', `tallyError` = NULL, `updatedAt` = ? WHERE `id` = ? AND `status` = 'Approved' AND `tallyStatus` = 'Failed'", [nowIso(), String(req.params.id || "")]);
-    return res.json({ ok: true });
-  });
-
-  // ---- link for the Tally script on the office PC (same secret as the invoice sync) ----
-  app.get("/api/tally-sync/pending-receipts", routeDeps.tallyGuard, async (_req, res) => {
-    try {
-      const db = await routeDeps.getPool();
-      if (!db) return res.status(500).json({ error: "DB connection not available" });
-      await ensureReceiptSchema(db);
-      const list = await receiptsWithLines(db, "`status` = 'Approved' AND COALESCE(`tallyStatus`, 'Pending') = 'Pending'", []).then(async (rows) => { const ready = await routeDeps.approvedOnBank(db); return rows.filter((row) => ready.has(String(row.id))); });
-      const companyIds = [...new Set(list.map((row) => String(row.companyId || "")).filter(Boolean))];
-      const ledgers = new Map<string, any>();
-      if (companyIds.length) {
-        const [rows] = await db.query("SELECT * FROM `companies` WHERE `id` IN (?)", [companyIds]);
-        for (const row of rows as any[]) ledgers.set(String(row.id), { name: row.name, tallyLedgerName: row.tallyLedgerName || row.tallyName || row.name, gstNo: row.gstNo || "" });
-      }
-      const accounts = new Map((await loadBankAccounts(db)).map((account) => [account.id, account]));
-      const tdsLedgers = await loadTdsLedgers(db);
-      return res.json(list.map((row) => ({
-        bank: accounts.get(String(row.bankAccountId || "")) ? { id: row.bankAccountId, tallyLedger: accounts.get(String(row.bankAccountId))!.tallyLedger, bankName: accounts.get(String(row.bankAccountId))!.bankName, accountNo: maskAccountNo(accounts.get(String(row.bankAccountId))!.accountNo) } : null,
-        tdsLedger: tdsLedgers.get(String(row.firmId || "")) || "",
-        id: row.id, receiptNo: row.receiptNo, firmId: row.firmId, firmName: row.firmName, receiptDate: row.receiptDate, mode: row.mode, reference: row.reference, documentNo: row.documentNo,
-        customer: { id: row.companyId, ...(ledgers.get(String(row.companyId)) || { name: row.companyName }) },
-        grossAmount: row.grossAmount, tdsAmount: row.tdsAmount, otherDeductions: row.otherDeductions, netAmount: row.netAmount, narration: String(row.narration || "").trim() || [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
-        bills: row.lines.filter((line: any) => line.tallyInvNo).map((line: any) => ({ tallyInvNo: line.tallyInvNo, invoiceDate: line.invoiceDate, amount: line.amount, tds: line.tds, deductions: line.deductions, deductionReason: line.deductionReason || "", net: line.net,
-          // Already in Tally: only set against the bill, never posted again. The rest of the deduction has no credit note.
-          creditNotes: readNotes(line.creditNotes).items.filter((item) => item.key).map((item) => ({ firm: item.key.split("|")[0], creditNoteNo: item.no, amount: item.amount })), deductionWithoutCreditNote: money(line.deductions - linkedAmount(readNotes(line.creditNotes))) })),
-        unmatchedLines: row.lines.filter((line: any) => !line.tallyInvNo).map((line: any) => ({ invoiceText: line.invoiceText, net: line.net, note: line.note })),
-      })));
-    } catch (error) {
-      return res.status(500).json({ error: (error as Error).message });
-    }
-  });
-
-  app.post("/api/tally-sync/receipts/:id/status", routeDeps.tallyGuard, async (req, res) => {
-    try {
-      const db = await routeDeps.getPool();
-      if (!db) return res.status(500).json({ error: "DB connection not available" });
-      await ensureReceiptSchema(db);
-      const status = String(req.body?.status || "");
-      if (status !== "Posted" && status !== "Failed") return res.status(400).json({ error: "status must be Posted or Failed." });
-      const id = String(req.params.id || "");
-      const [rows] = await db.query("SELECT `id`, `taskId`, `receiptNo` FROM `receipts` WHERE `id` = ? AND `status` = 'Approved' LIMIT 1", [id]);
-      const receipt = (rows as any[])[0];
-      if (!receipt) return res.status(404).json({ error: "Approved receipt not found." });
-      const now = nowIso();
-      if (status === "Posted") {
-        await db.query("UPDATE `receipts` SET `tallyStatus` = 'Posted', `tallyVoucherNo` = ?, `tallyVoucherId` = ?, `tallyVoucherDate` = ?, `tallyPostedAt` = ?, `tallyError` = NULL, `tallyAttempts` = `tallyAttempts` + 1, `updatedAt` = ? WHERE `id` = ?",
-          [clean(req.body?.voucherNo, 100) || null, clean(req.body?.voucherId, 100) || null, clean(req.body?.voucherDate, 20) || null, now, now, id]);
-        await routeDeps.postedToTally(db, id);
-      } else {
-        await db.query("UPDATE `receipts` SET `tallyStatus` = 'Failed', `tallyError` = ?, `tallyAttempts` = `tallyAttempts` + 1, `updatedAt` = ? WHERE `id` = ?", [clean(req.body?.error, 2000) || "Tally refused the voucher.", now, id]);
-      }
-      return res.json({ ok: true });
-    } catch (error) {
-      return res.status(500).json({ error: (error as Error).message });
-    }
   });
 }

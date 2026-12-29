@@ -14,9 +14,9 @@
  */
 import type express from "express";
 import type mysql from "mysql2/promise";
-import { allocateReceipt, approveOnBankLine, ensureReceiptSchema, linkLateCreditNotes, onAccountOf, receiptsWithLines } from "./aiReceipts.js";
+import { allocateReceipt, approveOnBankLine, ensureReceiptSchema, linkLateCreditNotes, onAccountOf, receiptsForTally, receiptsWithLines } from "./aiReceipts.js";
 import { pendingAmount } from "./creditNotes.js";
-import { loadBankAccounts } from "./bankMaster.js";
+import { loadBankAccounts, loadTdsLedgers } from "./bankMaster.js";
 import { ensureStatementSchema } from "./bankStatements.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
@@ -109,7 +109,7 @@ async function ensureSchema(db: Db) {
 const log = (db: Db, lineId: number | null, receiptId: string | null, by: string, what: string, detail = "") =>
   db.query("INSERT INTO `bank_receipt_log` (lineId, receiptId, at, byName, what, detail) VALUES (?, ?, ?, ?, ?, ?)", [lineId, receiptId, nowIso(), by, what, detail.slice(0, 4000) || null]);
 
-const LINE = "SELECT id, bankAccountId, firmId, DATE_FORMAT(txnDate, '%Y-%m-%d') AS txnDate, credit, chequeNo, narration, reference, txnType, approvalStatus, approvedBy, approvedAt, tallyStatus FROM `bank_statement_lines`";
+const LINE = "SELECT id, bankAccountId, firmId, DATE_FORMAT(txnDate, '%Y-%m-%d') AS txnDate, credit, chequeNo, narration, reference, txnType, approvalStatus, approvedBy, approvedAt, tallyStatus, tallyVoucherNo, tallyNote, tallyBy, tallyAt, tallyAnyway FROM `bank_statement_lines`";
 const toLine = (row: any): LinkLine => ({ id: Number(row.id), bankAccountId: String(row.bankAccountId), firmId: String(row.firmId), date: String(row.txnDate), credit: paise(row.credit), chequeNo: String(row.chequeNo || ""), narration: String(row.narration || "") });
 const toReceipt = (row: any): LinkReceipt => ({ id: String(row.id), bankAccountId: String(row.bankAccountId || ""), firmId: String(row.firmId || ""), companyId: String(row.companyId || ""), date: String(row.receiptDate || "").slice(0, 10), reference: String(row.reference || ""), net: paise(row.netAmount) });
 
@@ -156,23 +156,6 @@ export async function linkReceipts(db: Db): Promise<number> {
 
 const linkedIds = async (db: Db, lineId: number) => { const [rows] = await db.query("SELECT receiptId FROM `bank_line_receipts` WHERE lineId = ? ORDER BY linkedAt, receiptId", [lineId]); return (rows as any[]).map((row) => String(row.receiptId)); };
 
-/** Receipts approved on their bank line and so ready for Tally. */
-export async function approvedOnBank(db: Db): Promise<Set<string>> {
-  await ensureSchema(db);
-  const [rows] = await db.query("SELECT r.receiptId FROM `bank_line_receipts` r JOIN `bank_statement_lines` l ON l.id = r.lineId WHERE l.approvalStatus = 'Approved' AND l.tallyStatus = 'Pending'");
-  return new Set((rows as any[]).map((row) => String(row.receiptId)));
-}
-/** Once every receipt of a bank line is in Tally, the line is too. */
-export async function postedToTally(db: Db, receiptId: string) {
-  await ensureSchema(db);
-  const [rows] = await db.query("SELECT lineId FROM `bank_line_receipts` WHERE receiptId = ?", [receiptId]);
-  const lineId = Number((rows as any[])[0]?.lineId || 0);
-  if (!lineId) return;
-  const [open] = await db.query("SELECT `id` FROM `receipts` WHERE `id` IN (?) AND COALESCE(`tallyStatus`, '') <> 'Posted' LIMIT 1", [await linkedIds(db, lineId)]);
-  if (!(open as any[]).length) await db.query("UPDATE `bank_statement_lines` SET tallyStatus = 'Posted' WHERE id = ?", [lineId]);
-  await log(db, lineId, receiptId, "Tally", "Posted");
-}
-
 async function inTransaction<T>(db: mysql.Pool, work: (conn: Db) => Promise<T>): Promise<T> {
   const conn = await db.getConnection();
   try {
@@ -182,12 +165,12 @@ async function inTransaction<T>(db: mysql.Pool, work: (conn: Db) => Promise<T>):
     return result;
   } catch (error) { await conn.rollback().catch(() => undefined); throw error; } finally { conn.release(); }
 }
-async function lockLine(db: Db, id: number, approvalStatus: "Pending" | "Approved") {
+async function lockLine(db: Db, id: number, approvalStatus: "Pending" | "Approved", tally: string[] = ["Pending"]) {
   const [rows] = await db.query(`${LINE} WHERE id = ? FOR UPDATE`, [id]);
   const row = (rows as any[])[0];
   if (!row) throw new UserError("This bank line was not found. Refresh the page.", 404);
   if (row.approvalStatus !== approvalStatus) throw new UserError(approvalStatus === "Pending" ? "This bank line is already approved. Refresh the page." : "This bank line is not approved. Refresh the page.", 409);
-  if (row.tallyStatus !== "Pending") throw new UserError("This bank line is already in Tally.", 409);
+  if (!tally.includes(row.tallyStatus)) throw new UserError(row.tallyStatus === "Posting" ? "This bank line is being posted to Tally just now. Refresh the page in a minute." : `This bank line is marked "${row.tallyStatus}" for Tally. Refresh the page.`, 409);
   return row;
 }
 
@@ -262,13 +245,98 @@ export async function approveLine(pool: mysql.Pool, lineId: number, entries: any
 export async function sendBack(pool: mysql.Pool, lineId: number, reason: string, by: string) {
   if (!reason) throw new UserError("Write the reason for sending it back.");
   return inTransaction(pool, async (db) => {
-    await lockLine(db, lineId, "Approved");
+    await lockLine(db, lineId, "Approved", TO_POST);
     const ids = await linkedIds(db, lineId);
-    const [posted] = ids.length ? await db.query("SELECT `id` FROM `receipts` WHERE `id` IN (?) AND `tallyStatus` = 'Posted' LIMIT 1", [ids]) : [[]];
-    if ((posted as any[]).length) throw new UserError("A receipt of this line is already in Tally.", 409);
     if (ids.length) await db.query("UPDATE `receipts` SET `status` = 'Pending', `tallyStatus` = NULL, `updatedAt` = ? WHERE `id` IN (?)", [nowIso(), ids]);
-    await db.query("UPDATE `bank_statement_lines` SET approvalStatus = 'Pending', matchStatus = 'Unmatched', approvedBy = NULL, approvedAt = NULL WHERE id = ?", [lineId]);
+    await db.query("UPDATE `bank_statement_lines` SET approvalStatus = 'Pending', matchStatus = 'Unmatched', approvedBy = NULL, approvedAt = NULL, tallyStatus = 'Pending', tallyVoucherNo = NULL, tallyNote = NULL, tallyBy = NULL, tallyAt = NULL, tallyAnyway = 0 WHERE id = ?", [lineId]);
     await log(db, lineId, null, by, "Sent back", reason);
+    return { ok: true };
+  });
+}
+
+// ---------- Tally ----------
+// Approving a line is what sends it to Tally: the script on the Tally PC (TallyCodes/receipt) takes every line that is
+// Pending, says so first (Posting), and then reports Posted, Failed, Already in Tally (same UTR and amount found there)
+// or Possible duplicate (the accountant decides). A person can mark a line Not to post, and put it back.
+
+/** Still waiting for Tally or for the accountant. */
+export const TO_POST = ["Pending", "Failed", "Possible duplicate"];
+/** Will not be posted by the script. */
+export const NOT_POSTED = ["Not to post", "Already in Tally"];
+const SCRIPT_RESULTS = ["Posted", "Failed", "Already in Tally", "Possible duplicate"];
+
+/** The receipts carry the same status, for the AI Receipts Register. */
+async function setTally(db: Db, lineId: number, status: string, by: string, more: { voucherNo?: string; voucherId?: string; voucherDate?: string; note?: string; anyway?: boolean } = {}) {
+  const at = nowIso();
+  await db.query("UPDATE `bank_statement_lines` SET tallyStatus = ?, tallyVoucherNo = ?, tallyNote = ?, tallyBy = ?, tallyAt = ?, tallyAnyway = ? WHERE id = ?", [status, more.voucherNo || null, more.note || null, by, at, more.anyway ? 1 : 0, lineId]);
+  const ids = await linkedIds(db, lineId);
+  if (ids.length) await db.query("UPDATE `receipts` SET `tallyStatus` = ?, `tallyVoucherNo` = ?, `tallyVoucherId` = ?, `tallyVoucherDate` = ?, `tallyPostedAt` = ?, `tallyError` = ?, `updatedAt` = ? WHERE `id` IN (?)", [status, more.voucherNo || null, more.voucherId || null, more.voucherDate || null, status === "Posted" ? at : null, status === "Failed" ? more.note || null : null, at, ids]);
+}
+
+/** Marks lines the script must leave alone. All of them or none. */
+export async function dontPost(pool: mysql.Pool, lineIds: number[], reason: string, voucherNo: string, by: string) {
+  const ids = [...new Set(lineIds.filter((id) => id > 0))].sort((a, b) => a - b);
+  if (!ids.length || ids.length > 200) throw new UserError("Tick the bank lines first (200 at the most).");
+  if (!reason) throw new UserError("Write the reason.");
+  if (voucherNo && ids.length > 1) throw new UserError("A Tally voucher number can be given for one bank line at a time.");
+  return inTransaction(pool, async (db) => {
+    for (const id of ids) {
+      await lockLine(db, id, "Approved", TO_POST);
+      await setTally(db, id, "Not to post", by, { note: reason, voucherNo });
+      await log(db, id, null, by, "Not to post", `${reason}${voucherNo ? `. Tally voucher ${voucherNo}` : ""}`);
+    }
+    return { ok: true, marked: ids.length };
+  });
+}
+/** Back to the script. anyway: a person has checked that it is not in Tally, so the duplicate check is left out. */
+export async function postAgain(pool: mysql.Pool, lineId: number, anyway: boolean, by: string) {
+  return inTransaction(pool, async (db) => {
+    const row = await lockLine(db, lineId, "Approved", ["Failed", "Possible duplicate", ...NOT_POSTED]);
+    if (["Possible duplicate", "Already in Tally"].includes(row.tallyStatus) && !anyway) throw new UserError("Check in Tally first that this money is not entered there.");
+    await setTally(db, lineId, "Pending", by, { anyway });
+    await log(db, lineId, null, by, anyway ? "Post to Tally anyway" : row.tallyStatus === "Failed" ? "Post to Tally again" : "Put back for Tally", `Was: ${row.tallyStatus}`);
+    return { ok: true };
+  });
+}
+
+/** The lines as the script posts them: one Receipt voucher for one bank line, with all its receipts. */
+async function tallyLines(db: Db, rows: any[]) {
+  if (!rows.length) return [];
+  const [links] = await db.query("SELECT receiptId, lineId FROM `bank_line_receipts` WHERE lineId IN (?) ORDER BY linkedAt, receiptId", [rows.map((row) => row.id)]);
+  const receipts = await receiptsForTally(db, (links as any[]).map((link) => String(link.receiptId)));
+  const accounts = new Map((await loadBankAccounts(db as any)).map((account) => [account.id, account]));
+  const tds = await loadTdsLedgers(db as any);
+  return rows.map((row) => ({
+    id: Number(row.id), firmId: row.firmId, date: row.txnDate, amount: Number(row.credit), reference: row.chequeNo || "", narration: row.narration || "", type: row.txnType || "", status: row.tallyStatus, postAnyway: Boolean(Number(row.tallyAnyway)),
+    bankName: accounts.get(String(row.bankAccountId))?.bankName || "", bankLedger: accounts.get(String(row.bankAccountId))?.tallyLedger || "", tdsLedger: tds.get(String(row.firmId)) || "",
+    receipts: (links as any[]).filter((link) => Number(link.lineId) === Number(row.id)).map((link) => receipts.get(String(link.receiptId))).filter(Boolean),
+  }));
+}
+export async function linesForTally(db: Db) {
+  await ensureSchema(db);
+  const [rows] = await db.query(`${LINE} WHERE approvalStatus = 'Approved' AND tallyStatus IN ('Pending', 'Posting') ORDER BY txnDate, id LIMIT 500`);
+  return tallyLines(db, rows as any[]);
+}
+/** The script takes a line just before posting it, so nobody can send it back or change its mark meanwhile. */
+export async function takeForTally(pool: mysql.Pool, lineId: number, computer: string) {
+  await ensureSchema(pool as any);
+  return inTransaction(pool, async (db) => {
+    const row = await lockLine(db, lineId, "Approved", ["Pending", "Posting"]);
+    // Left at Posting by a run that broke off: the same computer carries on at once, another one after 15 minutes.
+    if (row.tallyStatus === "Posting" && row.tallyBy !== computer && Date.now() - Date.parse(row.tallyAt || "") < 9e5) throw new UserError(`${row.tallyBy} is posting this line.`, 409);
+    await db.query("UPDATE `bank_statement_lines` SET tallyStatus = 'Posting', tallyBy = ?, tallyAt = ? WHERE id = ?", [computer, nowIso(), lineId]);
+    return (await tallyLines(db, [row]))[0];
+  });
+}
+export async function tallyResult(pool: mysql.Pool, lineId: number, body: any) {
+  await ensureSchema(pool as any);
+  const status = String(body?.status || "");
+  if (!SCRIPT_RESULTS.includes(status)) throw new UserError(`status must be one of: ${SCRIPT_RESULTS.join(", ")}.`);
+  return inTransaction(pool, async (db) => {
+    await lockLine(db, lineId, "Approved", ["Posting", status]);
+    const voucherNo = clip(body?.voucherNo, 100); const note = clip(body?.note, 1000);
+    await setTally(db, lineId, status, "Tally", { voucherNo, voucherId: clip(body?.voucherId, 100), voucherDate: clip(body?.voucherDate, 20), note });
+    await log(db, lineId, null, "Tally", status, [voucherNo ? `Voucher ${voucherNo}` : "", note].filter(Boolean).join(". "));
     return { ok: true };
   });
 }
@@ -301,7 +369,7 @@ export const canSeeBankReceipts = (user: User | null) => active(user) && (has(us
 
 export const canSeeNotReceived = (user: User | null) => canSeeBankReceipts(user) || (active(user) && (has(user!, NOT_RECEIVED_MENU) || has(user!, CREDIT_NOTE_MENU)));
 
-export function registerBankReceipts(app: express.Express, deps: { getPool: () => Promise<any>; getRequestUser: (req: express.Request) => Promise<User | null> }) {
+export function registerBankReceipts(app: express.Express, deps: { getPool: () => Promise<any>; getRequestUser: (req: express.Request) => Promise<User | null>; tallyGuard: express.RequestHandler }) {
   const route = (allowed: (user: User | null) => boolean, handler: (ctx: { db: mysql.Pool; by: string; req: express.Request }) => Promise<unknown>) => async (req: express.Request, res: express.Response) => {
     const user = await deps.getRequestUser(req).catch(() => null);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
@@ -328,7 +396,8 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
 
   app.get("/api/bank-receipts/lines", route(canSeeBankReceipts, async ({ db, req }) => {
     const approved = req.query.status === "Approved";
-    const where = approved ? ["l.approvalStatus = 'Approved'", "l.tallyStatus = 'Pending'"] : ["l.approvalStatus = 'Pending'"]; const params: any[] = [];
+    const where = approved ? ["l.approvalStatus = 'Approved'", "l.tallyStatus IN (?)"] : ["l.approvalStatus = 'Pending'"];
+    const params: any[] = approved ? [req.query.tally === "off" ? NOT_POSTED : [...TO_POST, "Posting"]] : [];
     const accountId = clip(req.query.accountId, 36); const from = clip(req.query.from, 10); const to = clip(req.query.to, 10); const search = clip(req.query.search, 100);
     if (accountId) { where.push("l.bankAccountId = ?"); params.push(accountId); }
     if (isDate(from)) { where.push("l.txnDate >= ?"); params.push(from); }
@@ -352,6 +421,19 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
   app.post("/api/bank-receipts/lines/:id/unlink", route(canApproveOnBank, ({ db, by, req }) => unlink(db, lineId(req), clip(req.body?.receiptId, 36), by)));
   app.post("/api/bank-receipts/lines/:id/approve", route(canApproveOnBank, ({ db, by, req }) => approveLine(db, lineId(req), req.body?.receipts, by, req.body?.sure === true)));
   app.post("/api/bank-receipts/lines/:id/send-back", route(canApproveOnBank, ({ db, by, req }) => sendBack(db, lineId(req), clip(req.body?.reason, 500), by)));
+
+  app.post("/api/bank-receipts/dont-post", route(canApproveOnBank, ({ db, by, req }) => dontPost(db, (Array.isArray(req.body?.lineIds) ? req.body.lineIds : []).map((id: unknown) => Number.parseInt(String(id), 10) || 0), clip(req.body?.reason, 500), clip(req.body?.voucherNo, 100), by)));
+  app.post("/api/bank-receipts/lines/:id/post-again", route(canApproveOnBank, ({ db, by, req }) => postAgain(db, lineId(req), req.body?.anyway === true, by)));
+
+  // ---- link for the Tally script (same secret as the invoice sync) ----
+  const script = (handler: (db: mysql.Pool, req: express.Request) => Promise<unknown>) => async (req: express.Request, res: express.Response) => {
+    const db = await deps.getPool().catch(() => null);
+    if (!db) return res.status(503).json({ error: "DB connection not available" });
+    try { return res.json(await handler(db, req)); } catch (error) { return res.status(error instanceof UserError ? error.status : 500).json({ error: (error as Error).message }); }
+  };
+  app.get("/api/tally-sync/bank-receipts", deps.tallyGuard, script((db) => linesForTally(db as any)));
+  app.post("/api/tally-sync/bank-receipts/:id/take", deps.tallyGuard, script((db, req) => takeForTally(db, lineId(req), clip(req.body?.computer, 100) || "Tally computer")));
+  app.post("/api/tally-sync/bank-receipts/:id/result", deps.tallyGuard, script((db, req) => tallyResult(db, lineId(req), req.body)));
 
   /** Payment advices whose money is not on any saved bank statement yet. */
   app.get("/api/bank-receipts/not-received", route(canSeeNotReceived, async ({ db }) => {

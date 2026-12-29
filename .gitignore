@@ -60,3 +60,6 @@ mail-files/
 
 # Tally Audit exe built on the Tally PC with the .env inside (never commit)
 TallyCodes/TallyAudit/exe_local/
+
+# What the receipt script posted on this computer
+/TallyCodes/receipt/posted_receipts.json*
