@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState, useEffect } from "react";
+import { nextOtherMaterialErp } from "../lib/otherMaterialErp";
 import { isExportGstRateMaster } from "../lib/gstExport";
 import { MasterHeader } from "../components/MasterHeader";
 import { DateRangeFilter, ReportFilterBox, SelectFilter } from "../components/ReportFilterBox";
@@ -911,7 +912,7 @@ export function Materials() {
       type: "Other" as MaterialType,
       uom: "CM",
       color: "",
-      erpCode: editingId ? current.erpCode : getNextOtherErpCode(materials, otherMaterialErpStartNumber, npdErpSet),
+      erpCode: editingId ? current.erpCode : nextOtherMaterialErp(materials, npdErpSet),
     };
   }
 
@@ -1549,7 +1550,7 @@ export function Materials() {
           if (isBulkMaterialRowEmpty(row)) return;
           const type = normalizeBulkMaterialType(row["Type"]);
           if (!type) throw new Error(`Row ${index + 2}: Type must be Reel or Other.`);
-          const erpCode = String(row["ERP Code"] || "").trim() || (type === "Reel" ? getNextNumericErpCode(nextMaterials, reelErpStartNumber) : getNextOtherErpCode(nextMaterials, otherMaterialErpStartNumber, npdErpSet));
+          const erpCode = String(row["ERP Code"] || "").trim() || (type === "Reel" ? getNextNumericErpCode(nextMaterials, reelErpStartNumber) : nextOtherMaterialErp(nextMaterials, npdErpSet));
           const itemName = String(row["Item Name"] || "").trim();
           const groupName = String(row["Item Group"] || "").trim();
           const unit = type === "Reel" ? "KGS" : String(row["Unit"] || "CM").trim() || "CM";

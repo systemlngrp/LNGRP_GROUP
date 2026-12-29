@@ -1,4 +1,5 @@
 import { Plus, Sparkles, Trash2, Upload } from "lucide-react";
+import { nextOtherMaterialErp } from "../lib/otherMaterialErp";
 import { useNpdItemNames } from "../hooks/useNpdItems";
 import { getFirmDisplayName } from "../lib/firmDisplay";
 import { useEffect, useMemo, useState } from "react";
@@ -135,14 +136,8 @@ export function DailyConsumptionIssueForm() {
   const [newMat, setNewMat] = useState<null | { lineId: string; name: string; groupId: string; uom: string; hsn: string; saving: boolean }>(null);
   const npdNameItems = useNpdItemNames();
   const npdErpSet = useMemo(() => new Set((npdNameItems as any[]).map((item) => String(item.erp || "").trim()).filter(Boolean)), [npdNameItems]);
-  const nextOtherErp = () => {
-    const start = Math.max(1, Number(settingsRows[0]?.otherMaterialErpStartNumber) || 1);
-    const highest = materials.filter((m) => m.type !== "Reel").reduce((max, m) => (/^\d{8}$/.test(String(m.erpCode || "").trim()) ? Math.max(max, Number(m.erpCode)) : max), 0);
-    // Owner, 29-Dec-2026: skip ERPs an NPD item already uses (same 8-digit range).
-    let next = Math.max(start, highest + 1);
-    while (npdErpSet.has(String(next).padStart(8, "0"))) next += 1;
-    return String(next).padStart(8, "0");
-  };
+  const nextOtherErp = () => nextOtherMaterialErp(materials as any[], npdErpSet);
+
   const openNewMaterial = (lineId: string) => {
     const note = aiNote[lineId] || "";
     const fromAi = note.match(/AI read: "([^"]*)"/)?.[1] || "";

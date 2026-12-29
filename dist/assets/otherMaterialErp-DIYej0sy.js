@@ -1,0 +1,1 @@
+function h(n,o=new Set){const R=n.reduce((e,r)=>{if(r.type==="Reel")return e;const i=String(r.erpCode??"").trim();return/^6\d{7}$/.test(i)?Math.max(e,Number(i)):e},0),S=new Set(n.map(e=>String(e.erpCode??"").trim()));let t=Math.max(60000001,R+1);for(;t<=69999999&&(o.has(String(t))||S.has(String(t)));)t+=1;return t<=69999999?String(t):""}export{h as n};
