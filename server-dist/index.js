@@ -3577,7 +3577,7 @@ app.post("/api/npd-sheet-import", requireAuth, async (req, res) => {
         const grid = parseCsvRows(await r.text());
         const headers = (grid[0] || []).map((h) => String(h || "").trim());
         const rows = grid.slice(1).filter((row) => row.some((c) => String(c || "").trim())).map((row) => Object.fromEntries(headers.map((h, i) => [h, row[i] ?? ""])));
-        const fake = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true, onlyNew: req.body?.onlyNew === true, onlyFields: Array.isArray(req.body?.onlyFields) ? req.body.onlyFields.map(String) : undefined } };
+        const fake = { headers: { "x-npd-sync-secret": NPD_SYNC_SECRET }, query: {}, body: { tabName: tab === "NPD" ? NPD_SYNC_ALLOWED_TAB : tab, rows, syncMode: "batch", syncTimestamp: new Date().toISOString() }, __npdImport: { dryRun: req.body?.apply !== true, forceAll: req.body?.forceAll === true, onlyNew: req.body?.onlyNew === true, onlyFields: Array.isArray(req.body?.onlyFields) ? req.body.onlyFields.map(String) : undefined, onlyBlank: req.body?.onlyBlank === true } };
         await npdSyncHandler(fake, res);
     }
     catch (error) {
@@ -3854,7 +3854,7 @@ const npdSyncHandler = async (req, res) => {
                     const keys = importOpts.onlyFields.filter((k) => k in entry.mapped);
                     if (!keys.length)
                         continue;
-                    const [done] = await conn.query(`UPDATE \`${config.table}\` SET ${keys.map((k) => `\`${k}\` = ?`).join(", ")}, updatedBy = 'AppSheet import', updateTimestamp = ? WHERE id = ? AND (${keys.map((k) => `NOT (\`${k}\` <=> ?)`).join(" OR ")})`, [...keys.map((k) => entry.mapped[k]), syncTimestamp, existing.id, ...keys.map((k) => entry.mapped[k])]);
+                    const [done] = await conn.query(`UPDATE \`${config.table}\` SET ${keys.map((k) => importOpts.onlyBlank ? `\`${k}\` = IF(COALESCE(\`${k}\`, '') = '', ?, \`${k}\`)` : `\`${k}\` = ?`).join(", ")}, updatedBy = IF(${importOpts.onlyBlank ? 1 : 0}, updatedBy, 'AppSheet import'), updateTimestamp = ? WHERE id = ? AND (${keys.map((k) => importOpts.onlyBlank ? `(COALESCE(\`${k}\`, '') = '' AND ? <> '')` : `NOT (\`${k}\` <=> ?)`).join(" OR ")})`, [...keys.map((k) => entry.mapped[k]), syncTimestamp, existing.id, ...keys.map((k) => String(entry.mapped[k] ?? ""))]);
                     if (done?.affectedRows)
                         updated++;
                     continue;
@@ -16279,6 +16279,14 @@ const createHandlers = (tableName) => {
                         const selected = Array.from(new Set(["id", ...requestedFields])).filter((field) => columns.has(field));
                         if (selected.length)
                             selectSql = selected.map((field) => `\`${field}\``).join(", ");
+                    }
+                    else if (tableName === "invoices" && String(req.query.withQr || "") !== "1") {
+                        // Owner, 28-Dec-2026 (speed): the e-invoice QR image / signed QR text were ~77% of the invoice
+                        // list (26 MB). Lists get a "Y" marker; the invoice PDF asks for one invoice with ?withQr=1.
+                        const database = process.env.DB_NAME || "u380633007_Inpidata";
+                        const columns = await getExistingColumnNames(db, database, tableName);
+                        selectSql = [...columns].filter((c) => c !== "tallyQrImage" && c !== "tallySignedQr").map((c) => `\`${c}\``).join(", ")
+                            + (columns.has("tallySignedQr") ? ", IF(COALESCE(`tallySignedQr`, '') <> '', 'Y', '') AS `tallySignedQr`" : "");
                     }
                     const [batchRows] = await db.query("SELECT " + selectSql + " FROM " + quotedTableName + " " + whereSql + " ORDER BY id ASC LIMIT ?", [...params, limit + 1]);
                     const batch = batchRows;

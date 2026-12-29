@@ -422,7 +422,8 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     const id = s(row.id) || crypto.randomUUID();
     const erp = s(row.erp);
     if (!erp) throw new Error("ERP is missing.");
-    const { nickName, url, artworkUpload, ...rest } = clean(row) as any;
+    // Owner, 28-Dec-2026: 9001–9004 are AppSheet's sync times — never sent from the form (saving them blanked them).
+    const { nickName, url, artworkUpload, item9001: _a, item9002: _b, item9003: _c, item9004: _d, ...rest } = clean(row) as any;
     await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, ...(s(row.id) ? {} : { timestamp: now, createdBy: by }) });
     for (const draft of drafts) {
       const table = draft.kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master";

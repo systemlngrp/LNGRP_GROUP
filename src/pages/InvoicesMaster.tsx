@@ -570,7 +570,14 @@ export function InvoicesMaster() {
         ackNo: String((invoice as any).tallyAckNo || "").trim(),
         ackDate: String((invoice as any).tallyAckDate || "").trim(),
         eWayBillNo: String((invoice as any).tallyEwayBillNo || "").trim(),
-        signedQr: String((invoice as any).tallySignedQr || "").trim(),
+        signedQr: await (async () => {
+          // Owner, 28-Dec-2026: the list carries only a QR marker; read the real signed QR for this invoice.
+          try {
+            const r = await fetch(`/api/invoices?eq_id=${encodeURIComponent(String(invoice.id))}&withQr=1&firmScope=all`, { headers: { Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` } });
+            const b = await r.json(); const row = (Array.isArray(b) ? b : b?.rows || [])[0];
+            return String(row?.tallySignedQr || "").trim();
+          } catch { return ""; }
+        })(),
         poNumbers: uniq(details.map((d) => d.poNumber)),
         poDates: uniq(details.map((d) => (d.poDate ? formatDate(d.poDate) : ""))),
         orderNos: uniq(details.map((d) => d.orderNo)),
