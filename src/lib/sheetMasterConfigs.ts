@@ -71,6 +71,10 @@ export const PHP_ITEM_MASTER_COLUMNS: SheetMasterColumn[] = [
   { key: "syncInItemMaster", label: "SYNC IN ITEM MASTER" },
   { key: "totalWeightGrams", label: "Total Weight (Grams)" },
   { key: "calculatedBGsm", label: "Calculated B GSM" },
+  { key: "item9001", label: "9001" },
+  { key: "item9002", label: "9002" },
+  { key: "item9003", label: "9003" },
+  { key: "item9004", label: "9004" },
   { key: "hostingerSync", label: "Hostinger Sync" },
 ];
 
@@ -127,5 +131,9 @@ export const PLATE_ITEM_MASTER_COLUMNS: SheetMasterColumn[] = [
   { key: "syncInItemMaster", label: "SYNC IN ITEM MASTER" },
   { key: "calculatedBGsm", label: "Calculted B GSM" },
   { key: "totalWeightGrams", label: "Total Weight (Grams)" },
+  { key: "item9001", label: "9001" },
+  { key: "item9002", label: "9002" },
+  { key: "item9003", label: "9003" },
+  { key: "item9004", label: "9004" },
   { key: "hostingerSync", label: "Hostinger Sync" },
 ];

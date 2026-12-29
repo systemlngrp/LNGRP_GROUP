@@ -699,6 +699,10 @@ const PHP_ITEM_MASTER_HEADER_MAP = {
     "Calculated B GSM": "calculatedBGsm",
     "Calcuted B GSM": "calculatedBGsm",
     "Calculted B GSM": "calculatedBGsm",
+    "9001": "item9001",
+    "9002": "item9002",
+    "9003": "item9003",
+    "9004": "item9004",
     "Hostinger Sync": "hostingerSync",
 };
 const PHP_ITEM_MASTER_REQUIRED_HEADERS = ["phpid"];
@@ -758,6 +762,10 @@ const PLATE_ITEM_MASTER_HEADER_MAP = {
     "Calculted B GSM": "calculatedBGsm",
     "Total Weight (Grams": "totalWeightGrams",
     "Total Weight (Grams)": "totalWeightGrams",
+    "9001": "item9001",
+    "9002": "item9002",
+    "9003": "item9003",
+    "9004": "item9004",
     "Hostinger Sync": "hostingerSync",
 };
 const PLATE_ITEM_MASTER_REQUIRED_HEADERS = ["plateid"];
@@ -12664,6 +12672,8 @@ async function initDb(retries = 5) {
                 { table: "trucks", column: "fuel", type: "VARCHAR(100)" },
                 // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
                 { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
+                // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.
+                ...["php_item_master", "plate_item_master"].flatMap((table) => ["item9001", "item9002", "item9003", "item9004"].map((column) => ({ table, column, type: "VARCHAR(40)" }))),
                 { table: "truck_categories", column: "name", type: "VARCHAR(255) NOT NULL" },
                 { table: "truck_categories", column: "description", type: "VARCHAR(500)" },
                 { table: "truck_categories", column: "active", type: "VARCHAR(10) NOT NULL DEFAULT 'Yes'" },
