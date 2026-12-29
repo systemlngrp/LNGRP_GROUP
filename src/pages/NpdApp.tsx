@@ -479,7 +479,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     {!openForm && (
     <NpdAppList
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
-      onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name } })}
+      onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name, status: s(row.status) || "Active" } })}
       title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
       subtitle={undefined}
       rows={sorted}
