@@ -1,3 +1,4 @@
+import { gzip as zlibGzip } from "node:zlib";
 import { removeInterFirmSteps } from "./interFirmStepRemoval.js";
 import { syncLinkedPrintingOutput, withPrintingOutputTransaction } from "./printingOutput.js";
 import { createPrintingStereoDeleteHandler } from "./printingStereoDelete.js";
@@ -132,6 +133,38 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const app = express();
+// Owner, 29-Dec-2026 (speed): gzip large JSON answers. Lists like invoices / loading slips / MRRs were sent
+// uncompressed (10–26 MB); JSON shrinks about 8–10× with gzip. Built-in zlib, no extra package.
+app.use((req, res, next) => {
+    if (!req.path.startsWith("/api/") || !/\bgzip\b/.test(String(req.headers["accept-encoding"] || "")))
+        return next();
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+        let text;
+        try {
+            text = JSON.stringify(body);
+        }
+        catch {
+            return originalJson(body);
+        }
+        if (text === undefined || text.length < 2048 || res.headersSent)
+            return originalJson(body);
+        zlibGzip(Buffer.from(text, "utf8"), { level: 5 }, (error, zipped) => {
+            if (error || res.headersSent) {
+                if (!res.headersSent)
+                    originalJson(body);
+                return;
+            }
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.setHeader("Content-Encoding", "gzip");
+            res.setHeader("Vary", "Accept-Encoding");
+            res.setHeader("Content-Length", String(zipped.length));
+            res.end(zipped);
+        });
+        return res;
+    };
+    next();
+});
 process.on("unhandledRejection", (reason) => {
     console.error("[PROCESS] Unhandled rejection:", reason);
 });
