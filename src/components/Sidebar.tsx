@@ -522,6 +522,7 @@ export const NAVIGATION: NavGroup[] = [
     color: "bg-emerald-700",
     items: [
       { name: "Bank Receipt Approval", href: "/receipts/pending-approval", icon: UserCheck },
+      { name: "Money Not Received Yet", href: "/receipts/not-received", icon: FileText },
       { name: "AI Receipts Register", href: "/receipts/register", icon: Database },
       { name: "Pending Tally Posting", href: "/receipts/pending-tally", icon: FileText },
       { name: "Bank Statements", href: "/receipts/bank-statements", icon: Landmark },

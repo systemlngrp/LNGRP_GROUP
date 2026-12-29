@@ -6,7 +6,7 @@ import { authHeaders, draftOf, emptyLine, payloadOf, ReceiptEditor, ReceiptLines
 import type { Company, Firm } from "../types";
 import { BUTTON, dmy, INPUT, NUM, TD, TH } from "./BankStatements";
 
-// Bank Receipt Approval and Pending Tally Posting (owner, 29-Dec-2026), in the Receipts section. Money received is approved
+// Bank Receipt Approval, Money Not Received Yet and Pending Tally Posting (owner, 29-Dec-2026), in the Receipts section. Money received is approved
 // only here, on its bank statement line, together with the payment advices (AI receipts) linked with it: one line can carry
 // several. What is not set against an invoice is On Account and is set against invoices later in the On Account tab.
 // Server: server/bankReceipts.ts.
@@ -203,7 +203,7 @@ function ToApprove({ names, tabs }: { names: ReturnType<typeof useNames>; tabs: 
 function NotReceived({ names }: { names: ReturnType<typeof useNames> }) {
   const [rows, setRows] = useState<ReceiptRow[] | null>(null);
   const [error, setError] = useState("");
-  const load = () => api("not-received").then((body) => setRows(body.receipts || [])).catch((err) => { setError((err as Error).message); setRows([]); });
+  const load = () => api("refresh", "POST", {}).catch(() => undefined).then(() => api("not-received")).then((body) => setRows(body.receipts || [])).catch((err) => { setError((err as Error).message); setRows([]); });
   useEffect(() => { void load(); }, []);
   const reject = async (row: ReceiptRow) => {
     const remark = window.prompt(`Reject the payment advice of ${row.companyName || row.payerText || "this customer"} (${rupees(row.netAmount)})? Write the reason:`);
@@ -265,15 +265,21 @@ const Title = ({ children }: { children: string }) => <div className="border-b b
 
 export function BankReceiptApproval() {
   const names = useNames();
-  const [tab, setTab] = useState<"approve" | "waiting" | "account">("approve");
-  const tabs = ([["approve", "To approve"], ["waiting", "Money not received yet"], ["account", "On Account"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setTab(key)} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>);
+  const [tab, setTab] = useState<"approve" | "account">("approve");
+  const tabs = ([["approve", "To approve"], ["account", "On Account"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setTab(key)} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>);
   return (
     <div className="space-y-3">
       <Title>Bank Receipt Approval</Title>
       {tab === "approve" ? null : <div className="flex flex-wrap gap-2">{tabs}</div>}
-      {tab === "approve" ? <ToApprove names={names} tabs={tabs} /> : tab === "waiting" ? <NotReceived names={names} /> : <OnAccount names={names} />}
+      {tab === "approve" ? <ToApprove names={names} tabs={tabs} /> : <OnAccount names={names} />}
     </div>
   );
+}
+
+/** Its own view (owner, 29-Dec-2026): payment advices whose money is not on any bank statement yet. */
+export function BankNotReceived() {
+  const names = useNames();
+  return <div className="space-y-3"><Title>Money Not Received Yet</Title><NotReceived names={names} /></div>;
 }
 
 export function BankPendingTally() {

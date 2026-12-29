@@ -25,6 +25,7 @@ export type LinkReceipt = { id: string; bankAccountId: string; firmId: string; c
 
 export const APPROVAL_MENU = "/receipts/pending-approval";
 export const TALLY_MENU = "/receipts/pending-tally";
+export const NOT_RECEIVED_MENU = "/receipts/not-received";
 const DAY = 864e5;
 const MAX_DAYS = 60;
 const PAGE = 50;
@@ -288,6 +289,8 @@ const has = (user: User, menu: string) => user.role === "Admin" || (user.menuAcc
 export const canApproveOnBank = (user: User | null) => active(user) && has(user!, APPROVAL_MENU);
 export const canSeeBankReceipts = (user: User | null) => active(user) && (has(user!, APPROVAL_MENU) || has(user!, TALLY_MENU));
 
+export const canSeeNotReceived = (user: User | null) => canSeeBankReceipts(user) || (active(user) && has(user!, NOT_RECEIVED_MENU));
+
 export function registerBankReceipts(app: express.Express, deps: { getPool: () => Promise<any>; getRequestUser: (req: express.Request) => Promise<User | null> }) {
   const route = (allowed: (user: User | null) => boolean, handler: (ctx: { db: mysql.Pool; by: string; req: express.Request }) => Promise<unknown>) => async (req: express.Request, res: express.Response) => {
     const user = await deps.getRequestUser(req).catch(() => null);
@@ -307,8 +310,8 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
   };
   const lineId = (req: express.Request) => Number.parseInt(String(req.params.id), 10) || 0;
 
-  app.get("/api/bank-receipts/accounts", route(canSeeBankReceipts, async ({ db }) => ({ accounts: (await loadBankAccounts(db as any)).map((account) => ({ id: account.id, firmId: account.firmId, firmName: account.firmName, bankName: account.bankName, masked: account.accountNo.replace(/^.*(?=.{4}$)/, "XXXX") })) })));
-  app.post("/api/bank-receipts/refresh", route(canSeeBankReceipts, async ({ db }) => ({ linked: await linkReceipts(db as any) })));
+  app.get("/api/bank-receipts/accounts", route(canSeeNotReceived, async ({ db }) => ({ accounts: (await loadBankAccounts(db as any)).map((account) => ({ id: account.id, firmId: account.firmId, firmName: account.firmName, bankName: account.bankName, masked: account.accountNo.replace(/^.*(?=.{4}$)/, "XXXX") })) })));
+  app.post("/api/bank-receipts/refresh", route(canSeeNotReceived, async ({ db }) => ({ linked: await linkReceipts(db as any) })));
 
   app.get("/api/bank-receipts/lines", route(canSeeBankReceipts, async ({ db, req }) => {
     const approved = req.query.status === "Approved";
@@ -338,7 +341,7 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
   app.post("/api/bank-receipts/lines/:id/send-back", route(canApproveOnBank, ({ db, by, req }) => sendBack(db, lineId(req), clip(req.body?.reason, 500), by)));
 
   /** Payment advices whose money is not on any saved bank statement yet. */
-  app.get("/api/bank-receipts/not-received", route(canSeeBankReceipts, async ({ db }) => {
+  app.get("/api/bank-receipts/not-received", route(canSeeNotReceived, async ({ db }) => {
     const ids = (await freeReceipts(db as any, "2000-06-01")).map((row) => row.id);
     return { receipts: ids.length ? await receiptsWithLines(db as any, "`id` IN (?)", [ids]) : [] };
   }));

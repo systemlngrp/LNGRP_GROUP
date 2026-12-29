@@ -32,7 +32,7 @@ const LOG = "[AI_RECEIPTS]";
 const MAX_ATTEMPTS = 3;
 const BODY_CHARS = 12_000;
 export const RECEIPT_TAG = "customer payment received";
-export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/register", "/receipts/pending-tally", "/receipts/bank-master"];
+export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/not-received", "/receipts/register", "/receipts/pending-tally", "/receipts/bank-master"];
 export const MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Other"];
 
 const nowIso = () => new Date().toISOString();
