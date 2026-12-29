@@ -120,13 +120,16 @@ function getNextNumericErpCode(materials: Material[], _startNumber: unknown = 1)
   return highest > 0 ? String(highest + 1) : String(getNextPlainNumber([], _startNumber));
 }
 
-function getNextOtherErpCode(materials: Material[], startNumber: unknown = 1) {
+// Owner, 29-Dec-2026: other-material ERPs share the 8-digit range with NPD item ERPs, so skip any
+// code an NPD item already uses (148 clashes were found).
+function getNextOtherErpCode(materials: Material[], startNumber: unknown = 1, takenErps: Set<string> = new Set()) {
   const start = Math.max(1, Number(startNumber) || 1);
   const highest = materials.filter((material) => material.type !== "Reel").reduce((max, material) => {
     const erpCode = String(material.erpCode || "").trim();
     return /^\d{8}$/.test(erpCode) ? Math.max(max, Number(erpCode)) : max;
   }, 0);
-  const next = Math.max(start, highest + 1);
+  let next = Math.max(start, highest + 1);
+  while (next <= 99_999_999 && takenErps.has(String(next).padStart(8, "0"))) next += 1;
   return next <= 99_999_999 ? String(next).padStart(8, "0") : "";
 }
 
@@ -195,6 +198,7 @@ export function Materials() {
   // Store materials loaded out on loading slips (e.g. Direct Loading Slip) reduce their stock.
   const [loadingSlipsForStock] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
   const npdItems = useNpdItemsWithoutStock();
+  const npdErpSet = useMemo(() => new Set((npdItems as any[]).map((item) => String(item.erp || "").trim()).filter(Boolean)), [npdItems]);
   const unitOneFirm = useMemo(() => findUnitOneFirm(firms), [firms]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -907,7 +911,7 @@ export function Materials() {
       type: "Other" as MaterialType,
       uom: "CM",
       color: "",
-      erpCode: editingId ? current.erpCode : getNextOtherErpCode(materials, otherMaterialErpStartNumber),
+      erpCode: editingId ? current.erpCode : getNextOtherErpCode(materials, otherMaterialErpStartNumber, npdErpSet),
     };
   }
 
@@ -1545,7 +1549,7 @@ export function Materials() {
           if (isBulkMaterialRowEmpty(row)) return;
           const type = normalizeBulkMaterialType(row["Type"]);
           if (!type) throw new Error(`Row ${index + 2}: Type must be Reel or Other.`);
-          const erpCode = String(row["ERP Code"] || "").trim() || (type === "Reel" ? getNextNumericErpCode(nextMaterials, reelErpStartNumber) : getNextOtherErpCode(nextMaterials, otherMaterialErpStartNumber));
+          const erpCode = String(row["ERP Code"] || "").trim() || (type === "Reel" ? getNextNumericErpCode(nextMaterials, reelErpStartNumber) : getNextOtherErpCode(nextMaterials, otherMaterialErpStartNumber, npdErpSet));
           const itemName = String(row["Item Name"] || "").trim();
           const groupName = String(row["Item Group"] || "").trim();
           const unit = type === "Reel" ? "KGS" : String(row["Unit"] || "CM").trim() || "CM";

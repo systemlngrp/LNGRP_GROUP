@@ -193,7 +193,7 @@ function RelatedParts({ kind, npd, links }: { kind: "PHP" | "PLATE"; npd: any; l
   );
 }
 
-export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks; gstRates?: string[] }): NpdField[] {
+export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks; gstRates?: string[]; materialErps?: Set<string> }): NpdField[] {
   const { companies, npdItems, colours } = args;
   const gstRates = args.gstRates && args.gstRates.length ? args.gstRates : ["0", "5", "12", "18", "28"];
   const companyOptions = companies.map((company) => s(company.name)).filter(Boolean).sort();
@@ -230,7 +230,10 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
         formula: (row) => {
           if (s(row.id) && s(row.erp)) return s(row.erp);
           const max = Math.max(94960026, ...npdItems.filter((item) => s(item.id) !== s(row.id)).map((item) => n(item.erp)).filter((value) => value > 0 && value < 100000000));
-          return String(max + 1);
+          // Owner, 29-Dec-2026: skip an ERP a store material already uses.
+          let next = max + 1;
+          while (args.materialErps?.has(String(next))) next += 1;
+          return String(next);
         },
         validIf: (row) => {
           const erp = s(row.erp);
@@ -440,7 +443,9 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const paramsVersion = useNpdParams();
   const [gstMasters] = useData<any>("gst_rate_masters", []);
   const gstRates = useMemo(() => [...new Set(gstMasters.filter((entry: any) => entry.active !== "No" && !isExportGstRateMaster(entry)).map((entry: any) => Number(entry.rate || 0)).filter((rate: number) => Number.isFinite(rate)))].sort((a, b) => a - b).map(String), [gstMasters]);
-  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links, gstRates }), [companies, npdItems, colours, links, paramsVersion, gstRates]);
+  const [materialRows] = useData<any>("materials", [], { firmScope: "all", fields: ["id", "erpCode"], storageKey: "material-erps" });
+  const materialErps = useMemo(() => new Set((materialRows as any[]).map((m) => String(m.erpCode || "").trim()).filter(Boolean)), [materialRows]);
+  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links, gstRates, materialErps }), [companies, npdItems, colours, links, paramsVersion, gstRates, materialErps]);
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
   const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
