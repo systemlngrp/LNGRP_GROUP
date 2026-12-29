@@ -469,6 +469,8 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     // Owner, 28-Dec-2026: Created By and Time at the end.
     { key: "createdBy", label: "Created By", value: (row: any) => s(row.createdBy) || (s(row.syncSource) === "google_sheets" ? "AppSheet" : s(row.updatedBy)) },
     { key: "timestamp", label: "Time", value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
+    // Owner, 29-Dec-2026: open this item's New Spec card.
+    { key: "newSpec", label: "Spec Card", render: (row: any) => s(row.erp) ? <a href={`#/masters/spec?erp=${encodeURIComponent(s(row.erp))}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} className="inline-block whitespace-nowrap rounded border border-indigo-700 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">New Spec</a> : null },
   ] as NpdAppColumn<any>[]), [detail]);
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || (masterStatus(row) !== "Removed" && npdMissingFields(row).length > 0)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
