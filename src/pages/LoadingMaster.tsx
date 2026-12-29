@@ -100,7 +100,9 @@ export function LoadingMaster({ focusSlipId, onFocusDone, onFocusSaved }: { focu
   const { user } = useAuth();
   const canManage = Boolean(focusSlipId) || canManageMasterRecords(user?.role);
   const confirm = useConfirm();
-  const [loadingSlips, setLoadingSlips] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", storageKey: "loading-slips-all-firms" });
+  // Owner, 29-Dec-2026 (speed): last 3 months of loading slips by default; "Load older" brings all.
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const [loadingSlips, setLoadingSlips] = useData<LoadingSlip>("loading_slips", [], { firmScope: "all", endpointOverride: showAllHistory ? "/api/loading-slips" : "/api/loading-slips?sinceDays=92", storageKey: showAllHistory ? "loading-slips-all-firms" : "loading-slips-recent" });
   const [trucks] = useData<Truck>("trucks", []);
   const [plans, setPlans] = useData<DispatchPlan>("dispatch_plans", [], { firmScope: "all", storageKey: "dispatch-plans-all-firms" });
   const [orders] = useData<Order>("orders", [], { firmScope: "all", storageKey: "orders-all-firms" });
@@ -990,7 +992,8 @@ export function LoadingMaster({ focusSlipId, onFocusDone, onFocusSaved }: { focu
   return (
     <div className="space-y-4">
       <div className="border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Loading Master</h2>
+        <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-bold uppercase tracking-tight text-black">Loading Master</h2>
+          <button type="button" onClick={() => setShowAllHistory((v) => !v)} className="rounded border border-black bg-white px-2 py-1 text-[11px] font-bold">{showAllHistory ? "Showing all · Last 3 months only" : "Last 3 months · Load older"}</button></div>
       </div>
 
       <div data-mf-panel="true" className="space-y-3 rounded border border-black bg-white p-3">

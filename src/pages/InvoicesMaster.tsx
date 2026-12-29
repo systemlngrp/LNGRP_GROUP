@@ -111,12 +111,15 @@ export function InvoicesMaster() {
   const [showUndoneInvoices, setShowUndoneInvoices] = useState(false);
   const [undoNotice, setUndoNotice] = useState("");
   const canManage = canManageMasterRecords(user?.role);
-  const [invoices, setInvoices] = useData<Invoice>("invoices", []);
+  // Owner, 29-Dec-2026 (speed): last 3 months by default; "Load older" brings all.
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const recent = showAllHistory ? "" : "?sinceDays=92";
+  const [invoices, setInvoices] = useData<Invoice>("invoices", [], { endpointOverride: `/api/invoices${recent}`, storageKey: showAllHistory ? undefined : "invoices-recent" });
   const [settings] = useData<Setting>("settings", []);
   const [coaParameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
   const coaParameters = useMemo(() => mergeCoaParameters(coaParameterRecords), [coaParameterRecords]);
-  const [lineItems] = useData<InvoiceLineItem>("invoice_line_items", []);
-  const [gatePasses] = useData<GatePass>("gate_passes", []);
+  const [lineItems] = useData<InvoiceLineItem>("invoice_line_items", [], { endpointOverride: `/api/invoice-line-items${recent}`, storageKey: showAllHistory ? undefined : "invoice-lines-recent" });
+  const [gatePasses] = useData<GatePass>("gate_passes", [], { endpointOverride: `/api/gate-passes${recent}`, storageKey: showAllHistory ? undefined : "gate-passes-recent" });
   const [companies] = useData<Company>("companies", []);
   const npdItems = useNpdItemsWithoutStock();
   const [slips] = useData<LoadingSlip>("loading_slips", []);
@@ -752,7 +755,8 @@ export function InvoicesMaster() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black pb-3">
-        <h2 className="text-xl font-bold uppercase tracking-tight text-black">Billing Master</h2>
+        <div className="flex flex-wrap items-center gap-2"><h2 className="text-xl font-bold uppercase tracking-tight text-black">Billing Master</h2>
+          <button type="button" onClick={() => setShowAllHistory((v) => !v)} className="rounded border border-black bg-white px-2 py-1 text-[11px] font-bold">{showAllHistory ? "Showing all · Last 3 months only" : "Last 3 months · Load older"}</button></div>
         <div data-header-action="true" className="flex items-center gap-2">
           <button type="button" onClick={exportItemLevel} title="Excel, one row per invoice item, for the invoices shown by the current filters" className="h-[34px] rounded border-2 border-black bg-white px-3 text-xs font-bold hover:bg-slate-100">Export Excel (Item Level)</button>
           {isAdminUser ? (

@@ -16311,6 +16311,24 @@ const createHandlers = (tableName) => {
                             extraParams.push(String(req.query[queryKey] ?? ""));
                         }
                     }
+                    // Owner, 29-Dec-2026 (speed): ?sinceDays=N — master lists load only the last N days (by `date`,
+                    // or a recent update); invoice lines follow their invoice's date. A "Load older" button drops it.
+                    const sinceDays = Number(req.query.sinceDays || 0);
+                    if (Number.isFinite(sinceDays) && sinceDays > 0) {
+                        const database = process.env.DB_NAME || "u380633007_Inpidata";
+                        const columns = await getExistingColumnNames(db, database, tableName);
+                        const cutoff = new Date(Date.now() - sinceDays * 86400000).toISOString().slice(0, 10);
+                        if (tableName === "invoice_line_items" && columns.has("invoiceId")) {
+                            extraConditions.push("`invoiceId` IN (SELECT id FROM `invoices` WHERE COALESCE(`date`, '') >= ? OR COALESCE(`updateTimestamp`, '') >= ?)");
+                            extraParams.push(cutoff, cutoff);
+                        }
+                        else if (columns.has("date")) {
+                            extraConditions.push(columns.has("updateTimestamp") ? "(COALESCE(`date`, '') >= ? OR COALESCE(`updateTimestamp`, '') >= ?)" : "COALESCE(`date`, '') >= ?");
+                            extraParams.push(cutoff);
+                            if (columns.has("updateTimestamp"))
+                                extraParams.push(cutoff);
+                        }
+                    }
                     const extraWhere = extraConditions.join(" AND ");
                     const conditions = [firmWhere, statusWhere, extraWhere, cursor ? "id > ?" : ""].filter(Boolean);
                     const whereSql = conditions.length ? "WHERE " + conditions.join(" AND ") : "";
