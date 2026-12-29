@@ -313,11 +313,10 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
   app.get("/api/bank-receipts/lines", route(canSeeBankReceipts, async ({ db, req }) => {
     const approved = req.query.status === "Approved";
     const where = approved ? ["l.approvalStatus = 'Approved'", "l.tallyStatus = 'Pending'"] : ["l.approvalStatus = 'Pending'"]; const params: any[] = [];
-    const accountId = clip(req.query.accountId, 36); const from = clip(req.query.from, 10); const to = clip(req.query.to, 10); const search = clip(req.query.search, 100); const show = String(req.query.show || "");
+    const accountId = clip(req.query.accountId, 36); const from = clip(req.query.from, 10); const to = clip(req.query.to, 10); const search = clip(req.query.search, 100);
     if (accountId) { where.push("l.bankAccountId = ?"); params.push(accountId); }
     if (isDate(from)) { where.push("l.txnDate >= ?"); params.push(from); }
     if (isDate(to)) { where.push("l.txnDate <= ?"); params.push(to); }
-    if (show === "linked" || show === "unlinked") where.push(`${show === "linked" ? "" : "NOT "}EXISTS (SELECT 1 FROM \`bank_line_receipts\` r WHERE r.lineId = l.id)`);
     if (search) {
       const like = `%${search.replace(/[\\%_]/g, "\\$&")}%`; const amount = Number(search.replace(/,/g, ""));
       // The customer and receipt no. are on the receipts: their ids first (no JOIN, see above).

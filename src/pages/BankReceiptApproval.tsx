@@ -69,7 +69,7 @@ function ReceiptSummary({ receipt }: { receipt: Receipt }) {
 function useLines(status: "Pending" | "Approved", setError: (text: string) => void) {
   const [lines, setLines] = useState<Line[]>([]);
   const [totals, setTotals] = useState({ total: 0, credit: 0, pageSize: 50 });
-  const [filter, setFilter] = useState({ accountId: "", from: "", to: "", search: "", show: "" });
+  const [filter, setFilter] = useState({ accountId: "", from: "", to: "", search: "" });
   const [typed, setTyped] = useState("");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -92,14 +92,15 @@ function useLines(status: "Pending" | "Approved", setError: (text: string) => vo
 }
 type Lines = ReturnType<typeof useLines>;
 
-function Filters({ list, names, show }: { list: Lines; names: ReturnType<typeof useNames>; show: boolean }) {
+/** One line on top (owner, 29-Dec-2026): the tabs, bank account, dates and search; nothing else. */
+function Filters({ list, names, lead }: { list: Lines; names: ReturnType<typeof useNames>; lead?: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {show ? [["", "All"], ["linked", "With advice"], ["unlinked", "No advice"]].map(([key, label]) => <button key={key} type="button" onClick={() => list.set({ show: key })} className={`${BUTTON} ${list.filter.show === key ? "bg-slate-300 text-black" : "bg-white text-black"}`}>{label}</button>) : null}
-      <select aria-label="Bank account" value={list.filter.accountId} onChange={(event) => list.set({ accountId: event.target.value })} className={`${INPUT} max-w-full`}><option value="">All bank accounts</option>{names.accounts.map((account) => <option key={account.id} value={account.id}>{names.firmOf(account.firmId)} · {names.bankOf(account.id)}</option>)}</select>
-      <input type="date" aria-label="From date" value={list.filter.from} onChange={(event) => list.set({ from: event.target.value })} className={INPUT} />
-      <input type="date" aria-label="To date" value={list.filter.to} onChange={(event) => list.set({ to: event.target.value })} className={INPUT} />
-      <input value={list.typed} onChange={(event) => list.setTyped(event.target.value)} placeholder="Search customer, narration, UTR, amount" className={`${INPUT} w-72 max-w-full`} />
+    <div className="flex flex-wrap items-center gap-1.5">
+      {lead}
+      <select aria-label="Bank account" value={list.filter.accountId} onChange={(event) => list.set({ accountId: event.target.value })} className={`${INPUT} w-40`}><option value="">All bank accounts</option>{names.accounts.map((account) => <option key={account.id} value={account.id}>{names.firmOf(account.firmId)} · {names.bankOf(account.id)}</option>)}</select>
+      <input type="date" aria-label="From date" title="From date" value={list.filter.from} onChange={(event) => list.set({ from: event.target.value })} className={`${INPUT} w-32`} />
+      <input type="date" aria-label="To date" title="To date" value={list.filter.to} onChange={(event) => list.set({ to: event.target.value })} className={`${INPUT} w-32`} />
+      <input value={list.typed} onChange={(event) => list.setTyped(event.target.value)} aria-label="Search" title="Search customer, narration, UTR, amount" placeholder="Search" className={`${INPUT} min-w-0 max-w-sm flex-1 basis-28`} />
     </div>
   );
 }
@@ -151,7 +152,7 @@ function ApproveBox({ line, names, companies, onClose, onChanged, onApproved }: 
         <div key={entry.id || "new"} className="space-y-2 rounded border-2 border-black bg-white p-2">
           {entry.id ? <div className="flex flex-wrap items-center gap-3"><b>Payment advice {entries.length > 1 ? index + 1 : ""}</b>{entry.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(entry.taskId)}`} className={LINK}>Open the mail</a> : null}<button type="button" disabled={busy} onClick={() => void run(async () => { await api(`lines/${line.id}/unlink`, "POST", { receiptId: entry.id }); await onChanged(); })} className={LINK}>Unlink</button></div> : null}
           <ReceiptEditor draft={entry.draft} onChange={(draft) => set(index, { draft })} firms={names.firms} companies={companies} hide={["Firm", "Bank", "Date"]} onAccount />
-          <label className="flex flex-col gap-0.5"><span className="text-[10px] font-black uppercase">Narration / remark</span><textarea value={entry.remark} onChange={(event) => set(index, { remark: event.target.value })} maxLength={1000} rows={2} placeholder="Left empty, the app writes the narration" className="w-full max-w-3xl rounded border border-black bg-yellow-50 p-1.5" /></label>
+          <label className="flex flex-col gap-0.5"><span className="text-[10px] font-black uppercase">Narration</span><textarea value={entry.remark} onChange={(event) => set(index, { remark: event.target.value })} maxLength={1000} rows={2} placeholder="Left empty, the app writes the narration" className="w-full max-w-3xl rounded border border-black bg-yellow-50 p-1.5" /></label>
           {entry.aiNote ? <div className="break-words text-red-700">{entry.aiNote}</div> : null}
         </div>
       ))}
@@ -171,7 +172,7 @@ function ApproveBox({ line, names, companies, onClose, onChanged, onApproved }: 
   );
 }
 
-function ToApprove({ names }: { names: ReturnType<typeof useNames> }) {
+function ToApprove({ names, tabs }: { names: ReturnType<typeof useNames>; tabs: React.ReactNode }) {
   const [companies] = useData<Company>("companies", [], { firmScope: "all" });
   const [error, setError] = useState(""); const [message, setMessage] = useState("");
   const [openId, setOpenId] = useState(0);
@@ -179,18 +180,18 @@ function ToApprove({ names }: { names: ReturnType<typeof useNames> }) {
   return (
     <div className="space-y-3">
       <Message error={error} message={message} />
-      <Filters list={list} names={names} show />
+      <Filters list={list} names={names} lead={tabs} />
       <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[960px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Firm / Bank", "Narration", "Cheque / UTR No."].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Payment Advice</th><th className={TH}>Action</th></tr></thead>
+        <table className="w-full min-w-[960px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Firm", "Bank", "Narration", "Cheque or UTR No."].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Payment Advice</th><th className={TH}>Action</th></tr></thead>
           <tbody>
-            {list.loading && !list.lines.length ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!list.loading && !list.lines.length ? <tr><td colSpan={7} className="h-16 text-center font-semibold text-black">No money received is waiting for approval.</td></tr> : null}
+            {list.loading && !list.lines.length ? <tr><td colSpan={8} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!list.loading && !list.lines.length ? <tr><td colSpan={8} className="h-16 text-center font-semibold text-black">No money received is waiting for approval.</td></tr> : null}
             {list.lines.map((line) => <React.Fragment key={line.id}>
-              <tr className={openId === line.id ? "bg-emerald-50" : ""}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={TD}><div className="font-bold">{names.firmOf(line.firmId)}</div>{names.bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={`${NUM} font-bold`}>{rupees(line.credit)}</td>
+              <tr className={openId === line.id ? "bg-emerald-50" : ""}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={`${TD} font-bold`}>{names.firmOf(line.firmId)}</td><td className={TD}>{names.bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={`${NUM} font-bold`}>{rupees(line.credit)}</td>
                 <td className={TD}><div className="space-y-1">{line.receipts.map((receipt) => <React.Fragment key={receipt.id}><ReceiptSummary receipt={receipt} /></React.Fragment>)}
                   {line.receipts.length ? (Math.abs(line.open) > 0.004 ? <div className="font-bold text-red-700">{line.open > 0 ? `${rupees(line.open)} still open` : `${rupees(-line.open)} more than received`}</div> : null) : line.options[0]?.suggested ? <div className="font-bold text-amber-800">Suggested: {line.options[0].companyName || "customer not decided"}</div> : <div className="font-bold text-red-700">No advice found</div>}</div></td>
                 <td className={TD}><button type="button" onClick={() => { setMessage(""); setOpenId(openId === line.id ? 0 : line.id); }} className={`${BUTTON} ${openId === line.id ? "bg-white text-black" : "bg-emerald-600 text-white"}`}>{openId === line.id ? "Close" : "Open"}</button></td></tr>
-              {openId === line.id ? <tr><td colSpan={7} className="border border-black p-2"><ApproveBox line={line} names={names} companies={companies} onClose={() => setOpenId(0)} onChanged={list.load} onApproved={(text) => { setOpenId(0); setMessage(text); void list.load(); }} /></td></tr> : null}
+              {openId === line.id ? <tr><td colSpan={8} className="border border-black p-2"><ApproveBox line={line} names={names} companies={companies} onClose={() => setOpenId(0)} onChanged={list.load} onApproved={(text) => { setOpenId(0); setMessage(text); void list.load(); }} /></td></tr> : null}
             </React.Fragment>)}
           </tbody></table>
       </div>
@@ -216,10 +217,10 @@ function NotReceived({ names }: { names: ReturnType<typeof useNames> }) {
     <div className="space-y-3">
       <Message error={error} message="" />
       <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[820px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Customer", "Firm / Bank", "Mode / UTR"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Net</th><th className={TH}>Status</th><th className={TH}>Action</th></tr></thead>
+        <table className="w-full min-w-[820px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Customer", "Firm", "Bank", "Mode", "Cheque or UTR No."].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Net</th><th className={TH}>Status</th><th className={TH}>Action</th></tr></thead>
           <tbody>
-            {rows === null ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : rows.length ? rows.map((row) => <tr key={row.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(row.receiptDate)}</td><td className={TD}><div className="font-bold">{row.companyName || row.payerText || "Customer not decided"}</div>{row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className={LINK}>Open the mail</a> : null}</td><td className={TD}><div className="font-bold">{row.firmId ? names.firmOf(row.firmId) : "-"}</div>{row.bankAccountId ? names.bankOf(row.bankAccountId) : "Bank not shown"}</td><td className={`${TD} break-all`}>{[row.mode, row.reference].filter(Boolean).join(" · ") || "-"}</td><td className={`${NUM} font-bold`}>{rupees(row.netAmount)}</td><td className={TD}>{row.status === "Approved" ? `Approved earlier (${row.receiptNo || "-"})` : "Money not received yet"}</td><td className={TD}>{row.status === "Pending" ? <button type="button" onClick={() => void reject(row)} className={`${BUTTON} bg-white text-red-700`}>Reject</button> : null}</td></tr>)
-              : <tr><td colSpan={7} className="h-16 text-center font-semibold text-black">Every payment advice is linked with its bank line.</td></tr>}
+            {rows === null ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : rows.length ? rows.map((row) => <tr key={row.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(row.receiptDate)}</td><td className={TD}><div className="font-bold">{row.companyName || row.payerText || "Customer not decided"}</div>{row.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(row.taskId)}`} className={LINK}>Open the mail</a> : null}</td><td className={`${TD} font-bold`}>{row.firmId ? names.firmOf(row.firmId) : "-"}</td><td className={TD}>{row.bankAccountId ? names.bankOf(row.bankAccountId) : "Not shown"}</td><td className={TD}>{row.mode || "-"}</td><td className={`${TD} break-all`}>{row.reference || "-"}</td><td className={`${NUM} font-bold`}>{rupees(row.netAmount)}</td><td className={TD}>{row.status === "Approved" ? `Approved earlier (${row.receiptNo || "-"})` : "Money not received yet"}</td><td className={TD}>{row.status === "Pending" ? <button type="button" onClick={() => void reject(row)} className={`${BUTTON} bg-white text-red-700`}>Reject</button> : null}</td></tr>)
+              : <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">Every payment advice is linked with its bank line.</td></tr>}
           </tbody></table>
       </div>
     </div>
@@ -243,16 +244,16 @@ function OnAccount({ names }: { names: ReturnType<typeof useNames> }) {
     <div className="space-y-3">
       <Message error={error} message={message} />
       <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[900px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Receipt No.", "Date", "Customer", "Firm / Bank", "UTR"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Received", "On Account"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>Action</th></tr></thead>
+        <table className="w-full min-w-[900px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Receipt No.", "Date", "Customer", "Firm", "Bank", "UTR"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Received", "On Account"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>Action</th></tr></thead>
           <tbody>
-            {rows === null ? <tr><td colSpan={8} className="h-16 text-center"><Spinner /></td></tr> : rows.length ? rows.map((row) => <React.Fragment key={row.id}>
-              <tr><td className={`${TD} font-bold`}>{row.receiptNo || "-"}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.receiptDate)}</td><td className={`${TD} font-bold`}>{row.companyName}</td><td className={TD}><div className="font-bold">{names.firmOf(row.firmId)}</div>{row.bankAccountId ? names.bankOf(row.bankAccountId) : ""}</td><td className={`${TD} break-all`}>{row.reference || "-"}</td><td className={NUM}>{rupees(row.netAmount)}</td><td className={`${NUM} font-bold`}>{rupees(row.onAccount)}</td><td className={TD}><button type="button" onClick={() => open(row)} className={`${BUTTON} ${openId === row.id ? "bg-white text-black" : "bg-emerald-600 text-white"}`}>{openId === row.id ? "Close" : "Set invoices"}</button></td></tr>
-              {openId === row.id && draft ? <tr><td colSpan={8} className="space-y-2 border border-black bg-emerald-50/40 p-2 text-black">
+            {rows === null ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : rows.length ? rows.map((row) => <React.Fragment key={row.id}>
+              <tr><td className={`${TD} font-bold`}>{row.receiptNo || "-"}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.receiptDate)}</td><td className={`${TD} font-bold`}>{row.companyName}</td><td className={`${TD} font-bold`}>{names.firmOf(row.firmId)}</td><td className={TD}>{row.bankAccountId ? names.bankOf(row.bankAccountId) : "-"}</td><td className={`${TD} break-all`}>{row.reference || "-"}</td><td className={NUM}>{rupees(row.netAmount)}</td><td className={`${NUM} font-bold`}>{rupees(row.onAccount)}</td><td className={TD}><button type="button" onClick={() => open(row)} className={`${BUTTON} ${openId === row.id ? "bg-white text-black" : "bg-emerald-600 text-white"}`}>{openId === row.id ? "Close" : "Set invoices"}</button></td></tr>
+              {openId === row.id && draft ? <tr><td colSpan={9} className="space-y-2 border border-black bg-emerald-50/40 p-2 text-black">
                 <ReceiptLines draft={draft} onChange={setDraft} onAccount />
                 <div className="flex flex-wrap gap-2"><input value={remark} onChange={(event) => setRemark(event.target.value)} maxLength={300} placeholder="Remark (optional)" className={`${INPUT} w-72 max-w-full`} /><button type="button" disabled={busy} onClick={() => void save(row)} className={`${BUTTON} bg-emerald-600 text-white`}>Save</button></div>
                 <History query={`receiptId=${encodeURIComponent(row.id)}`} />
               </td></tr> : null}
-            </React.Fragment>) : <tr><td colSpan={8} className="h-16 text-center font-semibold text-black">No money is on account.</td></tr>}
+            </React.Fragment>) : <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">No money is on account.</td></tr>}
           </tbody></table>
       </div>
       {rows?.length ? <div className="text-xs font-bold text-black">{rows.length} {rows.length === 1 ? "receipt" : "receipts"} · On Account {rupees(total)}</div> : null}
@@ -265,11 +266,12 @@ const Title = ({ children }: { children: string }) => <div className="border-b b
 export function BankReceiptApproval() {
   const names = useNames();
   const [tab, setTab] = useState<"approve" | "waiting" | "account">("approve");
+  const tabs = ([["approve", "To approve"], ["waiting", "Money not received yet"], ["account", "On Account"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setTab(key)} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>);
   return (
     <div className="space-y-3">
       <Title>Bank Receipt Approval</Title>
-      <div className="flex flex-wrap gap-2">{([["approve", "To approve"], ["waiting", "Money not received yet"], ["account", "On Account"]] as const).map(([key, label]) => <button key={key} type="button" onClick={() => setTab(key)} className={`${BUTTON} ${tab === key ? "bg-black text-white" : "bg-white text-black"}`}>{label}</button>)}</div>
-      {tab === "approve" ? <ToApprove names={names} /> : tab === "waiting" ? <NotReceived names={names} /> : <OnAccount names={names} />}
+      {tab === "approve" ? null : <div className="flex flex-wrap gap-2">{tabs}</div>}
+      {tab === "approve" ? <ToApprove names={names} tabs={tabs} /> : tab === "waiting" ? <NotReceived names={names} /> : <OnAccount names={names} />}
     </div>
   );
 }
@@ -288,13 +290,13 @@ export function BankPendingTally() {
     <div className="space-y-3">
       <Title>Pending Tally Posting</Title>
       <Message error={error} message={message} />
-      <Filters list={list} names={names} show={false} />
+      <Filters list={list} names={names} />
       <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[960px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Firm / Bank", "Narration", "Reference"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Receipt</th><th className={TH}>Approved by</th><th className={TH}>Action</th></tr></thead>
+        <table className="w-full min-w-[960px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Date", "Firm", "Bank", "Narration", "Reference"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Receipt</th><th className={TH}>Approved by</th><th className={TH}>Action</th></tr></thead>
           <tbody>
-            {list.loading && !list.lines.length ? <tr><td colSpan={8} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!list.loading && !list.lines.length ? <tr><td colSpan={8} className="h-16 text-center font-semibold text-black">Nothing waiting for Tally.</td></tr> : null}
-            {list.lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={TD}><div className="font-bold">{names.firmOf(line.firmId)}</div>{names.bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}{line.chequeNo ? <div>{line.chequeNo}</div> : null}</td><td className={TD}>{line.reference}</td><td className={`${NUM} font-bold`}>{rupees(line.credit)}</td><td className={TD}><div className="space-y-1">{line.receipts.map((receipt) => <React.Fragment key={receipt.id}><ReceiptSummary receipt={receipt} />{receipt.tallyError ? <div className="font-bold text-red-700">{receipt.tallyError}</div> : null}</React.Fragment>)}</div></td><td className={TD}>{line.approvedBy}<History query={`lineId=${line.id}`} /></td><td className={TD}><button type="button" onClick={() => void back(line)} className={`${BUTTON} bg-white text-black`}>Send back</button></td></tr>)}
+            {list.loading && !list.lines.length ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!list.loading && !list.lines.length ? <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">Nothing waiting for Tally.</td></tr> : null}
+            {list.lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`}>{dmy(line.txnDate)}</td><td className={`${TD} font-bold`}>{names.firmOf(line.firmId)}</td><td className={TD}>{names.bankOf(line.bankAccountId)}</td><td className={`${TD} max-w-xs break-words`}>{line.narration}{line.chequeNo ? <div>{line.chequeNo}</div> : null}</td><td className={TD}>{line.reference}</td><td className={`${NUM} font-bold`}>{rupees(line.credit)}</td><td className={TD}><div className="space-y-1">{line.receipts.map((receipt) => <React.Fragment key={receipt.id}><ReceiptSummary receipt={receipt} />{receipt.tallyError ? <div className="font-bold text-red-700">{receipt.tallyError}</div> : null}</React.Fragment>)}</div></td><td className={TD}>{line.approvedBy}<History query={`lineId=${line.id}`} /></td><td className={TD}><button type="button" onClick={() => void back(line)} className={`${BUTTON} bg-white text-black`}>Send back</button></td></tr>)}
           </tbody></table>
       </div>
       <Pager list={list} />

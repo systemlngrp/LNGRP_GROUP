@@ -133,11 +133,11 @@ export function ReceiptsRegister() {
       <div className="overflow-x-auto rounded border-2 border-black">
         <table className="min-w-full border-collapse text-xs">
           <thead className="bg-[#0e7a63] text-left uppercase text-white">
-            <tr>{["Receipt No.", "Date", "Firm", "Customer", "Mode / Ref", "Gross", "TDS", "Other", "Net", "Invoices", "Source", "Status", "Tally"].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
+            <tr>{["Receipt No.", "Date", "Firm", "Customer", "Mode", "Cheque or UTR", "Gross", "TDS", "Other", "Net", "Invoices", "Source", "Status", "Tally"].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
-            {loading && !rows.length ? <tr><td colSpan={13} className="h-16 text-center"><Spinner /></td></tr> : null}
-            {!loading && !shown.length ? <tr><td colSpan={13} className="h-16 text-center font-semibold text-slate-600">No receipts.</td></tr> : null}
+            {loading && !rows.length ? <tr><td colSpan={14} className="h-16 text-center"><Spinner /></td></tr> : null}
+            {!loading && !shown.length ? <tr><td colSpan={14} className="h-16 text-center font-semibold text-slate-600">No receipts.</td></tr> : null}
             {shown.map((row) => (
               <React.Fragment key={row.id}>
                 <tr className="cursor-pointer hover:bg-slate-50" onClick={() => setOpen((value) => (value === row.id ? "" : row.id))}>
@@ -145,7 +145,7 @@ export function ReceiptsRegister() {
                   <td className={`${td} whitespace-nowrap`}>{row.receiptDate ? formatDate(row.receiptDate) : "-"}</td>
                   <td className={td}>{row.firmName || "-"}</td>
                   <td className={`${td} font-semibold`}>{row.companyName || row.payerText || "-"}</td>
-                  <td className={td}>{row.mode || "-"}<div className="text-[11px] text-slate-600">{row.reference || ""}</div></td>
+                  <td className={td}>{row.mode || "-"}</td><td className={`${td} break-all`}>{row.reference || "-"}</td>
                   <td className={`${td} text-right`}>{rupees(row.grossAmount)}</td>
                   <td className={`${td} text-right`}>{rupees(row.tdsAmount)}</td>
                   <td className={`${td} text-right`}>{rupees(row.otherDeductions)}</td>
@@ -156,7 +156,7 @@ export function ReceiptsRegister() {
                   <td className={td}>{row.status === "Approved" ? (row.tallyStatus || "Pending") : "-"}<div className="text-[11px] text-slate-600">{row.tallyVoucherNo || ""}</div></td>
                 </tr>
                 {open === row.id ? (
-                  <tr><td colSpan={13} className="border border-black bg-slate-50 px-3 py-2">
+                  <tr><td colSpan={14} className="border border-black bg-slate-50 px-3 py-2">
                     {row.lines.length ? (
                       <table className="text-xs">
                         <thead><tr>{["Invoice (as written)", "Tally Invoice No.", "Invoice date", "Amount", "TDS", "Deductions", "Net", "Match"].map((head) => <th key={head} className="px-2 py-1 text-left">{head}</th>)}</tr></thead>

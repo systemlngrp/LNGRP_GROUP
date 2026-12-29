@@ -84,7 +84,7 @@ export function WrapSelect({ value, onChange, options, placeholder, invalid = fa
 const firmShort = (firm: Firm) => String((firm as any).shortName || "").trim() || firm.firmName;
 
 /** The receipt's fields, each with its label and width (owner, 12-Dec-2026). */
-export const RECEIPT_FIELD_HEADS: Array<[string, number]> = [["Customer", 200], ["Firm", 78], ["Bank", 150], ["Date", 112], ["Mode", 70], ["UTR / Cheque", 140], ["Doc no.", 100], ["Gross", 84], ["TDS", 62], ["Deductions", 76], ["Net", 86]];
+export const RECEIPT_FIELD_HEADS: Array<[string, number]> = [["Customer", 200], ["Firm", 78], ["Bank", 150], ["Date", 112], ["Mode", 70], ["Cheque or UTR", 140], ["Doc no.", 100], ["Gross", 84], ["TDS", 62], ["Deductions", 76], ["Net", 86]];
 
 function receiptFields(draft: ReceiptDraft, onChange: (next: ReceiptDraft) => void, firms: Firm[], companies: Company[], banks: BankOption[], firmBanks: BankOption[]): React.ReactNode[] {
   const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });

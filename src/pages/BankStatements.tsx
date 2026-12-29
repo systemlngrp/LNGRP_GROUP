@@ -17,7 +17,7 @@ type WaitingRow = { id: string; bankAccountId: string; fileName: string; note: s
 type Choose = { rows: (string | number)[][]; mapping: { headerRow: number; columns: Record<string, number | undefined> }; message: string };
 type Preview = { draftId: string; choose?: Choose | null; fromDate: string; toDate: string; totalCredit: number; added: number; skipped: number; accountNote: string; lines: Line[] };
 
-const FIELDS: [string, string][] = [["date", "Date"], ["valueDate", "Value Date"], ["narration", "Narration"], ["chequeNo", "Cheque / UTR No."], ["debit", "Debit"], ["credit", "Credit"], ["amount", "Amount (one column)"], ["drcr", "Dr / Cr of amount"], ["balance", "Balance (if any)"]];
+const FIELDS: [string, string][] = [["date", "Date"], ["valueDate", "Value Date"], ["narration", "Narration"], ["chequeNo", "Cheque or UTR No."], ["debit", "Debit"], ["credit", "Credit"], ["amount", "Amount (one column)"], ["drcr", "Dr / Cr of amount"], ["balance", "Balance (if any)"]];
 export const dmy = (date?: string | null) => (date ? `${date.slice(8, 10)}-${date.slice(5, 7)}-${date.slice(0, 4)}` : "");
 export const amount = (value: number | string) => (Number(value) ? Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "");
 const columnName = (index: number) => (index < 26 ? String.fromCharCode(65 + index) : `${String.fromCharCode(64 + Math.floor(index / 26))}${String.fromCharCode(65 + (index % 26))}`);
@@ -79,6 +79,8 @@ export function BankStatements() {
   const fileInput = useRef<HTMLInputElement>(null);
   const request = useRef(0);
 
+  const firmLabel = (id: string) => { const account = accounts.find((row) => row.id === id); return account ? firmShort(account.firmId, account.firmName) : "-"; };
+  const bankLabel = (id: string) => { const account = accounts.find((row) => row.id === id); return account ? `${account.bankName} ${account.masked}` : "-"; };
   const accountLabel = (id: string) => { const account = accounts.find((row) => row.id === id); return account ? `${firmShort(account.firmId, account.firmName)} · ${account.bankName} ${account.masked}` : "-"; };
 
   useEffect(() => {
@@ -201,7 +203,7 @@ export function BankStatements() {
               </div>
               {preview.accountNote ? <div className="rounded border-2 border-amber-600 bg-amber-50 p-2 text-sm font-semibold text-black">{preview.accountNote}</div> : null}
               <div data-plain-table className="max-h-96 overflow-auto rounded border-2 border-black bg-white">
-                <table className="w-full min-w-[680px] text-xs"><thead className="sticky top-0 bg-emerald-700 text-white"><tr>{["Date", "Narration", "Cheque / UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Status</th></tr></thead>
+                <table className="w-full min-w-[680px] text-xs"><thead className="sticky top-0 bg-emerald-700 text-white"><tr>{["Date", "Narration", "Cheque or UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Status</th></tr></thead>
                   <tbody>{preview.lines.slice(0, 500).map((line, index) => <tr key={index} className={line.isNew ? "" : "bg-slate-200"}><td className={`${TD} whitespace-nowrap`}>{dmy(line.date)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.type}</td><td className={NUM}>{amount(line.credit)}</td><td className={`${TD} whitespace-nowrap font-bold`}>{line.isNew ? "New" : "Already saved"}</td></tr>)}</tbody></table>
               </div>
               {preview.lines.length > 500 ? <p className="text-xs font-bold text-black">Showing the first 500 of {preview.lines.length} receipts. All are saved.</p> : null}
@@ -233,17 +235,17 @@ export function BankStatements() {
         {tab === "lines" ? <>
           <input type="date" aria-label="From date" value={filter.from} onChange={(event) => setFilterValue({ from: event.target.value })} className={`${INPUT} bg-white`} />
           <input type="date" aria-label="To date" value={filter.to} onChange={(event) => setFilterValue({ to: event.target.value })} className={`${INPUT} bg-white`} />
-          <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Search narration, cheque / UTR, reference, amount" className={`${INPUT} w-80 max-w-full bg-white`} />
+          <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Search narration, UTR, reference, amount" className={`${INPUT} w-80 max-w-full bg-white`} />
         </> : null}
       </div>
 
       {tab === "lines" ? <>
         <div data-plain-table className="max-h-[calc(100vh-240px)] overflow-auto rounded border-2 border-black bg-white">
-          <table className="w-full min-w-[860px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Date", "Bank Account", "Narration", "Cheque / UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Reference</th></tr></thead>
+          <table className="w-full min-w-[860px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Date", "Firm", "Bank", "Narration", "Cheque or UTR No.", "Type"].map((head) => <th key={head} className={TH}>{head}</th>)}<th className={`${TH} text-right`}>Amount Received</th><th className={TH}>Reference</th></tr></thead>
             <tbody>
-              {loading && !lines.length ? <tr><td colSpan={7} className="h-16 text-center"><Spinner /></td></tr> : null}
-              {!loading && !lines.length ? <tr><td colSpan={7} className="h-16 text-center font-semibold text-black">No money received found.</td></tr> : null}
-              {lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`} title={line.valueDate ? `Value date ${dmy(line.valueDate)}` : undefined}>{dmy(line.txnDate)}</td><td className={TD}>{accountLabel(line.bankAccountId)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.txnType}</td><td className={NUM}>{amount(line.credit)}</td>
+              {loading && !lines.length ? <tr><td colSpan={8} className="h-16 text-center"><Spinner /></td></tr> : null}
+              {!loading && !lines.length ? <tr><td colSpan={8} className="h-16 text-center font-semibold text-black">No money received found.</td></tr> : null}
+              {lines.map((line) => <tr key={line.id}><td className={`${TD} whitespace-nowrap font-bold`} title={line.valueDate ? `Value date ${dmy(line.valueDate)}` : undefined}>{dmy(line.txnDate)}</td><td className={`${TD} font-bold`}>{firmLabel(line.bankAccountId)}</td><td className={TD}>{bankLabel(line.bankAccountId)}</td><td className={`${TD} max-w-md break-words`}>{line.narration}</td><td className={`${TD} break-all`}>{line.chequeNo}</td><td className={TD}>{line.txnType}</td><td className={NUM}>{amount(line.credit)}</td>
                 <td className={TD}><ReferenceCell line={line} onError={setError} onSaved={(id, value) => setLines((list) => list.map((row) => (row.id === id ? { ...row, reference: value } : row)))} /></td></tr>)}
             </tbody></table>
         </div>
@@ -253,11 +255,11 @@ export function BankStatements() {
         </div>
       </> : (
         <div data-plain-table className="max-h-[calc(100vh-240px)] overflow-auto rounded border-2 border-black bg-white">
-          <table className="w-full min-w-[900px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Bank Account", "From", "To"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Total received", "New", "Already saved"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}{["Uploaded by", "Uploaded at", "File"].map((head) => <th key={head} className={TH}>{head}</th>)}</tr></thead>
+          <table className="w-full min-w-[900px] text-xs"><thead className="sticky top-0 z-10 bg-emerald-700 text-white"><tr>{["Firm", "Bank", "From", "To"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Total received", "New", "Already saved"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}{["Uploaded by", "Uploaded at", "File"].map((head) => <th key={head} className={TH}>{head}</th>)}</tr></thead>
             <tbody>
-              {loading && !uploads.length ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : null}
-              {!loading && !uploads.length ? <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">No statements uploaded yet.</td></tr> : null}
-              {uploads.map((row) => <tr key={row.id}><td className={`${TD} font-bold`}>{accountLabel(row.bankAccountId)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.fromDate)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.toDate)}</td><td className={NUM}>{amount(row.totalCredit)}</td><td className={NUM}>{row.addedCount}</td><td className={NUM}>{row.skippedCount}</td><td className={TD}>{row.uploadedBy}</td><td className={`${TD} whitespace-nowrap`}>{new Date(row.uploadedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</td><td className={TD}><button type="button" onClick={() => void download(row)} className="flex items-center gap-1 text-left font-bold text-indigo-700 underline"><Download size={12} /> {row.fileName}</button></td></tr>)}
+              {loading && !uploads.length ? <tr><td colSpan={10} className="h-16 text-center"><Spinner /></td></tr> : null}
+              {!loading && !uploads.length ? <tr><td colSpan={10} className="h-16 text-center font-semibold text-black">No statements uploaded yet.</td></tr> : null}
+              {uploads.map((row) => <tr key={row.id}><td className={`${TD} font-bold`}>{firmLabel(row.bankAccountId)}</td><td className={TD}>{bankLabel(row.bankAccountId)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.fromDate)}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.toDate)}</td><td className={NUM}>{amount(row.totalCredit)}</td><td className={NUM}>{row.addedCount}</td><td className={NUM}>{row.skippedCount}</td><td className={TD}>{row.uploadedBy}</td><td className={`${TD} whitespace-nowrap`}>{new Date(row.uploadedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" })}</td><td className={TD}><button type="button" onClick={() => void download(row)} className="flex items-center gap-1 text-left font-bold text-indigo-700 underline"><Download size={12} /> {row.fileName}</button></td></tr>)}
             </tbody></table>
         </div>
       )}
