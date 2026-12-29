@@ -23,6 +23,8 @@ import { explainUnlinkedSchedule, recheckScheduleParty } from "./scheduleLinkRea
 import { registerAiOrders, setAiOrderDeps } from "./aiOrders.js";
 import { canUseReceipts, registerAiReceipts, setAiReceiptDeps } from "./aiReceipts.js";
 import { registerBankMaster } from "./bankMaster.js";
+import { registerBankReceipts } from "./bankReceipts.js";
+import { registerBankStatements, startBankStatementMails } from "./bankStatements.js";
 import { registerAiKnowledge } from "./aiKnowledge.js";
 import { registerPasswordMaster, retryLockedFiles } from "./filePasswords.js";
 import { companyOrderFirmError } from "./companyOrderFirm.js";
@@ -54,7 +56,7 @@ import { migrationSlipCounterValue, migrationSlipNoError, parseMigrationSlipNo }
 import { firmDisplayNameForSort, readServerSort, sortRowsInMemory, sqlFirmCodeOrder, sqlSortTerms } from "./tableSort.js";
 import { GoogleGenAI } from "@google/genai";
 import { ORDER_CANCEL_RULE_FROM, orderScheduleUse, usesOrderLevelCancel } from "./orderCancelRule.js";
-import { APP_BUILD_MARKER, AUTH_SECRET, AUTH_TTL_SECONDS, DEFAULT_GEMINI_MODEL, GEMINI_API_KEY, GLOBAL_ITEM_RENAME_ALLOWED_EMAIL, NPD_SYNC_ALLOWED_TAB, NPD_SYNC_LOG_PREFIX, NPD_SYNC_SECRET, PORT, SALES_TARGET_SYNC_SECRET, TALLY_SYNC_SECRET, } from "./config.js";
+import { APP_BUILD_MARKER, AUTH_SECRET, AUTH_TTL_SECONDS, BANK_STATEMENT_MAILS_ENABLED, BANK_STATEMENT_MAILS_FROM, DEFAULT_GEMINI_MODEL, GEMINI_API_KEY, GLOBAL_ITEM_RENAME_ALLOWED_EMAIL, NPD_SYNC_ALLOWED_TAB, NPD_SYNC_LOG_PREFIX, NPD_SYNC_SECRET, PORT, SALES_TARGET_SYNC_SECRET, TALLY_SYNC_SECRET, } from "./config.js";
 const execPromise = util.promisify(exec);
 let tallySyncRunner = execPromise;
 export function setTestTallySyncRunner(testRunner) {
@@ -28209,6 +28211,30 @@ setAiReceiptDeps({
 registerAiReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard });
 // Bank Master (owner, 11-Dec-2026), in the Receipts section.
 registerBankMaster(app, { getPool, getRequestUser, canSee: canUseReceipts });
+// Bank Statements (owner, 28-Dec-2026): daily statements uploaded, checked and saved line by line.
+const bankStatementDeps = {
+    getPool, getRequestUser,
+    readPdf: async (prompt, pdf) => {
+        if (!GEMINI_API_KEY)
+            throw new Error("GEMINI_API_KEY is not configured on the server.");
+        let timer;
+        const response = await Promise.race([
+            new GoogleGenAI({ apiKey: GEMINI_API_KEY }).models.generateContent({
+                model: resolveGeminiModel(),
+                contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: { mimeType: "application/pdf", data: pdf.toString("base64") } }] }],
+                config: { responseMimeType: "application/json" },
+            }),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("it took too long. Upload fewer days, or the Excel or CSV statement.")), 50_000); }),
+        ]).finally(() => clearTimeout(timer));
+        return String(response.text || "");
+    },
+};
+registerBankStatements(app, bankStatementDeps);
+// Bank Receipt Approval (owner, 29-Dec-2026): receipts are approved on their bank statement line.
+registerBankReceipts(app, { getPool, getRequestUser, tallyGuard: tallySyncSecretGuard });
+// Statements that come by email are read and saved by themselves when everything matches.
+if (BANK_STATEMENT_MAILS_ENABLED)
+    startBankStatementMails(bankStatementDeps, BANK_STATEMENT_MAILS_FROM);
 registerAiKnowledge(app, { getPool, getRequestUser });
 registerPasswordMaster(app, { getPool, getRequestUser, retryLocked: retryLockedFiles });
 registerLiveStock(app, getPool, getRequestUser, (user) => hasPermission(user, "/reports/live-stock") || hasPermission(user, "/reports/summary-sheet"));
