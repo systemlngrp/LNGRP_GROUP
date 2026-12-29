@@ -122,6 +122,9 @@ export function NpdAppCompanies() {
     { key: "toleranceAllowed", label: "Tolerance Allowed (%)" },
     { key: "tcs", label: "TCS on Sales", value: (c: any) => (String(c.tcsApplicable || "").toLowerCase() === "yes" ? `Yes (${Number(c.tcsRate || 0)}%)` : "No") },
     { key: "active", label: "Active", value: (c: any) => (c.active === "No" ? "No" : "Yes") },
+    // Owner, 29-Dec-2026: Created By / Creation Timestamp (older companies came from AppSheet without them).
+    { key: "createdBy", label: "Created By", value: (c: any) => String(c.createdBy || "").trim() || (String(c.updatedBy || "") === "Google Sheets Sync" ? "AppSheet" : "-") },
+    { key: "createdAt", label: "Creation Timestamp", value: (c: any) => { const d = c.createdAt ? new Date(c.createdAt) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"; } },
   ];
   const sorted = useMemo(() => [...companies].sort((a, b) => s(a.name).localeCompare(s(b.name))), [companies]);
   return (

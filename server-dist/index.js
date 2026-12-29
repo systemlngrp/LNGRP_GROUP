@@ -12706,6 +12706,8 @@ async function initDb(retries = 5) {
                 // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
                 { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
                 // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.
+                { table: "companies", column: "createdBy", type: "VARCHAR(255)" },
+                { table: "companies", column: "createdAt", type: "VARCHAR(40)" },
                 { table: "php_item_master", column: "createdBy", type: "VARCHAR(255)" },
                 { table: "plate_item_master", column: "createdBy", type: "VARCHAR(255)" },
                 ...["php_item_master", "plate_item_master"].flatMap((table) => ["item9001", "item9002", "item9003", "item9004"].map((column) => ({ table, column, type: "VARCHAR(40)" }))),
@@ -17279,6 +17281,18 @@ const createHandlers = (tableName) => {
                         }
                     }
                     return res.json(normalizeFetchedRow("users", userRecord));
+                }
+                // Owner, 29-Dec-2026: companies keep who created them and when (set once, on the first save).
+                if (tableName === "companies" && data.id) {
+                    const [existingCompany] = await db.query("SELECT id FROM `companies` WHERE id = ? LIMIT 1", [String(data.id)]);
+                    if (!existingCompany.length) {
+                        data.createdBy = data.createdBy || data.updatedBy || "System";
+                        data.createdAt = data.createdAt || new Date().toISOString();
+                    }
+                    else {
+                        delete data.createdBy;
+                        delete data.createdAt;
+                    }
                 }
                 if (tableName === "npd") {
                     const normalizedErp = stringOrEmpty(data.erp);
