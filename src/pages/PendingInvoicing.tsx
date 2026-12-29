@@ -143,7 +143,8 @@ export function PendingInvoicing() {
   const [gstRateMasters] = useData<GstRateMaster>("gst_rate_masters", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const [interFirmPending, , , interFirmApi] = useData<InterFirmPendingInvoice>("inter_firm_pending_invoices", [], { firmScope: "all", storageKey: "inter-firm-pending-all-firms" });
-  const [materialIns] = useData<MaterialIn>("material_in", [], { firmScope: "all" });
+  // Owner, 29-Dec-2026 (speed): only MRR numbers are needed here (was the full 16.7 MB MRR table).
+  const [materialIns] = useData<MaterialIn>("material_in", [], { firmScope: "all", fields: ["id", "transactionNo"], storageKey: "mrr-numbers-all-firms" });
   const [processing] = useData<ProductionProcessing>("production_processing", [], { firmScope: "all", storageKey: "production-processing-all-firms", fields: ["id", "productionId", "machineName", "qty", "completionStatus"] });
   const printedJobIds = useMemo(() => jobIdsWithPrintingEntry(processing), [processing]);
   const [jobRefs] = useData<any>("productions", [], { firmScope: "all", storageKey: "productions-schedule-refs", fields: ["id", "scheduleId", "status", "date", "transactionNo"] });
