@@ -20,6 +20,7 @@ import crypto from "node:crypto";
 import type express from "express";
 import { AI_RECEIPTS_ENABLED, AI_RECEIPTS_FROM } from "./config.js";
 import { gstSiblings, loadCompanies, matchCompany, normalizeParty, type CompanyRow } from "./aiOrders.js";
+import { linkedAmount, linkSure, loadCreditNotes, notesJson, notesProblem, pendingAmount, readNotes, type LineNotes } from "./creditNotes.js";
 import { accountFromAdvice, loadBankAccounts, loadTdsLedgers, maskAccountNo } from "./bankMaster.js";
 
 type Db = { query: (sql: string, params?: any[]) => Promise<any> };
@@ -32,7 +33,7 @@ const LOG = "[AI_RECEIPTS]";
 const MAX_ATTEMPTS = 3;
 const BODY_CHARS = 12_000;
 export const RECEIPT_TAG = "customer payment received";
-export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/not-received", "/receipts/register", "/receipts/pending-tally", "/receipts/bank-master"];
+export const RECEIPT_MENUS = ["/receipts/pending-approval", "/receipts/not-received", "/receipts/credit-note-pending", "/receipts/register", "/receipts/pending-tally", "/receipts/bank-master"];
 export const MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Other"];
 
 const nowIso = () => new Date().toISOString();
@@ -94,6 +95,8 @@ export async function ensureReceiptSchema(db: Db) {
   // The Tally narration (owner, 15-Dec-2026) and each deduction's reason as the payer gave it.
   await addColumn("ALTER TABLE `receipts` ADD COLUMN `narration` TEXT NULL");
   await addColumn("ALTER TABLE `receipt_lines` ADD COLUMN `deductionReason` VARCHAR(300) NULL");
+  // Credit notes set against the deduction (owner, 29-Dec-2026), see creditNotes.ts.
+  await addColumn("ALTER TABLE `receipt_lines` ADD COLUMN `creditNotes` TEXT NULL");
   schemaReady = true;
   await tidyPendingReceipts(db).catch((error) => console.warn("[receipts] tidy:", (error as Error).message));
 }
@@ -147,7 +150,7 @@ async function loadInvoices(db: Db, companyIds: string[]): Promise<InvoiceRow[]>
 
 // ---------- AI: reading the payment advice ----------
 
-export type ExtractedLine = { invoiceNo: string; invoiceDate: string; amount: number; tds: number; deductions: number; net: number; note: string; deductionReason?: string };
+export type ExtractedLine = { invoiceNo: string; invoiceDate: string; amount: number; tds: number; deductions: number; net: number; note: string; creditNotes?: LineNotes; deductionReason?: string };
 export type ExtractedPayment = { payerName: string; payerGstin: string; payeeName: string; payeeAccountNo: string; payeeIfsc: string; payeeBank: string; paymentDate: string; mode: string; reference: string; documentNo: string; gross: number; tds: number; otherDeductions: number; net: number; lines: ExtractedLine[] };
 
 export function buildReceiptPrompt(mail: { sender: string; subject: string; bodyText: string; receivedAt: string }, fileNames: string[]) {
@@ -166,12 +169,13 @@ For each payment received give:
 - "documentNo": the customer's own payment or clearing document number ("" if none).
 - "gross": total of the invoices settled before deductions; "tds": TDS deducted; "otherDeductions": all other deductions (debit notes, rejection, shortage, penalty, discount, advance adjusted); "net": the amount actually paid. Numbers only; 0 when not shown.
 - "lines": one per invoice of ours in the advice: "invoiceNo" exactly as written, "invoiceDate" YYYY-MM-DD or "", "amount" (invoice amount), "tds", "deductions" (all other deductions against that invoice, as a POSITIVE number), "net" (paid against it), "deductionReason" (why it was deducted, as the payer wrote it, e.g. "Debit note DN/118 - shortage 120 boxes", "rate difference", "GST TDS 2%"; "" when no reason is given), "note" or "".
+  "creditNotes": the credit note or debit note numbers that explain that line's deduction, each with "no" exactly as written and its "amount" as a POSITIVE number; [] when the advice names none. The note's amount is part of "deductions" too.
   A debit note, shortage, rejection or other deduction listed against one of our invoices goes into THAT invoice's "deductions" and "deductionReason"; never a separate line with a minus amount.
 Never guess a number that is not written.
 When there is no payment received, return "payments": [].
 
 Reply with JSON only:
-{"payments":[{"payerName":"","payerGstin":"","payeeName":"","payeeAccountNo":"","payeeIfsc":"","payeeBank":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"deductionReason":"","note":""}]}]}
+{"payments":[{"payerName":"","payerGstin":"","payeeName":"","payeeAccountNo":"","payeeIfsc":"","payeeBank":"","paymentDate":"","mode":"NEFT","reference":"","documentNo":"","gross":0,"tds":0,"otherDeductions":0,"net":0,"lines":[{"invoiceNo":"","invoiceDate":"","amount":0,"tds":0,"deductions":0,"net":0,"deductionReason":"","creditNotes":[{"no":"","amount":0}],"note":""}]}]}
 
 Attached files: ${fileNames.length ? fileNames.join(", ") : "none"}
 
@@ -210,6 +214,7 @@ export function parsePayments(textValue: string): ExtractedPayment[] {
     lines: (Array.isArray(entry?.lines) ? entry.lines : []).slice(0, 200).map((line: any) => ({
       invoiceNo: clean(line?.invoiceNo, 100), invoiceDate: toDate(line?.invoiceDate), amount: money(num(line?.amount)), tds: money(num(line?.tds)),
       deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 200), deductionReason: clean(line?.deductionReason, 300),
+      creditNotes: readNotes({ items: (Array.isArray(line?.creditNotes) ? line.creditNotes : []).map((item: any) => ({ written: item?.no, amount: num(item?.amount) || (line.creditNotes.length === 1 ? num(line?.deductions) : 0) })) }),
     })).filter((line: ExtractedLine) => line.invoiceNo || line.net || line.amount),
   })).map((entry: ExtractedPayment) => ({ ...entry, lines: foldDeductions(entry.lines) })).filter((entry: ExtractedPayment) => entry.net > 0 || entry.lines.length);
 }
@@ -234,6 +239,8 @@ export function foldDeductions<T extends { amount: number; tds: number; deductio
     if (home) {
       home.deductions = money(num(home.deductions) + amountOff);
       home.net = money(num(home.amount) - num(home.tds) - num(home.deductions));
+      const notes = readNotes((line as any).creditNotes);
+      if (notes.items.length) { const own = readNotes((home as any).creditNotes); (home as any).creditNotes = { items: [...own.items, ...notes.items], none: own.none }; }
       home.deductionReason = [home.deductionReason, reason].map((text) => String(text || "").trim()).filter(Boolean).join("; ");
     } else {
       kept.push({ ...line, amount: 0, deductions: amountOff, net: money(-amountOff), deductionReason: reason });
@@ -243,12 +250,20 @@ export function foldDeductions<T extends { amount: number; tds: number; deductio
 }
 
 /** The receipt voucher's narration for Tally (owner, 15-Dec-2026). */
-export function buildNarration(receipt: { companyName?: string; payerText?: string; mode?: string; reference?: string; documentNo?: string }, lines: Array<{ invoiceText?: string; tallyInvNo?: string; deductions?: number; deductionReason?: string; tds?: number }>): string {
+export function buildNarration(receipt: { companyName?: string; payerText?: string; mode?: string; reference?: string; documentNo?: string }, lines: Array<{ invoiceText?: string; tallyInvNo?: string; deductions?: number; deductionReason?: string; tds?: number; creditNotes?: unknown }>): string {
   const who = receipt.companyName || receipt.payerText || "customer";
   const via = [receipt.mode ? `via ${receipt.mode}` : "", receipt.reference ? `UTR ${receipt.reference}` : ""].filter(Boolean).join(" ");
   const invoices = [...new Set(lines.map((line) => line.tallyInvNo || line.invoiceText || "").filter(Boolean))];
   const tds = lines.reduce((sum, line) => sum + num(line.tds), 0);
-  const cuts = lines.filter((line) => num(line.deductions) > 0).map((line) => `₹${num(line.deductions).toLocaleString("en-IN", { maximumFractionDigits: 2 })}${line.deductionReason ? ` (${line.deductionReason})` : ""}`);
+  const inr = (value: number) => `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  // The credit note no. always stands in the narration (owner, 29-Dec-2026), also one not found in Tally yet.
+  const cuts = lines.filter((line) => num(line.deductions) > 0).flatMap((line) => {
+    const { items } = readNotes(line.creditNotes);
+    const rest = money(num(line.deductions) - linkedAmount({ items, none: false }));
+    const written = items.filter((item) => !item.key).map((item) => item.written).filter((no) => !looseRef(line.deductionReason).includes(looseRef(no)));
+    const why = [line.deductionReason, ...written].filter(Boolean).join(", ");
+    return [...items.filter((item) => item.key).map((item) => `Credit Note ${item.no} ${inr(item.amount)}`), ...(rest > 0.004 ? [`${inr(rest)}${why ? ` (${why})` : ""}`] : [])];
+  });
   return [
     `Received from ${who}${via ? ` ${via}` : ""}`,
     invoices.length ? `against Inv ${invoices.join(", ")}` : "",
@@ -263,7 +278,7 @@ async function tidyPendingReceipts(db: Db) {
   const [rows] = await db.query("SELECT `id`, `companyName`, `payerText`, `mode`, `reference`, `documentNo`, `narration` FROM `receipts` WHERE `status` = 'Pending'");
   for (const receipt of rows as any[]) {
     const [lineRows] = await db.query("SELECT * FROM `receipt_lines` WHERE `receiptId` = ? ORDER BY `lineNo`", [receipt.id]);
-    const lines = (lineRows as any[]).map((line) => ({ ...line, amount: num(line.amount), tds: num(line.tds), deductions: num(line.deductions), net: num(line.net), deductionReason: line.deductionReason || "" }));
+    const lines = (lineRows as any[]).map((line) => ({ ...line, amount: num(line.amount), tds: num(line.tds), deductions: num(line.deductions), net: num(line.net), deductionReason: line.deductionReason || "", creditNotes: readNotes(line.creditNotes) }));
     const folded = foldDeductions(lines);
     const changed = folded.length !== lines.length || folded.some((line, index) => num(line.deductions) !== num(lines[index]?.deductions));
     if (changed) await saveLines(db, String(receipt.id), folded);
@@ -332,9 +347,9 @@ async function saveLines(db: Db, receiptId: string, lines: any[]) {
   await db.query("DELETE FROM `receipt_lines` WHERE `receiptId` = ?", [receiptId]);
   for (const [index, line] of lines.entries()) {
     await db.query(
-      "INSERT INTO `receipt_lines` (`id`, `receiptId`, `lineNo`, `invoiceText`, `tallyInvNo`, `invoiceId`, `invoiceDate`, `amount`, `tds`, `deductions`, `net`, `matchStatus`, `note`, `deductionReason`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO `receipt_lines` (`id`, `receiptId`, `lineNo`, `invoiceText`, `tallyInvNo`, `invoiceId`, `invoiceDate`, `amount`, `tds`, `deductions`, `net`, `matchStatus`, `note`, `deductionReason`, `creditNotes`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       [crypto.randomUUID(), receiptId, index + 1, clean(line.invoiceText, 120) || null, clean(line.tallyInvNo, 120) || null, clean(line.invoiceId, 64) || null, clean(line.invoiceDate, 20) || null,
-        money(num(line.amount)), money(num(line.tds)), money(num(line.deductions)), money(num(line.net)), clean(line.matchStatus, 20) || null, clean(line.note, 500) || null, clean(line.deductionReason, 300) || null],
+        money(num(line.amount)), money(num(line.tds)), money(num(line.deductions)), money(num(line.net)), clean(line.matchStatus, 20) || null, clean(line.note, 500) || null, clean(line.deductionReason, 300) || null, num(line.deductions) > 0 ? notesJson(readNotes(line.creditNotes)) : null],
     );
   }
 }
@@ -406,7 +421,14 @@ async function savePayment(db: Db, job: { mailId: string; taskId: string }, paym
     [id, bank.account?.id || null, firm?.id || null, firm?.name || null, company?.id || null, company?.name || null, payment.payerName || null, date || null, payment.mode || null, payment.reference || null, payment.documentNo || null,
       gross, payment.tds, payment.otherDeductions, payment.net, source, job.taskId, job.mailId, notes || null, nowIso(), nowIso()],
   );
-  const savedLines = payment.lines.map((line, index) => ({ invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, deductionReason: line.deductionReason || "", note: [line.note, matched[index].note].filter(Boolean).join("; ") }));
+  const noted = company && payment.lines.some((line) => line.creditNotes?.items.length) ? await loadCreditNotes(db, gstSiblings(companies, company)).catch(() => []) : [];
+  const taken: LineNotes[] = [];
+  for (const line of payment.lines) {
+    // Each credit note once: what an earlier line took is off the open amount of the next.
+    const left = noted.map((note) => ({ ...note, open: note.open - taken.flatMap((notes) => notes.items).reduce((sum, item) => sum + (item.key === note.key ? item.amount : 0), 0) }));
+    taken.push(linkSure(readNotes(line.creditNotes), left));
+  }
+  const savedLines = payment.lines.map((line, index) => ({ creditNotes: taken[index], invoiceText: line.invoiceNo, ...matched[index], amount: line.amount, tds: line.tds, deductions: line.deductions, net: line.net, deductionReason: line.deductionReason || "", note: [line.note, matched[index].note].filter(Boolean).join("; ") }));
   await saveLines(db, id, savedLines);
   await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [buildNarration({ companyName: company?.name, payerText: payment.payerName, mode: payment.mode, reference: payment.reference, documentNo: payment.documentNo }, savedLines), id]);
   await taskRemark(db, job.taskId, `AI read a payment of ${rupees(payment.net)} from ${company?.name || payment.payerName || "the customer"}${payment.reference ? ` (${payment.mode || "ref"} ${payment.reference})` : ""}${date ? ` on ${date}` : ""}; it waits for the money in the bank statement (Bank Receipt Approval).${notes ? ` ${notes}` : ""}`);
@@ -514,7 +536,7 @@ export async function receiptsWithLines(db: Db, where: string, params: any[]) {
   if (ids.length) {
     const [lineRows] = await db.query("SELECT * FROM `receipt_lines` WHERE `receiptId` IN (?) ORDER BY `lineNo`", [ids]);
     for (const line of lineRows as any[]) {
-      const entry = { ...line, amount: num(line.amount), tds: num(line.tds), deductions: num(line.deductions), net: num(line.net) };
+      const entry = { ...line, amount: num(line.amount), tds: num(line.tds), deductions: num(line.deductions), net: num(line.net), creditNotes: readNotes(line.creditNotes) };
       lines.set(String(line.receiptId), [...(lines.get(String(line.receiptId)) || []), entry]);
     }
   }
@@ -524,7 +546,7 @@ export async function receiptsWithLines(db: Db, where: string, params: any[]) {
 export type ReceiptInput = {
   bankAccountId: string; firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
   grossAmount: number; tdsAmount: number; otherDeductions: number; netAmount: number;
-  lines: { invoiceText: string; invoiceId: string; amount: number; tds: number; deductions: number; net: number; note: string; deductionReason: string }[];
+  lines: { invoiceText: string; invoiceId: string; amount: number; tds: number; deductions: number; net: number; note: string; deductionReason: string; creditNotes: LineNotes }[];
 };
 
 function readInput(body: any): ReceiptInput {
@@ -534,7 +556,7 @@ function readInput(body: any): ReceiptInput {
     grossAmount: money(num(body?.grossAmount)), tdsAmount: money(num(body?.tdsAmount)), otherDeductions: money(num(body?.otherDeductions)), netAmount: money(num(body?.netAmount)),
     lines: (Array.isArray(body?.lines) ? body.lines : []).slice(0, 200).map((line: any) => ({
       invoiceText: clean(line?.invoiceText, 120), invoiceId: clean(line?.invoiceId, 64), amount: money(num(line?.amount)), tds: money(num(line?.tds)),
-      deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 500), deductionReason: clean(line?.deductionReason, 300),
+      deductions: money(num(line?.deductions)), net: money(num(line?.net)), note: clean(line?.note, 500), deductionReason: clean(line?.deductionReason, 300), creditNotes: readNotes(line?.creditNotes),
     })).filter((line: any) => line.invoiceText || line.invoiceId || line.net || line.amount || line.deductions),
   };
 }
@@ -572,6 +594,10 @@ async function checkInput(db: Db, input: ReceiptInput, excludeId: string, onBank
     const found = picked ? { invoice: picked, status: "Matched" as const, note: "" } : line.invoiceText ? matchInvoice(line.invoiceText, invoices, input.receiptDate) : { status: "Not found" as const, note: "" };
     return { ...line, invoiceText: line.invoiceText || found.invoice?.tallyInvNo || "", invoiceId: found.invoice?.id || "", tallyInvNo: found.invoice?.tallyInvNo || "", invoiceDate: found.invoice ? (found.invoice.tallyInvDate || found.invoice.date) : "", matchStatus: found.status, note: [line.note, found.invoice ? "" : found.note].filter(Boolean).join("; ") };
   });
+  if (input.lines.some((line) => line.creditNotes.items.some((item) => item.key))) {
+    const problem = notesProblem(input.lines, await loadCreditNotes(db, gstSiblings(companies, company), excludeId, onBankLine));
+    if (problem) return { error: problem };
+  }
   if (!onBankLine && needsPick(lines)) return { error: `Invoice line "${needsPick(lines)}" fits more than one invoice; pick the invoice.` };
   return { firmName: String((firmRows as any[])[0].firmName || ""), companyName: company.name, bankName: bank ? `${bank.bankName} ${maskAccountNo(bank.accountNo)}` : "", lines };
 }
@@ -585,7 +611,7 @@ const fullNarration = (receipt: Parameters<typeof buildNarration>[0], net: numbe
   return `${buildNarration(receipt, lines.filter((line) => line.invoiceId || num(line.net) < 0))}${open > 0.004 ? `, On Account ${rupees(open)}` : ""}`.slice(0, 1000);
 };
 const overset = (net: number, lines: any[]) => onAccountOf(net, lines) < -1 ? `The invoice lines add up to ${rupees(net - onAccountOf(net, lines))}, more than the net ${rupees(net)}.` : "";
-const allocationText = (net: number, lines: any[]) => [...lines.filter((line) => line.invoiceId).map((line) => `${line.tallyInvNo} ${rupees(num(line.net))}`), ...(onAccountOf(net, lines) > 0.004 ? [`On Account ${rupees(onAccountOf(net, lines))}`] : [])].join(", ") || "-";
+const allocationText = (net: number, lines: any[]) => [...lines.filter((line) => line.invoiceId).map((line) => `${line.tallyInvNo} ${rupees(num(line.net))}`), ...lines.flatMap((line) => readNotes(line.creditNotes).items.filter((item) => item.key).map((item) => `Credit Note ${item.no} ${rupees(item.amount)}`)), ...(lines.some((line) => pendingAmount(line) > 0.004) ? [`Credit note pending ${rupees(lines.reduce((sum, line) => sum + pendingAmount(line), 0))}`] : []), ...(onAccountOf(net, lines) > 0.004 ? [`On Account ${rupees(onAccountOf(net, lines))}`] : [])].join(", ") || "-";
 
 /**
  * Approves a receipt on its bank line: bank account, firm and date are the bank line's. receipt null = no advice came;
@@ -636,6 +662,33 @@ export async function approveOnBankLine(db: Db, receipt: any | null, body: any, 
   return { id, receiptNo, net: input.netAmount, summary: `${receiptNo}, ${checked.companyName}: ${allocationText(input.netAmount, checked.lines)}${changes.length ? `. Corrected: ${changes.join("; ")}` : ""}` };
 }
 
+/** Links credit notes named on advices that have come into Tally since. Returns the receipts changed. */
+export async function linkLateCreditNotes(db: Db): Promise<Array<{ receiptId: string; text: string }>> {
+  await ensureReceiptSchema(db);
+  const [rows] = await db.query("SELECT l.`id`, l.`receiptId`, l.`creditNotes`, r.`companyId` FROM `receipt_lines` l JOIN `receipts` r ON r.`id` = l.`receiptId` WHERE l.`creditNotes` LIKE '%\"key\":\"\"%' AND r.`status` IN ('Pending', 'Approved') AND COALESCE(r.`tallyStatus`, '') <> 'Posted' AND COALESCE(r.`companyId`, '') <> '' LIMIT 500");
+  if (!(rows as any[]).length) return [];
+  const companies = await loadCompanies(db);
+  const changed: Array<{ receiptId: string; text: string }> = [];
+  for (const row of rows as any[]) {
+    const company = companies.find((entry) => entry.id === String(row.companyId));
+    const before = readNotes(row.creditNotes);
+    if (!company || before.none) continue;
+    const after = linkSure(before, await loadCreditNotes(db, gstSiblings(companies, company)));
+    const found = after.items.filter((item, index) => item.key && !before.items[index].key);
+    if (!found.length) continue;
+    const [old] = await receiptsWithLines(db, "`id` = ?", [row.receiptId]);
+    const [result] = await db.query("UPDATE `receipt_lines` SET `creditNotes` = ? WHERE `id` = ? AND `creditNotes` = ?", [notesJson(after), row.id, row.creditNotes]);
+    if (!Number((result as any).affectedRows)) continue;
+    const [now] = await receiptsWithLines(db, "`id` = ?", [row.receiptId]);
+    // A narration the app wrote itself is written again; a typed one stays.
+    const written = clean(old.narration, 1000);
+    const next = written === fullNarration(old, old.netAmount, old.lines) ? fullNarration(now, now.netAmount, now.lines) : written === buildNarration(old, old.lines) ? buildNarration(now, now.lines) : "";
+    if (next) await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [next, row.receiptId]);
+    changed.push({ receiptId: String(row.receiptId), text: found.map((item) => `Credit Note ${item.no} ${rupees(item.amount)}`).join(", ") });
+  }
+  return changed;
+}
+
 /** Sets an approved receipt against other invoices (On Account money adjusted later). Amounts of the receipt stay. */
 export async function allocateReceipt(db: Db, id: string, lines: any[]): Promise<{ error: string } | { before: string; after: string }> {
   const [receipt] = await receiptsWithLines(db, "`id` = ? AND `status` = 'Approved'", [id]);
@@ -646,7 +699,7 @@ export async function allocateReceipt(db: Db, id: string, lines: any[]): Promise
   const over = overset(input.netAmount, checked.lines);
   if (over) return { error: over };
   const before = allocationText(receipt.netAmount, receipt.lines); const after = allocationText(receipt.netAmount, checked.lines);
-  if (before === after) return { error: "Nothing was changed." };
+  if (before === after && JSON.stringify(receipt.lines.map((line: any) => line.creditNotes)) === JSON.stringify(checked.lines.map((line) => line.creditNotes))) return { error: "Nothing was changed." };
   await saveLines(db, id, checked.lines);
   if (clean(receipt.narration, 1000) === fullNarration(receipt, receipt.netAmount, receipt.lines)) await db.query("UPDATE `receipts` SET `narration` = ? WHERE `id` = ?", [fullNarration(receipt, receipt.netAmount, checked.lines), id]);
   await db.query("UPDATE `receipts` SET `updatedAt` = ? WHERE `id` = ?", [nowIso(), id]);
@@ -693,6 +746,19 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
       return res.json(invoices.sort((a, b) => (b.tallyInvDate || b.date).localeCompare(a.tallyInvDate || a.date)).slice(0, 500));
     } catch (error) {
       return res.status(500).json({ error: `Unable to load the invoices: ${String((error as Error).message || "").slice(0, 200)}` });
+    }
+  });
+
+  // The customer's Tally credit notes with what is still open, for picking one against a deduction.
+  app.get("/api/receipts/credit-notes", async (req, res) => {
+    const ctx = await guard(req, res);
+    if (!ctx) return;
+    try {
+      const companies = await loadCompanies(ctx.db);
+      const company = companies.find((row) => row.id === String(req.query.companyId || ""));
+      return res.json(company ? (await loadCreditNotes(ctx.db, gstSiblings(companies, company), clean(req.query.receiptId, 36))).slice(0, 1000) : []);
+    } catch (error) {
+      return res.status(500).json({ error: `Unable to load the credit notes: ${String((error as Error).message || "").slice(0, 200)}` });
     }
   });
 
@@ -788,7 +854,9 @@ export function registerAiReceipts(app: express.Express, routeDeps: RouteDeps) {
         id: row.id, receiptNo: row.receiptNo, firmId: row.firmId, firmName: row.firmName, receiptDate: row.receiptDate, mode: row.mode, reference: row.reference, documentNo: row.documentNo,
         customer: { id: row.companyId, ...(ledgers.get(String(row.companyId)) || { name: row.companyName }) },
         grossAmount: row.grossAmount, tdsAmount: row.tdsAmount, otherDeductions: row.otherDeductions, netAmount: row.netAmount, narration: String(row.narration || "").trim() || [row.mode, row.reference ? `Ref ${row.reference}` : "", row.receiptNo].filter(Boolean).join(" "),
-        bills: row.lines.filter((line: any) => line.tallyInvNo).map((line: any) => ({ tallyInvNo: line.tallyInvNo, invoiceDate: line.invoiceDate, amount: line.amount, tds: line.tds, deductions: line.deductions, deductionReason: line.deductionReason || "", net: line.net })),
+        bills: row.lines.filter((line: any) => line.tallyInvNo).map((line: any) => ({ tallyInvNo: line.tallyInvNo, invoiceDate: line.invoiceDate, amount: line.amount, tds: line.tds, deductions: line.deductions, deductionReason: line.deductionReason || "", net: line.net,
+          // Already in Tally: only set against the bill, never posted again. The rest of the deduction has no credit note.
+          creditNotes: readNotes(line.creditNotes).items.filter((item) => item.key).map((item) => ({ firm: item.key.split("|")[0], creditNoteNo: item.no, amount: item.amount })), deductionWithoutCreditNote: money(line.deductions - linkedAmount(readNotes(line.creditNotes))) })),
         unmatchedLines: row.lines.filter((line: any) => !line.tallyInvNo).map((line: any) => ({ invoiceText: line.invoiceText, net: line.net, note: line.note })),
       })));
     } catch (error) {

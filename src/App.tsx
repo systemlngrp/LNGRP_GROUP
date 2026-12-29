@@ -133,6 +133,7 @@ const ReceiptsRegister = lazy(() => import("./pages/ReceiptsRegister").then((mod
 const BankStatements = lazy(() => import("./pages/BankStatements").then((module) => ({ default: module.BankStatements })));
 const BankMaster = lazy(() => import("./pages/BankMaster").then((module) => ({ default: module.BankMaster })));
 const BankNotReceived = lazy(() => import("./pages/BankReceiptApproval").then((module) => ({ default: module.BankNotReceived })));
+const BankCreditNotePending = lazy(() => import("./pages/BankReceiptApproval").then((module) => ({ default: module.BankCreditNotePending })));
 const BankPendingTally = lazy(() => import("./pages/BankReceiptApproval").then((module) => ({ default: module.BankPendingTally })));
 const OrdersDashboard = lazy(() => import("./pages/OrdersDashboard").then((module) => ({ default: module.OrdersDashboard })));
 const OrdersPendingAiApproval = lazy(() => import("./pages/OrdersPendingAiApproval").then((module) => ({ default: module.OrdersPendingAiApproval })));
@@ -486,6 +487,7 @@ export default function App() {
           <Route path="receipts/pending-approval" element={<BankReceiptApproval />} />
           <Route path="receipts/register" element={<ReceiptsRegister />} />
           <Route path="receipts/not-received" element={<BankNotReceived />} />
+          <Route path="receipts/credit-note-pending" element={<BankCreditNotePending />} />
           <Route path="receipts/pending-tally" element={<BankPendingTally />} />
           <Route path="receipts/bank-statements" element={<BankStatements />} />
           <Route path="receipts/bank-master" element={<BankMaster />} />

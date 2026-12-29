@@ -6,7 +6,10 @@ import type { Company, Firm } from "../types";
 
 export const RECEIPT_MODES = ["NEFT", "RTGS", "IMPS", "UPI", "Cheque", "Cash", "Other"];
 
-export type ReceiptLine = { invoiceText: string; invoiceId: string; tallyInvNo?: string; invoiceDate?: string; amount: string; tds: string; deductions: string; net: string; matchStatus?: string; note?: string; deductionReason?: string };
+export type NoteItem = { key: string; no: string; written: string; amount: number };
+export type LineNotes = { items: NoteItem[]; none: boolean };
+type CreditNote = { key: string; firm: string; no: string; date: string; reference: string; originalInvoiceNo: string; total: number; open: number };
+export type ReceiptLine = { creditNotes?: LineNotes; invoiceText: string; invoiceId: string; tallyInvNo?: string; invoiceDate?: string; amount: string; tds: string; deductions: string; net: string; matchStatus?: string; note?: string; deductionReason?: string };
 export type ReceiptDraft = {
   bankAccountId: string; firmId: string; companyId: string; receiptDate: string; mode: string; reference: string; documentNo: string;
   grossAmount: string; tdsAmount: string; otherDeductions: string; netAmount: string; lines: ReceiptLine[];
@@ -16,7 +19,7 @@ export type ReceiptRow = {
   receiptDate?: string; mode?: string; reference?: string; documentNo?: string; grossAmount: number; tdsAmount: number; otherDeductions: number; netAmount: number;
   source?: string; taskId?: string; aiNote?: string; narration?: string; status: string; createdBy?: string; approvedBy?: string; approvedAt?: string; remark?: string; corrections?: string;
   tallyStatus?: string; tallyVoucherNo?: string; tallyVoucherId?: string; tallyPostedAt?: string; tallyError?: string;
-  lines: { invoiceText?: string; invoiceId?: string; tallyInvNo?: string; invoiceDate?: string; amount: number; tds: number; deductions: number; net: number; matchStatus?: string; note?: string; deductionReason?: string }[];
+  lines: { creditNotes?: LineNotes; invoiceText?: string; invoiceId?: string; tallyInvNo?: string; invoiceDate?: string; amount: number; tds: number; deductions: number; net: number; matchStatus?: string; note?: string; deductionReason?: string }[];
 };
 type InvoiceOption = { id: string; tallyInvNo: string; tallyInvDate: string; date: string; total: number };
 
@@ -30,7 +33,7 @@ export function draftOf(row?: ReceiptRow): ReceiptDraft {
   return {
     bankAccountId: str(row?.bankAccountId), firmId: str(row?.firmId), companyId: str(row?.companyId), receiptDate: str(row?.receiptDate), mode: str(row?.mode), reference: str(row?.reference), documentNo: str(row?.documentNo),
     grossAmount: amt(row?.grossAmount), tdsAmount: amt(row?.tdsAmount), otherDeductions: amt(row?.otherDeductions), netAmount: amt(row?.netAmount),
-    lines: (row?.lines || []).map((line) => ({ invoiceText: str(line.invoiceText), invoiceId: str(line.invoiceId), tallyInvNo: str(line.tallyInvNo), invoiceDate: str(line.invoiceDate), amount: amt(line.amount), tds: amt(line.tds), deductions: amt(line.deductions), net: amt(line.net), matchStatus: str(line.matchStatus), note: str(line.note), deductionReason: str(line.deductionReason) })),
+    lines: (row?.lines || []).map((line) => ({ invoiceText: str(line.invoiceText), invoiceId: str(line.invoiceId), tallyInvNo: str(line.tallyInvNo), invoiceDate: str(line.invoiceDate), amount: amt(line.amount), tds: amt(line.tds), deductions: amt(line.deductions), net: amt(line.net), matchStatus: str(line.matchStatus), note: str(line.note), deductionReason: str(line.deductionReason), creditNotes: line.creditNotes })),
   };
 }
 
@@ -38,7 +41,7 @@ export function payloadOf(draft: ReceiptDraft) {
   return {
     ...draft,
     grossAmount: Number(draft.grossAmount || 0), tdsAmount: Number(draft.tdsAmount || 0), otherDeductions: Number(draft.otherDeductions || 0), netAmount: Number(draft.netAmount || 0),
-    lines: draft.lines.map((line) => ({ invoiceText: line.invoiceText, invoiceId: line.invoiceId, amount: Number(line.amount || 0), tds: Number(line.tds || 0), deductions: Number(line.deductions || 0), net: Number(line.net || 0), note: line.note || "", deductionReason: line.deductionReason || "" })),
+    lines: draft.lines.map((line) => ({ invoiceText: line.invoiceText, invoiceId: line.invoiceId, amount: Number(line.amount || 0), tds: Number(line.tds || 0), deductions: Number(line.deductions || 0), net: Number(line.net || 0), note: line.note || "", deductionReason: line.deductionReason || "", creditNotes: line.creditNotes })),
   };
 }
 
@@ -106,11 +109,56 @@ function receiptFields(draft: ReceiptDraft, onChange: (next: ReceiptDraft) => vo
 
 /** The invoice lines of a receipt, with "+ Invoice line". */
 export const onAccountOf = (draft: Pick<ReceiptDraft, "netAmount" | "lines">) => Math.round((Number(draft.netAmount || 0) - draft.lines.reduce((sum, line) => sum + (line.invoiceId || Number(line.net || 0) < 0 ? Number(line.net || 0) : 0), 0)) * 100) / 100;
-export function ReceiptLines({ draft, onChange, hideAdd = false, onAccount = false }: { draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; hideAdd?: boolean; onAccount?: boolean }) {
+const paid = (notes?: LineNotes) => Math.round((notes?.items || []).reduce((sum, item) => sum + (item.key ? item.amount : 0), 0) * 100) / 100;
+const looseNo = (value?: string) => String(value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+/** The credit notes of one line's deduction (owner, 29-Dec-2026): linked ones, what is pending, and picking one from Tally. */
+function CreditNotes({ line, notes, usedHere, onChange }: { line: ReceiptLine; notes: CreditNote[]; usedHere: (key: string) => number; onChange: (next: LineNotes) => void }) {
+  const value = line.creditNotes || { items: [], none: false };
+  const rest = Math.round((Number(line.deductions || 0) - paid(value)) * 100) / 100;
+  const named = (written: string) => notes.filter((note) => looseNo(note.no) === looseNo(written) || looseNo(note.reference) === looseNo(written));
+  const written = value.items.filter((item) => !item.key);
+  const rank = (note: CreditNote) => (written.some((item) => named(item.written).includes(note)) ? 0 : Math.abs(note.open - rest) < 0.01 ? 1 : line.tallyInvNo && looseNo(note.originalInvoiceNo) === looseNo(line.tallyInvNo) ? 2 : 3);
+  const options = notes.map((note) => ({ note, open: Math.round((note.open - usedHere(note.key)) * 100) / 100 })).filter((entry) => entry.open > 0).sort((a, b) => rank(a.note) - rank(b.note));
+  const pick = (key: string) => {
+    const found = options.find((entry) => entry.note.key === key);
+    if (!found) return;
+    // The number on the advice that this pick answers is taken with it.
+    const mine = written.find((item) => named(item.written).includes(found.note)) || (written.length === 1 ? written[0] : undefined);
+    onChange({ none: false, items: [...value.items.filter((item) => item !== mine), { key, no: found.note.no, written: mine?.written || "", amount: Math.min(found.open, rest) }] });
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-black">
+      <b>Credit note</b>
+      {value.items.filter((item) => item.key).map((item) => <span key={item.key} className="rounded border border-emerald-700 bg-emerald-50 px-1.5 py-0.5 font-bold">{item.no} {rupees(item.amount)} <button type="button" title="Take off" aria-label={`Take off credit note ${item.no}`} onClick={() => onChange({ ...value, items: value.items.filter((other) => other !== item) })} className="ml-1 text-red-700">✕</button></span>)}
+      {rest > 0.004 && !value.none ? <>
+        <span className="font-bold text-red-700">Pending {rupees(rest)}{written.map((item) => { const hit = named(item.written)[0]; return <React.Fragment key={item.written}>. Advice says {item.written}{hit ? `, which is ${rupees(hit.total)}${hit.open < hit.total ? ` with ${rupees(hit.open)} left` : ""} in Tally` : ", not found in Tally"}</React.Fragment>; })}</span>
+        <select aria-label="Pick a credit note" value="" onChange={(event) => pick(event.target.value)} className="h-7 max-w-full rounded border border-slate-500 bg-yellow-50 px-1">
+          <option value="">{options.length ? "Pick a credit note" : "No open credit note of this customer"}</option>
+          {options.map(({ note, open }) => <option key={note.key} value={note.key}>{rank(note) < 3 ? "Suggested: " : ""}{[note.no, rupees(open), note.date.split("-").reverse().join("-"), note.firm, note.originalInvoiceNo ? `Inv ${note.originalInvoiceNo}` : ""].filter(Boolean).join(" · ")}</option>)}
+        </select>
+      </> : null}
+      {rest > 0.004 ? <label className="flex items-center gap-1"><input type="checkbox" checked={value.none} onChange={(event) => onChange({ ...value, none: event.target.checked })} /> No credit note needed</label> : null}
+      {rest < -0.004 ? <span className="font-bold text-red-700">Credit notes are {rupees(-rest)} more than the deduction</span> : null}
+    </div>
+  );
+}
+
+export function ReceiptLines({ draft, onChange, hideAdd = false, onAccount = false, receiptId = "" }: { receiptId?: string; draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; hideAdd?: boolean; onAccount?: boolean }) {
   const { invoices } = useReceiptOptions(draft);
   const set = (patch: Partial<ReceiptDraft>) => onChange({ ...draft, ...patch });
   const setLine = (index: number, patch: Partial<ReceiptLine>) => set({ lines: draft.lines.map((line, at) => (at === index ? { ...line, ...patch } : line)) });
   const linesNet = draft.lines.reduce((sum, line) => sum + Number(line.net || 0), 0);
+  const [notes, setNotes] = useState<CreditNote[]>([]);
+  const wantNotes = onAccount && draft.lines.some((line) => Number(line.deductions || 0) > 0);
+  useEffect(() => {
+    if (!wantNotes || !draft.companyId) { setNotes([]); return; }
+    let live = true;
+    fetch(`/api/receipts/credit-notes?${new URLSearchParams({ companyId: draft.companyId, receiptId })}`, { headers: authHeaders() })
+      .then((response) => response.json()).then((body) => { if (live) setNotes(Array.isArray(body) ? body : []); }).catch(() => { if (live) setNotes([]); });
+    return () => { live = false; };
+  }, [wantNotes, draft.companyId, receiptId]);
+  const usedHere = (key: string) => draft.lines.reduce((sum, line) => sum + (line.creditNotes?.items || []).reduce((part, item) => part + (item.key === key ? item.amount : 0), 0), 0);
   const gap = draft.lines.length ? Number(draft.netAmount || 0) - linesNet : 0;
   return (
     <div className="space-y-1">
@@ -123,7 +171,7 @@ export function ReceiptLines({ draft, onChange, hideAdd = false, onAccount = fal
             </thead>
             <tbody>
               {draft.lines.map((line, index) => (
-                <tr key={index}>
+                <React.Fragment key={index}><tr>
                   <td className="border border-slate-400 p-0.5"><input value={line.invoiceText} onChange={(event) => setLine(index, { invoiceText: event.target.value })} className="h-7 w-full min-w-0 rounded border border-slate-500 bg-yellow-50 px-1" /></td>
                   <td className="border border-slate-400 p-0.5">
                     <select value={line.invoiceId} onChange={(event) => { const picked = invoices.find((row) => row.id === event.target.value); 
@@ -148,6 +196,7 @@ export function ReceiptLines({ draft, onChange, hideAdd = false, onAccount = fal
                   ))}
                   <td className="border border-slate-400 p-0.5 text-center"><button type="button" title="Remove line" onClick={() => set({ lines: draft.lines.filter((_, at) => at !== index) })} className="font-bold text-red-700">✕</button></td>
                 </tr>
+                {onAccount && Number(line.deductions || 0) > 0 ? <tr><td colSpan={7} className="border border-slate-400 bg-white p-1"><CreditNotes line={line} notes={notes} usedHere={usedHere} onChange={(creditNotes) => setLine(index, { creditNotes })} /></td></tr> : null}</React.Fragment>
               ))}
             </tbody>
           </table>
@@ -163,7 +212,7 @@ export function ReceiptLines({ draft, onChange, hideAdd = false, onAccount = fal
 }
 
 /** The receipt as a form (New Receipt in the AI Receipts Register, and Bank Receipt Approval, which hides what the bank line gives). */
-export function ReceiptEditor({ draft, onChange, firms, companies, hide = [], onAccount = false }: { hide?: string[]; onAccount?: boolean; draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
+export function ReceiptEditor({ draft, onChange, firms, companies, hide = [], onAccount = false, receiptId = "" }: { receiptId?: string; hide?: string[]; onAccount?: boolean; draft: ReceiptDraft; onChange: (next: ReceiptDraft) => void; firms: Firm[]; companies: Company[] }) {
   const { banks, firmBanks } = useReceiptOptions(draft);
   const fields = receiptFields(draft, onChange, firms, companies, banks, firmBanks);
   return (
@@ -173,7 +222,7 @@ export function ReceiptEditor({ draft, onChange, firms, companies, hide = [], on
           <label key={text} style={{ width }} className="flex min-w-0 shrink-0 flex-col gap-0.5"><span className="text-[9px] font-black uppercase tracking-wide text-slate-500">{text}</span>{fields[index]}</label>
         ))}
       </div>
-      <ReceiptLines draft={draft} onChange={onChange} onAccount={onAccount} />
+      <ReceiptLines draft={draft} onChange={onChange} onAccount={onAccount} receiptId={receiptId} />
     </div>
   );
 }

@@ -14,7 +14,8 @@
  */
 import type express from "express";
 import type mysql from "mysql2/promise";
-import { allocateReceipt, approveOnBankLine, ensureReceiptSchema, onAccountOf, receiptsWithLines } from "./aiReceipts.js";
+import { allocateReceipt, approveOnBankLine, ensureReceiptSchema, linkLateCreditNotes, onAccountOf, receiptsWithLines } from "./aiReceipts.js";
+import { pendingAmount } from "./creditNotes.js";
 import { loadBankAccounts } from "./bankMaster.js";
 import { ensureStatementSchema } from "./bankStatements.js";
 
@@ -25,6 +26,7 @@ export type LinkReceipt = { id: string; bankAccountId: string; firmId: string; c
 
 export const APPROVAL_MENU = "/receipts/pending-approval";
 export const TALLY_MENU = "/receipts/pending-tally";
+export const CREDIT_NOTE_MENU = "/receipts/credit-note-pending";
 export const NOT_RECEIVED_MENU = "/receipts/not-received";
 const DAY = 864e5;
 const MAX_DAYS = 60;
@@ -93,6 +95,8 @@ async function ensureSchema(db: Db) {
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_line_unlinked\` (
         \`lineId\` BIGINT NOT NULL, \`receiptId\` VARCHAR(36) NOT NULL, PRIMARY KEY (\`lineId\`, \`receiptId\`)
       ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+      await db.query("CREATE TABLE IF NOT EXISTS `bank_receipt_lock` (`id` INT NOT NULL PRIMARY KEY)");
+      await db.query("INSERT IGNORE INTO `bank_receipt_lock` (id) VALUES (1)");
       await db.query(`CREATE TABLE IF NOT EXISTS \`bank_receipt_log\` (
         \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY, \`lineId\` BIGINT NULL, \`receiptId\` VARCHAR(36) NULL, \`at\` VARCHAR(40) NOT NULL,
         \`byName\` VARCHAR(255) NULL, \`what\` VARCHAR(40) NOT NULL, \`detail\` TEXT NULL,
@@ -187,6 +191,9 @@ async function lockLine(db: Db, id: number, approvalStatus: "Pending" | "Approve
   return row;
 }
 
+/** Approvals and invoice changes run one after another, so two cannot use the same credit note. Lasts to the end of the transaction. */
+const oneAtATime = (db: Db) => db.query("SELECT id FROM `bank_receipt_lock` WHERE id = 1 FOR UPDATE");
+
 export async function linkByHand(pool: mysql.Pool, lineId: number, receiptId: string, by: string) {
   return inTransaction(pool, async (db) => {
     const line = toLine(await lockLine(db, lineId, "Pending"));
@@ -222,6 +229,7 @@ export async function approveLine(pool: mysql.Pool, lineId: number, entries: any
   await ensureSchema(pool as any);
   return inTransaction(pool, async (db) => {
     const row = await lockLine(db, lineId, "Pending");
+    await oneAtATime(db);
     const line = toLine(row);
     const ids = await linkedIds(db, lineId);
     const sent = (Array.isArray(entries) ? entries : []).slice(0, 50);
@@ -265,12 +273,14 @@ export async function sendBack(pool: mysql.Pool, lineId: number, reason: string,
   });
 }
 
+const withPending = (receipt: any) => ({ ...receipt, onAccount: onAccountOf(receipt.netAmount, receipt.lines), creditNotePending: Math.round(receipt.lines.reduce((sum: number, line: any) => sum + pendingAmount(line), 0) * 100) / 100 });
+
 /** The lines with their receipts and, where money is still open, the advices that could fit. */
 async function withReceipts(db: Db, rows: any[], options: boolean) {
   if (!rows.length) return [];
   const [links] = await db.query("SELECT receiptId, lineId, linkedBy FROM `bank_line_receipts` WHERE lineId IN (?) ORDER BY linkedAt, receiptId", [rows.map((row) => row.id)]);
   const ids = (links as any[]).map((row) => String(row.receiptId));
-  const receipts = new Map((ids.length ? await receiptsWithLines(db, "`id` IN (?)", [ids]) : []).map((receipt) => [String(receipt.id), { ...receipt, onAccount: onAccountOf(receipt.netAmount, receipt.lines) }]));
+  const receipts = new Map((ids.length ? await receiptsWithLines(db, "`id` IN (?)", [ids]) : []).map((receipt) => [String(receipt.id), withPending(receipt)]));
   const free = options ? await freeReceipts(db, rows.map((row) => row.txnDate).sort()[0]) : [];
   return rows.map((row) => {
     const mine = (links as any[]).filter((link) => Number(link.lineId) === Number(row.id)).map((link) => receipts.get(String(link.receiptId))).filter(Boolean) as any[];
@@ -289,7 +299,7 @@ const has = (user: User, menu: string) => user.role === "Admin" || (user.menuAcc
 export const canApproveOnBank = (user: User | null) => active(user) && has(user!, APPROVAL_MENU);
 export const canSeeBankReceipts = (user: User | null) => active(user) && (has(user!, APPROVAL_MENU) || has(user!, TALLY_MENU));
 
-export const canSeeNotReceived = (user: User | null) => canSeeBankReceipts(user) || (active(user) && has(user!, NOT_RECEIVED_MENU));
+export const canSeeNotReceived = (user: User | null) => canSeeBankReceipts(user) || (active(user) && (has(user!, NOT_RECEIVED_MENU) || has(user!, CREDIT_NOTE_MENU)));
 
 export function registerBankReceipts(app: express.Express, deps: { getPool: () => Promise<any>; getRequestUser: (req: express.Request) => Promise<User | null> }) {
   const route = (allowed: (user: User | null) => boolean, handler: (ctx: { db: mysql.Pool; by: string; req: express.Request }) => Promise<unknown>) => async (req: express.Request, res: express.Response) => {
@@ -311,7 +321,10 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
   const lineId = (req: express.Request) => Number.parseInt(String(req.params.id), 10) || 0;
 
   app.get("/api/bank-receipts/accounts", route(canSeeNotReceived, async ({ db }) => ({ accounts: (await loadBankAccounts(db as any)).map((account) => ({ id: account.id, firmId: account.firmId, firmName: account.firmName, bankName: account.bankName, masked: account.accountNo.replace(/^.*(?=.{4}$)/, "XXXX") })) })));
-  app.post("/api/bank-receipts/refresh", route(canSeeNotReceived, async ({ db }) => ({ linked: await linkReceipts(db as any) })));
+  app.post("/api/bank-receipts/refresh", route(canSeeNotReceived, async ({ db }) => {
+    for (const change of await linkLateCreditNotes(db as any)) await log(db as any, null, change.receiptId, "AI", "Credit note linked", change.text);
+    return { linked: await linkReceipts(db as any) };
+  }));
 
   app.get("/api/bank-receipts/lines", route(canSeeBankReceipts, async ({ db, req }) => {
     const approved = req.query.status === "Approved";
@@ -350,12 +363,22 @@ export function registerBankReceipts(app: express.Express, deps: { getPool: () =
     const [rows] = await db.query("SELECT r.`id` FROM `receipts` r LEFT JOIN `receipt_lines` l ON l.`receiptId` = r.`id` WHERE r.`status` = 'Approved' GROUP BY r.`id`, r.`netAmount` HAVING r.`netAmount` - COALESCE(SUM(CASE WHEN COALESCE(l.`invoiceId`, '') <> '' OR l.`net` < 0 THEN l.`net` ELSE 0 END), 0) > 0.004");
     const ids = (rows as any[]).map((row) => row.id);
     const list = ids.length ? await receiptsWithLines(db as any, "`id` IN (?)", [ids]) : [];
-    return { receipts: list.map((receipt) => ({ ...receipt, onAccount: onAccountOf(receipt.netAmount, receipt.lines) })) };
+    return { receipts: list.map(withPending) };
+  }));
+  /** Money approved on a bank line whose deduction still has no credit note. */
+  app.get("/api/bank-receipts/credit-note-pending", route(canSeeNotReceived, async ({ db }) => {
+    const [links] = await db.query("SELECT receiptId FROM `bank_line_receipts`");
+    const all = (links as any[]).map((row) => row.receiptId);
+    const [rows] = all.length ? await db.query("SELECT DISTINCT r.`id` FROM `receipts` r JOIN `receipt_lines` l ON l.`receiptId` = r.`id` WHERE r.`status` = 'Approved' AND l.`deductions` > 0 AND r.`id` IN (?)", [all]) : [[]];
+    const ids = (rows as any[]).map((row) => row.id);
+    const list = ids.length ? await receiptsWithLines(db as any, "`id` IN (?)", [ids]) : [];
+    return { receipts: list.map(withPending).filter((receipt) => receipt.creditNotePending > 0) };
   }));
   app.post("/api/bank-receipts/receipts/:receiptId/allocate", route(canApproveOnBank, async ({ db, by, req }) => {
     const id = clip(req.params.receiptId, 36);
     return inTransaction(db, async (conn) => {
       await conn.query("SELECT `id` FROM `receipts` WHERE `id` = ? FOR UPDATE", [id]);
+      await oneAtATime(conn);
       const result = await allocateReceipt(conn, id, req.body?.lines);
       if ("error" in result) throw new UserError(result.error);
       const [link] = await conn.query("SELECT lineId FROM `bank_line_receipts` WHERE receiptId = ?", [id]);

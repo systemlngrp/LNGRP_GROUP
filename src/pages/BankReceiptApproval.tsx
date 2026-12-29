@@ -11,7 +11,7 @@ import { BUTTON, dmy, INPUT, NUM, TD, TH } from "./BankStatements";
 // several. What is not set against an invoice is On Account and is set against invoices later in the On Account tab.
 // Server: server/bankReceipts.ts.
 
-type Receipt = ReceiptRow & { onAccount: number };
+type Receipt = ReceiptRow & { onAccount: number; creditNotePending: number };
 type Option = { id: string; companyName: string; date: string; reference: string; net: number; suggested: boolean };
 type Line = { id: number; bankAccountId: string; firmId: string; txnDate: string; credit: number; chequeNo: string | null; narration: string | null; reference: string | null; txnType: string | null; approvedBy: string | null; receipts: Receipt[]; open: number; options: Option[] };
 type Account = { id: string; firmId: string; firmName: string; bankName: string; masked: string };
@@ -61,6 +61,8 @@ function ReceiptSummary({ receipt }: { receipt: Receipt }) {
       {receipt.receiptNo ? <div>{receipt.receiptNo}</div> : null}
       {invoices.length ? <div className="break-words">Inv {invoices.join(", ")}</div> : null}
       {receipt.tdsAmount || receipt.otherDeductions ? <div>{[receipt.tdsAmount ? `TDS ${rupees(receipt.tdsAmount)}` : "", receipt.otherDeductions ? `Deductions ${rupees(receipt.otherDeductions)}` : ""].filter(Boolean).join(" · ")}</div> : null}
+      {receipt.lines.flatMap((line) => line.creditNotes?.items || []).filter((item) => item.key).map((item) => <div key={item.key}>Credit Note {item.no} {rupees(item.amount)}</div>)}
+      {receipt.creditNotePending > 0 ? <div className="font-bold text-red-700">Credit note pending {rupees(receipt.creditNotePending)}</div> : null}
       {receipt.onAccount > 0 ? <div className="font-bold text-amber-800">On Account {rupees(receipt.onAccount)}</div> : null}
     </div>
   );
@@ -151,7 +153,7 @@ function ApproveBox({ line, names, companies, onClose, onChanged, onApproved }: 
       {entries.map((entry, index) => (
         <div key={entry.id || "new"} className="space-y-2 rounded border-2 border-black bg-white p-2">
           {entry.id ? <div className="flex flex-wrap items-center gap-3"><b>Payment advice {entries.length > 1 ? index + 1 : ""}</b>{entry.taskId ? <a href={`#/tasks/all?task=${encodeURIComponent(entry.taskId)}`} className={LINK}>Open the mail</a> : null}<button type="button" disabled={busy} onClick={() => void run(async () => { await api(`lines/${line.id}/unlink`, "POST", { receiptId: entry.id }); await onChanged(); })} className={LINK}>Unlink</button></div> : null}
-          <ReceiptEditor draft={entry.draft} onChange={(draft) => set(index, { draft })} firms={names.firms} companies={companies} hide={["Firm", "Bank", "Date"]} onAccount />
+          <ReceiptEditor draft={entry.draft} onChange={(draft) => set(index, { draft })} firms={names.firms} companies={companies} hide={["Firm", "Bank", "Date"]} onAccount receiptId={entry.id} />
           <label className="flex flex-col gap-0.5"><span className="text-[10px] font-black uppercase">Narration</span><textarea value={entry.remark} onChange={(event) => set(index, { remark: event.target.value })} maxLength={1000} rows={2} placeholder="Left empty, the app writes the narration" className="w-full max-w-3xl rounded border border-black bg-yellow-50 p-1.5" /></label>
           {entry.aiNote ? <div className="break-words text-red-700">{entry.aiNote}</div> : null}
         </div>
@@ -227,36 +229,38 @@ function NotReceived({ names }: { names: ReturnType<typeof useNames> }) {
   );
 }
 
-function OnAccount({ names }: { names: ReturnType<typeof useNames> }) {
+/** Approved receipts still to be set: against invoices (On Account), or against a credit note. */
+function OnAccount({ names, notes = false }: { names: ReturnType<typeof useNames>; notes?: boolean }) {
   const [rows, setRows] = useState<Receipt[] | null>(null);
   const [openId, setOpenId] = useState(""); const [draft, setDraft] = useState<ReceiptDraft | null>(null); const [remark, setRemark] = useState("");
   const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [message, setMessage] = useState("");
-  const load = () => api("on-account").then((body) => setRows(body.receipts || [])).catch((err) => { setError((err as Error).message); setRows([]); });
+  const amountOf = (row: Receipt) => (notes ? row.creditNotePending : row.onAccount);
+  const load = () => (notes ? api("refresh", "POST", {}).catch(() => undefined).then(() => api("credit-note-pending")) : api("on-account")).then((body) => setRows(body.receipts || [])).catch((err) => { setError((err as Error).message); setRows([]); });
   useEffect(() => { void load(); }, []);
-  const open = (row: Receipt) => { setMessage(""); setError(""); setRemark(""); if (openId === row.id) { setOpenId(""); return; } const next = draftOf(row); setDraft({ ...next, lines: [...next.lines, emptyLine()] }); setOpenId(row.id); };
+  const open = (row: Receipt) => { setMessage(""); setError(""); setRemark(""); if (openId === row.id) { setOpenId(""); return; } const next = draftOf(row); setDraft({ ...next, lines: notes ? next.lines : [...next.lines, emptyLine()] }); setOpenId(row.id); };
   const save = async (row: Receipt) => {
     if (!draft) return;
     setBusy(true); setError("");
     try { await api(`receipts/${encodeURIComponent(row.id)}/allocate`, "POST", { remark, lines: payloadOf(draft).lines.filter((line) => line.invoiceId || line.invoiceText || line.net || line.amount || line.deductions) }); setOpenId(""); setMessage(`Saved: ${row.receiptNo || row.companyName}.`); await load(); } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
   };
-  const total = (rows || []).reduce((sum, row) => sum + row.onAccount, 0);
+  const total = (rows || []).reduce((sum, row) => sum + amountOf(row), 0);
   return (
     <div className="space-y-3">
       <Message error={error} message={message} />
       <div data-plain-table className="overflow-x-auto rounded border-2 border-black bg-white">
-        <table className="w-full min-w-[900px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Receipt No.", "Date", "Customer", "Firm", "Bank", "UTR"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Received", "On Account"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>Action</th></tr></thead>
+        <table className="w-full min-w-[900px] text-xs"><thead className="bg-emerald-700 text-white"><tr>{["Receipt No.", "Date", "Customer", "Firm", "Bank", "UTR"].map((head) => <th key={head} className={TH}>{head}</th>)}{["Received", notes ? "Credit Note Pending" : "On Account"].map((head) => <th key={head} className={`${TH} text-right`}>{head}</th>)}<th className={TH}>Action</th></tr></thead>
           <tbody>
             {rows === null ? <tr><td colSpan={9} className="h-16 text-center"><Spinner /></td></tr> : rows.length ? rows.map((row) => <React.Fragment key={row.id}>
-              <tr><td className={`${TD} font-bold`}>{row.receiptNo || "-"}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.receiptDate)}</td><td className={`${TD} font-bold`}>{row.companyName}</td><td className={`${TD} font-bold`}>{names.firmOf(row.firmId)}</td><td className={TD}>{row.bankAccountId ? names.bankOf(row.bankAccountId) : "-"}</td><td className={`${TD} break-all`}>{row.reference || "-"}</td><td className={NUM}>{rupees(row.netAmount)}</td><td className={`${NUM} font-bold`}>{rupees(row.onAccount)}</td><td className={TD}><button type="button" onClick={() => open(row)} className={`${BUTTON} ${openId === row.id ? "bg-white text-black" : "bg-emerald-600 text-white"}`}>{openId === row.id ? "Close" : "Set invoices"}</button></td></tr>
+              <tr><td className={`${TD} font-bold`}>{row.receiptNo || "-"}</td><td className={`${TD} whitespace-nowrap`}>{dmy(row.receiptDate)}</td><td className={`${TD} font-bold`}>{row.companyName}</td><td className={`${TD} font-bold`}>{names.firmOf(row.firmId)}</td><td className={TD}>{row.bankAccountId ? names.bankOf(row.bankAccountId) : "-"}</td><td className={`${TD} break-all`}>{row.reference || "-"}</td><td className={NUM}>{rupees(row.netAmount)}</td><td className={`${NUM} font-bold`}>{rupees(amountOf(row))}</td><td className={TD}><button type="button" onClick={() => open(row)} className={`${BUTTON} ${openId === row.id ? "bg-white text-black" : "bg-emerald-600 text-white"}`}>{openId === row.id ? "Close" : notes ? "Set credit note" : "Set invoices"}</button></td></tr>
               {openId === row.id && draft ? <tr><td colSpan={9} className="space-y-2 border border-black bg-emerald-50/40 p-2 text-black">
-                <ReceiptLines draft={draft} onChange={setDraft} onAccount />
+                <ReceiptLines draft={draft} onChange={setDraft} onAccount receiptId={row.id} />
                 <div className="flex flex-wrap gap-2"><input value={remark} onChange={(event) => setRemark(event.target.value)} maxLength={300} placeholder="Remark (optional)" className={`${INPUT} w-72 max-w-full`} /><button type="button" disabled={busy} onClick={() => void save(row)} className={`${BUTTON} bg-emerald-600 text-white`}>Save</button></div>
                 <History query={`receiptId=${encodeURIComponent(row.id)}`} />
               </td></tr> : null}
-            </React.Fragment>) : <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">No money is on account.</td></tr>}
+            </React.Fragment>) : <tr><td colSpan={9} className="h-16 text-center font-semibold text-black">{notes ? "No credit note is pending." : "No money is on account."}</td></tr>}
           </tbody></table>
       </div>
-      {rows?.length ? <div className="text-xs font-bold text-black">{rows.length} {rows.length === 1 ? "receipt" : "receipts"} · On Account {rupees(total)}</div> : null}
+      {rows?.length ? <div className="text-xs font-bold text-black">{rows.length} {rows.length === 1 ? "receipt" : "receipts"} · {notes ? "Credit Note Pending" : "On Account"} {rupees(total)}</div> : null}
     </div>
   );
 }
@@ -280,6 +284,12 @@ export function BankReceiptApproval() {
 export function BankNotReceived() {
   const names = useNames();
   return <div className="space-y-3"><Title>Money Not Received Yet</Title><NotReceived names={names} /></div>;
+}
+
+/** Its own view (owner, 29-Dec-2026): approved money whose deduction still has no credit note. */
+export function BankCreditNotePending() {
+  const names = useNames();
+  return <div className="space-y-3"><Title>Credit Note Pending</Title><OnAccount names={names} notes /></div>;
 }
 
 export function BankPendingTally() {
