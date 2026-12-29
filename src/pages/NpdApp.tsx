@@ -124,7 +124,7 @@ export function NpdAppCompanies() {
     { key: "active", label: "Active", value: (c: any) => (c.active === "No" ? "No" : "Yes") },
     // Owner, 29-Dec-2026: Created By / Creation Timestamp (older companies came from AppSheet without them).
     { key: "createdBy", label: "Created By", value: (c: any) => String(c.createdBy || "").trim() || (String(c.updatedBy || "") === "Google Sheets Sync" ? "AppSheet" : "-") },
-    { key: "createdAt", label: "Creation Timestamp", value: (c: any) => { const d = c.createdAt ? new Date(c.createdAt) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"; } },
+    { key: "createdAt", label: "Creation Timestamp", sortValue: (c: any) => String(c.createdAt || ""), value: (c: any) => { const d = c.createdAt ? new Date(c.createdAt) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-"; } },
   ];
   const sorted = useMemo(() => [...companies].sort((a, b) => s(a.name).localeCompare(s(b.name))), [companies]);
   return (
@@ -476,7 +476,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)).concat([
     // Owner, 28-Dec-2026: Created By and Time at the end.
     { key: "createdBy", label: "Created By", value: (row: any) => s(row.createdBy) || (s(row.syncSource) === "google_sheets" ? "AppSheet" : s(row.updatedBy)) },
-    { key: "timestamp", label: "Time", value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
+    { key: "timestamp", label: "Time", sortValue: (row: any) => String(row.timestamp || ""), value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
     // Owner, 29-Dec-2026: open this item's New Spec card.
     { key: "newSpec", label: "Spec Card", render: (row: any) => s(row.erp) ? <a href={`#/masters/spec?erp=${encodeURIComponent(s(row.erp))}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} className="inline-block whitespace-nowrap rounded border border-indigo-700 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">New Spec</a> : null },
   ] as NpdAppColumn<any>[]), [detail]);
@@ -642,7 +642,7 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key)),
     // Owner, 29-Dec-2026: Created By and Created Timestamp at the end (AppSheet items show "AppSheet").
     { key: "createdBy", label: "Created By", value: (row: any) => s(row.createdBy) || (s(row.syncSource) === "app" ? s(row.updatedBy) : "AppSheet") },
-    { key: "createdTimestamp", label: "Created Timestamp", value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
+    { key: "createdTimestamp", label: "Created Timestamp", sortValue: (row: any) => String(row.timestamp || ""), value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
   ], [detail]);
   const sorted = useMemo(() => [...rows].sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [rows]);
   return (

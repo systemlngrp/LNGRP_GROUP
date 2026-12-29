@@ -4,7 +4,7 @@ import { Columns3, Filter, Search, X } from "lucide-react";
 // NPD APP (owner, 9-Dec-2026): one list page shape for Companies, NPD Item, PHP Item and
 // Plate Item, modelled on the AppSheet NPD app. Step 1 is view only; Add / Edit forms follow.
 
-export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => unknown; render?: (row: T) => React.ReactNode };
+export type NpdAppColumn<T> = { key: string; label: string; value?: (row: T) => unknown; render?: (row: T) => React.ReactNode; sortValue?: (row: T) => string | number };
 export type NpdAppFilter<T> = { key: string; label: string; value?: (row: T) => unknown };
 export type NpdAppLinked<T> = { title: string; render: (row: T) => React.ReactNode };
 
@@ -99,14 +99,32 @@ export function NpdAppList<T extends { id?: string }>({
     });
   }, [columns, filterValues, filters, rows, search, columnFilters, hidden]);
 
+  // Owner, 29-Dec-2026: click a column header to sort (again to reverse, a third time to clear).
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
+  const toggleSort = (key: string) => setSort((cur) => (!cur || cur.key !== key ? { key, dir: 1 } : cur.dir === 1 ? { key, dir: -1 } : null));
+  const sortedVisible = useMemo(() => {
+    if (!sort) return visible;
+    const column = columns.find((c) => c.key === sort.key);
+    if (!column) return visible;
+    const val = (row: T) => (column.sortValue ? column.sortValue(row) : cell(row, column));
+    return [...visible].sort((a, b) => {
+      const x = val(a), y = val(b);
+      const nx = typeof x === "number" ? x : Number(String(x).replace(/,/g, "")), ny = typeof y === "number" ? y : Number(String(y).replace(/,/g, ""));
+      const bothNum = String(x).trim() !== "" && String(y).trim() !== "" && Number.isFinite(nx) && Number.isFinite(ny);
+      if (String(x).trim() === "" && String(y).trim() !== "") return 1;
+      if (String(y).trim() === "" && String(x).trim() !== "") return -1;
+      return (bothNum ? nx - ny : String(x).localeCompare(String(y), undefined, { numeric: true, sensitivity: "base" })) * sort.dir;
+    });
+  }, [visible, sort, columns]);
+
   // Owner, 10-Dec-2026: pages of 100 / 500 / 1000 / 2000 / 3000 rows (default 100, remembered per table).
   const sizeKey = `npd-app-page-size:${title}`;
   const [pageSize, setPageSize] = useState<number>(() => { try { const saved = Number(window.localStorage.getItem(sizeKey)); return PAGE_SIZES.includes(saved) ? saved : 50; } catch { return 50; } });
   useEffect(() => { try { window.localStorage.setItem(sizeKey, String(pageSize)); } catch { /* storage unavailable */ } }, [pageSize, sizeKey]);
   const [page, setPage] = useState(1);
-  const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(sortedVisible.length / pageSize));
   const safePage = Math.min(page, totalPages);
-  const pagination = { setPage, paginatedItems: visible.slice((safePage - 1) * pageSize, safePage * pageSize) };
+  const pagination = { setPage, paginatedItems: sortedVisible.slice((safePage - 1) * pageSize, safePage * pageSize) };
   const pager = (compact = false) => (
     <div className={`flex flex-wrap items-center gap-2 text-sm font-semibold text-black ${compact ? "" : "justify-end rounded-lg border border-slate-300 bg-white px-3 py-2"}`}>
       <span>{visible.length} rows</span>
@@ -193,7 +211,7 @@ export function NpdAppList<T extends { id?: string }>({
       <div data-disable-table-pagination="" className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
-            <tr>{shownColumns.map((column) => <th key={column.key} title={column.label} style={{ height: 40 }} className="border border-slate-600 px-2 py-1 text-left align-middle text-[10px] leading-tight"><span className="line-clamp-2 block min-w-[70px] max-w-[160px]">{column.label}</span></th>)}{onEdit && <th rowSpan={filtersShown ? 2 : 1} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
+            <tr>{shownColumns.map((column) => <th key={column.key} title={`${column.label} — click to sort`} style={{ height: 40 }} onClick={() => { toggleSort(column.key); setPage(1); }} className="cursor-pointer select-none border border-slate-600 px-2 py-1 text-left align-middle text-[10px] leading-tight hover:bg-slate-700"><span className="flex min-w-[70px] max-w-[170px] items-center gap-1"><span className="line-clamp-2">{column.label}</span><span className="shrink-0 text-[11px]">{sort?.key === column.key ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span></span></th>)}{onEdit && <th rowSpan={filtersShown ? 2 : 1} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
             {filtersShown && <tr>{shownColumns.map((column) => (
               <th key={column.key} className="border border-slate-600 bg-slate-700 p-1">
                 <input value={columnFilters[column.key] || ""} onChange={(event) => { setColumnFilters((prev) => ({ ...prev, [column.key]: event.target.value })); pagination.setPage(1); }} placeholder="Filter…" className="h-7 w-full min-w-[70px] rounded border border-slate-400 bg-white px-1.5 text-xs font-normal normal-case text-slate-900" />
