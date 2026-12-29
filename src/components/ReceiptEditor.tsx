@@ -130,7 +130,8 @@ function CreditNotes({ line, notes, usedHere, onChange }: { line: ReceiptLine; n
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-black">
       <b>Credit note</b>
-      {value.items.filter((item) => item.key).map((item) => <span key={item.key} className="rounded border border-emerald-700 bg-emerald-50 px-1.5 py-0.5 font-bold">{item.no} {rupees(item.amount)} <button type="button" title="Take off" aria-label={`Take off credit note ${item.no}`} onClick={() => onChange({ ...value, items: value.items.filter((other) => other !== item) })} className="ml-1 text-red-700">✕</button></span>)}
+      {/* No "credit" in a button's label: it contains "edit", which the app-wide action-cell CSS keys on. */}
+      {value.items.filter((item) => item.key).map((item) => <span key={item.key} className="rounded border border-emerald-700 bg-emerald-50 px-1.5 py-0.5 font-bold">{item.no} {rupees(item.amount)} <button type="button" title="Take off" aria-label={`Take off note ${item.no}`} onClick={() => onChange({ ...value, items: value.items.filter((other) => other !== item) })} className="ml-1 text-red-700">✕</button></span>)}
       {rest > 0.004 && !value.none ? <>
         <span className="font-bold text-red-700">Pending {rupees(rest)}{written.map((item) => { const hit = named(item.written)[0]; return <React.Fragment key={item.written}>. Advice says {item.written}{hit ? `, which is ${rupees(hit.total)}${hit.open < hit.total ? ` with ${rupees(hit.open)} left` : ""} in Tally` : ", not found in Tally"}</React.Fragment>; })}</span>
         <select aria-label="Pick a credit note" value="" onChange={(event) => pick(event.target.value)} className="h-7 max-w-full rounded border border-slate-500 bg-yellow-50 px-1">
