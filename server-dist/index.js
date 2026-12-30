@@ -3570,6 +3570,129 @@ async function getAppSecret(name) {
     const [rows] = await db.query("SELECT value FROM `app_secrets` WHERE name = ?", [name]);
     return String(rows[0]?.value || "");
 }
+// Owner, 30-Dec-2026: Vivi Track (Wialon API) — every 10 minutes read each unit's last position and its
+// "Fuel" sensor, match units to trucks by vehicle number, and save Current Location / Fuel on the truck.
+const viviState = { sid: "", sidAt: 0, fuelSensor: new Map(), placeCache: new Map() };
+const normVehicle = (v) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+async function viviCall(base, svc, params, sid) {
+    const url = `${base}?svc=${encodeURIComponent(svc)}&params=${encodeURIComponent(JSON.stringify(params))}${sid ? `&sid=${encodeURIComponent(sid)}` : ""}`;
+    const r = await fetch(url, { signal: AbortSignal.timeout(25000) });
+    const j = await r.json();
+    if (j && typeof j === "object" && !Array.isArray(j) && j.error)
+        throw Object.assign(new Error(`Vivi Track error ${j.error} on ${svc}`), { code: j.error });
+    return j;
+}
+async function viviPlaceName(lat, lng) {
+    const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+    if (viviState.placeCache.has(key))
+        return viviState.placeCache.get(key);
+    try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&lat=${lat}&lon=${lng}`, { headers: { "User-Agent": "LNGRP-ERP/1.0 (system.lngrp.in)" }, signal: AbortSignal.timeout(10000) });
+        const j = await r.json();
+        const a = j?.address || {};
+        const name = [a.suburb || a.village || a.town || a.city_district || a.hamlet, a.city || a.town || a.county, a.state].filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i).join(", ") || String(j?.display_name || "").split(",").slice(0, 3).join(",");
+        if (name) {
+            viviState.placeCache.set(key, name);
+            if (viviState.placeCache.size > 2000)
+                viviState.placeCache.clear();
+        }
+        await new Promise((res) => setTimeout(res, 1100)); // OpenStreetMap: at most 1 lookup a second
+        return name;
+    }
+    catch {
+        return "";
+    }
+}
+async function runViviTrackSync() {
+    if (viviState.running)
+        return viviState.last || { skipped: true };
+    viviState.running = true;
+    try {
+        const token = await getAppSecret("VIVI_TRACK_API_KEY");
+        if (!token)
+            return (viviState.last = { ok: false, error: "Vivi Track API key is not set (Settings › API Keys).", at: new Date().toISOString() });
+        const base = (await getAppSecret("VIVI_TRACK_API_URL")) || "https://hst-api.wialon.com/wialon/ajax.html";
+        const login = async () => { const j = await viviCall(base, "token/login", { token }); viviState.sid = String(j.eid || ""); viviState.sidAt = Date.now(); };
+        if (!viviState.sid || Date.now() - viviState.sidAt > 4 * 60 * 1000)
+            await login();
+        let units;
+        try {
+            units = await viviCall(base, "core/search_items", { spec: { itemsType: "avl_unit", propName: "sys_name", propValueMask: "*", sortType: "sys_name" }, force: 1, flags: 1 + 1024 + 4096, from: 0, to: 0 }, viviState.sid);
+        }
+        catch (e) {
+            if (e?.code === 1) {
+                await login();
+                units = await viviCall(base, "core/search_items", { spec: { itemsType: "avl_unit", propName: "sys_name", propValueMask: "*", sortType: "sys_name" }, force: 1, flags: 1 + 1024 + 4096, from: 0, to: 0 }, viviState.sid);
+            }
+            else
+                throw e;
+        }
+        viviState.sidAt = Date.now();
+        const items = Array.isArray(units?.items) ? units.items : [];
+        for (const u of items) {
+            const sens = u.sens && typeof u.sens === "object" ? Object.values(u.sens) : [];
+            const fuel = sens.find((x) => String(x?.n || "").trim().toLowerCase() === "fuel");
+            viviState.fuelSensor.set(Number(u.id), fuel ? Number(fuel.id) : null);
+        }
+        const db = await getPool();
+        if (!db)
+            throw new Error("DB connection not available");
+        const [truckRows] = await db.query("SELECT id, truckNo FROM `trucks`");
+        const truckByNo = new Map(truckRows.map((t) => [normVehicle(t.truckNo), t]));
+        const unmatched = [];
+        let updated = 0;
+        const queue = items.slice();
+        const worker = async () => {
+            while (queue.length) {
+                const u = queue.shift();
+                if (!u)
+                    break;
+                const truck = truckByNo.get(normVehicle(u.nm));
+                if (!truck) {
+                    unmatched.push(String(u.nm || u.id));
+                    continue;
+                }
+                const pos = u.pos || u.lmsg?.pos || null;
+                const set = {};
+                if (pos && Number.isFinite(Number(pos.y)) && Number.isFinite(Number(pos.x))) {
+                    set.gpsLat = String(pos.y);
+                    set.gpsLng = String(pos.x);
+                    set.gpsSpeed = String(pos.s ?? "");
+                    set.gpsTime = pos.t ? new Date(Number(pos.t) * 1000).toISOString() : "";
+                    set.currentLocation = (await viviPlaceName(Number(pos.y), Number(pos.x))) || `${Number(pos.y).toFixed(5)}, ${Number(pos.x).toFixed(5)}`;
+                }
+                const sensorId = viviState.fuelSensor.get(Number(u.id));
+                if (sensorId != null) {
+                    try {
+                        const v = await viviCall(base, "unit/calc_last_message", { unitId: Number(u.id), sensors: [sensorId], flags: 1 }, viviState.sid);
+                        const val = Number(v?.[String(sensorId)]);
+                        if (Number.isFinite(val) && val > -348000) {
+                            set.fuel = `${Math.round(val * 10) / 10} L`;
+                            set.fuelTime = new Date().toISOString();
+                        }
+                    }
+                    catch { /* fuel optional */ }
+                }
+                if (Object.keys(set).length) {
+                    const keys = Object.keys(set);
+                    await db.query(`UPDATE \`trucks\` SET ${keys.map((k) => `\`${k}\` = ?`).join(", ")} WHERE id = ?`, [...keys.map((k) => set[k]), truck.id]);
+                    updated++;
+                }
+            }
+        };
+        await Promise.all(Array.from({ length: 4 }, worker)); // the API allows 10 at once; stay well below
+        return (viviState.last = { ok: true, units: items.length, updated, unmatched, at: new Date().toISOString() });
+    }
+    catch (error) {
+        return (viviState.last = { ok: false, error: error?.message || String(error), at: new Date().toISOString() });
+    }
+    finally {
+        viviState.running = false;
+    }
+}
+setTimeout(() => { void runViviTrackSync(); setInterval(() => { void runViviTrackSync(); }, 10 * 60 * 1000); }, 2 * 60 * 1000);
+app.get("/api/vivi-track/status", requireAuth, async (_req, res) => res.json(viviState.last || { ok: null }));
+app.post("/api/vivi-track/refresh", requireAuth, async (_req, res) => res.json(await runViviTrackSync()));
 app.get("/api/app-secrets", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
     if (user?.role !== "Admin")
@@ -12703,6 +12826,12 @@ async function initDb(retries = 5) {
                 // Owner, 28-Dec-2026: Truck Status — Current Location and Fuel (typed in for now; GPS API later).
                 { table: "trucks", column: "currentLocation", type: "VARCHAR(500)" },
                 { table: "trucks", column: "fuel", type: "VARCHAR(100)" },
+                // Owner, 30-Dec-2026: Vivi Track (Wialon) GPS — position, speed, time of the last reading.
+                { table: "trucks", column: "gpsLat", type: "VARCHAR(30)" },
+                { table: "trucks", column: "gpsLng", type: "VARCHAR(30)" },
+                { table: "trucks", column: "gpsSpeed", type: "VARCHAR(20)" },
+                { table: "trucks", column: "gpsTime", type: "VARCHAR(40)" },
+                { table: "trucks", column: "fuelTime", type: "VARCHAR(40)" },
                 // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
                 { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
                 // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.

@@ -32,6 +32,18 @@ export function TruckStatusReport() {
   const truckLabel = useTruckLabel();
   const [trucks, , , trucksApi] = useData<Truck>("trucks", []);
   // Owner, 28-Dec-2026: Current Location / Fuel typed in the table (Admin); saved on the truck.
+  // Owner, 30-Dec-2026: Vivi Track GPS fills Current Location / Fuel every 10 minutes; "Refresh GPS" runs it now.
+  const [gpsStatus, setGpsStatus] = useState<any>(null);
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const gpsHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` });
+  useEffect(() => { fetch("/api/vivi-track/status", { headers: gpsHeaders() }).then((r) => r.json()).then(setGpsStatus).catch(() => {}); }, []);
+  const refreshGps = async () => {
+    setGpsBusy(true);
+    try { const r = await fetch("/api/vivi-track/refresh", { method: "POST", headers: gpsHeaders() }); setGpsStatus(await r.json()); window.dispatchEvent(new CustomEvent("sync-data-trucks")); }
+    catch (e) { setGpsStatus({ ok: false, error: (e as Error).message }); } finally { setGpsBusy(false); }
+  };
+  const ago = (iso?: string) => { const t = iso ? Date.parse(iso) : NaN; if (!Number.isFinite(t)) return ""; const m = Math.max(0, Math.round((Date.now() - t) / 60000)); return m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+  const stale = (iso?: string) => { const t = iso ? Date.parse(iso) : NaN; return !Number.isFinite(t) || Date.now() - t > 60 * 60 * 1000; };
   const saveTruckField = async (truck: any, key: "currentLocation" | "fuel", value: string) => {
     if (String(truck[key] || "") === value) return;
     try { await trucksApi.saveItem({ ...truck, [key]: value } as any); } catch (e) { alert((e as Error).message || "Could not save"); }
@@ -259,7 +271,9 @@ export function TruckStatusReport() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Truck Status</h2>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold text-slate-600">{gpsStatus?.at ? `GPS ${gpsStatus.ok ? "updated" : "failed"} ${ago(gpsStatus.at)}${gpsStatus.ok && gpsStatus.unmatched?.length ? ` · not matched: ${gpsStatus.unmatched.join(", ")}` : ""}${gpsStatus.ok === false && gpsStatus.error ? ` · ${gpsStatus.error}` : ""}` : ""}</span>
+        <button type="button" data-header-action="true" disabled={gpsBusy} onClick={() => void refreshGps()} title="Refresh GPS" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50 disabled:opacity-50">{gpsBusy ? "Refreshing…" : "Refresh GPS"}</button>
         <button type="button" data-header-action="true" onClick={downloadPdf} title="Download PDF" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50">
           <Download size={14} /> PDF
         </button>
@@ -365,8 +379,15 @@ export function TruckStatusReport() {
                     <td className={`${TD} uppercase`}>{truck.driverName || "-"}</td>
                     <td className={`${TD} whitespace-nowrap`}>{truck.mobileNo || "-"}</td>
                     <td className={`${TD} whitespace-nowrap text-center`}>{gpsButton(truck.gpsLink)}</td>
-                    <td className={`${TD} min-w-[180px]`}><input key={`loc-${truck.id}-${(truck as any).currentLocation || ""}`} defaultValue={(truck as any).currentLocation || ""} placeholder="Location" onBlur={(e) => void saveTruckField(truck, "currentLocation", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-xs font-semibold uppercase" /></td>
-                    <td className={`${TD} min-w-[90px]`}><input key={`fuel-${truck.id}-${(truck as any).fuel || ""}`} defaultValue={(truck as any).fuel || ""} placeholder="Fuel" onBlur={(e) => void saveTruckField(truck, "fuel", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-center text-xs font-semibold" /></td>
+                    <td className={`${TD} min-w-[200px]`}>{(truck as any).gpsTime ? (
+                      <div className={stale((truck as any).gpsTime) ? "opacity-60" : ""}>
+                        <div className="flex items-start gap-1 text-xs font-semibold">{(truck as any).gpsLat ? <a href={`https://www.google.com/maps?q=${(truck as any).gpsLat},${(truck as any).gpsLng}`} target="_blank" rel="noopener noreferrer" title="Open in Google Maps" onClick={(e) => e.stopPropagation()}>📍</a> : null}<span>{(truck as any).currentLocation || "-"}</span></div>
+                        <div className="text-[10px] text-slate-500">{ago((truck as any).gpsTime)}{(truck as any).gpsSpeed ? ` · ${(truck as any).gpsSpeed} km/h` : ""}</div>
+                      </div>
+                    ) : <input key={`loc-${truck.id}-${(truck as any).currentLocation || ""}`} defaultValue={(truck as any).currentLocation || ""} placeholder="Location" onBlur={(e) => void saveTruckField(truck, "currentLocation", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-xs font-semibold uppercase" />}</td>
+                    <td className={`${TD} min-w-[90px] text-center`}>{(truck as any).fuelTime ? (
+                      <div className={stale((truck as any).fuelTime) ? "opacity-60" : ""}><div className={`text-xs font-black ${parseFloat(String((truck as any).fuel || "")) < 50 ? "text-red-700" : ""}`}>{(truck as any).fuel || "-"}</div><div className="text-[10px] text-slate-500">{ago((truck as any).fuelTime)}</div></div>
+                    ) : <input key={`fuel-${truck.id}-${(truck as any).fuel || ""}`} defaultValue={(truck as any).fuel || ""} placeholder="Fuel" onBlur={(e) => void saveTruckField(truck, "fuel", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-center text-xs font-semibold" />}</td>
                     <td className={`${TD} text-center text-xs font-black ${alarmFor(truck.truckNo) ? "bg-red-600 text-white" : alarmFor(truck.truckNo) === "" ? "bg-emerald-600 text-white" : ""}`}>{alarmFor(truck.truckNo) ?? "-"}{alarmFor(truck.truckNo) === "" ? "OK" : ""}</td>
                   </tr>
                 );
