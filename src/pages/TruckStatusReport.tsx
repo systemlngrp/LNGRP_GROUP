@@ -32,7 +32,7 @@ export function TruckStatusReport() {
   const truckLabel = useTruckLabel();
   const [trucks, , , trucksApi] = useData<Truck>("trucks", []);
   // Owner, 28-Dec-2026: Current Location / Fuel typed in the table (Admin); saved on the truck.
-  // Owner, 30-Dec-2026: Vivi Track GPS fills Current Location / Fuel every 10 minutes; "Refresh GPS" runs it now.
+  // Owner, 30-Dec-2026: Current Location / Fuel come only from the Vivi Track API (not typed); "Refresh GPS" runs it now.
   const [gpsStatus, setGpsStatus] = useState<any>(null);
   const [gpsBusy, setGpsBusy] = useState(false);
   const gpsHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` });
@@ -384,10 +384,10 @@ export function TruckStatusReport() {
                         <div className="flex items-start gap-1 text-xs font-semibold">{(truck as any).gpsLat ? <a href={`https://www.google.com/maps?q=${(truck as any).gpsLat},${(truck as any).gpsLng}`} target="_blank" rel="noopener noreferrer" title="Open in Google Maps" onClick={(e) => e.stopPropagation()}>📍</a> : null}<span>{(truck as any).currentLocation || "-"}</span></div>
                         <div className="text-[10px] text-slate-500">{ago((truck as any).gpsTime)}{(truck as any).gpsSpeed ? ` · ${(truck as any).gpsSpeed} km/h` : ""}</div>
                       </div>
-                    ) : <input key={`loc-${truck.id}-${(truck as any).currentLocation || ""}`} defaultValue={(truck as any).currentLocation || ""} placeholder="Location" onBlur={(e) => void saveTruckField(truck, "currentLocation", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-xs font-semibold uppercase" />}</td>
+                    ) : <span className="text-[11px] text-slate-400">No GPS data</span>}</td>
                     <td className={`${TD} min-w-[90px] text-center`}>{(truck as any).fuelTime ? (
                       <div className={stale((truck as any).fuelTime) ? "opacity-60" : ""}><div className={`text-xs font-black ${parseFloat(String((truck as any).fuel || "")) < 50 ? "text-red-700" : ""}`}>{(truck as any).fuel || "-"}</div><div className="text-[10px] text-slate-500">{ago((truck as any).fuelTime)}</div></div>
-                    ) : <input key={`fuel-${truck.id}-${(truck as any).fuel || ""}`} defaultValue={(truck as any).fuel || ""} placeholder="Fuel" onBlur={(e) => void saveTruckField(truck, "fuel", e.target.value.trim())} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} className="w-full rounded border border-slate-400 bg-white/80 px-2 py-1 text-center text-xs font-semibold" />}</td>
+                    ) : <span className="text-[11px] text-slate-400">-</span>}</td>
                     <td className={`${TD} text-center text-xs font-black ${alarmFor(truck.truckNo) ? "bg-red-600 text-white" : alarmFor(truck.truckNo) === "" ? "bg-emerald-600 text-white" : ""}`}>{alarmFor(truck.truckNo) ?? "-"}{alarmFor(truck.truckNo) === "" ? "OK" : ""}</td>
                   </tr>
                 );
