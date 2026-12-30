@@ -3259,7 +3259,9 @@ One line per material consumed/issued. itemName exactly as written (expand obvio
 });
 
 // Owner, 28-Dec-2026: API keys set from Settings (Admin). Values stay on the server; GET shows only the last 4 chars.
-const APP_SECRET_NAMES: Record<string, string> = { VIVI_TRACK_API_KEY: "Vivi Track GPS API Key", VIVI_TRACK_API_URL: "Vivi Track API URL" };
+const APP_SECRET_NAMES: Record<string, string> = { VIVI_TRACK_API_KEY: "Vivi Track GPS API Key", VIVI_TRACK_API_URL: "Vivi Track API URL", VIVI_TRACK_REFRESH_MIN: "GPS refresh time (minutes)" };
+// Settings that are not secret: shown in full.
+const APP_PLAIN_SETTINGS = new Set(["VIVI_TRACK_API_URL", "VIVI_TRACK_REFRESH_MIN"]);
 async function ensureAppSecrets(db: any) {
   await db.query("CREATE TABLE IF NOT EXISTS `app_secrets` (name VARCHAR(100) PRIMARY KEY, value TEXT, updatedBy VARCHAR(255), updatedAt VARCHAR(40))");
 }
@@ -3349,7 +3351,10 @@ async function runViviTrackSync() {
     return (viviState.last = { ok: false, error: error?.message || String(error), at: new Date().toISOString() });
   } finally { viviState.running = false; }
 }
-setTimeout(() => { void runViviTrackSync(); setInterval(() => { void runViviTrackSync(); }, 10 * 60 * 1000); }, 2 * 60 * 1000);
+// Owner, 30-Dec-2026: refresh time is set in Settings › API Keys (5–240 minutes, default 10).
+async function viviRefreshMs() { const m = Number(await getAppSecret("VIVI_TRACK_REFRESH_MIN").catch(() => "")); return (m >= 5 && m <= 240 ? m : 10) * 60 * 1000; }
+const viviLoop = async () => { await runViviTrackSync(); setTimeout(() => { void viviLoop(); }, await viviRefreshMs()); };
+setTimeout(() => { void viviLoop(); }, 2 * 60 * 1000);
 app.get("/api/vivi-track/status", requireAuth, async (_req, res) => res.json(viviState.last || { ok: null }));
 app.post("/api/vivi-track/refresh", requireAuth, async (_req, res) => res.json(await runViviTrackSync()));
 
@@ -3362,7 +3367,7 @@ app.get("/api/app-secrets", requireAuth, async (req, res) => {
   const byName = new Map((rows as any[]).map((r) => [String(r.name), r]));
   res.json(Object.entries(APP_SECRET_NAMES).map(([name, label]) => {
     const r: any = byName.get(name) || {}; const v = String(r.value || "");
-    return { name, label, masked: v ? `••••${v.slice(-4)}` : "", updatedBy: String(r.updatedBy || ""), updatedAt: String(r.updatedAt || "") };
+    return { name, label, plain: APP_PLAIN_SETTINGS.has(name), masked: v ? (APP_PLAIN_SETTINGS.has(name) ? v : `••••${v.slice(-4)}`) : "", updatedBy: String(r.updatedBy || ""), updatedAt: String(r.updatedAt || "") };
   }));
 });
 app.post("/api/app-secrets", requireAuth, async (req, res) => {
@@ -3370,6 +3375,7 @@ app.post("/api/app-secrets", requireAuth, async (req, res) => {
   if (user?.role !== "Admin") return res.status(403).json({ error: "Admin only." });
   const name = String(req.body?.name || ""); const value = String(req.body?.value ?? "").trim().slice(0, 4000);
   if (!APP_SECRET_NAMES[name]) return res.status(400).json({ error: "Unknown key" });
+  if (name === "VIVI_TRACK_REFRESH_MIN" && value && !(Number(value) >= 5 && Number(value) <= 240)) return res.status(400).json({ error: "GPS refresh time must be 5 to 240 minutes." });
   const db = await getPool(); if (!db) return res.status(503).json({ error: "DB connection not available" });
   await ensureAppSecrets(db);
   await db.query("INSERT INTO `app_secrets` (name, value, updatedBy, updatedAt) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE value = VALUES(value), updatedBy = VALUES(updatedBy), updatedAt = VALUES(updatedAt)", [name, value, String(user.name || user.email || "Admin"), new Date().toISOString()]);
