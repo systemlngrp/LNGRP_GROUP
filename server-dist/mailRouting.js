@@ -131,6 +131,26 @@ const CHUNK = 200;
  *    `adopt` is set.
  * `released` counts the tasks that were waiting and now have their people.
  */
+/**
+ * Fuel Drain Alerts (owner, 30-Dec-2026): every such alert is a task for both the LNKI plant head
+ * and the dispatch desk, whichever mailbox it came to, and always needs action.
+ */
+export const FUEL_ALERT_EMAILS = ["lnki.planthead@lngrp.in", "dispatchdesk@lngrp.in"];
+export const isFuelAlert = (title) => /fuel\s*(drain|theft)/i.test(String(title || ""));
+async function fuelAlertUserIds(db) {
+    const [rows] = await db.query("SELECT `id` FROM `users` WHERE `status` = 'Active' AND LOWER(TRIM(`email`)) IN (?)", [FUEL_ALERT_EMAILS]);
+    return rows.map((row) => String(row.id));
+}
+/** Open fuel alerts: marked as needing action and given both people (runs with the task loop). */
+export async function fixFuelAlertTasks(db) {
+    const [rows] = await db.query("SELECT `id` FROM `tasks` WHERE `status` <> 'Done' AND (`title` LIKE '%fuel%drain%' OR `title` LIKE '%fuel%theft%')");
+    const ids = rows.map((row) => String(row.id));
+    if (!ids.length)
+        return 0;
+    await db.query("UPDATE `task_ai` SET `noAction` = 0 WHERE `taskId` IN (?) AND `noAction` = 1", [ids]);
+    const { changed } = await syncTasksByTags(db, ids, { adopt: true });
+    return changed;
+}
 export async function syncTasksByTags(db, taskIds, opts = {}) {
     const outcomes = new Map();
     let released = 0;
@@ -139,6 +159,7 @@ export async function syncTasksByTags(db, taskIds, opts = {}) {
     if (!ids.length)
         return { outcomes, released, changed };
     const names = await activeUserNames(db);
+    const fuelUsers = (await fuelAlertUserIds(db)).filter((userId) => names.has(userId));
     const [tagPeopleRows] = await db.query("SELECT `tagId`, `userId`, `role` FROM `task_tag_people`");
     const peopleOfTag = new Map();
     for (const row of tagPeopleRows) {
@@ -151,7 +172,7 @@ export async function syncTasksByTags(db, taskIds, opts = {}) {
     }
     for (let start = 0; start < ids.length; start += CHUNK) {
         const chunk = ids.slice(start, start + CHUNK);
-        const [taskRows] = await db.query("SELECT `id`, `status`, `reassigned` FROM `tasks` WHERE `id` IN (?)", [chunk]);
+        const [taskRows] = await db.query("SELECT `id`, `title`, `status`, `reassigned` FROM `tasks` WHERE `id` IN (?)", [chunk]);
         const taskById = new Map(taskRows.map((row) => [String(row.id), row]));
         const [routingRows] = await db.query("SELECT `taskId`, `state` FROM `task_routing` WHERE `taskId` IN (?)", [chunk]);
         const stateById = new Map(routingRows.map((row) => [String(row.taskId), String(row.state)]));
@@ -173,6 +194,7 @@ export async function syncTasksByTags(db, taskIds, opts = {}) {
         const noActionById = new Map(aiRows.map((row) => [String(row.taskId), Number(row.noAction || 0) === 1]));
         for (const taskId of chunk) {
             const task = taskById.get(taskId);
+            const fuel = Boolean(task) && isFuelAlert(task.title) && fuelUsers.length > 0;
             if (!task || Number(task.reassigned || 0) === 1) {
                 outcomes.set(taskId, "skipped");
                 continue;
@@ -180,7 +202,7 @@ export async function syncTasksByTags(db, taskIds, opts = {}) {
             const rawState = stateById.get(taskId) || "";
             const state = rawState === "Held" || rawState === "Routed" ? rawState : null;
             const done = String(task.status) === "Done";
-            if (!state && (!opts.adopt || done)) {
+            if (!state && (!(opts.adopt || fuel) || done)) {
                 outcomes.set(taskId, "skipped");
                 continue;
             }
@@ -195,6 +217,9 @@ export async function syncTasksByTags(db, taskIds, opts = {}) {
                     if (person.role === "assignee" || !wanted.has(person.userId))
                         wanted.set(person.userId, person.role);
             }
+            if (fuel)
+                for (const userId of fuelUsers)
+                    wanted.set(userId, "assignee");
             const byName = (a, b) => (names.get(a) || "").localeCompare(names.get(b) || "");
             const assigneeIds = [...wanted].filter(([, role]) => role === "assignee").map(([userId]) => userId).sort(byName);
             const present = presentById.get(taskId) || new Map();
