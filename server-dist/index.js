@@ -3973,7 +3973,9 @@ const npdSyncHandler = async (req, res) => {
         await conn.beginTransaction();
         const [existingRows] = await conn.query(config.table === "npd"
             ? `SELECT id, \`${config.idColumn}\` as syncId, \`erp\` as erp FROM \`${config.table}\``
-            : `SELECT id, \`${config.idColumn}\` as syncId FROM \`${config.table}\` WHERE \`${config.idColumn}\` IS NOT NULL AND TRIM(\`${config.idColumn}\`) <> ''`);
+            : (config.table === "php_item_master" || config.table === "plate_item_master")
+                ? `SELECT id, \`${config.idColumn}\` as syncId, \`erpItemCode\` as erpItemCode FROM \`${config.table}\``
+                : `SELECT id, \`${config.idColumn}\` as syncId FROM \`${config.table}\` WHERE \`${config.idColumn}\` IS NOT NULL AND TRIM(\`${config.idColumn}\`) <> ''`);
         const existingBySyncId = new Map();
         const existingByBusinessKey = new Map();
         existingRows.forEach((row) => {
@@ -3985,6 +3987,10 @@ const npdSyncHandler = async (req, res) => {
                 if (erp)
                     existingByBusinessKey.set(`erp:${erp}`, row);
             }
+            // Owner, 30-Dec-2026: PHP / Plate items are matched by ERP Item Code too, so a known code keeps its id.
+            const itemCode = stringOrEmpty(row.erpItemCode);
+            if (itemCode && !existingByBusinessKey.has(`code:${itemCode}`))
+                existingByBusinessKey.set(`code:${itemCode}`, row);
         });
         let inserted = 0;
         let updated = 0;
@@ -3999,7 +4005,7 @@ const npdSyncHandler = async (req, res) => {
             for (const entry of validRows) {
                 const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
                 const businessKey = resolveSheetSyncBusinessKey_(config, entry.mapped);
-                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null);
+                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null) || (stringOrEmpty(entry.mapped.erpItemCode) ? existingByBusinessKey.get(`code:${stringOrEmpty(entry.mapped.erpItemCode)}`) : null);
                 if (!existing) {
                     newRows++;
                     if (samples.length < 8)
@@ -4020,7 +4026,7 @@ const npdSyncHandler = async (req, res) => {
             for (const entry of validRows) {
                 const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
                 const businessKey = resolveSheetSyncBusinessKey_(config, entry.mapped);
-                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null);
+                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null) || (stringOrEmpty(entry.mapped.erpItemCode) ? existingByBusinessKey.get(`code:${stringOrEmpty(entry.mapped.erpItemCode)}`) : null);
                 // Owner, 28-Dec-2026 (safe import): new rows only, or only the named fields of existing rows.
                 if (existing && importOpts.onlyNew)
                     continue;
@@ -16788,6 +16794,27 @@ const createHandlers = (tableName) => {
             let materialOpening = null;
             let whatsappDelivery;
             try {
+                // Owner, 30-Dec-2026: an item id never changes. A new NPD / PHP / Plate item whose ERP code
+                // already exists takes that item's id (its details are updated); only a new ERP code gets a new id.
+                const itemErpKey = tableName === "npd" ? "erp" : (tableName === "php_item_master" || tableName === "plate_item_master") ? "erpItemCode" : "";
+                if (itemErpKey && data) {
+                    const rows = (Array.isArray(data) ? data : [data]).filter((row) => row && typeof row === "object" && String(row[itemErpKey] ?? "").trim());
+                    if (rows.length) {
+                        const ids = rows.map((row) => String(row.id || "").trim()).filter(Boolean);
+                        const [known] = ids.length ? await db.query(`SELECT id FROM \`${tableName}\` WHERE id IN (?)`, [ids]) : [[]];
+                        const knownIds = new Set(known.map((r) => String(r.id)));
+                        const fresh = rows.filter((row) => !knownIds.has(String(row.id || "").trim()));
+                        if (fresh.length) {
+                            const codes = fresh.map((row) => String(row[itemErpKey]).trim());
+                            const [hits] = await db.query(`SELECT id, TRIM(\`${itemErpKey}\`) AS code FROM \`${tableName}\` WHERE TRIM(\`${itemErpKey}\`) IN (?) ORDER BY id`, [codes]);
+                            const idByCode = new Map();
+                            hits.forEach((r) => { if (!idByCode.has(String(r.code)))
+                                idByCode.set(String(r.code), String(r.id)); });
+                            fresh.forEach((row) => { const hit = idByCode.get(String(row[itemErpKey]).trim()); if (hit)
+                                row.id = hit; });
+                        }
+                    }
+                }
                 // Changing a PO's supplier: only users picked in Settings > Edit Settings (and the
                 // System Admin), and never once material has been received against the PO.
                 if (tableName === "purchase_orders") {
