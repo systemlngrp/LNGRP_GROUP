@@ -269,10 +269,9 @@ export function TruckStatusReport() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black pb-3">
+      <div className="flex items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Truck Status</h2>
-        <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11px] font-semibold text-slate-600">{gpsStatus?.at ? `GPS ${gpsStatus.ok ? "updated" : "failed"} ${ago(gpsStatus.at)}${gpsStatus.ok && gpsStatus.unmatched?.length ? ` · not matched: ${gpsStatus.unmatched.join(", ")}` : ""}${gpsStatus.ok === false && gpsStatus.error ? ` · ${gpsStatus.error}` : ""}` : ""}</span>
+        <div className="ml-auto flex items-center gap-2">
         <button type="button" data-header-action="true" disabled={gpsBusy} onClick={() => void refreshGps()} title="Refresh GPS" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50 disabled:opacity-50">{gpsBusy ? "Refreshing…" : "Refresh GPS"}</button>
         <button type="button" data-header-action="true" onClick={downloadPdf} title="Download PDF" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50">
           <Download size={14} /> PDF
