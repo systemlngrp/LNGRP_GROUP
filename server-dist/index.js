@@ -19830,8 +19830,12 @@ app.get("/api/driver-attendance", async (req, res) => {
             const tl = logs.filter((l) => String(l.truckId) === String(t.truckId));
             const during = tl.filter((l) => l.statusUpdatedAt >= t.assignedAt && (!t.endedAt || l.statusUpdatedAt <= t.endedAt));
             const outDay = new Date(new Date(t.assignedAt).getTime() + 19800000).toISOString().slice(0, 10);
-            const gateIn = tl.filter((l) => l.statusUpdatedAt < t.assignedAt && String(l.updateSource) === "PublicSecurity"
-                && new Date(new Date(l.statusUpdatedAt).getTime() + 19800000).toISOString().slice(0, 10) === outDay).pop();
+            // In Time: Security gate-in that day; else the first update that day before going out
+            // (truck came back EMPTY / LOADING at the plant); else the return of an earlier trip that day.
+            const sameDayBefore = tl.filter((l) => l.statusUpdatedAt < t.assignedAt && new Date(new Date(l.statusUpdatedAt).getTime() + 19800000).toISOString().slice(0, 10) === outDay);
+            const gateIn = sameDayBefore.filter((l) => String(l.updateSource) === "PublicSecurity").pop()
+                || sameDayBefore.find((l) => ["EMPTY", "LOADING", "RETURNING"].includes(String(l.liveStatus || "").toUpperCase()))
+                || sameDayBefore[0];
             const parties = [...new Set(during.flatMap((l) => String(l.partyName || "").split(/\s*,\s*/)).filter((p) => p && p.toUpperCase() !== "PLANT"))];
             const invoices = [...new Set(during.map((l) => String(l.invoiceNo || "").trim()).filter(Boolean))];
             return {
