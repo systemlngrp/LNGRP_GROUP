@@ -46,7 +46,7 @@ export function MrrApprovals() {
   });
   const [settings] = useData<Setting>("settings", []);
   
-  const [activeStage, setActiveStage] = useState<Stage>("All Approval");
+  const [activeStage, setActiveStage] = useState<Stage>("Pending PH");
   // Owner, 25-Dec-2026: bar icon with the pending count per stage — only super admin (system.lngrp.in), CFO and MD.
   const [showStageSummary, setShowStageSummary] = useState(false);
   const { user } = useAuth();
@@ -109,16 +109,20 @@ export function MrrApprovals() {
   };
 
   // Owner, 23-Dec-2026: tabs by designation (Plant Head / Accountant / MD, CFO, CEO = all / super admin = all).
-  const mrrViewOnly = !!(user as any)?.mrrViewAllStages;
-  const allowedKeys = mrrViewOnly ? undefined : (user as any)?.mrrApprovalStages as string[] | undefined;
+  // Owner, 30-Dec-2026: everyone sees the three stages (no "All Approval"); Approve / Reject only on the
+  // user's own stage(s): Plant Head = PH, Accounts = Accounts, MD = MD, CFO and super admin = all.
+  // The page opens on the user's own stage.
+  const allowedKeys = ((user as any)?.mrrApprovalStages as string[] | undefined) || [];
   const keyOf: Record<string, string> = { "Pending PH": "PH", "Pending Accounts": "ACCOUNTS", "Pending MD": "MD" };
-  const approvalStatuses: Stage[] = (["Pending PH", "Pending Accounts", "Pending MD"] as Stage[]).filter((st) => !allowedKeys || allowedKeys.includes(keyOf[st]));
-  const stages: { label: string; value: Stage }[] = [
-    ...(approvalStatuses.length === 3 ? [{ label: "All Approval", value: "All Approval" as Stage }] : []),
-    ...([{ label: "Plant Head", value: "Pending PH" }, { label: "Accounts", value: "Pending Accounts" }, { label: "MD Approval", value: "Pending MD" }] as { label: string; value: Stage }[]).filter((s) => approvalStatuses.includes(s.value)),
-  ];
-  const stageKey = stages.map((x) => x.value).join("|");
-  useEffect(() => { if (stages.length && !stages.some((x) => x.value === activeStage)) setActiveStage(stages[0].value); }, [stageKey]);
+  const approvalStatuses: Stage[] = ["Pending PH", "Pending Accounts", "Pending MD"];
+  const canActOnStage = (status: string) => allowedKeys.includes(keyOf[status] || "");
+  const stages: { label: string; value: Stage }[] = [{ label: "Plant Head", value: "Pending PH" }, { label: "Accounts", value: "Pending Accounts" }, { label: "MD Approval", value: "Pending MD" }];
+  const ownStageKey = allowedKeys.join("|");
+  useEffect(() => {
+    const own = stages.find((x) => canActOnStage(x.value));
+    setActiveStage(own ? own.value : "Pending PH");
+  }, [ownStageKey]);
+  const mrrViewOnly = !canActOnStage(activeStage);
 
   const canSeeStageSummary = (() => {
     const ids = [(user as any)?.userId, (user as any)?.email].map((v) => String(v || "").trim().toLowerCase());
@@ -184,7 +188,7 @@ export function MrrApprovals() {
 
         return sortDirection === "asc" ? comparison : -comparison;
       });
-  }, [materialIn, activeStage, searchTerm, suppliers, companies, firms, firmFilter, supplierFilter, fromDate, toDate, sortField, sortDirection, typeFilter, minValue, maxValue, dnOnly, stageKey]);
+  }, [materialIn, activeStage, searchTerm, suppliers, companies, firms, firmFilter, supplierFilter, fromDate, toDate, sortField, sortDirection, typeFilter, minValue, maxValue, dnOnly, ownStageKey]);
 
   const firmOptions = useMemo(() => firms.filter((firm) => materialIn.some((m) => m.firmId === firm.id || m.destinationFirmId === firm.id)).map((firm) => ({ value: firm.id, label: getFirmDisplayName(firm) })), [firms, materialIn]);
   const supplierOptions = useMemo(() => Array.from(new Set(materialIn.map((m) => getSupplierName(m.supplierId)).filter(Boolean))).sort().map((name) => ({ value: name, label: name })), [materialIn, suppliers, companies]);
@@ -442,7 +446,7 @@ export function MrrApprovals() {
 
   // Approval buttons shared by the table row and the phone card.
   const renderActions = (m: MaterialIn, size: "sm" | "lg") => {
-    if (mrrViewOnly) return <span className="text-xs font-bold text-slate-500">View only</span>;
+    if (!canActOnStage(String(m.status || ""))) return <span className="text-xs font-bold text-slate-500">View only</span>;
     const button = size === "lg" ? "h-10 w-10" : "h-8 w-8";
     const icon = size === "lg" ? 16 : 14;
     const actionable = isActionable(m);
