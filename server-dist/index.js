@@ -19673,6 +19673,78 @@ app.post("/api/truck-driver/status", async (req, res) => {
 });
 // Owner, 22-Dec-2026: Truck dashboard / driver report card. Trip = LOADING … until the truck is EMPTY again.
 // Working hours = first to last status update a driver made on a day. A driver only ever gets their own data.
+// Owner, 30-Dec-2026: Driver Attendance — users with designation Driver, their trips (Security Form
+// gate-out assigns the driver; truck back EMPTY ends the trip), current GPS location, Driver Trip Account.
+app.get("/api/driver-attendance", async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user)
+        return res.status(401).json({ error: "Unauthorized" });
+    if (!hasPermission(user, "/truck/driver-attendance") && !hasPermission(user, "/truck/dashboard") && !hasPermission(user, "/reports/truck-status"))
+        return res.status(403).json({ error: "Forbidden" });
+    const db = await getPool();
+    if (!db)
+        return res.status(500).json({ error: "DB connection not available" });
+    try {
+        await ensureDriverAssignments(db);
+        await ensureTruckStatusLogTable(db);
+        const month = /^\d{4}-\d{2}$/.test(String(req.query.month || "")) ? String(req.query.month) : new Date(Date.now() + 19800000).toISOString().slice(0, 7);
+        const [y, m] = month.split("-").map(Number);
+        const from = `${month}-01T00:00:00`;
+        const next = m === 12 ? `${y + 1}-01-01T00:00:00` : `${y}-${String(m + 1).padStart(2, "0")}-01T00:00:00`;
+        // IST month window in UTC ISO strings
+        const fromUtc = new Date(new Date(from + "Z").getTime() - 19800000).toISOString();
+        const toUtc = new Date(new Date(next + "Z").getTime() - 19800000).toISOString();
+        const [du] = await db.query("SELECT id, name, userId, mobile, status FROM `users` WHERE LOWER(TRIM(COALESCE(designation, ''))) = 'driver' ORDER BY name");
+        const drivers = du;
+        const [asg] = await db.query("SELECT * FROM `truck_driver_assignments` WHERE assignedAt >= ? AND assignedAt < ? ORDER BY assignedAt", [fromUtc, toUtc]);
+        const [openAsg] = await db.query("SELECT a.* FROM `truck_driver_assignments` a JOIN (SELECT driverUserId, MAX(assignedAt) mx FROM `truck_driver_assignments` GROUP BY driverUserId) x ON x.driverUserId = a.driverUserId AND x.mx = a.assignedAt");
+        const [trk] = await db.query("SELECT id, truckNo, currentLocation, gpsLat, gpsLng, gpsSpeed, gpsTime, gpsSyncedAt, liveStatus FROM `trucks`");
+        const truckById = new Map(trk.map((t) => [String(t.id), t]));
+        const lastBy = new Map(openAsg.map((a) => [String(a.driverUserId), a]));
+        const mine = (d) => (a) => String(a.driverUserId) === String(d.id) || (!a.driverUserId && String(a.driverName || "").trim().toLowerCase() === String(d.name || "").trim().toLowerCase());
+        const driverId = String(req.query.driverId || "").trim();
+        if (!driverId) {
+            const list = drivers.map((d) => {
+                const trips = asg.filter(mine(d));
+                const last = lastBy.get(String(d.id));
+                const truck = last && !last.endedAt ? truckById.get(String(last.truckId)) : null;
+                return {
+                    id: d.id, name: d.name, userId: d.userId, mobile: d.mobile, status: d.status,
+                    trips: trips.length, lastTrip: trips.length ? trips[trips.length - 1].assignedAt : (last?.assignedAt || ""),
+                    onTrip: !!(last && !last.endedAt), truckNo: last && !last.endedAt ? last.truckNo : "",
+                    location: truck ? { place: truck.currentLocation || "", lat: truck.gpsLat || "", lng: truck.gpsLng || "", speed: truck.gpsSpeed || "", time: truck.gpsTime || "", syncedAt: truck.gpsSyncedAt || "" } : null,
+                };
+            });
+            return res.json({ month, drivers: list });
+        }
+        const d = drivers.find((x) => String(x.id) === driverId);
+        if (!d)
+            return res.status(404).json({ error: "Driver not found" });
+        const trips = asg.filter(mine(d));
+        const truckIds = [...new Set(trips.map((t) => String(t.truckId)))];
+        const [logs] = truckIds.length ? await db.query("SELECT truckId, liveStatus, statusUpdatedAt, statusUpdatedBy, updateSource, invoiceNo, partyName FROM `truck_status_logs` WHERE truckId IN (?) AND statusUpdatedAt >= ? ORDER BY statusUpdatedAt", [truckIds, new Date(new Date(fromUtc).getTime() - 86400000).toISOString()]) : [[]];
+        const [cos] = await db.query("SELECT name, district, state FROM `companies`");
+        const placeOf = new Map(cos.map((c) => [String(c.name || "").trim().toUpperCase(), String(c.district || c.state || "").trim()]));
+        const rows = trips.map((t) => {
+            const tl = logs.filter((l) => String(l.truckId) === String(t.truckId));
+            const during = tl.filter((l) => l.statusUpdatedAt >= t.assignedAt && (!t.endedAt || l.statusUpdatedAt <= t.endedAt));
+            const outDay = new Date(new Date(t.assignedAt).getTime() + 19800000).toISOString().slice(0, 10);
+            const gateIn = tl.filter((l) => l.statusUpdatedAt < t.assignedAt && String(l.updateSource) === "PublicSecurity"
+                && new Date(new Date(l.statusUpdatedAt).getTime() + 19800000).toISOString().slice(0, 10) === outDay).pop();
+            const parties = [...new Set(during.flatMap((l) => String(l.partyName || "").split(/\s*,\s*/)).filter((p) => p && p.toUpperCase() !== "PLANT"))];
+            const invoices = [...new Set(during.map((l) => String(l.invoiceNo || "").trim()).filter(Boolean))];
+            return {
+                date: outDay, truckNo: t.truckNo, inTime: gateIn?.statusUpdatedAt || "", inBy: gateIn ? String(gateIn.statusUpdatedBy || "").replace(/^Security:\s*/, "") : "",
+                outTime: t.assignedAt, outBy: String(t.assignedBy || "").replace(/^Security:\s*/, ""), returnTime: t.endedAt || "",
+                invoices, customers: parties, destinations: [...new Set(parties.map((p) => placeOf.get(p.toUpperCase()) || "").filter(Boolean))],
+            };
+        });
+        return res.json({ month, driver: { id: d.id, name: d.name, mobile: d.mobile }, rows });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.get("/api/truck-dashboard", async (req, res) => {
     const user = await getRequestUser(req);
     if (!user)
