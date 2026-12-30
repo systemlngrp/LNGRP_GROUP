@@ -1,3 +1,4 @@
+import { ExcelExport } from "../components/ExcelExport";
 import React, { useEffect, useMemo, useState } from "react";
 import { useTruckLabel } from "../hooks/useTruckLabel";
 import { Copy, Download, MapPin, Search } from "lucide-react";
@@ -267,12 +268,33 @@ export function TruckStatusReport() {
     <span className={`${TRUCK_STATUS_STYLES[status as keyof typeof TRUCK_STATUS_STYLES]?.badge || ""} inline-flex justify-center whitespace-nowrap border px-2 py-0.5 text-[10px] font-black uppercase`}>{status}</span>
   );
 
+  // Owner, 30-Dec-2026: Excel = the table content as shown (filters / sort applied).
+  const excelRows = sortedRows.map(({ truck, liveStatus, party }: any) => {
+    const t: any = truck;
+    return {
+      "Vehicle No.": truckLabel(t.truckNo, t.id),
+      "Live Status": liveStatus,
+      "Date & Time": formatTruckDateTime(t.statusUpdatedAt) || "",
+      "Party": party || "",
+      "Duration": formatTruckDuration(t.statusUpdatedAt, now) || "",
+      "Driver Name": t.driverName || "",
+      "Driver Number": t.mobileNo || "",
+      "GPS Link": t.gpsLink || "",
+      "Current Location": t.gpsTime ? (t.currentLocation || "") : "",
+      "Speed": t.gpsTime ? (Number(t.gpsSpeed) > 0 ? `Running ${Math.round(Number(t.gpsSpeed))} km/h` : "Stopped") : "",
+      "Fuel": t.fuelTime ? (t.fuel || "") : "",
+      "Last Sync": t.gpsSyncedAt ? formatTruckDateTime(t.gpsSyncedAt) : "",
+      "Alarm": alarmFor(t.truckNo) || (alarmFor(t.truckNo) === "" ? "OK" : ""),
+    };
+  });
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Truck Status</h2>
         <div className="ml-auto flex items-center gap-2">
         <button type="button" data-header-action="true" disabled={gpsBusy} onClick={() => void refreshGps()} title="Refresh GPS" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50 disabled:opacity-50">{gpsBusy ? "Refreshing…" : "Refresh GPS"}</button>
+        <ExcelExport data={excelRows} fileName={`Truck_Status_${new Date().toISOString().slice(0, 10)}`} sheetName="Truck Status" />
         <button type="button" data-header-action="true" onClick={downloadPdf} title="Download PDF" className="inline-flex items-center justify-center gap-2 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black hover:bg-slate-50">
           <Download size={14} /> PDF
         </button>
