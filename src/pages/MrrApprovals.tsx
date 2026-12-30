@@ -116,7 +116,11 @@ export function MrrApprovals() {
   const keyOf: Record<string, string> = { "Pending PH": "PH", "Pending Accounts": "ACCOUNTS", "Pending MD": "MD" };
   const approvalStatuses: Stage[] = ["Pending PH", "Pending Accounts", "Pending MD"];
   const canActOnStage = (status: string) => allowedKeys.includes(keyOf[status] || "");
-  const stages: { label: string; value: Stage }[] = [{ label: "Plant Head", value: "Pending PH" }, { label: "Accounts", value: "Pending Accounts" }, { label: "MD Approval", value: "Pending MD" }];
+  // Owner, 30-Dec-2026: the user's own stage tab comes first (e.g. Accounts → Accounts, Plant Head, MD).
+  const stages: { label: string; value: Stage }[] = ([{ label: "Plant Head", value: "Pending PH" }, { label: "Accounts", value: "Pending Accounts" }, { label: "MD Approval", value: "Pending MD" }] as { label: string; value: Stage }[])
+    .map((stage, index) => ({ stage, index, own: canActOnStage(stage.value) && allowedKeys.length < 3 }))
+    .sort((a, b) => Number(b.own) - Number(a.own) || a.index - b.index)
+    .map((x) => x.stage);
   const ownStageKey = allowedKeys.join("|");
   useEffect(() => {
     const own = stages.find((x) => canActOnStage(x.value));
