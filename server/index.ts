@@ -15524,6 +15524,16 @@ app.get("/api/material-in/:id/edit-logs", requireAuth, async (req, res) => {
   const [rows] = await db.query("SELECT * FROM `mrr_edit_logs` WHERE mrrId = ? ORDER BY editedAt DESC", [String(req.params.id)]);
   res.json((rows as any[]).map((r) => ({ ...r, changes: (() => { try { return JSON.parse(r.changes || "[]"); } catch { return []; } })() })));
 });
+app.post("/api/material-in/:id/cfo-edit-log", requireAuth, async (req, res) => {
+  const user = await getRequestUser(req);
+  if (!isCfoOrSuperAdmin(user)) return res.status(403).json({ error: "Only the CFO can edit an MRR here." });
+  const db = await getPool(); if (!db) return res.status(503).json({ error: "DB connection not available" });
+  await ensureMrrEditLogs(db);
+  const [found] = await db.query("SELECT transactionNo FROM `material_in` WHERE id = ? LIMIT 1", [String(req.params.id)]);
+  const b = req.body || {};
+  await db.query("INSERT INTO `mrr_edit_logs` (id, mrrId, mrrNo, editedBy, editedAt, changes) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(), String(req.params.id), String((found as any[])[0]?.transactionNo || ""), String(user?.name || user?.email || "CFO"), new Date().toISOString(), JSON.stringify([{ field: String(b.field || ""), old: b.old ?? "", new: b.new ?? "" }])]);
+  res.json({ ok: true });
+});
 app.post("/api/material-in/:id/cfo-edit", requireAuth, async (req, res) => {
   const user = await getRequestUser(req);
   if (!isCfoOrSuperAdmin(user)) return res.status(403).json({ error: "Only the CFO can edit an MRR here." });

@@ -3,6 +3,7 @@ import { History, Pencil, X } from "lucide-react";
 import { Select } from "./Select";
 import { applySupplyTypeTaxRates, summarizeMaterialInLines } from "../lib/materialInTaxes";
 import type { MaterialIn, MaterialLine } from "../types";
+import { requestFirmChange } from "../lib/firmChange";
 
 // Owner, 30-Dec-2026: the CFO (and super admin) may edit an MRR before Tally posting — only Date, Party,
 // Invoice No and, per line, GST Rate and Item. Every change is logged and shown in Edit history.
@@ -27,8 +28,9 @@ export function MrrCfoEditButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-export function MrrCfoEditDialog({ mrr, suppliers, materials, onClose, onSaved }: {
+export function MrrCfoEditDialog({ mrr, suppliers, materials, firms = [], onClose, onSaved }: {
   mrr: MaterialIn;
+  firms?: Array<{ id: string; name?: string; code?: string; shortName?: string }>;
   suppliers: Array<{ id: string; name: string; gstSupplyType?: string }>;
   materials: Array<{ id: string; name: string; erpCode?: unknown; type?: string }>;
   onClose: () => void;
@@ -37,10 +39,12 @@ export function MrrCfoEditDialog({ mrr, suppliers, materials, onClose, onSaved }
   const [date, setDate] = useState(String(mrr.date || "").slice(0, 10));
   const [supplierId, setSupplierId] = useState(String(mrr.supplierId || ""));
   const [invoiceNo, setInvoiceNo] = useState(String(mrr.invoiceNo || ""));
+  const [firmId, setFirmId] = useState(String(mrr.firmId || ""));
   const [lines, setLines] = useState<MaterialLine[]>(() => (mrr.lines || []).map((l) => ({ ...l })));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const firmLabel = (id: string) => { const f = firms.find((x) => String(x.id) === String(id)); return String(f?.shortName || f?.code || f?.name || id); };
   const supplierName = (id: string) => suppliers.find((s) => String(s.id) === String(id))?.name || id;
   const supplyType = (String(suppliers.find((s) => String(s.id) === supplierId)?.gstSupplyType || "INTRA_STATE") === "INTER_STATE" ? "INTER_STATE" : "INTRA_STATE") as "INTRA_STATE" | "INTER_STATE";
   const materialOptions = useMemo(() => materials.filter((m) => m.type !== "Reel").map((m) => ({ value: String(m.id), label: `${m.name}${m.erpCode ? ` (${m.erpCode})` : ""}` })), [materials]);
@@ -56,6 +60,11 @@ export function MrrCfoEditDialog({ mrr, suppliers, materials, onClose, onSaved }
   const save = async () => {
     setSaving(true); setError("");
     try {
+      // Firm change first: it renumbers the MRR (and its gate entry) through the existing firm-move rules.
+      if (firmId && firmId !== String(mrr.firmId || "")) {
+        await requestFirmChange({ materialInId: mrr.id }, firmId);
+        await fetch(`/api/material-in/${encodeURIComponent(mrr.id)}/cfo-edit-log`, { method: "POST", headers: auth(), body: JSON.stringify({ field: "Firm", old: firmLabel(String(mrr.firmId || "")), new: firmLabel(firmId) }) }).catch(() => {});
+      }
       const tds = Number((mrr as any).tdsAmount || 0);
       const r = await fetch(`/api/material-in/${encodeURIComponent(mrr.id)}/cfo-edit`, {
         method: "POST", headers: auth(),
@@ -80,11 +89,12 @@ export function MrrCfoEditDialog({ mrr, suppliers, materials, onClose, onSaved }
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-3" onClick={onClose}>
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-xl border-2 border-black bg-white" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b-2 border-black px-4 py-3">
-          <div><div className="text-lg font-black uppercase">Edit MRR (CFO)</div><div className="text-xs font-semibold text-slate-600">{mrr.transactionNo} · only Date, Party, Invoice No, GST Rate and Item can be changed</div></div>
+          <div><div className="text-lg font-black uppercase">Edit MRR (CFO)</div><div className="text-xs font-semibold text-slate-600">{mrr.transactionNo} · only Firm, Date, Party, Invoice No, GST Rate and Item can be changed</div></div>
           <button type="button" onClick={onClose}><X size={20} /></button>
         </div>
         <div className="space-y-3 overflow-y-auto p-4">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+            {firms.length ? <label className="text-xs font-black uppercase">Firm<select value={firmId} onChange={(e) => setFirmId(e.target.value)} className="mt-1 h-10 w-full rounded border-2 border-black px-2 text-sm font-semibold normal-case">{firms.map((f) => <option key={f.id} value={f.id}>{firmLabel(f.id)}</option>)}</select></label> : null}
             <label className="text-xs font-black uppercase">MRR Date<input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-1 h-10 w-full rounded border-2 border-black px-2 text-sm font-semibold normal-case" /></label>
             <div className="text-xs font-black uppercase">Party<div className="mt-1 normal-case"><Select options={supplierOptions} value={supplierId} onChange={(v: string) => setSupplierId(v || supplierId)} /></div></div>
             <label className="text-xs font-black uppercase">Invoice No<input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} className="mt-1 h-10 w-full rounded border-2 border-black px-2 text-sm font-semibold normal-case" /></label>

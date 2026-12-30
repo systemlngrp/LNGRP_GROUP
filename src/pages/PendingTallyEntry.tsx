@@ -328,7 +328,7 @@ export function PendingTallyEntry({ directServiceOnly = false }: { directService
                           <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={() => toggleSelect(m.id)} className="h-4 w-4 accent-indigo-600" aria-label={`Select ${m.transactionNo}`} />
                         </td>
                       ) : null}
-                      <td className={`${td} font-bold`}><div className="flex items-center gap-1.5">{m.transactionNo}{isSystemAdmin ? <button type="button" onClick={() => navigate(`/material-in/form?edit=${m.id}`)} title="Edit MRR" className="rounded border border-black p-1 hover:bg-slate-100"><Pencil size={12} /></button> : null}{cfo && canCfoEditMrr(m) ? <MrrCfoEditButton onClick={() => setCfoEditMrr(m)} /> : null}<MrrEditHistoryButton mrrId={m.id} mrrNo={m.transactionNo} /></div></td>
+                      <td className={`${td} font-bold`}><div className="flex items-center gap-1.5">{m.transactionNo}{isSystemAdmin ? <button type="button" onClick={() => navigate(`/material-in/form?edit=${m.id}`)} title="Edit MRR" className="rounded border border-black p-1 hover:bg-slate-100"><Pencil size={12} /></button> : null}</div></td>
                       <td className={`${td} font-semibold`}>{getFirmName(m)}</td>
                       <td className={td}>{mrrTypeLabel(m.mrrType, m as any) || "-"}</td>
                       <td className={td}>{formatDate(m.date)}</td>
@@ -355,6 +355,7 @@ export function PendingTallyEntry({ directServiceOnly = false }: { directService
                         </div>
                       </td>
                       <td className={`${td} text-center`}>
+                        <div className="inline-flex items-center gap-1.5">{cfo && canCfoEditMrr(m) ? <MrrCfoEditButton onClick={() => setCfoEditMrr(m)} /> : null}<MrrEditHistoryButton mrrId={m.id} mrrNo={m.transactionNo} />
                         <button
                           type="button"
                           onClick={() => toggleExpanded(m.id)}
@@ -363,7 +364,7 @@ export function PendingTallyEntry({ directServiceOnly = false }: { directService
                           aria-label={isExpanded ? "Hide item details" : "Show item details"}
                         >
                           {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                        </button>
+                        </button></div>
                       </td>
                       {canPostTally ? (
                         <td className={`${td} text-center`}>
@@ -408,7 +409,7 @@ export function PendingTallyEntry({ directServiceOnly = false }: { directService
         onPageChange={pendingPagination.setPage}
         onPageSizeChange={pendingPagination.setPageSize}
       />
-      {cfoEditMrr ? <MrrCfoEditDialog mrr={cfoEditMrr} suppliers={suppliers as any} materials={materials as any} onClose={() => setCfoEditMrr(null)} /> : null}
+      {cfoEditMrr ? <MrrCfoEditDialog mrr={cfoEditMrr} suppliers={suppliers as any} materials={materials as any} firms={firms as any} onClose={() => setCfoEditMrr(null)} /> : null}
     </div>
   );
 }

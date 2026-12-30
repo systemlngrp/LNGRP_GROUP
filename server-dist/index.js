@@ -15399,6 +15399,19 @@ app.get("/api/material-in/:id/edit-logs", requireAuth, async (req, res) => {
             return [];
         } })() })));
 });
+app.post("/api/material-in/:id/cfo-edit-log", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!isCfoOrSuperAdmin(user))
+        return res.status(403).json({ error: "Only the CFO can edit an MRR here." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureMrrEditLogs(db);
+    const [found] = await db.query("SELECT transactionNo FROM `material_in` WHERE id = ? LIMIT 1", [String(req.params.id)]);
+    const b = req.body || {};
+    await db.query("INSERT INTO `mrr_edit_logs` (id, mrrId, mrrNo, editedBy, editedAt, changes) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(), String(req.params.id), String(found[0]?.transactionNo || ""), String(user?.name || user?.email || "CFO"), new Date().toISOString(), JSON.stringify([{ field: String(b.field || ""), old: b.old ?? "", new: b.new ?? "" }])]);
+    res.json({ ok: true });
+});
 app.post("/api/material-in/:id/cfo-edit", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
     if (!isCfoOrSuperAdmin(user))
