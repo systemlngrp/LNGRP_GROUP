@@ -84,10 +84,10 @@ export function DriverAttendance() {
     doc.text(`Driver Name: ${detail.driver?.name || ""}`, 14, 20); doc.text(`Mobile: ${detail.driver?.mobile || ""}`, 110, 20); doc.text(`Month: ${monthName}`, 200, 20);
     autoTable(doc, {
       startY: 24,
-      head: [["Date", "In Time", "Security Sign", "Truck No.", "Inv. No.", "Customer Name", "Destination", "Out Time", "Security Sign", "Approved Diesel Qty (Ltrs)", "Approved by Sign"]],
+      head: [["Date", "In Time", "Security Sign", "Truck No.", "Inv. No.", "Customer Name", "Destination", "Out Time", "Security Sign", "Back at Plant", "Approved Diesel Qty (Ltrs)", "Approved by Sign"]],
       body: dayRows.map((r: any) => r.continuing
-        ? [dmy(r.day), { content: "On trip", colSpan: 10, styles: { halign: "center" } } as any]
-        : [r.first ? dmy(r.day) : "", time(r.inTime), r.inBy || "", r.truckNo || "", (r.invoices || []).join(", "), (r.customers || []).join(", "), (r.destinations || []).join(", "), time(r.outTime), r.outBy || "", "", ""]),
+        ? [dmy(r.day), { content: "On trip", colSpan: 11, styles: { halign: "center" } } as any]
+        : [r.first ? dmy(r.day) : "", time(r.inTime), r.inBy || "", r.truckNo || "", (r.invoices || []).join(", "), (r.customers || []).join(", "), (r.destinations || []).join(", "), time(r.outTime), r.outBy || "", r.returnTime ? `${dmy(new Date(new Date(r.returnTime).getTime() + IST).toISOString().slice(0, 10))} ${time(r.returnTime)}` : "On trip", "", ""]),
       theme: "grid",
       styles: { fontSize: 8, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.15, textColor: 0 },
       headStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: "bold", halign: "center" },
