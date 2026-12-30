@@ -11,7 +11,7 @@ import { GoogleGenAI } from "@google/genai";
 import { AI_ORDERS_ENABLED, GEMINI_API_KEY, MAIL_AI_BATCH, MAIL_AI_ENABLED, MAIL_AI_FROM, MAIL_AI_THINKING, MAIL_TAG_ROUTING } from "./config.js";
 import { processOrderQueue, queueTaskOrderMails, rereadOrderTasksOnce, type OrderKind } from "./aiOrders.js";
 import { processReceiptQueue } from "./aiReceipts.js";
-import { copyTagPeople, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
+import { copyTagPeople, fixFuelAlertTasks, isFuelAlert, mappedTagIds, routeTaskByTags } from "./mailRouting.js";
 import { storedFilePath } from "./mailIntake.js";
 import { joinSameMatter } from "./taskMerge.js";
 import { attachmentText, canReadAsText } from "./mailFileText.js";
@@ -347,6 +347,11 @@ async function readableFiles(files: any[], wanted: string[], max = MAX_FILES): P
 /** Saves the AI's answer for one task. Returns the tag ids now on the task. */
 export async function applyAiResult(db: Db, taskId: string, result: AiResult, master: MasterTag[], model: string, previous: { tagIds: string[]; tagsManual: boolean } = { tagIds: [], tagsManual: false }): Promise<string[]> {
   const now = new Date().toISOString();
+  // A Fuel Drain Alert always needs action (owner, 30-Dec-2026).
+  if (result.noAction) {
+    const [titleRows] = await db.query("SELECT `title` FROM `tasks` WHERE `id` = ? LIMIT 1", [taskId]);
+    if (isFuelAlert((titleRows as any[])[0]?.title)) result = { ...result, noAction: false };
+  }
   // Tags a person set stay exactly as they are; the AI only refreshes the summary then.
   const resolved = previous.tagsManual ? { use: [], create: [], otherNames: [] } : resolveAiTags(result.tags, master);
   // On a re-read the tags already on the task are kept and new ones are added up to the limit.
@@ -687,6 +692,7 @@ export async function runAiOrders(db: Db, model: string): Promise<void> {
   }
 }
 
+let fuelFixed = false;
 export function startMailAi(getPool: () => Promise<mysql.Pool | null>, getModel: () => string) {
   if (!MAIL_AI_ENABLED) return;
   const run = () => {
@@ -696,6 +702,8 @@ export function startMailAi(getPool: () => Promise<mysql.Pool | null>, getModel:
       aiLoopState.runs += 1;
       setPhase("tasks");
       const made = await runMailAi(db, getModel());
+      // Open fuel alerts read before the rule (30-Dec-2026) are put right once per start.
+      if (!fuelFixed) { fuelFixed = true; await fixFuelAlertTasks(db).catch((error) => console.warn(`${LOG} Fuel alerts:`, (error as Error).message)); }
       if (made) console.log(`${LOG} Tasks read by AI: ${made}`);
       await runAiOrders(db, getModel());
       setPhase("idle");

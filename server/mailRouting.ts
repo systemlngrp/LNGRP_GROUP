@@ -151,6 +151,27 @@ const CHUNK = 200;
  *    `adopt` is set.
  * `released` counts the tasks that were waiting and now have their people.
  */
+/**
+ * Fuel Drain Alerts (owner, 30-Dec-2026): every such alert is a task for both the LNKI plant head
+ * and the dispatch desk, whichever mailbox it came to, and always needs action.
+ */
+export const FUEL_ALERT_EMAILS = ["lnki.planthead@lngrp.in", "dispatchdesk@lngrp.in"];
+export const isFuelAlert = (title: unknown) => /fuel\s*(drain|theft)/i.test(String(title || ""));
+async function fuelAlertUserIds(db: Db): Promise<string[]> {
+  const [rows] = await db.query("SELECT `id` FROM `users` WHERE `status` = 'Active' AND LOWER(TRIM(`email`)) IN (?)", [FUEL_ALERT_EMAILS]);
+  return (rows as any[]).map((row) => String(row.id));
+}
+
+/** Open fuel alerts: marked as needing action and given both people (runs with the task loop). */
+export async function fixFuelAlertTasks(db: Db): Promise<number> {
+  const [rows] = await db.query("SELECT `id` FROM `tasks` WHERE `status` <> 'Done' AND (`title` LIKE '%fuel%drain%' OR `title` LIKE '%fuel%theft%')");
+  const ids = (rows as any[]).map((row) => String(row.id));
+  if (!ids.length) return 0;
+  await db.query("UPDATE `task_ai` SET `noAction` = 0 WHERE `taskId` IN (?) AND `noAction` = 1", [ids]);
+  const { changed } = await syncTasksByTags(db, ids, { adopt: true });
+  return changed;
+}
+
 export async function syncTasksByTags(db: Db, taskIds: string[], opts: { adopt?: boolean } = {}): Promise<{ outcomes: Map<string, RouteOutcome>; released: number; changed: number }> {
   const outcomes = new Map<string, RouteOutcome>();
   let released = 0;
@@ -158,6 +179,7 @@ export async function syncTasksByTags(db: Db, taskIds: string[], opts: { adopt?:
   const ids = [...new Set(taskIds.map((id) => String(id || "")).filter(Boolean))];
   if (!ids.length) return { outcomes, released, changed };
   const names = await activeUserNames(db);
+  const fuelUsers = (await fuelAlertUserIds(db)).filter((userId) => names.has(userId));
   const [tagPeopleRows] = await db.query("SELECT `tagId`, `userId`, `role` FROM `task_tag_people`");
   const peopleOfTag = new Map<string, { userId: string; role: "assignee" | "tracker" }[]>();
   for (const row of tagPeopleRows as any[]) {
@@ -169,7 +191,7 @@ export async function syncTasksByTags(db: Db, taskIds: string[], opts: { adopt?:
   }
   for (let start = 0; start < ids.length; start += CHUNK) {
     const chunk = ids.slice(start, start + CHUNK);
-    const [taskRows] = await db.query("SELECT `id`, `status`, `reassigned` FROM `tasks` WHERE `id` IN (?)", [chunk]);
+    const [taskRows] = await db.query("SELECT `id`, `title`, `status`, `reassigned` FROM `tasks` WHERE `id` IN (?)", [chunk]);
     const taskById = new Map((taskRows as any[]).map((row) => [String(row.id), row]));
     const [routingRows] = await db.query("SELECT `taskId`, `state` FROM `task_routing` WHERE `taskId` IN (?)", [chunk]);
     const stateById = new Map((routingRows as any[]).map((row) => [String(row.taskId), String(row.state)]));
@@ -192,11 +214,12 @@ export async function syncTasksByTags(db: Db, taskIds: string[], opts: { adopt?:
 
     for (const taskId of chunk) {
       const task = taskById.get(taskId);
+      const fuel = Boolean(task) && isFuelAlert(task.title) && fuelUsers.length > 0;
       if (!task || Number(task.reassigned || 0) === 1) { outcomes.set(taskId, "skipped"); continue; }
       const rawState = stateById.get(taskId) || "";
       const state: "Held" | "Routed" | null = rawState === "Held" || rawState === "Routed" ? rawState : null;
       const done = String(task.status) === "Done";
-      if (!state && (!opts.adopt || done)) { outcomes.set(taskId, "skipped"); continue; }
+      if (!state && (!(opts.adopt || fuel) || done)) { outcomes.set(taskId, "skipped"); continue; }
 
       const wanted = new Map<string, "assignee" | "tracker">();
       const tagNames: string[] = [];
@@ -206,6 +229,7 @@ export async function syncTasksByTags(db: Db, taskIds: string[], opts: { adopt?:
         // A person who is an assignee on one tag and a tracker on another is an assignee.
         for (const person of people) if (person.role === "assignee" || !wanted.has(person.userId)) wanted.set(person.userId, person.role);
       }
+      if (fuel) for (const userId of fuelUsers) wanted.set(userId, "assignee");
       const byName = (a: string, b: string) => (names.get(a) || "").localeCompare(names.get(b) || "");
       const assigneeIds = [...wanted].filter(([, role]) => role === "assignee").map(([userId]) => userId).sort(byName);
       const present = presentById.get(taskId) || new Map<string, string>();
