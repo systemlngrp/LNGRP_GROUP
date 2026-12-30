@@ -1,3 +1,4 @@
+import { invoiceRowSources } from "../lib/invoiceRowSources";
 import React, { useEffect, useMemo, useState } from "react";
 import { coaPdfFirm } from "../lib/coaPdfFirm";
 import { useData } from "../hooks/useData";
@@ -220,6 +221,15 @@ export function InvoicesMaster() {
     };
   }, [slips, lineItems, trucks, dispatchPlans, orders, npdItems, materials, companies]);
 
+  const packingText = (slipLines: any[]) => {
+    // Same pack size over split slip lines is added up (540 BUNDLES X 20 PACK, as in Tally).
+    const bySize = new Map<number, number>();
+    slipLines.forEach((sl) => (Array.isArray(sl?.packingDetails) ? sl.packingDetails : [])
+      .filter((p: any) => Number(p?.bundles) > 0 && Number(p?.packSize) > 0)
+      .forEach((p: any) => bySize.set(Number(p.packSize), (bySize.get(Number(p.packSize)) || 0) + Number(p.bundles))));
+    return Array.from(bySize, ([size, bundles]) => `${bundles} BUNDLES X ${size} PACK`).join("\n");
+  };
+
   const getInvoiceSlips = (invoiceId: string) => lookup.activeSlipsByInvoice.get(invoiceId) || [];
 
   const resolveInvoiceLineItemMasterId = (line: InvoiceLineItem) =>
@@ -229,75 +239,57 @@ export function InvoicesMaster() {
     const invLines = lookup.linesByInvoice.get(invoice.id) || [];
     const invoiceSlips = getInvoiceSlips(invoice.id);
 
-    const storedLineQueues = new Map<string, InvoiceLineItem[]>();
-    const storedSlipQueues = new Map<string, InvoiceLineItem[]>();
+    // Owner, 30-Dec-2026: one row per saved invoice line. Slips only add slip no / truck / packing / PO;
+    // a slip that splits one item over several lines (10,000 + 800) used to print the item twice.
+    const slipLineMaster = (slipLine: any) => {
+      const plan = lookup.planById.get(slipLine.dispatchPlanId);
+      const order = lookup.orderById.get(plan?.orderId as string);
+      return String(order?.itemId || slipLine.itemId || "").trim();
+    };
+    const slipLineOrder = (slipLine: any) =>
+      String(lookup.planById.get(slipLine.dispatchPlanId)?.orderId || slipLine.orderId || "").trim();
 
-    invLines.forEach((line) => {
-      const masterId = resolveInvoiceLineItemMasterId(line);
-      const exactKey = `${String(line.loadingSlipId || "").trim()}__${masterId}`;
-      if (!storedLineQueues.has(exactKey)) storedLineQueues.set(exactKey, []);
-      storedLineQueues.get(exactKey)!.push(line);
-
-      const slipKey = String(line.loadingSlipId || "").trim();
-      if (!storedSlipQueues.has(slipKey)) storedSlipQueues.set(slipKey, []);
-      storedSlipQueues.get(slipKey)!.push(line);
-    });
-
-    if (invoiceSlips.length > 0) {
+    if (invLines.length === 0 && invoiceSlips.length > 0) {
       const derivedRows = invoiceSlips.flatMap((slip) => {
         const truck = lookup.truckById.get(slip.truckId as string);
         return (slip.lines || []).map((slipLine: any, index: number) => {
           const plan = lookup.planById.get(slipLine.dispatchPlanId);
           const order = lookup.orderById.get(plan?.orderId as string);
-          let masterId = String(order?.itemId || slipLine.itemId || "").trim();
-
-          const exactKey = `${slip.id}__${masterId}`;
-          let storedLine = masterId ? storedLineQueues.get(exactKey)?.shift() : undefined;
-          if (!storedLine) {
-            storedLine = storedSlipQueues.get(slip.id)?.shift();
-            if (storedLine && !masterId) masterId = resolveInvoiceLineItemMasterId(storedLine);
-          }
-
-          const poOrder = order || lookup.orderById.get(String(storedLine?.orderId || slipLine.orderId || "")) ;
+          const masterId = slipLineMaster(slipLine);
           const item = lookup.npdById.get(masterId) as (typeof npdItems)[number] | undefined;
-          // Owner, 24-Dec-2026: show the qty billed on this invoice (saved line), not the whole slip —
-          // a slip can be split over two invoices (e.g. 620 + 100 of a 720 slip).
-          const qty = Number(storedLine?.qty) > 0 ? Number(storedLine?.qty) : Number(slipLine.loadedQty || 0);
-          const rate = Number(storedLine?.rate ?? order?.rate ?? 0);
-          const amountFromLine = Number(storedLine?.amount || 0);
-          const amount = amountFromLine > 0 ? amountFromLine : qty * rate;
-
+          const qty = Number(slipLine.loadedQty || 0);
+          const rate = Number(order?.rate ?? 0);
           return {
-            id: storedLine?.id || `${slip.id}-${index}-${masterId || "line"}`,
+            id: `${slip.id}-${index}-${masterId || "line"}`,
             itemId: masterId,
             itemName: item?.name || slipLine.itemName || order?.poNumber || "Unknown",
             erp: String(order?.erpCode || slipLine.erpCode || (item as any)?.erp || "").trim(),
             slipNo: slip.slipNo || `Slip ${index + 1}`,
             truckNo: slip.truckNo || truck?.truckNo || "N/A",
-            qty,
-            rate,
-            gstRate: Number(storedLine?.gstRate ?? invoice.gstRate ?? 0),
-            cgst: Number(storedLine?.cgst || 0),
-            sgst: Number(storedLine?.sgst || 0),
-            igst: Number(storedLine?.igst || 0),
-            amount,
-            tallyItemAmount: tallyNum((storedLine as any)?.tallyItemAmount),
+            qty, rate,
+            gstRate: Number(invoice.gstRate ?? 0),
+            cgst: 0, sgst: 0, igst: 0,
+            amount: qty * rate,
+            tallyItemAmount: undefined as any,
             hsn: String((item as any)?.hsnCode || (item as any)?.hsn || "").trim(),
             uom: String((item as any)?.uom || "PCS").trim(),
-            poNumber: String(poOrder?.poNumber || "").trim(),
-            poDate: String(poOrder?.poDate || "").trim(),
-            orderNo: String(poOrder?.orderNo || "").trim(),
-            packing: (Array.isArray(slipLine.packingDetails) ? slipLine.packingDetails : [])
-              .filter((p: any) => Number(p?.bundles) > 0 && Number(p?.packSize) > 0)
-              .map((p: any) => `${Number(p.bundles)} BUNDLES X ${Number(p.packSize)} PACK`).join("\n"),
+            poNumber: String(order?.poNumber || "").trim(),
+            poDate: String(order?.poDate || "").trim(),
+            orderNo: String(order?.orderNo || "").trim(),
+            packing: packingText([slipLine]),
           };
         });
       });
-
       if (derivedRows.length > 0) return derivedRows;
     }
 
+    const sources = invoiceRowSources(invLines, invoiceSlips as any[], resolveInvoiceLineItemMasterId, slipLineMaster, slipLineOrder);
+
     return invLines.map((line, index) => {
+      const source = sources[index];
+      const firstSlipLine: any = source?.slipLines[0];
+      const slipOrder = firstSlipLine ? lookup.orderById.get(lookup.planById.get(firstSlipLine.dispatchPlanId)?.orderId as string) : undefined;
+      const lineOrder = lookup.orderById.get(line.orderId as string) || slipOrder;
       const masterId = resolveInvoiceLineItemMasterId(line);
       const material = String(line.itemSource || "").toUpperCase() === "MATERIAL"
         ? lookup.materialById.get(line.itemId as string)
@@ -305,13 +297,13 @@ export function InvoicesMaster() {
       const item = material
         ? ({ name: material.name, erp: material.erpCode } as any)
         : (lookup.npdById.get(masterId) as (typeof npdItems)[number] | undefined);
-      const slip = lookup.slipById.get(line.loadingSlipId as string);
+      const slip: any = lookup.slipById.get(line.loadingSlipId as string) || source?.slip;
       const truck = lookup.truckById.get(slip?.truckId as string);
       return {
         id: line.id || `${invoice.id}-${index}`,
         itemId: masterId,
-        itemName: item?.name || "Unknown",
-        erp: String((item as any)?.erp || "").trim(),
+        itemName: item?.name || firstSlipLine?.itemName || "Unknown",
+        erp: String((item as any)?.erp || slipOrder?.erpCode || firstSlipLine?.erpCode || "").trim(),
         slipNo: slip?.slipNo || "N/A",
         truckNo: slip?.truckNo || truck?.truckNo || "N/A",
         qty: Number(line.qty || 0),
@@ -324,9 +316,10 @@ export function InvoicesMaster() {
         tallyItemAmount: tallyNum((line as any).tallyItemAmount),
         hsn: String((item as any)?.hsnCode || (item as any)?.hsn || "").trim(),
         uom: String((item as any)?.uom || material?.uom || "PCS").trim(),
-        poNumber: String(lookup.orderById.get(line.orderId as string)?.poNumber || "").trim(),
-        poDate: String(lookup.orderById.get(line.orderId as string)?.poDate || "").trim(),
-        orderNo: String(lookup.orderById.get(line.orderId as string)?.orderNo || "").trim(),
+        poNumber: String(lineOrder?.poNumber || "").trim(),
+        poDate: String(lineOrder?.poDate || "").trim(),
+        orderNo: String(lineOrder?.orderNo || "").trim(),
+        packing: packingText(source?.slipLines || []),
       };
     });
   };
