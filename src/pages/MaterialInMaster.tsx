@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { MrrEditHistoryButton } from "../components/MrrCfoEdit";
 import { useData } from "../hooks/useData";
 import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Setting, Supplier } from "../types";
 import { formatDate } from "../lib/serial";
@@ -178,6 +179,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
           {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           <span className="whitespace-nowrap">{entry.transactionNo}</span>
         </button>
+        <span className="ml-1 inline-block align-middle"><MrrEditHistoryButton mrrId={entry.id} mrrNo={entry.transactionNo} /></span>
         {showInlineDetails && isExpanded ? getLineItemsElement(entry.lines) : null}
       </div>
     );

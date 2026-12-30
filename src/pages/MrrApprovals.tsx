@@ -1,4 +1,5 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { MrrCfoEditButton, MrrCfoEditDialog, MrrEditHistoryButton, canCfoEditMrr, isCfoUser } from "../components/MrrCfoEdit";
 import { useData } from "../hooks/useData";
 import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Supplier, Setting } from "../types";
 import { formatDate } from "../lib/serial";
@@ -50,6 +51,8 @@ export function MrrApprovals() {
   // Owner, 25-Dec-2026: bar icon with the pending count per stage — only super admin (system.lngrp.in), CFO and MD.
   const [showStageSummary, setShowStageSummary] = useState(false);
   const { user } = useAuth();
+  const [cfoEditMrr, setCfoEditMrr] = useState<MaterialIn | null>(null);
+  const cfo = isCfoUser(user);
   const [dnMrr, setDnMrr] = useState<MaterialIn | null>(null);
   const dnItemName = (id: string) => materials.find((m) => m.id === id)?.name || npdItems.find((i) => i.id === id)?.name || "Unknown";
   const [searchTerm, setSearchTerm] = useState("");
@@ -865,7 +868,7 @@ export function MrrApprovals() {
                       <td className="border border-slate-200 px-2 py-2 text-center">
                         <input type="checkbox" checked={selectedIds.includes(m.id)} onChange={() => undefined} onClick={(event) => { event.stopPropagation(); rowClickSelect(event, m.id, true); }} className="h-5 w-5 cursor-pointer accent-indigo-600" aria-label={`Select ${m.transactionNo}`} />
                       </td>
-                      <td className="border border-slate-200 px-3 py-2 font-bold">{m.transactionNo}</td>
+                      <td className="border border-slate-200 px-3 py-2 font-bold"><div className="flex items-center gap-1.5">{m.transactionNo}{cfo && canCfoEditMrr(m) ? <MrrCfoEditButton onClick={() => setCfoEditMrr(m)} /> : null}<MrrEditHistoryButton mrrId={m.id} mrrNo={m.transactionNo} /></div></td>
                       {show("GE No") && <td className="border border-slate-200 px-3 py-2">{m.gateEntryNo || "-"}</td>}
                       {show("Date") && <td className="border border-slate-200 px-3 py-2">{formatDate(m.date)}</td>}
                       {show("Age") && <td className="border border-slate-200 px-3 py-2"><span className={cn("rounded px-1.5 py-0.5 text-[11px] font-black", ageDays(m) > 7 ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-700")}>{ageDays(m)}d</span></td>}
@@ -980,6 +983,7 @@ export function MrrApprovals() {
           </div>
         </div>
       ) : null}
+      {cfoEditMrr ? <MrrCfoEditDialog mrr={cfoEditMrr} suppliers={suppliers as any} materials={materials as any} onClose={() => setCfoEditMrr(null)} /> : null}
     </div>
   );
 }

@@ -15375,6 +15375,97 @@ app.post("/api/reports/qc-score/whatsapp", requireAuth, async (req, res) => {
         return res.status(500).json({ status: "Failed", error: "QC Score WhatsApp message could not be sent." });
     }
 });
+// Owner, 30-Dec-2026: CFO edit of an MRR before it is posted to Tally — only Date, Party, Invoice No,
+// and per line GST Rate and Item (stock). Every change is logged (who, when, old → new).
+function isCfoOrSuperAdmin(user) {
+    const ids = [user?.userId, user?.email].map((v) => String(v || "").trim().toLowerCase());
+    if (user?.role === "Admin" && (ids.includes("system.lngrp.in") || ids.includes("system@lngrp.in")))
+        return true;
+    return String(user?.designation || "").trim().toUpperCase() === "CFO";
+}
+async function ensureMrrEditLogs(db) {
+    await db.query("CREATE TABLE IF NOT EXISTS `mrr_edit_logs` (id VARCHAR(64) PRIMARY KEY, mrrId VARCHAR(64), mrrNo VARCHAR(100), editedBy VARCHAR(255), editedAt VARCHAR(40), changes LONGTEXT, INDEX (mrrId))");
+}
+app.get("/api/material-in/:id/edit-logs", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    await ensureMrrEditLogs(db);
+    const [rows] = await db.query("SELECT * FROM `mrr_edit_logs` WHERE mrrId = ? ORDER BY editedAt DESC", [String(req.params.id)]);
+    res.json(rows.map((r) => ({ ...r, changes: (() => { try {
+            return JSON.parse(r.changes || "[]");
+        }
+        catch {
+            return [];
+        } })() })));
+});
+app.post("/api/material-in/:id/cfo-edit", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!isCfoOrSuperAdmin(user))
+        return res.status(403).json({ error: "Only the CFO can edit an MRR here." });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "DB connection not available" });
+    const id = String(req.params.id);
+    const [found] = await db.query("SELECT * FROM `material_in` WHERE id = ? LIMIT 1", [id]);
+    const current = found[0];
+    if (!current)
+        return res.status(404).json({ error: "MRR not found" });
+    if (String(current.tallyTimestamp || "").trim() || String(current.status || "") === "Completed")
+        return res.status(409).json({ error: "This MRR is already posted to Tally and cannot be edited." });
+    const body = req.body || {};
+    const oldLines = (() => { try {
+        return Array.isArray(current.lines) ? current.lines : JSON.parse(current.lines || "[]");
+    }
+    catch {
+        return [];
+    } })();
+    const newLines = Array.isArray(body.lines) ? body.lines : oldLines;
+    if (newLines.length !== oldLines.length)
+        return res.status(400).json({ error: "Lines cannot be added or removed here." });
+    const changes = [];
+    const LOCKED = ["qty", "uom", "rate", "invoiceRate", "poId", "poLineId", "poRate", "lineType", "serviceId"];
+    for (let i = 0; i < oldLines.length; i++) {
+        const o = oldLines[i] || {}, n = newLines[i] || {};
+        if (String(o.id) !== String(n.id))
+            return res.status(400).json({ error: "Line order changed." });
+        for (const k of LOCKED)
+            if (String(o[k] ?? "") !== String(n[k] ?? ""))
+                return res.status(400).json({ error: `Line ${i + 1}: ${k} cannot be changed here.` });
+        if (Number(o.gstRate || 0) !== Number(n.gstRate || 0))
+            changes.push({ field: `Line ${i + 1} GST Rate`, old: o.gstRate ?? 0, new: n.gstRate ?? 0 });
+        if (String(o.itemId || "") !== String(n.itemId || ""))
+            changes.push({ field: `Line ${i + 1} Item`, old: o.itemName || o.itemId, new: n.itemName || n.itemId });
+    }
+    const header = {};
+    const headerFields = [["date", "Date"], ["supplierId", "Party"], ["invoiceNo", "Invoice No"]];
+    for (const [k, label] of headerFields) {
+        if (body[k] === undefined || String(body[k] ?? "") === String(current[k] ?? ""))
+            continue;
+        header[k] = body[k];
+        changes.push({ field: label, old: k === "supplierId" ? (body.oldSupplierName || current[k]) : current[k], new: k === "supplierId" ? (body.supplierName || body[k]) : body[k] });
+    }
+    if (!changes.length)
+        return res.json({ ok: true, changed: 0 });
+    const TOTALS = ["totalInvoiceValue", "totalActualValue", "totalCgst", "totalSgst", "totalIgst", "totalInvoiceValueAfterGst", "totalAmount", "netSupplierPayable"];
+    const set = { ...header, lines: JSON.stringify(newLines) };
+    for (const k of TOTALS)
+        if (body[k] !== undefined && Number.isFinite(Number(body[k])))
+            set[k] = Number(body[k]);
+    const database = process.env.DB_NAME || "u380633007_Inpidata";
+    const cols = await getExistingColumnNames(db, database, "material_in");
+    const by = String(user?.name || user?.email || "CFO");
+    const now = new Date().toISOString();
+    if (cols.has("updatedBy"))
+        set.updatedBy = by;
+    if (cols.has("updateTimestamp"))
+        set.updateTimestamp = now;
+    const keys = Object.keys(set).filter((k) => cols.has(k));
+    await db.query(`UPDATE \`material_in\` SET ${keys.map((k) => `\`${k}\` = ?`).join(", ")} WHERE id = ?`, [...keys.map((k) => set[k]), id]);
+    await ensureMrrEditLogs(db);
+    await db.query("INSERT INTO `mrr_edit_logs` (id, mrrId, mrrNo, editedBy, editedAt, changes) VALUES (?,?,?,?,?,?)", [crypto.randomUUID(), id, String(current.transactionNo || ""), by, now, JSON.stringify(changes)]);
+    res.json({ ok: true, changed: changes.length });
+});
 app.post("/api/material-in/:id/whatsapp", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
     if (!user || !hasPermission(user, "/material-in/master"))
