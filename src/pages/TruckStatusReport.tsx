@@ -357,14 +357,16 @@ export function TruckStatusReport() {
                 <th className={TH}><SortHeader label={"Driver Number"} sortKey="mobileNo" sort={sort} onToggle={toggleSort} /></th>
                 <th className={TH}>GPS</th>
                 <th className={TH}><SortHeader label={"Current Location"} sortKey="currentLocation" sort={sort} onToggle={toggleSort} /></th>
+                <th className={TH}>Speed</th>
                 <th className={TH}><SortHeader label={"Fuel"} sortKey="fuel" sort={sort} onToggle={toggleSort} /></th>
+                <th className={TH}>Last Sync</th>
                 <th className={TH}>Alarm</th>
               </tr>
             </thead>
             <tbody>
               {sortedRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
+                  <td colSpan={13} className="px-6 py-10 text-center text-sm font-bold text-slate-500">No trucks found.</td>
                 </tr>
               ) : sortedRows.map(({ truck, liveStatus, party }) => {
                 const duration = formatTruckDuration(truck.statusUpdatedAt, now);
@@ -382,12 +384,17 @@ export function TruckStatusReport() {
                     <td className={`${TD} min-w-[200px]`}>{(truck as any).gpsTime ? (
                       <div className={stale((truck as any).gpsTime) ? "opacity-60" : ""}>
                         <div className="flex items-start gap-1 text-xs font-semibold">{(truck as any).gpsLat ? <a href={`https://www.google.com/maps?q=${(truck as any).gpsLat},${(truck as any).gpsLng}`} target="_blank" rel="noopener noreferrer" title="Open in Google Maps" onClick={(e) => e.stopPropagation()}>📍</a> : null}<span>{(truck as any).currentLocation || "-"}</span></div>
-                        <div className="text-[10px] text-slate-500">{ago((truck as any).gpsTime)}{(truck as any).gpsSpeed ? ` · ${(truck as any).gpsSpeed} km/h` : ""}</div>
                       </div>
                     ) : <span className="text-[11px] text-slate-400">No GPS data</span>}</td>
-                    <td className={`${TD} min-w-[90px] text-center`}>{(truck as any).fuelTime ? (
-                      <div className={stale((truck as any).fuelTime) ? "opacity-60" : ""}><div className={`text-xs font-black ${parseFloat(String((truck as any).fuel || "")) < 50 ? "text-red-700" : ""}`}>{(truck as any).fuel || "-"}</div><div className="text-[10px] text-slate-500">{ago((truck as any).fuelTime)}</div></div>
+                    <td className={`${TD} whitespace-nowrap text-center`}>{(truck as any).gpsTime ? (
+                      Number((truck as any).gpsSpeed) > 0
+                        ? <span className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-black text-white">Running · {Math.round(Number((truck as any).gpsSpeed))} km/h</span>
+                        : <span className="rounded bg-red-600 px-2 py-1 text-[11px] font-black text-white">Stopped</span>
                     ) : <span className="text-[11px] text-slate-400">-</span>}</td>
+                    <td className={`${TD} min-w-[90px] text-center`}>{(truck as any).fuelTime ? (
+                      <div className={stale((truck as any).fuelTime) ? "opacity-60" : ""}><div className={`text-xs font-black ${parseFloat(String((truck as any).fuel || "")) < 50 ? "text-red-700" : ""}`}>{(truck as any).fuel || "-"}</div></div>
+                    ) : <span className="text-[11px] text-slate-400">-</span>}</td>
+                    <td className={`${TD} whitespace-nowrap text-center text-[11px] font-semibold`}>{(truck as any).gpsSyncedAt ? ago((truck as any).gpsSyncedAt) : "-"}</td>
                     <td className={`${TD} text-center text-xs font-black ${alarmFor(truck.truckNo) ? "bg-red-600 text-white" : alarmFor(truck.truckNo) === "" ? "bg-emerald-600 text-white" : ""}`}>{alarmFor(truck.truckNo) ?? "-"}{alarmFor(truck.truckNo) === "" ? "OK" : ""}</td>
                   </tr>
                 );

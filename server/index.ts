@@ -3339,6 +3339,7 @@ async function runViviTrackSync() {
           } catch { /* fuel optional */ }
         }
         if (Object.keys(set).length) {
+          set.gpsSyncedAt = new Date().toISOString(); // Owner, 30-Dec-2026: "Last Sync" column
           const keys = Object.keys(set);
           await db.query(`UPDATE \`trucks\` SET ${keys.map((k) => `\`${k}\` = ?`).join(", ")} WHERE id = ?`, [...keys.map((k) => set[k]), truck.id]);
           updated++;
@@ -12839,6 +12840,7 @@ await db.query(`
         { table: "trucks", column: "gpsSpeed", type: "VARCHAR(20)" },
         { table: "trucks", column: "gpsTime", type: "VARCHAR(40)" },
         { table: "trucks", column: "fuelTime", type: "VARCHAR(40)" },
+        { table: "trucks", column: "gpsSyncedAt", type: "VARCHAR(40)" },
         // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
         { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
         // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.
