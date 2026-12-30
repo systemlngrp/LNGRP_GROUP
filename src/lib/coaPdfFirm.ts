@@ -9,7 +9,7 @@ export function coaPdfFirm(record: any, templates: CoaTemplate[] = []): { id: st
   const used = templates.find((t) => String(t.id) === String(record?.templateId));
   const key = String(used?.templateKey || "");
   const candidates = templates.filter((t) => (key ? String(t.templateKey) === key : String(t.companyId) === String(record?.companyId)) && String(t.status || "") !== "Inactive");
-  const latest = candidates.sort((a, b) => Number(b.version || 0) - Number(a.version || 0))[0];
+  const latest = candidates.sort((a, b) => Number(String(b.status) === "Active") - Number(String(a.status) === "Active") || Number(b.version || 0) - Number(a.version || 0))[0];
   const fromTemplate = { id: String((latest?.layout as any)?.pdfFirmId || ""), name: String((latest?.layout as any)?.pdfFirmName || "") };
   if (fromTemplate.id || fromTemplate.name) return fromTemplate;
   const snap = { id: String(record?.templateSnapshot?.pdfFirmId || ""), name: String(record?.templateSnapshot?.pdfFirmName || "") };
