@@ -75,6 +75,12 @@ export function DriverAttendance() {
     return out;
   }, [detail, month]);
 
+  const today = new Date(Date.now() + IST).toISOString().slice(0, 10);
+  const att = (day: string, sunday: boolean) => (detail?.present || []).includes(day)
+    ? <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-black text-white">P</span>
+    : day > today ? "" : sunday ? <span className="text-[10px] font-bold text-slate-500">Off</span>
+    : <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-black text-white">A</span>;
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-black pb-3">
@@ -95,10 +101,10 @@ export function DriverAttendance() {
             <table className="w-full border-collapse bg-white">
               <thead className="bg-blue-700 text-white"><tr>
                 <th className={TH}>Driver Name</th><th className={TH}>Mobile</th><th className={TH}>Truck</th>
-                <th className={TH}>Current Location</th><th className={TH}>Trip Count</th><th className={TH}>Last Trip</th>
+                <th className={TH}>Current Location</th><th className={TH}>Trip Count</th><th className={TH}>Present Days</th><th className={TH}>Vivi Track Driver</th><th className={TH}>Last Trip</th>
               </tr></thead>
               <tbody>
-                {!busy && filtered.length === 0 ? <tr><td colSpan={6} className="p-6 text-center text-sm font-bold text-slate-500">No drivers found.</td></tr> : null}
+                {!busy && filtered.length === 0 ? <tr><td colSpan={8} className="p-6 text-center text-sm font-bold text-slate-500">No drivers found.</td></tr> : null}
                 {filtered.map((d) => (
                   <tr key={d.id} onClick={() => open(d.id)} className="cursor-pointer hover:bg-blue-50">
                     <td className={`${TD} font-black uppercase text-blue-800 underline`}>{d.name}{d.status === "Inactive" ? <span className="ml-1 text-[10px] text-slate-500">(Inactive)</span> : null}</td>
@@ -116,6 +122,8 @@ export function DriverAttendance() {
                       </div>
                     ) : <span className="text-[11px] text-slate-400">-</span>}</td>
                     <td className={`${TD} text-center text-sm font-black`}>{d.trips}</td>
+                    <td className={`${TD} text-center text-sm font-black`}>{d.presentDays}</td>
+                    <td className={`${TD} text-[11px] ${d.mismatch ? "bg-red-600 font-black text-white" : ""}`}>{d.viviLinked ? <>{d.viviName}{d.viviTruckNo ? <div className="font-bold">on {d.viviTruckNo}</div> : <div className="text-slate-500">not on a truck</div>}{d.mismatch ? <div>⚠ differs from Security</div> : null}</> : <span className="text-slate-400">Not linked</span>}</td>
                     <td className={`${TD} whitespace-nowrap`}>{d.lastTrip ? `${dmy(new Date(new Date(d.lastTrip).getTime() + IST).toISOString().slice(0, 10))} ${time(d.lastTrip)}` : "-"}</td>
                   </tr>
                 ))}
@@ -129,20 +137,22 @@ export function DriverAttendance() {
             <div><span className="text-[10px] font-black uppercase text-slate-500">Driver Name</span><div className="font-black uppercase">{detail.driver?.name}</div></div>
             <div><span className="text-[10px] font-black uppercase text-slate-500">Mobile</span><div className="font-bold">{detail.driver?.mobile || "-"}</div></div>
             <div><span className="text-[10px] font-black uppercase text-slate-500">Month</span><div className="font-bold">{new Date(`${month}-01T00:00:00Z`).toLocaleString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })}</div></div>
-            <div><span className="text-[10px] font-black uppercase text-slate-500">Trips</span><div className="font-black">{(detail.rows || []).length}</div></div>
+            <div><span className="text-[10px] font-black uppercase text-slate-500">Trips / Present days</span><div className="font-black">{(detail.rows || []).length} / {(detail.present || []).length}</div></div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full border-collapse">
               <thead className="bg-slate-100"><tr>
                 <th className={TH}>Date</th><th className={TH}>In Time</th><th className={TH}>Security</th><th className={TH}>Truck No.</th>
                 <th className={TH}>Inv. No.</th><th className={TH}>Customer Name</th><th className={TH}>Destination</th>
-                <th className={TH}>Out Time</th><th className={TH}>Security</th><th className={TH}>Back at Plant</th>
+                <th className={TH}>Out Time</th><th className={TH}>Security</th><th className={TH}>Back at Plant</th><th className={TH}>Attendance</th><th className={TH}>Vivi Track Truck</th>
               </tr></thead>
               <tbody>
                 {dayRows.map((r, i) => r.empty ? (
                   <tr key={i} className={r.sunday ? "bg-amber-50" : ""}>
                     <td className={`${TD} whitespace-nowrap font-bold`}>{dmy(r.day)}</td>
                     <td colSpan={9} className={`${TD} text-center text-slate-400`}>{r.sunday ? "Sunday" : ""}</td>
+                    <td className={`${TD} text-center`}>{att(r.day, r.sunday)}</td>
+                    <td className={`${TD} text-[11px]`}>{(detail.viviByDay?.[r.day] || []).join(", ")}</td>
                   </tr>
                 ) : (
                   <tr key={i}>
@@ -156,6 +166,8 @@ export function DriverAttendance() {
                     <td className={TD}>{time(r.outTime)}</td>
                     <td className={`${TD} text-[11px]`}>{r.outBy}</td>
                     <td className={`${TD} whitespace-nowrap`}>{r.returnTime ? `${dmy(new Date(new Date(r.returnTime).getTime() + IST).toISOString().slice(0, 10))} ${time(r.returnTime)}` : <span className="text-amber-700">On trip</span>}</td>
+                    <td className={`${TD} text-center`}>{r.first ? att(r.day, false) : ""}</td>
+                    <td className={`${TD} text-[11px]`}>{r.first ? (detail.viviByDay?.[r.day] || []).join(", ") : ""}</td>
                   </tr>
                 ))}
               </tbody>
