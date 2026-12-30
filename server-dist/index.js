@@ -3973,9 +3973,11 @@ const npdSyncHandler = async (req, res) => {
         await conn.beginTransaction();
         const [existingRows] = await conn.query(config.table === "npd"
             ? `SELECT id, \`${config.idColumn}\` as syncId, \`erp\` as erp FROM \`${config.table}\``
-            : (config.table === "php_item_master" || config.table === "plate_item_master")
-                ? `SELECT id, \`${config.idColumn}\` as syncId, \`erpItemCode\` as erpItemCode FROM \`${config.table}\``
-                : `SELECT id, \`${config.idColumn}\` as syncId FROM \`${config.table}\` WHERE \`${config.idColumn}\` IS NOT NULL AND TRIM(\`${config.idColumn}\`) <> ''`);
+            : config.table === "companies"
+                ? "SELECT id, id as syncId, gstNo, name FROM `companies`"
+                : (config.table === "php_item_master" || config.table === "plate_item_master")
+                    ? `SELECT id, \`${config.idColumn}\` as syncId, \`erpItemCode\` as erpItemCode FROM \`${config.table}\``
+                    : `SELECT id, \`${config.idColumn}\` as syncId FROM \`${config.table}\` WHERE \`${config.idColumn}\` IS NOT NULL AND TRIM(\`${config.idColumn}\`) <> ''`);
         const existingBySyncId = new Map();
         const existingByBusinessKey = new Map();
         existingRows.forEach((row) => {
@@ -3992,6 +3994,8 @@ const npdSyncHandler = async (req, res) => {
             if (itemCode && !existingByBusinessKey.has(`code:${itemCode}`))
                 existingByBusinessKey.set(`code:${itemCode}`, row);
         });
+        const companyMatch = config.table === "companies" ? companyMatcher(existingRows) : null;
+        const companyById = new Map((config.table === "companies" ? existingRows : []).map((r) => [String(r.id), r]));
         let inserted = 0;
         let updated = 0;
         // Owner, 28-Dec-2026: admin import preview — count new rows and changed fields, write nothing.
@@ -4005,7 +4009,7 @@ const npdSyncHandler = async (req, res) => {
             for (const entry of validRows) {
                 const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
                 const businessKey = resolveSheetSyncBusinessKey_(config, entry.mapped);
-                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null) || (stringOrEmpty(entry.mapped.erpItemCode) ? existingByBusinessKey.get(`code:${stringOrEmpty(entry.mapped.erpItemCode)}`) : null);
+                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null) || (stringOrEmpty(entry.mapped.erpItemCode) ? existingByBusinessKey.get(`code:${stringOrEmpty(entry.mapped.erpItemCode)}`) : null) || (companyMatch ? companyById.get(companyMatch(entry.mapped)) || null : null);
                 if (!existing) {
                     newRows++;
                     if (samples.length < 8)
@@ -4026,7 +4030,7 @@ const npdSyncHandler = async (req, res) => {
             for (const entry of validRows) {
                 const syncId = stringOrEmpty(entry.mapped[config.idColumn]);
                 const businessKey = resolveSheetSyncBusinessKey_(config, entry.mapped);
-                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null) || (stringOrEmpty(entry.mapped.erpItemCode) ? existingByBusinessKey.get(`code:${stringOrEmpty(entry.mapped.erpItemCode)}`) : null);
+                const existing = existingBySyncId.get(syncId) || (businessKey ? existingByBusinessKey.get(businessKey) : null) || (stringOrEmpty(entry.mapped.erpItemCode) ? existingByBusinessKey.get(`code:${stringOrEmpty(entry.mapped.erpItemCode)}`) : null) || (companyMatch ? companyById.get(companyMatch(entry.mapped)) || null : null);
                 // Owner, 28-Dec-2026 (safe import): new rows only, or only the named fields of existing rows.
                 if (existing && importOpts.onlyNew)
                     continue;
@@ -4044,6 +4048,8 @@ const npdSyncHandler = async (req, res) => {
                 const payload = {
                     id: stringOrEmpty(existing?.id) || (config.idColumn === 'id' ? syncId : null) || crypto.randomUUID(),
                     ...entry.mapped,
+                    // Owner, 30-Dec-2026: a matched row keeps its own id (company / item ids never change).
+                    ...(existing?.id ? { id: stringOrEmpty(existing.id) } : {}),
                     syncSource: "google_sheets",
                     syncStatus: "active",
                     updatedBy: "Google Sheets Sync",
@@ -4783,6 +4789,28 @@ function mapSheetRowToNpdRow(row) {
     const mapped = mapSheetRowByHeaderMap_(row, NPD_SYNC_HEADER_MAP, NPD_SYNC_NUMERIC_KEYS);
     mapped.npdId = stringOrEmpty(mapped.npdId);
     return mapped;
+}
+// Owner, 30-Dec-2026: find an existing company — by GST No when exactly one company has it, else by name.
+function companyMatcher(rows) {
+    const normGst = (v) => String(v ?? "").replace(/\s+/g, "").toUpperCase();
+    const normName = (v) => String(v ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+    const byGst = new Map();
+    const byName = new Map();
+    rows.forEach((r) => {
+        const g = normGst(r.gstNo);
+        if (g)
+            byGst.set(g, [...(byGst.get(g) || []), String(r.id)]);
+        const n = normName(r.name);
+        if (n && !byName.has(n))
+            byName.set(n, String(r.id));
+    });
+    return (row) => {
+        const g = normGst(row?.gstNo);
+        const list = g ? byGst.get(g) : undefined;
+        if (list && list.length === 1)
+            return list[0];
+        return byName.get(normName(row?.name)) || "";
+    };
 }
 function resolveSheetSyncBusinessKey_(config, mappedRow) {
     if (!config || !mappedRow)
@@ -16794,6 +16822,21 @@ const createHandlers = (tableName) => {
             let materialOpening = null;
             let whatsappDelivery;
             try {
+                // Owner, 30-Dec-2026: a company id never changes. A new company row that matches an existing one
+                // (GST No when only one company has it, else Company Name) takes that company's id.
+                if (tableName === "companies" && data) {
+                    const rows = (Array.isArray(data) ? data : [data]).filter((row) => row && typeof row === "object");
+                    const ids = rows.map((row) => String(row.id || "").trim()).filter(Boolean);
+                    const [known] = ids.length ? await db.query("SELECT id FROM `companies` WHERE id IN (?)", [ids]) : [[]];
+                    const knownIds = new Set(known.map((r) => String(r.id)));
+                    const fresh = rows.filter((row) => !knownIds.has(String(row.id || "").trim()) && (String(row.gstNo || "").trim() || String(row.name || "").trim()));
+                    if (fresh.length) {
+                        const [all] = await db.query("SELECT id, gstNo, name FROM `companies`");
+                        const match = companyMatcher(all);
+                        fresh.forEach((row) => { const hit = match(row); if (hit)
+                            row.id = hit; });
+                    }
+                }
                 // Owner, 30-Dec-2026: an item id never changes. A new NPD / PHP / Plate item whose ERP code
                 // already exists takes that item's id (its details are updated); only a new ERP code gets a new id.
                 const itemErpKey = tableName === "npd" ? "erp" : (tableName === "php_item_master" || tableName === "plate_item_master") ? "erpItemCode" : "";
