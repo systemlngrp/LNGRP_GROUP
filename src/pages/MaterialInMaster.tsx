@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { MrrEditHistoryButton } from "../components/MrrCfoEdit";
+import { MrrCfoEditButton, MrrCfoEditDialog, MrrEditHistoryButton, canCfoEditMrr, isCfoUser } from "../components/MrrCfoEdit";
 import { useData } from "../hooks/useData";
 import { Company, Firm, Material, MaterialIn, MaterialInPackingSlip, Service, Setting, Supplier } from "../types";
 import { formatDate } from "../lib/serial";
@@ -40,6 +40,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
   const [packingSlips] = useData<MaterialInPackingSlip>("material-in-packing-slips", [], { enabled: false });
   const [settings] = useData<Setting>("settings", []);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cfoEditMrr, setCfoEditMrr] = useState<MaterialIn | null>(null);
   const [reelLabelMenuId, setReelLabelMenuId] = useState<string | null>(null);
   const [expandedItemRows, setExpandedItemRows] = useState<Set<string>>(new Set());
   const [searchTerm, setSearchTerm] = useState("");
@@ -179,7 +180,6 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
           {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
           <span className="whitespace-nowrap">{entry.transactionNo}</span>
         </button>
-        <span className="ml-1 inline-block align-middle"><MrrEditHistoryButton mrrId={entry.id} mrrNo={entry.transactionNo} /></span>
         {showInlineDetails && isExpanded ? getLineItemsElement(entry.lines) : null}
       </div>
     );
@@ -615,7 +615,9 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
                     <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{formatText(entry.updatedBy)}</td>
                     <td className="px-4 py-3 text-xs text-black border border-black whitespace-nowrap">{entry.updateTimestamp ? formatDate(entry.updateTimestamp) : "-"}</td>
                     <td className="px-4 py-3 text-right text-sm font-medium border border-black whitespace-nowrap">
-                      <div className="flex justify-end gap-2">
+                      <div className="flex items-center justify-end gap-2">
+                        {isCfoUser(user) && canCfoEditMrr(entry) ? <MrrCfoEditButton onClick={() => setCfoEditMrr(entry)} /> : null}
+                        <MrrEditHistoryButton mrrId={entry.id} mrrNo={entry.transactionNo} />
                         <button onClick={() => downloadPdf(entry)} className="text-indigo-700 hover:text-indigo-900 font-bold inline-flex items-center min-w-[80px] justify-end">
                           <Download size={16} className="mr-1" /> PDF
                         </button>
@@ -682,6 +684,7 @@ export function MaterialInMaster({ directServiceOnly = false }: { directServiceO
         onPageChange={setPage}
         onPageSizeChange={setPageSize}
       />
+      {cfoEditMrr ? <MrrCfoEditDialog mrr={cfoEditMrr} suppliers={suppliers as any} materials={materials as any} firms={firms as any} onClose={() => setCfoEditMrr(null)} /> : null}
     </div>
   );
 }
