@@ -3605,6 +3605,37 @@ async function viviPlaceName(lat, lng) {
         return "";
     }
 }
+// Owner, 30-Dec-2026: Vivi Track (Wialon) drivers — who is bound to which truck. Bind / unbind is logged
+// at the time the sync sees it, so Driver Attendance can mark days present and compare with Security.
+async function syncViviDrivers(db, base, units, truckByNo) {
+    await db.query("CREATE TABLE IF NOT EXISTS `vivi_drivers` (`id` VARCHAR(64) PRIMARY KEY, `name` VARCHAR(255), `phone` VARCHAR(40), `code` VARCHAR(100), `unitId` VARCHAR(40), `truckId` VARCHAR(36), `truckNo` VARCHAR(100), `boundAt` VARCHAR(40), `seenAt` VARCHAR(40))");
+    await db.query("CREATE TABLE IF NOT EXISTS `vivi_driver_binds` (`id` VARCHAR(36) PRIMARY KEY, `viviDriverId` VARCHAR(64), `name` VARCHAR(255), `phone` VARCHAR(40), `truckId` VARCHAR(36), `truckNo` VARCHAR(100), `boundAt` VARCHAR(40), `unboundAt` VARCHAR(40) NULL, KEY `idx_vdb_drv` (`viviDriverId`), KEY `idx_vdb_at` (`boundAt`))");
+    const res = await viviCall(base, "core/search_items", { spec: { itemsType: "avl_resource", propName: "sys_name", propValueMask: "*", sortType: "sys_name" }, force: 1, flags: 1 + 256, from: 0, to: 0 }, viviState.sid);
+    const unitNameById = new Map(units.map((u) => [String(u.id), String(u.nm || "")]));
+    const now = new Date().toISOString();
+    const [prevRows] = await db.query("SELECT * FROM `vivi_drivers`");
+    const prev = new Map(prevRows.map((r) => [String(r.id), r]));
+    let total = 0, bound = 0;
+    for (const r of (Array.isArray(res?.items) ? res.items : [])) {
+        const list = r?.drvrs && typeof r.drvrs === "object" ? Object.values(r.drvrs) : [];
+        for (const d of list) {
+            total++;
+            const id = `${r.id}_${d.id}`;
+            const unitId = Number(d.bu) > 0 ? String(d.bu) : "";
+            const truck = unitId ? truckByNo.get(normVehicle(unitNameById.get(unitId) || "")) : null;
+            if (unitId)
+                bound++;
+            const old = prev.get(id);
+            const changed = String(old?.unitId || "") !== unitId;
+            if (changed && old?.unitId)
+                await db.query("UPDATE `vivi_driver_binds` SET unboundAt = ? WHERE viviDriverId = ? AND unboundAt IS NULL", [now, id]);
+            if (changed && unitId)
+                await db.query("INSERT INTO `vivi_driver_binds` (id, viviDriverId, name, phone, truckId, truckNo, boundAt) VALUES (?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), id, String(d.n || ""), String(d.p || d.ph || ""), truck?.id || "", truck?.truckNo || unitNameById.get(unitId) || "", now]);
+            await db.query("INSERT INTO `vivi_drivers` (id, name, phone, code, unitId, truckId, truckNo, boundAt, seenAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name = VALUES(name), phone = VALUES(phone), code = VALUES(code), unitId = VALUES(unitId), truckId = VALUES(truckId), truckNo = VALUES(truckNo), boundAt = IF(?, VALUES(boundAt), boundAt), seenAt = VALUES(seenAt)", [id, String(d.n || ""), String(d.p || d.ph || ""), String(d.c || ""), unitId, truck?.id || "", truck?.truckNo || (unitId ? unitNameById.get(unitId) || "" : ""), unitId ? (changed ? now : String(old?.boundAt || now)) : "", now, changed ? 1 : 0]);
+        }
+    }
+    return { total, bound };
+}
 async function runViviTrackSync() {
     if (viviState.running)
         return viviState.last || { skipped: true };
@@ -3684,7 +3715,14 @@ async function runViviTrackSync() {
             }
         };
         await Promise.all(Array.from({ length: 4 }, worker)); // the API allows 10 at once; stay well below
-        return (viviState.last = { ok: true, units: items.length, updated, unmatched, at: new Date().toISOString() });
+        let drivers = null;
+        try {
+            drivers = await syncViviDrivers(db, base, items, truckByNo);
+        }
+        catch (e) {
+            drivers = { error: e?.message || String(e) };
+        }
+        return (viviState.last = { ok: true, units: items.length, updated, unmatched, drivers, at: new Date().toISOString() });
     }
     catch (error) {
         return (viviState.last = { ok: false, error: error?.message || String(error), at: new Date().toISOString() });
@@ -19702,16 +19740,49 @@ app.get("/api/driver-attendance", async (req, res) => {
         const truckById = new Map(trk.map((t) => [String(t.id), t]));
         const lastBy = new Map(openAsg.map((a) => [String(a.driverUserId), a]));
         const mine = (d) => (a) => String(a.driverUserId) === String(d.id) || (!a.driverUserId && String(a.driverName || "").trim().toLowerCase() === String(d.name || "").trim().toLowerCase());
+        // Vivi Track drivers (bound to a truck in the GPS system), matched by mobile (last 10 digits) or name.
+        let viviDrivers = [], viviBinds = [];
+        try {
+            const [vd] = await db.query("SELECT * FROM `vivi_drivers`");
+            viviDrivers = vd;
+            const [vb] = await db.query("SELECT * FROM `vivi_driver_binds` WHERE boundAt < ? AND (unboundAt IS NULL OR unboundAt >= ?)", [toUtc, fromUtc]);
+            viviBinds = vb;
+        }
+        catch { /* not synced yet */ }
+        const ph = (v) => String(v ?? "").replace(/\D/g, "").slice(-10);
+        const nmk = (v) => String(v ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+        const viviOf = (d) => viviDrivers.find((v) => (ph(v.phone) && ph(v.phone) === ph(d.mobile))) || viviDrivers.find((v) => nmk(v.name) && nmk(v.name) === nmk(d.name));
+        const istDay = (iso) => new Date(new Date(iso).getTime() + 19800000).toISOString().slice(0, 10);
+        const daysBetween = (a, b) => { const out = []; let t = new Date(`${istDay(a)}T00:00:00Z`).getTime(); const end = new Date(`${istDay(b)}T00:00:00Z`).getTime(); while (t <= end && out.length < 62) {
+            out.push(new Date(t).toISOString().slice(0, 10));
+            t += 86400000;
+        } return out; };
+        const presentDays = (d, trips) => {
+            const set = new Set();
+            const nowIso = new Date().toISOString();
+            trips.forEach((t) => daysBetween(t.assignedAt, t.endedAt || nowIso).forEach((x) => set.add(x)));
+            const v = viviOf(d);
+            if (v)
+                viviBinds.filter((b) => b.viviDriverId === v.id).forEach((b) => daysBetween(b.boundAt, b.unboundAt || nowIso).forEach((x) => set.add(x)));
+            return [...set].filter((x) => x.startsWith(month)).sort();
+        };
         const driverId = String(req.query.driverId || "").trim();
         if (!driverId) {
             const list = drivers.map((d) => {
                 const trips = asg.filter(mine(d));
                 const last = lastBy.get(String(d.id));
-                const truck = last && !last.endedAt ? truckById.get(String(last.truckId)) : null;
+                const v = viviOf(d);
+                const secTruckId = last && !last.endedAt ? String(last.truckId) : "";
+                const viviTruckId = v?.truckId ? String(v.truckId) : "";
+                const truck = truckById.get(secTruckId || viviTruckId) || null;
+                const monthTrips = asg.filter(mine(d));
                 return {
+                    viviName: v?.name || "", viviTruckNo: v?.truckNo || "", viviLinked: !!v,
+                    mismatch: !!(secTruckId && viviTruckId && secTruckId !== viviTruckId),
+                    presentDays: presentDays(d, monthTrips).length,
                     id: d.id, name: d.name, userId: d.userId, mobile: d.mobile, status: d.status,
                     trips: trips.length, lastTrip: trips.length ? trips[trips.length - 1].assignedAt : (last?.assignedAt || ""),
-                    onTrip: !!(last && !last.endedAt), truckNo: last && !last.endedAt ? last.truckNo : "",
+                    onTrip: !!(last && !last.endedAt), truckNo: last && !last.endedAt ? last.truckNo : (v?.truckNo || ""),
                     location: truck ? { place: truck.currentLocation || "", lat: truck.gpsLat || "", lng: truck.gpsLng || "", speed: truck.gpsSpeed || "", time: truck.gpsTime || "", syncedAt: truck.gpsSyncedAt || "" } : null,
                 };
             });
@@ -19739,7 +19810,11 @@ app.get("/api/driver-attendance", async (req, res) => {
                 invoices, customers: parties, destinations: [...new Set(parties.map((p) => placeOf.get(p.toUpperCase()) || "").filter(Boolean))],
             };
         });
-        return res.json({ month, driver: { id: d.id, name: d.name, mobile: d.mobile }, rows });
+        const v = viviOf(d);
+        const viviByDay = {};
+        if (v)
+            viviBinds.filter((b) => b.viviDriverId === v.id).forEach((b) => daysBetween(b.boundAt, b.unboundAt || new Date().toISOString()).forEach((x) => { (viviByDay[x] ||= []).includes(b.truckNo) || viviByDay[x].push(b.truckNo); }));
+        return res.json({ month, driver: { id: d.id, name: d.name, mobile: d.mobile, viviName: v?.name || "" }, rows, present: presentDays(d, trips), viviByDay });
     }
     catch (error) {
         return res.status(500).json({ error: error.message });
