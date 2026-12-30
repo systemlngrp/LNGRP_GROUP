@@ -101,14 +101,14 @@ export function DriverAttendance() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-2 border-b border-black pb-3">
-        <div className="flex items-center gap-2">
-          {driverId ? <button type="button" onClick={back} className="rounded border-2 border-black p-1.5"><ArrowLeft size={16} /></button> : null}
-          <h2 className="text-xl font-bold uppercase tracking-tight text-black">{driverId ? "Driver Trip Account" : "Driver Attendance"}</h2>
+      <div className="flex flex-row flex-nowrap items-center justify-between gap-3 border-b border-black pb-3">
+        <div className="flex min-w-0 flex-row flex-nowrap items-center gap-3">
+          {driverId ? <button type="button" onClick={back} title="Back to drivers" style={{ width: "auto" }} className="inline-flex w-auto shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black shadow-sm hover:bg-slate-100"><ArrowLeft size={15} /> Drivers</button> : null}
+          <h2 className="truncate text-xl font-bold uppercase tracking-tight text-black">{driverId ? "Driver Trip Account" : "Driver Attendance"}</h2>
         </div>
-        <div className="flex items-center gap-2">
-        {driverId && detail ? <button type="button" onClick={downloadPdf} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase"><Download size={14} /> PDF</button> : null}
-        <input type="month" value={month} onChange={(e) => { setMonth(e.target.value); setParams(driverId ? { driver: driverId, month: e.target.value } : { month: e.target.value }); }} className="rounded border-2 border-black px-2 py-1 text-sm font-bold" />
+        <div className="flex shrink-0 flex-row flex-nowrap items-center gap-2">
+        {driverId && detail ? <button type="button" onClick={downloadPdf} style={{ width: "auto" }} className="inline-flex w-auto shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase text-black shadow-sm hover:bg-slate-100"><Download size={15} /> PDF</button> : null}
+        <input type="month" value={month} onChange={(e) => { setMonth(e.target.value); setParams(driverId ? { driver: driverId, month: e.target.value } : { month: e.target.value }); }} className="w-auto rounded-md border-2 border-black px-2 py-1.5 text-sm font-bold" />
         </div>
       </div>
 
