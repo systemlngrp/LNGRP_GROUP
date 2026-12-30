@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Search } from "lucide-react";
+import { ArrowLeft, Download, Search } from "lucide-react";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import { useSearchParams } from "react-router-dom";
 
 // Owner, 30-Dec-2026: Driver Attendance — users with designation Driver, current location, trip count;
@@ -59,27 +61,43 @@ export function DriverAttendance() {
     return w ? list.filter((d) => `${d.name} ${d.mobile} ${d.truckNo}`.toLowerCase().includes(w)) : list;
   }, [list, search]);
 
-  // Every day of the month; days with trips show one row per trip.
+  // Owner, 30-Dec-2026: only present days (on a trip or Security in / out; Sunday too when on a trip).
   const dayRows = useMemo(() => {
     if (!detail) return [];
-    const [y, m] = month.split("-").map(Number);
-    const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
     const out: any[] = [];
-    for (let d = 1; d <= last; d++) {
-      const day = `${month}-${String(d).padStart(2, "0")}`;
+    for (const day of (detail.present || []) as string[]) {
       const trips = (detail.rows || []).filter((r: any) => r.date === day);
-      const sunday = new Date(`${day}T00:00:00Z`).getUTCDay() === 0;
       if (trips.length) trips.forEach((t: any, i: number) => out.push({ day, first: i === 0, ...t }));
-      else out.push({ day, first: true, empty: true, sunday });
+      else out.push({ day, first: true, continuing: true });
     }
     return out;
-  }, [detail, month]);
+  }, [detail]);
 
-  const today = new Date(Date.now() + IST).toISOString().slice(0, 10);
-  const att = (day: string, sunday: boolean) => (detail?.present || []).includes(day)
-    ? <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-black text-white">P</span>
-    : day > today ? "" : sunday ? <span className="text-[10px] font-bold text-slate-500">Off</span>
-    : <span className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-black text-white">A</span>;
+
+  const downloadPdf = () => {
+    if (!detail) return;
+    const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+    const monthName = new Date(`${month}-01T00:00:00Z`).toLocaleString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+    doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.text("Driver Trip Account", 148.5, 12, { align: "center" });
+    doc.setFontSize(10); doc.text("LAXMI NARAYAN", 283, 12, { align: "right" });
+    doc.setFont("helvetica", "normal");
+    doc.text(`Driver Name: ${detail.driver?.name || ""}`, 14, 20); doc.text(`Mobile: ${detail.driver?.mobile || ""}`, 110, 20); doc.text(`Month: ${monthName}`, 200, 20);
+    autoTable(doc, {
+      startY: 24,
+      head: [["Date", "In Time", "Security Sign", "Truck No.", "Inv. No.", "Customer Name", "Destination", "Out Time", "Security Sign", "Approved Diesel Qty (Ltrs)", "Approved by Sign"]],
+      body: dayRows.map((r: any) => r.continuing
+        ? [dmy(r.day), { content: "On trip", colSpan: 10, styles: { halign: "center" } } as any]
+        : [r.first ? dmy(r.day) : "", time(r.inTime), r.inBy || "", r.truckNo || "", (r.invoices || []).join(", "), (r.customers || []).join(", "), (r.destinations || []).join(", "), time(r.outTime), r.outBy || "", "", ""]),
+      theme: "grid",
+      styles: { fontSize: 8, cellPadding: 1.5, lineColor: [0, 0, 0], lineWidth: 0.15, textColor: 0 },
+      headStyles: { fillColor: [255, 255, 255], textColor: 0, fontStyle: "bold", halign: "center" },
+    });
+    const y = (doc as any).lastAutoTable?.finalY || 30;
+    doc.setFont("helvetica", "bold");
+    doc.text(`Total trips: ${(detail.rows || []).length}     Present days: ${(detail.present || []).length}`, 14, y + 8);
+    doc.text("Despatch Supervisor Signature: ____________________", 283, y + 8, { align: "right" });
+    doc.save(`Driver_Trip_Account_${String(detail.driver?.name || "driver").replace(/\s+/g, "_")}_${month}.pdf`);
+  };
 
   return (
     <div className="space-y-4">
@@ -88,7 +106,10 @@ export function DriverAttendance() {
           {driverId ? <button type="button" onClick={back} className="rounded border-2 border-black p-1.5"><ArrowLeft size={16} /></button> : null}
           <h2 className="text-xl font-bold uppercase tracking-tight text-black">{driverId ? "Driver Trip Account" : "Driver Attendance"}</h2>
         </div>
+        <div className="flex items-center gap-2">
+        {driverId && detail ? <button type="button" onClick={downloadPdf} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-1.5 text-xs font-black uppercase"><Download size={14} /> PDF</button> : null}
         <input type="month" value={month} onChange={(e) => { setMonth(e.target.value); setParams(driverId ? { driver: driverId, month: e.target.value } : { month: e.target.value }); }} className="rounded border-2 border-black px-2 py-1 text-sm font-bold" />
+        </div>
       </div>
 
       {error ? <div className="rounded border border-red-600 bg-red-50 p-2 text-sm font-bold text-red-700">{error}</div> : null}
@@ -101,7 +122,7 @@ export function DriverAttendance() {
             <table className="w-full border-collapse bg-white">
               <thead className="bg-blue-700 text-white"><tr>
                 <th className={TH}>Driver Name</th><th className={TH}>Mobile</th><th className={TH}>Truck</th>
-                <th className={TH}>Current Location</th><th className={TH}>Trip Count</th><th className={TH}>Present Days</th><th className={TH}>Vivi Track Driver</th><th className={TH}>Last Trip</th>
+                <th className={TH}>Current Location</th><th className={TH}>Driver Location</th><th className={TH}>Trip Count</th><th className={TH}>Present Days</th><th className={TH}>Last Trip</th>
               </tr></thead>
               <tbody>
                 {!busy && filtered.length === 0 ? <tr><td colSpan={8} className="p-6 text-center text-sm font-bold text-slate-500">No drivers found.</td></tr> : null}
@@ -110,20 +131,10 @@ export function DriverAttendance() {
                     <td className={`${TD} font-black uppercase text-blue-800 underline`}>{d.name}{d.status === "Inactive" ? <span className="ml-1 text-[10px] text-slate-500">(Inactive)</span> : null}</td>
                     <td className={TD}>{d.mobile || "-"}</td>
                     <td className={`${TD} whitespace-nowrap font-bold`}>{d.truckNo || <span className="text-slate-400">Not on trip</span>}</td>
-                    <td className={`${TD} min-w-[220px]`}>{d.location?.time ? (
-                      <div>
-                        <div className="text-xs font-semibold">{d.location.lat ? <a href={`https://www.google.com/maps?q=${d.location.lat},${d.location.lng}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>📍 </a> : null}{d.location.place || "-"}</div>
-                        <div className="mt-1 flex items-center gap-2 text-[10px]">
-                          {Number(d.location.speed) > 0
-                            ? <span className="rounded bg-emerald-600 px-1.5 py-0.5 font-black text-white">Running · {Math.round(Number(d.location.speed))} km/h</span>
-                            : <span className="rounded bg-red-600 px-1.5 py-0.5 font-black text-white">Stopped</span>}
-                          <span className="text-slate-500">{ago(d.location.syncedAt || d.location.time)}</span>
-                        </div>
-                      </div>
-                    ) : <span className="text-[11px] text-slate-400">-</span>}</td>
+                    <td className={`${TD} min-w-[200px] text-xs font-semibold`}>{d.location?.time ? <>{d.location.lat ? <a href={`https://www.google.com/maps?q=${d.location.lat},${d.location.lng}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>📍 </a> : null}{d.location.place || "-"}</> : <span className="text-[11px] text-slate-400">-</span>}</td>
+                    <td className={`${TD} min-w-[180px] text-xs font-semibold`}>{d.driverLocation?.lat ? <>{<a href={`https://www.google.com/maps?q=${d.driverLocation.lat},${d.driverLocation.lng}`} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>📍 </a>}{d.driverLocation.place || "-"}</> : <span className="text-[11px] text-slate-400">-</span>}</td>
                     <td className={`${TD} text-center text-sm font-black`}>{d.trips}</td>
                     <td className={`${TD} text-center text-sm font-black`}>{d.presentDays}</td>
-                    <td className={`${TD} text-[11px] ${d.mismatch ? "bg-red-600 font-black text-white" : ""}`}>{d.viviLinked ? <>{d.viviName}{d.viviTruckNo ? <div className="font-bold">on {d.viviTruckNo}</div> : <div className="text-slate-500">not on a truck</div>}{d.mismatch ? <div>⚠ differs from Security</div> : null}</> : <span className="text-slate-400">Not linked</span>}</td>
                     <td className={`${TD} whitespace-nowrap`}>{d.lastTrip ? `${dmy(new Date(new Date(d.lastTrip).getTime() + IST).toISOString().slice(0, 10))} ${time(d.lastTrip)}` : "-"}</td>
                   </tr>
                 ))}
@@ -144,15 +155,14 @@ export function DriverAttendance() {
               <thead className="bg-slate-100"><tr>
                 <th className={TH}>Date</th><th className={TH}>In Time</th><th className={TH}>Security</th><th className={TH}>Truck No.</th>
                 <th className={TH}>Inv. No.</th><th className={TH}>Customer Name</th><th className={TH}>Destination</th>
-                <th className={TH}>Out Time</th><th className={TH}>Security</th><th className={TH}>Back at Plant</th><th className={TH}>Attendance</th><th className={TH}>Vivi Track Truck</th>
+                <th className={TH}>Out Time</th><th className={TH}>Security</th><th className={TH}>Back at Plant</th>
               </tr></thead>
               <tbody>
-                {dayRows.map((r, i) => r.empty ? (
-                  <tr key={i} className={r.sunday ? "bg-amber-50" : ""}>
+                {dayRows.length === 0 ? <tr><td colSpan={10} className="p-6 text-center text-sm font-bold text-slate-500">No present days this month.</td></tr> : null}
+                {dayRows.map((r, i) => r.continuing ? (
+                  <tr key={i}>
                     <td className={`${TD} whitespace-nowrap font-bold`}>{dmy(r.day)}</td>
-                    <td colSpan={9} className={`${TD} text-center text-slate-400`}>{r.sunday ? "Sunday" : ""}</td>
-                    <td className={`${TD} text-center`}>{att(r.day, r.sunday)}</td>
-                    <td className={`${TD} text-[11px]`}>{(detail.viviByDay?.[r.day] || []).join(", ")}</td>
+                    <td colSpan={9} className={`${TD} text-center text-slate-500`}>On trip</td>
                   </tr>
                 ) : (
                   <tr key={i}>
@@ -166,8 +176,6 @@ export function DriverAttendance() {
                     <td className={TD}>{time(r.outTime)}</td>
                     <td className={`${TD} text-[11px]`}>{r.outBy}</td>
                     <td className={`${TD} whitespace-nowrap`}>{r.returnTime ? `${dmy(new Date(new Date(r.returnTime).getTime() + IST).toISOString().slice(0, 10))} ${time(r.returnTime)}` : <span className="text-amber-700">On trip</span>}</td>
-                    <td className={`${TD} text-center`}>{r.first ? att(r.day, false) : ""}</td>
-                    <td className={`${TD} text-[11px]`}>{r.first ? (detail.viviByDay?.[r.day] || []).join(", ") : ""}</td>
                   </tr>
                 ))}
               </tbody>
