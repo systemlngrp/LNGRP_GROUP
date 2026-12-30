@@ -1,4 +1,5 @@
 import { displayJobNo } from "../lib/jobNumber";
+import { coaPdfFirm } from "../lib/coaPdfFirm";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Copy, Eye, Save } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -371,8 +372,9 @@ export function CoaForm() {
     if (failed.labels.length) return setMessage(`Cannot print or download: ${failed.labels.length} observation(s) out of standard – ${failed.labels.join(" · ")}. Red boxes must be within standard.`);
     // Heading as on the app's other PDFs: logo, firm name, address and GSTIN of the PDF firm (else the job firm).
     // Owner, 30-Dec-2026: COA choice, else the template's "Firm Name (on COA)", else the job firm.
-    const firm = firms.find((value) => value.id === (record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
-    printCoaRecord(record, { name: firm?.firmName || record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) });
+    const pdfPick = coaPdfFirm(record, rawTemplates as any);
+    const firm = firms.find((value) => value.id === pdfPick.id) || firms.find((value) => value.firmName === (pdfPick.name || record.firmName));
+    printCoaRecord(record, { name: firm?.firmName || pdfPick.name || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) });
   };
   const save = async () => {
     if (!production || !context?.company || !templateId) return setMessage("Select a Job No. with a customer that has an active COA template.");

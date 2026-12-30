@@ -1,4 +1,5 @@
 import { Eye, FileText, LockKeyhole, Pencil, RotateCcw, CheckCircle2, Search } from "lucide-react";
+import { coaPdfFirm } from "../lib/coaPdfFirm";
 import { useMemo, useState } from "react";
 import { getFirmDisplayNameById } from "../lib/firmDisplay";
 import { useNavigate } from "react-router-dom";
@@ -27,6 +28,7 @@ export function CoaMaster() {
   const { user, activeFirm } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
   const [records, , loading, api] = useData<CoaRecord>("coa-records", []);
+  const [coaTemplatesForPdf] = useData<any>("coa-templates", []);
   const [firms] = useData<Firm>("firms", [], { firmScope: "all" });
   const [coaParameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
   const coaParameters = useMemo(() => mergeCoaParameters(coaParameterRecords), [coaParameterRecords]);
@@ -80,8 +82,9 @@ export function CoaMaster() {
 
   const issuer = (record: CoaRecord) => {
     // Owner, 30-Dec-2026: PDF firm = COA's own choice, else the template's "Firm Name (on COA)", else the job firm.
-    const pdfFirmId = String(record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || "");
-    const firm = firms.find((value) => value.id === (pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
+    const pdfPick = coaPdfFirm(record, coaTemplatesForPdf as any);
+    const pdfFirmId = pdfPick.id;
+    const firm = firms.find((value) => value.id === pdfFirmId) || firms.find((value) => value.firmName === (pdfPick.name || record.firmName));
     return { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
   };
 

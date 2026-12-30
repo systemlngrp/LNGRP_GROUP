@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { coaPdfFirm } from "../lib/coaPdfFirm";
 import { useData } from "../hooks/useData";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { useNavigate } from "react-router-dom";
@@ -115,6 +116,7 @@ export function InvoicesMaster() {
   const [showAllHistory, setShowAllHistory] = useState(false);
   const recent = showAllHistory ? "" : "?sinceDays=92";
   const [invoices, setInvoices] = useData<Invoice>("invoices", [], { endpointOverride: `/api/invoices${recent}`, storageKey: showAllHistory ? undefined : "invoices-recent" });
+  const [coaTemplatesForPdf] = useData<any>("coa-templates", []);
   const [settings] = useData<Setting>("settings", []);
   const [coaParameterRecords] = useData<CoaParameterRecord>("coa_parameters", [], { firmScope: "all" });
   const coaParameters = useMemo(() => mergeCoaParameters(coaParameterRecords), [coaParameterRecords]);
@@ -658,8 +660,9 @@ export function InvoicesMaster() {
       const blockers = coaPrintBlockers(record, coaParameters);
       if (blockers.labels.length) { skipped.push(`${record.coaNo} (${blockers.labels.slice(0, 4).join(", ")}${blockers.labels.length > 4 ? "…" : ""})`); return; }
       // Owner, 30-Dec-2026: PDF firm = COA's own choice, else the template's "Firm Name (on COA)", else the job firm.
-    const pdfFirmId = String(record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || "");
-      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
+    const pdfPick = coaPdfFirm(record, coaTemplatesForPdf as any);
+    const pdfFirmId = pdfPick.id;
+      const firm = (firms as Firm[]).find((value) => value.id === pdfFirmId) || (firms as Firm[]).find((value) => value.firmName === (pdfPick.name || record.firmName));
       htmls.push(buildCoaPrintHtml(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) }, { forPdf: true }));
     });
     return { htmls, skipped };
@@ -685,8 +688,9 @@ export function InvoicesMaster() {
       const blockers = coaPrintBlockers(record, coaParameters);
       if (blockers.labels.length) { notReady.push(`${record.coaNo} (${blockers.labels.slice(0, 4).join(", ")}${blockers.labels.length > 4 ? "…" : ""})`); continue; }
       // Owner, 30-Dec-2026: PDF firm = COA's own choice, else the template's "Firm Name (on COA)", else the job firm.
-    const pdfFirmId = String(record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || "");
-      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
+    const pdfPick = coaPdfFirm(record, coaTemplatesForPdf as any);
+    const pdfFirmId = pdfPick.id;
+      const firm = (firms as Firm[]).find((value) => value.id === pdfFirmId) || (firms as Firm[]).find((value) => value.firmName === (pdfPick.name || record.firmName));
       const issuerInfo = { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
       let opened = false;
       if (firstWindow && !firstWindow.closed && !(firstWindow as any).__coaShown) {
