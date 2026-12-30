@@ -209,6 +209,7 @@ const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   "/npd-app/inactive-items": ["/npd-app/npd-items", "/npd-app/incomplete-items"],
   "/orders/pending-cancel-approval": ["/orders/master", "/orders/pending-scheduling", "/orders/pending-qty-approval", "/orders/dashboard", "/orders/form"],
   "/truck/vehicle-docs": ["/truck/live-update", "/truck/dashboard", "/reports/truck-status"],
+  "/truck/driver-attendance": ["/truck/dashboard", "/reports/truck-status"],
   "/material-in/direct-service-master": ["/material-in/master", "/material-in/form", "/material-receipt/pending-mrr"],
   "/gate-entry/form": ["/gate-entry/master", "/gate-pass/pending-returnable"],
   "/gate-pass/form": ["/gate-pass/master"],

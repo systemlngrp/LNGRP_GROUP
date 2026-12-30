@@ -277,6 +277,7 @@ const PhysicalStockExcessReport = lazy(() => import("./pages/PhysicalStockVarian
 const PhysicalStockShortageReport = lazy(() => import("./pages/PhysicalStockVarianceReports").then((module) => ({ default: module.PhysicalStockShortageReport })));
 const TruckStatusUpdate = lazy(() => import("./pages/TruckStatusUpdate").then((module) => ({ default: module.TruckStatusUpdate })));
 const TruckDashboard = lazy(() => import("./pages/TruckDashboard").then((module) => ({ default: module.TruckDashboard })));
+const DriverAttendance = lazy(() => import("./pages/DriverAttendance").then((module) => ({ default: module.DriverAttendance })));
 const TruckLogs = lazy(() => import("./pages/TruckLogs").then((module) => ({ default: module.TruckLogs })));
 import { PublicDriverStatus } from "./pages/PublicDriverStatus";
 const PendingCancelApproval = lazy(() => import("./pages/PendingCancelApproval").then((module) => ({ default: module.PendingCancelApproval })));
@@ -361,6 +362,7 @@ export default function App() {
           <Route path="truck/live-update" element={<VehicleLiveUpdate />} />
           <Route path="truck/vehicle-docs" element={<VehicleDocs />} />
           <Route path="truck/logs" element={<TruckLogs />} />
+          <Route path="truck/driver-attendance" element={<DriverAttendance />} />
           
           {/* Masters */}
           <Route path="masters/item-groups" element={<ItemGroups />} />

@@ -386,6 +386,7 @@ const truckItems: NavItem[] = [
   { name: "Security Form", href: "/security-vehicle", icon: ClipboardList },
   { name: "Truck Dashboard", href: "/truck/dashboard", icon: FileText },
   { name: "Truck Logs", href: "/truck/logs", icon: FileText },
+  { name: "Driver Attendance", href: "/truck/driver-attendance", icon: FileText },
 ];
 const securityGatePassItems: NavItem[] = [
   { name: "Gate Pass Master", href: "/gate-pass/master", icon: Database },
