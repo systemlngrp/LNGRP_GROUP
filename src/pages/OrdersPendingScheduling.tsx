@@ -339,11 +339,16 @@ export function OrdersPendingScheduling() {
       // is on save), so the freed qty is scheduled on a new row instead of re-using the cancelled one.
       const existing = rowsFor(modalOrderId)
         .filter(r => !(usesOrderLevelCancel(orders.find(o => o.id === modalOrderId)) && Number((r as any).canceledQty || 0) > 0 && Number((r as any).canceledQty || 0) >= Number((r as any).qty || 0)))
-        .map(r => ({ ...r, qty: (r as any).qty != null ? String((r as any).qty) : '' }));
+        // Owner, 30-Dec-2026: a row shows its qty minus what was cancelled on it (10,000 − 2,050 = 7,950);
+        // the cancelled qty is added back when saved, so the stored record and cancel history stay the same.
+        .map(r => ({ ...r, qty: (r as any).qty != null ? String(Math.max(Number((r as any).qty) - Number((r as any).canceledQty || 0), 0)) : '' }));
       setModalRows(existing);
       setModalError(null);
     }
   }, [modalOpen, modalOrderId]);
+
+  /** Modal rows back to stored qty (shown qty + cancelled on that row). */
+  const toStoredRows = (rows: any[]) => rows.map((r) => ({ ...r, qty: (Number(r.qty) || 0) + Number(r.canceledQty || 0) }));
 
   const displayedTotalScheduled = (orderId: string | null) => {
     if (!orderId) return 0;
@@ -377,9 +382,8 @@ export function OrdersPendingScheduling() {
     if (field === 'qty') {
       // compute prospective total from modalRows
       const rows = modalRows.map(r => r.id === id ? { ...r, qty: value } : r);
-      const prospectiveTotal = rows.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
       if (value !== '' && (isNaN(Number(value)) || Number(value) < 0)) return;
-      if (prospectiveTotal > Number(order.qty || 0)) {
+      if (orderScheduleTotals(order, toStoredRows(rows)).yetToSchedule < -1e-9) {
         setModalError('Total scheduled would exceed order quantity. Reduce the value.');
         return;
       }
@@ -420,7 +424,7 @@ export function OrdersPendingScheduling() {
       }
 
       const total = rows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
-      const modalTotals = orderScheduleTotals(order, rows as any[]);
+      const modalTotals = orderScheduleTotals(order, toStoredRows(rows as any[]));
       if (modalTotals.yetToSchedule < -1e-9) {
         setModalError(modalTotals.orderCancelled ? `Total scheduled quantity exceeds order quantity (${formatQty(modalTotals.orderCancelled)} is cancelled from the order)` : 'Total scheduled quantity exceeds order quantity');
         return false;
@@ -447,7 +451,7 @@ export function OrdersPendingScheduling() {
             ...rest,
             firmId: order.firmId || rest.firmId || "",
             firmName: getFirmName(order, rest),
-            qty: Number(rest.qty),
+            qty: Number(rest.qty) + Number(rest.canceledQty || 0),
             producedQty: Number(rest.producedQty || 0),
             canceledQty: Number(rest.canceledQty || 0),
           };
@@ -638,7 +642,7 @@ export function OrdersPendingScheduling() {
         {modalOpen && modalOrderId && (() => {
           const modalOrder = orders.find((o) => o.id === modalOrderId);
           const totalOrderQty = Number(modalOrder?.qty ?? 0);
-          const modalTotals = orderScheduleTotals(modalOrder, modalRows as any[]);
+          const modalTotals = orderScheduleTotals(modalOrder, toStoredRows(modalRows as any[]));
           const scheduledQty = modalTotals.usedBySchedules;
           const yetTo = modalTotals.yetToSchedule;
           const closeModal = () => { setModalOpen(false); setModalOrderId(null); };
@@ -679,7 +683,7 @@ export function OrdersPendingScheduling() {
                     <div key={r.id} className="grid grid-cols-[28px_minmax(0,1fr)_minmax(0,1fr)_36px] items-center gap-2">
                       <span className="text-sm font-black text-slate-500">{idx + 1}</span>
                       <input type="date" min={today} value={r.scheduledDate} onChange={(e) => handleChangeRow(r.id, 'scheduledDate', e.target.value)} aria-label="Scheduled date" className="h-10 w-full min-w-0 rounded border-2 border-black px-2 text-sm font-semibold" />
-                      <input type="number" min={0} step="any" inputMode="decimal" value={(r as any).qty ?? ''} onChange={(e) => handleChangeRow(r.id, 'qty', e.target.value)} aria-label="Scheduled quantity" className="h-10 w-full min-w-0 rounded border-2 border-black px-2 text-right text-sm font-bold tabular-nums" />
+                      <div className="min-w-0"><input type="number" min={0} step="any" inputMode="decimal" value={(r as any).qty ?? ''} onChange={(e) => handleChangeRow(r.id, 'qty', e.target.value)} aria-label="Scheduled quantity" className="h-10 w-full min-w-0 rounded border-2 border-black px-2 text-right text-sm font-bold tabular-nums" />{Number((r as any).canceledQty || 0) > 0 ? <div className="mt-0.5 text-right text-[10px] font-bold text-red-700">{formatQty((Number((r as any).qty) || 0) + Number((r as any).canceledQty || 0))} − {formatQty((r as any).canceledQty)} cancelled</div> : null}</div>
                       <button type="button" onClick={() => handleDeleteRow(r.id)} aria-label="Delete schedule" title="Delete" className="inline-flex h-9 w-9 items-center justify-center rounded-md border-2 border-red-600 bg-white text-red-600 hover:bg-red-50">
                         <Trash2 size={15} />
                       </button>
