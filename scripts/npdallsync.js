@@ -7,6 +7,9 @@ import mysql from "mysql2/promise";
 
 const TABLES = ["npd", "php_item_master", "plate_item_master"];
 const BATCH = 300;
+// Owner, 30-Dec-2026: copy item details only — never stock. Any stock-type column is left out,
+// so stock kept in the second database is not overwritten.
+const STOCK_COL = /stock|opening|closing|balance|qty|quantity/i;
 
 const need = (name) => {
   const value = process.env[name];
@@ -42,10 +45,12 @@ try {
     const [dstCols] = await dst.query(`SHOW COLUMNS FROM ${q(table)}`);
     const have = new Set(dstCols.map((c) => c.Field));
     for (const col of srcCols) {
-      if (have.has(col.Field)) continue;
+      if (have.has(col.Field) || STOCK_COL.test(col.Field)) continue;
       await dst.query(`ALTER TABLE ${q(table)} ADD COLUMN ${q(col.Field)} ${col.Type} NULL`);
     }
-    const columns = srcCols.map((c) => c.Field);
+    const columns = srcCols.map((c) => c.Field).filter((c) => c === "id" || !STOCK_COL.test(c));
+    const skipped = srcCols.map((c) => c.Field).filter((c) => c !== "id" && STOCK_COL.test(c));
+    if (skipped.length) console.log(`[sync-db] ${table}: stock columns not copied: ${skipped.join(", ")}`);
 
     // 2. Upsert every row (these tables are small: a few thousand rows).
     const [rows] = await src.query(`SELECT * FROM ${q(table)}`);
