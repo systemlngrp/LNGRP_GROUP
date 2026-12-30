@@ -79,8 +79,9 @@ export function CoaMaster() {
   });
 
   const issuer = (record: CoaRecord) => {
-    const pdfFirmId = String(record.headerData?.pdfFirmId || "");
-    const firm = firms.find((value) => value.id === (pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+    // Owner, 30-Dec-2026: PDF firm = COA's own choice, else the template's "Firm Name (on COA)", else the job firm.
+    const pdfFirmId = String(record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || "");
+    const firm = firms.find((value) => value.id === (pdfFirmId || record.firmId)) || firms.find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
     return { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || activeFirm?.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
   };
 

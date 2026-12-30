@@ -657,8 +657,9 @@ export function InvoicesMaster() {
     }).forEach((record) => {
       const blockers = coaPrintBlockers(record, coaParameters);
       if (blockers.labels.length) { skipped.push(`${record.coaNo} (${blockers.labels.slice(0, 4).join(", ")}${blockers.labels.length > 4 ? "…" : ""})`); return; }
-      const pdfFirmId = String(record.headerData?.pdfFirmId || "");
-      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+      // Owner, 30-Dec-2026: PDF firm = COA's own choice, else the template's "Firm Name (on COA)", else the job firm.
+    const pdfFirmId = String(record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || "");
+      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
       htmls.push(buildCoaPrintHtml(record, { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) }, { forPdf: true }));
     });
     return { htmls, skipped };
@@ -683,8 +684,9 @@ export function InvoicesMaster() {
       // Same rule as COA Master's Print: Final prints as it is; a Draft must have no missing fields.
       const blockers = coaPrintBlockers(record, coaParameters);
       if (blockers.labels.length) { notReady.push(`${record.coaNo} (${blockers.labels.slice(0, 4).join(", ")}${blockers.labels.length > 4 ? "…" : ""})`); continue; }
-      const pdfFirmId = String(record.headerData?.pdfFirmId || "");
-      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || record.firmName));
+      // Owner, 30-Dec-2026: PDF firm = COA's own choice, else the template's "Firm Name (on COA)", else the job firm.
+    const pdfFirmId = String(record.headerData?.pdfFirmId || (record as any).templateSnapshot?.pdfFirmId || "");
+      const firm = (firms as Firm[]).find((value) => value.id === (pdfFirmId || record.firmId)) || (firms as Firm[]).find((value) => value.firmName === (record.headerData?.pdfFirmName || (record as any).templateSnapshot?.pdfFirmName || record.firmName));
       const issuerInfo = { name: firm?.firmName || record.headerData?.pdfFirmName || record.firmName || "", address: firm?.address || "", gst: firm?.gstDetails || "", logo: getOrganizationLogoUrl(settings[0]) };
       let opened = false;
       if (firstWindow && !firstWindow.closed && !(firstWindow as any).__coaShown) {
