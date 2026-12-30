@@ -1,11 +1,14 @@
 // Owner, 29-Dec-2026: copy NPD, PHP and Plate items from the ERP database (DB_*) to a second
 // database (DB2_*) on the same hosting. Run by a Hostinger cron job, e.g. every 5 minutes:
-//   node --env-file=<app .env> scripts/sync-db.js
-// One-way mirror: rows are added/updated in DB2, and rows removed from the ERP are removed from DB2.
+//   node --env-file=<app .env> scripts/npdallsync.js
 // Missing tables / columns are created in DB2 from the ERP's own table definitions.
 import mysql from "mysql2/promise";
+import { randomUUID } from "node:crypto";
 
+// Owner, 30-Dec-2026: the second database keeps its own ids (already in use there). Rows are
+// matched by ERP code; only item details are updated; new items get a new id; nothing is deleted.
 const TABLES = ["npd", "php_item_master", "plate_item_master"];
+const KEY = { npd: "erp", php_item_master: "erpItemCode", plate_item_master: "erpItemCode" };
 const BATCH = 300;
 // Owner, 30-Dec-2026: copy item details only — never stock. Any stock-type column is left out,
 // so stock kept in the second database is not overwritten.
@@ -48,28 +51,42 @@ try {
       if (have.has(col.Field) || STOCK_COL.test(col.Field)) continue;
       await dst.query(`ALTER TABLE ${q(table)} ADD COLUMN ${q(col.Field)} ${col.Type} NULL`);
     }
-    const columns = srcCols.map((c) => c.Field).filter((c) => c === "id" || !STOCK_COL.test(c));
+    const key = KEY[table];
+    const columns = srcCols.map((c) => c.Field).filter((c) => c !== "id" && !STOCK_COL.test(c));
     const skipped = srcCols.map((c) => c.Field).filter((c) => c !== "id" && STOCK_COL.test(c));
     if (skipped.length) console.log(`[sync-db] ${table}: stock columns not copied: ${skipped.join(", ")}`);
+    const idCol = dstCols.find((c) => c.Field === "id");
+    const autoId = /auto_increment/i.test(String(idCol?.Extra || ""));
 
-    // 2. Upsert every row (these tables are small: a few thousand rows).
-    const [rows] = await src.query(`SELECT * FROM ${q(table)}`);
-    const colSql = columns.map(q).join(", ");
-    const updateSql = columns.filter((c) => c !== "id").map((c) => `${q(c)} = VALUES(${q(c)})`).join(", ");
-    for (let i = 0; i < rows.length; i += BATCH) {
-      const chunk = rows.slice(i, i + BATCH);
-      const values = chunk.map((row) => columns.map((c) => row[c]));
-      await dst.query(`INSERT INTO ${q(table)} (${colSql}) VALUES ? ON DUPLICATE KEY UPDATE ${updateSql}`, [values]);
-    }
+    // 2. Source rows by ERP code (blank or repeated codes are skipped).
+    const [rows] = await src.query(`SELECT ${columns.map(q).join(", ")} FROM ${q(table)}`);
+    const norm = (v) => String(v ?? "").trim();
+    const count = new Map();
+    rows.forEach((r) => { const k = norm(r[key]); if (k) count.set(k, (count.get(k) || 0) + 1); });
+    const blank = rows.filter((r) => !norm(r[key])).length;
+    const dup = [...count].filter(([, n]) => n > 1).map(([k]) => k);
+    const good = rows.filter((r) => count.get(norm(r[key])) === 1);
 
-    // 3. Remove rows that no longer exist in the ERP.
-    const srcIds = new Set(rows.map((r) => String(r.id)));
-    const [dstIds] = await dst.query(`SELECT id FROM ${q(table)}`);
-    const gone = dstIds.map((r) => String(r.id)).filter((id) => !srcIds.has(id));
-    for (let i = 0; i < gone.length; i += BATCH) {
-      await dst.query(`DELETE FROM ${q(table)} WHERE id IN (?)`, [gone.slice(i, i + BATCH)]);
+    // 3. Existing ERP codes in DB2 keep their id: update details only. New codes: insert with a new id.
+    const [dstRows] = await dst.query(`SELECT ${q(key)} AS k FROM ${q(table)}`);
+    const have2 = new Set(dstRows.map((r) => norm(r.k)).filter(Boolean));
+    const upd = columns.filter((c) => c !== key);
+    let updated = 0, added = 0;
+    for (const row of good) {
+      const k = norm(row[key]);
+      if (have2.has(k)) {
+        if (upd.length) await dst.query(`UPDATE ${q(table)} SET ${upd.map((c) => `${q(c)} = ?`).join(", ")} WHERE TRIM(${q(key)}) = ?`, [...upd.map((c) => row[c]), k]);
+        updated++;
+      } else {
+        const cols = autoId ? columns : ["id", ...columns];
+        const vals = autoId ? columns.map((c) => row[c]) : [randomUUID(), ...columns.map((c) => row[c])];
+        await dst.query(`INSERT INTO ${q(table)} (${cols.map(q).join(", ")}) VALUES (?)`, [vals]);
+        added++;
+      }
     }
-    console.log(`[sync-db] ${table}: ${rows.length} rows copied, ${gone.length} removed`);
+    console.log(`[sync-db] ${table}: ${updated} updated, ${added} added` +
+      (blank ? `, ${blank} skipped (no ERP code)` : "") + (dup.length ? `, skipped repeated ERP codes: ${dup.slice(0, 20).join(", ")}` : ""));
+
   }
   console.log(`[sync-db] done in ${Math.round((Date.now() - started) / 1000)} s`);
 } catch (error) {
