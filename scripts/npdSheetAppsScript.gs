@@ -1,7 +1,7 @@
 // LNGRP ERP → NPD sheet sync (Owner, 31-Dec-2026). Pulls PHP / Plate items (and fills new columns of
 // NPD and Companies) from system.lngrp.in. Rules: match by ERP, never change a sheet ID, new ERP = new
 // row with a new unique ID, add missing columns, never touch formulas, never blank a filled cell.
-// Run lngrpErpSync() once by hand (to allow access), then lngrpInstallTrigger() to run it every 30 minutes.
+// Run lngrpErpSync() once by hand (to allow access), then lngrpInstallTrigger() to run it every 5 minutes.
 const LNGRP_API = 'https://system.lngrp.in/api/sheet-export?table=';
 const LNGRP_SKIP = /^(id|syncsource|syncstatus|synchash|syncerror|syncedat|lastsyncedat|sheetrow.*|sheetrownumber|updatedby|updatetimestamp|npdupdatetimestamp|tallytimestamp)$/i;
 const LNGRP_STOCK = /^(opening|openingqty|receipt|production|productionoutputqty|invoiced|balance|closing|stock.*|.*stock)$/i;
@@ -129,6 +129,6 @@ function lngrpSyncTab_(sh, db, cfg) {
 
 function lngrpInstallTrigger() {
   ScriptApp.getProjectTriggers().filter((t) => t.getHandlerFunction() === 'lngrpErpSync').forEach((t) => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('lngrpErpSync').timeBased().everyMinutes(30).create();
-  return 'Runs every 30 minutes';
+  ScriptApp.newTrigger('lngrpErpSync').timeBased().everyMinutes(5).create();
+  return 'Runs every 5 minutes';
 }
