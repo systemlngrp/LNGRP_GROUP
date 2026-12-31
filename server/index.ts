@@ -3428,7 +3428,22 @@ app.get("/api/sheet-export", async (req, res) => {
     const [adminRows] = await db.query("SELECT id FROM `users` WHERE LOWER(TRIM(email)) = ? AND role = 'Admin' AND COALESCE(status, 'Active') = 'Active' LIMIT 1", [email]);
     if (!(adminRows as any[])[0]) return res.status(403).json({ error: "This Google account is not an Admin user in the ERP" });
     const [rows, fields] = await db.query(`SELECT * FROM \`${table}\``);
-    return res.json({ table, columns: (fields as any[]).map((f) => f.name), rows });
+    const columns = (fields as any[]).map((f) => f.name);
+    // Owner, 31-Dec-2026: Spec Card / Artwork links and Nick Name saved in the app live in npd_app_overlay;
+    // lay them over the NPD rows so the sheet gets them too.
+    if (table === "npd") {
+      await ensureNpdOverlay(db);
+      const [ov] = await db.query("SELECT refKey, field, value FROM `npd_app_overlay` WHERE kind = 'NPD'");
+      const byErp = new Map<string, Record<string, string>>();
+      for (const o of ov as any[]) { const k = String(o.refKey || "").trim(); if (!byErp.has(k)) byErp.set(k, {}); byErp.get(k)![String(o.field)] = String(o.value ?? ""); }
+      for (const row of rows as any[]) {
+        const extra = byErp.get(String(row.erp || "").trim());
+        if (!extra) continue;
+        for (const [f, v] of Object.entries(extra)) if (String(v).trim()) row[f] = v;
+      }
+      for (const f of ["url", "artworkUpload", "nickName"]) if (!columns.includes(f)) columns.push(f);
+    }
+    return res.json({ table, columns, rows });
   } catch (error) {
     return res.status(500).json({ error: (error as Error).message });
   }
