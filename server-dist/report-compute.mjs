@@ -3038,7 +3038,13 @@ function buildTraceabilityRecord(production, input) {
       saleValue: firstValue(invoiceLine?.amount, order?.orderAmount),
       vehicleNo: firstText(latestSlip?.truckNo, truck?.truckNo),
       driverName: firstText(trip?.driverName, truck?.driverName),
-      driverNo: firstText(trip?.driverMobile, trip ? "" : truck?.mobileNo, truck?.mobileNo)
+      // Owner, 31-Dec-2026: Driver No. = phone number of the driver's user (by user id, else by name).
+      driverNo: firstText(
+        rows(input.driverPhones).find((u) => trip?.driverUserId && key4(u.id) === key4(trip.driverUserId))?.mobile,
+        rows(input.driverPhones).find((u) => key4(u.name) && key4(u.name) === key4(firstText(trip?.driverName, truck?.driverName)))?.mobile,
+        trip?.driverMobile,
+        truck?.mobileNo
+      )
     },
     timeChart: {
       plannedForProduction: dateText(plannedDate),
@@ -4745,9 +4751,10 @@ REPORT_DEFINITIONS["traceability-record"] = {
     { key: "materials", entity: "materials", scope: "all" },
     { key: "materialIssueReelLines", entity: "material_issue_reel_lines", scope: "all" },
     { key: "materialReturnReelLines", entity: "material_return_reel_lines", scope: "all" },
-    { key: "driverAssignments", entity: "truck_driver_assignments", scope: "all" }
+    { key: "driverAssignments", entity: "truck_driver_assignments", scope: "all" },
+    { key: "users", entity: "users", scope: "all" }
   ],
-  compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...lists, items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || ""))
+  compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...lists, users: void 0, driverPhones: (lists.users || []).map((u) => ({ id: String(u.id || ""), name: String(u.name || ""), mobile: String(u.mobile || "") })), items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || ""))
 };
 REPORT_DEFINITIONS["wa-production-plan"] = {
   permission: "/production/plan",
