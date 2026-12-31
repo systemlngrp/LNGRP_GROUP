@@ -27993,7 +27993,10 @@ entities.forEach(entity => {
                         }
                     }
                 }
-                if (isExistingRecordUpdate && !canManageMasterRecords(user) && !(req.method === "POST" && canUpdateProductionRecord(user, entity))) {
+                // Owner, 31-Dec-2026: NPD Managers (e.g. "Asst. NPD Manager") also edit existing NPD / PHP / Plate items.
+                const npdManagerEdit = ["npd", "php_item_master", "plate_item_master"].includes(entity) && req.method === "POST"
+                    && /npd\s*manager/i.test(String(user.designation || ""));
+                if (isExistingRecordUpdate && !npdManagerEdit && !canManageMasterRecords(user) && !(req.method === "POST" && canUpdateProductionRecord(user, entity))) {
                     return res.status(403).json({ error: "Forbidden" });
                 }
             }
