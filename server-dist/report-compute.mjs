@@ -1270,6 +1270,47 @@ function computeConversionCostMonthWise(lists, fy) {
   return { rows: rows2, fyOptions };
 }
 
+// src/lib/reports/conversionCostSummary.ts
+var isReel = (material) => String(material?.type || "").trim().toLowerCase() === "reel";
+function computeConversionCostSummary(lists, fy) {
+  const { materialIssues, issueLines, materials, materialIn, fixedExpenses, productions, issueReelLines, returnReelLines } = lists;
+  const issueMap = new Map(materialIssues.map((issue) => [issue.id, issue]));
+  const materialMap = new Map(materials.map((material) => [material.id, material]));
+  const productionMap = new Map(productions.map((production) => [production.id, production]));
+  const monthOf = (date) => date ? new Date(date).getMonth() + 1 : 0;
+  const add = (map, month, value) => map.set(month, (map.get(month) || 0) + value);
+  const issuesByMonth = /* @__PURE__ */ new Map();
+  issueLines.forEach((line) => {
+    const issue = issueMap.get(line.materialIssueId);
+    if (!issue || getFinancialYearFromDate(issue.date) !== fy) return;
+    if (issue.status === "Cancelled" || issue.cancelTimestamp) return;
+    if (isReel(materialMap.get(line.materialId))) return;
+    const saved = Number(line.amount || 0);
+    const qty = Number(line.qty || 0);
+    const amount = saved > 0 ? saved : Number(line.rate || 0) > 0 ? qty * Number(line.rate) : resolveMaterialIssueRate(line.materialId, materials, materialIn, qty).amount;
+    add(issuesByMonth, monthOf(issue.date), amount);
+  });
+  const paperKgByMonth = /* @__PURE__ */ new Map();
+  const addPaper = (lines, sign) => lines.forEach((line) => {
+    const production = productionMap.get(line.productionId);
+    if (!production || production.status === "Cancelled" || production.cancelTimestamp) return;
+    if (getFinancialYearFromDate(production.date) !== fy) return;
+    add(paperKgByMonth, monthOf(production.date), sign * Number(line.weightKg || 0));
+  });
+  addPaper(issueReelLines, 1);
+  addPaper(returnReelLines, -1);
+  const expenses = fixedExpenses.map((record) => ({ ...record, lines: normalizeExpenseLines(record.lines) }));
+  const rows2 = FY_MONTHS.map((month) => {
+    const materialIssueCost = issuesByMonth.get(month.value) || 0;
+    const expense = expenses.filter((r) => r.fy === fy && Number(r.month) === month.value).reduce((s5, r) => s5 + Number(r.totalAmount || 0), 0);
+    const total = materialIssueCost + expense;
+    const paperUsedKg = paperKgByMonth.get(month.value) || 0;
+    return { month: month.label, monthValue: month.value, materialIssues: round25(materialIssueCost), expenses: round25(expense), totalConversion: round25(total), paperUsedKg: round25(paperUsedKg), costPerKg: paperUsedKg > 0 ? round25(total / paperUsedKg) : 0 };
+  });
+  const fyOptions = getFinancialYearOptions([...materialIssues.map((i) => getFinancialYearFromDate(i.date)).filter(Boolean), ...expenses.map((r) => r.fy)]);
+  return { rows: rows2, fyOptions };
+}
+
 // src/lib/wastageCalculations.ts
 var nonNegative = (value) => {
   const numberValue3 = Number(value || 0);
@@ -4545,6 +4586,20 @@ REPORT_DEFINITIONS["jobwise-reel-consumption"] = {
     { key: "returnReelLines", entity: "material_return_reel_lines", scope: "firm" }
   ],
   compute: (lists) => computeJobwiseReelConsumptionRows(lists)
+};
+REPORT_DEFINITIONS["conversion-cost-summary"] = {
+  permission: "/reports/conversion-cost|/reports/conversion-cost-month-wise|/reports/conversion-cost-details",
+  lists: [
+    { key: "materialIssues", entity: "material_issues", scope: "firm" },
+    { key: "issueLines", entity: "material_issue_lines", scope: "firm" },
+    { key: "materials", entity: "materials", scope: "firm" },
+    { key: "materialIn", entity: "material_in", scope: "firm" },
+    { key: "fixedExpenses", entity: "fixed_monthly_expenses", scope: "firm" },
+    { key: "productions", entity: "productions", scope: "firm" },
+    { key: "issueReelLines", entity: "material_issue_reel_lines", scope: "firm" },
+    { key: "returnReelLines", entity: "material_return_reel_lines", scope: "firm" }
+  ],
+  compute: (lists, params) => computeConversionCostSummary(lists, String(params.fy || ""))
 };
 REPORT_DEFINITIONS["conversion-cost-month-wise"] = {
   permission: "/reports/conversion-cost-month-wise",
