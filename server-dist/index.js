@@ -3749,7 +3749,7 @@ async function viviRefreshMs() { const m = Number(await getAppSecret("VIVI_TRACK
 const viviLoop = async () => { await runViviTrackSync(); setTimeout(() => { void viviLoop(); }, await viviRefreshMs()); };
 setTimeout(() => { void viviLoop(); }, 2 * 60 * 1000);
 // Owner, 31-Dec-2026: the NPD Google Sheet's Apps Script pulls PHP / Plate / NPD / Companies rows from here.
-// No shared secret: the script sends its Google identity token; only the allowed Google accounts get data.
+// No shared secret: the script sends its Google token; only a Google account that is an ERP Admin user gets data.
 const SHEET_EXPORT_TABLES = { php: "php_item_master", plate: "plate_item_master", npd: "npd", companies: "companies" };
 const sheetExportTokenCache = new Map();
 app.get("/api/sheet-export", async (req, res) => {
@@ -3765,19 +3765,23 @@ app.get("/api/sheet-export", async (req, res) => {
         if (cached && cached.until > Date.now())
             email = cached.email;
         else {
-            const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
+            // Apps Script sends ScriptApp.getOAuthToken() (an access token with the email scope); an ID token also works.
+            const isJwt = token.split(".").length === 3;
+            const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?${isJwt ? "id_token" : "access_token"}=${encodeURIComponent(token)}`);
             const info = await r.json().catch(() => ({}));
-            if (!r.ok || !["accounts.google.com", "https://accounts.google.com"].includes(String(info.iss)) || String(info.email_verified) !== "true")
+            if (!r.ok || String(info.email_verified) !== "true" || !info.email || (isJwt && !["accounts.google.com", "https://accounts.google.com"].includes(String(info.iss))))
                 return res.status(401).json({ error: "Invalid Google token" });
             email = String(info.email || "").toLowerCase();
-            sheetExportTokenCache.set(token, { email, until: Math.min(Number(info.exp || 0) * 1000, Date.now() + 30 * 60000) });
+            const expMs = info.exp ? Number(info.exp) * 1000 : Date.now() + Number(info.expires_in || 0) * 1000;
+            sheetExportTokenCache.set(token, { email, until: Math.min(expMs, Date.now() + 30 * 60000) });
         }
-        const allowed = String((await getAppSecret("SHEET_EXPORT_EMAILS")) || process.env.SHEET_EXPORT_EMAILS || "bizskill17@gmail.com").toLowerCase().split(/[\s,;]+/).filter(Boolean);
-        if (!allowed.includes(email))
-            return res.status(403).json({ error: `${email} is not allowed` });
+        // Allowed: an Active ERP user with this Google email whose role is Admin.
         const db = await getPool();
         if (!db)
             return res.status(503).json({ error: "Database unavailable" });
+        const [adminRows] = await db.query("SELECT id FROM `users` WHERE LOWER(TRIM(email)) = ? AND role = 'Admin' AND COALESCE(status, 'Active') = 'Active' LIMIT 1", [email]);
+        if (!adminRows[0])
+            return res.status(403).json({ error: "This Google account is not an Admin user in the ERP" });
         const [rows, fields] = await db.query(`SELECT * FROM \`${table}\``);
         return res.json({ table, columns: fields.map((f) => f.name), rows });
     }
