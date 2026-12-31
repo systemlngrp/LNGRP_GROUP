@@ -3750,6 +3750,7 @@ async function runViviTrackSync() {
 async function viviRefreshMs() { const m = Number(await getAppSecret("VIVI_TRACK_REFRESH_MIN").catch(() => "")); return (m >= 5 && m <= 240 ? m : 10) * 60 * 1000; }
 const viviLoop = async () => { await runViviTrackSync(); setTimeout(() => { void viviLoop(); }, await viviRefreshMs()); };
 setTimeout(() => { void viviLoop(); }, 2 * 60 * 1000);
+setTimeout(() => { void getPool().then((db) => (db ? ensureDriverAssignments(db) : null)).catch(() => undefined); }, 60 * 1000);
 // Owner, 31-Dec-2026: one-time clean-up — blank 9001–9004 on all NPD, PHP and Plate items (Admin only).
 app.post("/api/admin/clear-item-9001", requireAuth, async (req, res) => {
     const user = await getRequestUser(req);
@@ -7757,8 +7758,21 @@ function applyAuditFields(record, user, fallback = DEFAULT_SYSTEM_AUDIT_USER) {
 }
 // Owner, 22-Dec-2026: security guard assigns a driver to a truck going out = start of a trip;
 // the trip ends when that truck next becomes EMPTY.
+let driverMobileReady = false;
 async function ensureDriverAssignments(db) {
     await db.query("CREATE TABLE IF NOT EXISTS `truck_driver_assignments` (`id` VARCHAR(36) PRIMARY KEY, `truckId` VARCHAR(36), `truckNo` VARCHAR(100), `driverUserId` VARCHAR(36), `driverName` VARCHAR(255), `assignedBy` VARCHAR(255), `assignedAt` VARCHAR(40), `endedAt` VARCHAR(40) NULL, `endedBy` VARCHAR(255) NULL, KEY `idx_tda_truck` (`truckId`), KEY `idx_tda_at` (`assignedAt`))");
+    // Owner, 31-Dec-2026: driver mobile kept on the trip (Traceability shows it); filled from Users once.
+    if (!driverMobileReady) {
+        try {
+            await db.query("ALTER TABLE `truck_driver_assignments` ADD COLUMN `driverMobile` VARCHAR(40) NULL");
+        }
+        catch { /* exists */ }
+        try {
+            await db.query("UPDATE `truck_driver_assignments` a JOIN `users` u ON u.id = a.driverUserId SET a.driverMobile = u.mobile WHERE COALESCE(a.driverMobile, '') = '' AND COALESCE(u.mobile, '') <> ''");
+        }
+        catch { /* optional */ }
+        driverMobileReady = true;
+    }
 }
 async function applyTruckStatusUpdate(db, input) {
     const truckId = String(input.truckId || "").trim();
@@ -19673,7 +19687,7 @@ app.post("/api/public/truck-status", async (req, res) => {
             const driverUserId = String(req.body?.driverUserId || "").trim();
             if (!driverUserId)
                 return res.status(400).json({ error: "Select the driver for this trip." });
-            const [du] = await db.query("SELECT id, name, userId FROM `users` WHERE id = ? AND LOWER(TRIM(COALESCE(designation, ''))) = 'driver' LIMIT 1", [driverUserId]);
+            const [du] = await db.query("SELECT id, name, userId, mobile FROM `users` WHERE id = ? AND LOWER(TRIM(COALESCE(designation, ''))) = 'driver' LIMIT 1", [driverUserId]);
             const drv = du[0];
             if (!drv)
                 return res.status(400).json({ error: "Driver not found." });
@@ -19687,7 +19701,7 @@ app.post("/api/public/truck-status", async (req, res) => {
                 await db.query("UPDATE `truck_driver_assignments` SET endedAt = ?, endedBy = ? WHERE truckId = ? AND endedAt IS NULL", [now, guard ? `Security: ${guard} (reassigned)` : "Security (reassigned)", truckId]);
             const [tr] = await db.query("SELECT truckNo FROM `trucks` WHERE id = ? LIMIT 1", [truckId]);
             assignedDriver = String(drv.name || drv.userId || "");
-            await db.query("INSERT INTO `truck_driver_assignments` (id, truckId, truckNo, driverUserId, driverName, assignedBy, assignedAt) VALUES (?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), truckId, String(tr[0]?.truckNo || ""), String(drv.id), assignedDriver, guard ? `Security: ${guard}` : "Security", now]);
+            await db.query("INSERT INTO `truck_driver_assignments` (id, truckId, truckNo, driverUserId, driverName, driverMobile, assignedBy, assignedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [crypto.randomUUID(), truckId, String(tr[0]?.truckNo || ""), String(drv.id), assignedDriver, String(drv.mobile || ""), guard ? `Security: ${guard}` : "Security", now]);
             await db.query("UPDATE `trucks` SET driverName = ? WHERE id = ?", [assignedDriver, truckId]);
         }
         const result = await applyTruckStatusUpdate(db, isSecurity ? {

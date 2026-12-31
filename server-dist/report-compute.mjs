@@ -2901,6 +2901,11 @@ function buildTraceabilityRecord(production, input) {
   const invoice = rows(input.invoices).find((candidate) => key4(candidate.id) === key4(latestSlip?.invoiceId));
   const invoiceLine = rows(input.invoiceLineItems).find((line) => key4(line.invoiceId) === key4(invoice?.id) && (key4(line.npdId) === key4(production.npdId) || key4(line.itemId) === key4(production.itemId)));
   const truck = rows(input.trucks).find((candidate) => key4(candidate.id) === key4(latestSlip?.truckId));
+  const dispatchAt = text5(latestSlip?.updateTimestamp || latestSlip?.date || invoice?.date);
+  const vehicleKey = (v) => text5(v).replace(/[^a-z0-9]/gi, "").toUpperCase();
+  const tripsOfTruck = rows(input.driverAssignments).filter((t) => latestSlip?.truckId && key4(t.truckId) === key4(latestSlip.truckId) || vehicleKey(t.truckNo) && vehicleKey(t.truckNo) === vehicleKey(latestSlip?.truckNo || truck?.truckNo));
+  const dayOf = (v) => text5(v).slice(0, 10);
+  const trip = tripsOfTruck.filter((t) => text5(t.assignedAt) && (!dispatchAt || dayOf(t.assignedAt) <= dayOf(dispatchAt)) && (!t.endedAt || !dispatchAt || dayOf(t.endedAt) >= dayOf(dispatchAt))).sort((a, b) => text5(b.assignedAt).localeCompare(text5(a.assignedAt)))[0] || tripsOfTruck.filter((t) => dispatchAt && dayOf(t.assignedAt) >= dayOf(dispatchAt)).sort((a, b) => text5(a.assignedAt).localeCompare(text5(b.assignedAt)))[0];
   const complaintLots = rows(input.complaints).filter((complaint) => key4(complaint.erpCode) === key4(erpCode) && sameJob(complaint.lotNo, jobNo)).map((complaint) => text5(complaint.lotNo));
   const lotNumbers = [...new Set([text5(inspection?.lotNo), text5(printing?.lotNoPrinted), ...complaintLots].filter(Boolean))];
   const planQuantity = resolvePlanQuantity(production.plannedQty, production.qty, board?.planQty, printing?.planQty, inspection?.plannedQty, plans.reduce((sum, plan) => sum + Number(plan.plannedQty || 0), 0));
@@ -3012,8 +3017,17 @@ function buildTraceabilityRecord(production, input) {
       remarks: firstText(inspection?.remarks, board?.boardlineRemarks, printing?.column40, latestQcUpdate?.remarks, latestComplaint?.issueDetails),
       frontPhoto: photoPath(inspection?.frontPhoto),
       backPhoto: photoPath(inspection?.backPhoto),
+      photos: [["Front", inspection?.frontPhoto], ["Back", inspection?.backPhoto], ["Length", inspection?.lengthPhoto], ["Width", inspection?.widthPhoto], ["Height", inspection?.heightPhoto]].map(([label, p]) => ({ label, path: photoPath(p) })).filter((x) => x.path),
       qcInspector: firstText(inspection?.qcPerson),
       result: firstText(inspection?.result)
+    },
+    warnings: {
+      boardline: [...new Set([board?.systemAutoCorrection1, board?.systemAutoCorrection2, board?.systemAutoCorrection3, board?.systemAutoCorrection4, board?.systemAutoCorrection5, board?.csCheckWarning, board?.bgsmWarning, board?.previousCustomerComplaintWarning].map(text5).filter(Boolean))],
+      printing: [...new Set([printing?.systemAutoCorrection1, printing?.systemAutoCorrection2, printing?.systemAutoCorrection3, printing?.previousCustomerComplaintWarning].map(text5).filter(Boolean))],
+      pdi: [
+        ...[["Artwork check", inspection?.printingArtworkCheck], ["Printing colour check", inspection?.printingColorCheck], ["Box squaring check", inspection?.boxSquaringCheck], ["Flap gap check", inspection?.flapGapCheck], ["Joint pasting / delamination check", inspection?.jointPastingDelaminationCheck]].filter(([, v]) => text5(v) && !/^ok$/i.test(text5(v))).map(([label, v]) => `${label}: ${text5(v)}`),
+        .../fail/i.test(text5(inspection?.result)) ? [`PDI result: ${text5(inspection?.result)}`] : []
+      ]
     },
     dispatch: {
       plannedQuantity: firstValue(latestPlan?.plannedQty, planQuantity),
@@ -3023,8 +3037,8 @@ function buildTraceabilityRecord(production, input) {
       rate: firstValue(invoiceLine?.rate, production.rate, order?.rate),
       saleValue: firstValue(invoiceLine?.amount, order?.orderAmount),
       vehicleNo: firstText(latestSlip?.truckNo, truck?.truckNo),
-      driverName: firstText(truck?.driverName),
-      driverNo: firstText(truck?.mobileNo)
+      driverName: firstText(trip?.driverName, truck?.driverName),
+      driverNo: firstText(trip?.driverMobile, trip ? "" : truck?.mobileNo, truck?.mobileNo)
     },
     timeChart: {
       plannedForProduction: dateText(plannedDate),
@@ -4730,7 +4744,8 @@ REPORT_DEFINITIONS["traceability-record"] = {
     { key: "complaints", entity: "quality_complaints", scope: "all" },
     { key: "materials", entity: "materials", scope: "all" },
     { key: "materialIssueReelLines", entity: "material_issue_reel_lines", scope: "all" },
-    { key: "materialReturnReelLines", entity: "material_return_reel_lines", scope: "all" }
+    { key: "materialReturnReelLines", entity: "material_return_reel_lines", scope: "all" },
+    { key: "driverAssignments", entity: "truck_driver_assignments", scope: "all" }
   ],
   compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...lists, items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || ""))
 };
