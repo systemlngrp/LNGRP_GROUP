@@ -278,6 +278,7 @@ const PhysicalStockShortageReport = lazy(() => import("./pages/PhysicalStockVari
 const TruckStatusUpdate = lazy(() => import("./pages/TruckStatusUpdate").then((module) => ({ default: module.TruckStatusUpdate })));
 const TruckDashboard = lazy(() => import("./pages/TruckDashboard").then((module) => ({ default: module.TruckDashboard })));
 const DriverAttendance = lazy(() => import("./pages/DriverAttendance").then((module) => ({ default: module.DriverAttendance })));
+const OtherMaterialStock = lazy(() => import("./pages/OtherMaterialStock").then((module) => ({ default: module.OtherMaterialStock })));
 const TruckLogs = lazy(() => import("./pages/TruckLogs").then((module) => ({ default: module.TruckLogs })));
 import { PublicDriverStatus } from "./pages/PublicDriverStatus";
 const PendingCancelApproval = lazy(() => import("./pages/PendingCancelApproval").then((module) => ({ default: module.PendingCancelApproval })));
@@ -653,6 +654,7 @@ export default function App() {
           <Route path="reports/fg-stock" element={<FGStockReport />} />
           <Route path="reports/wastage-sold" element={<WastageSoldReport />} />
           <Route path="reports/live-stock" element={<LiveStockReport />} />
+          <Route path="reports/other-material-stock" element={<OtherMaterialStock />} />
           <Route path="reports/live-stock/job-wise" element={<JobwiseFgStock />} />
           <Route path="reports/job-wise-tracker" element={<JobWiseTracker />} />
           <Route path="store/rapc-ranges" element={<RapcRangeMaster />} />
