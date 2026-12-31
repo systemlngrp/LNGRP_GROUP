@@ -1310,10 +1310,12 @@ function setAuthCookie(res: express.Response, token: string) {
 }
 
 function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction) {
+  // Owner, 31-Dec-2026: an empty or expired Bearer token (old token left in the browser) falls back to the
+  // login cookie instead of failing with "Unauthorized" while the rest of the app still works.
   const auth = String(req.headers.authorization || "");
-  const token = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : decodeURIComponent(getCookieValue(req, AUTH_COOKIE_NAME));
-  if (!token) return res.status(401).json({ error: "Unauthorized" });
-  const payload = verifyToken(token);
+  const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+  const cookie = decodeURIComponent(getCookieValue(req, AUTH_COOKIE_NAME));
+  const payload = (bearer ? verifyToken(bearer) : null) || (cookie ? verifyToken(cookie) : null);
   if (!payload) return res.status(401).json({ error: "Unauthorized" });
   const uid = String((payload as any).uid || "");
   if (!uid) return res.status(401).json({ error: "Unauthorized" });
@@ -8148,10 +8150,9 @@ async function getRequestUser(req: express.Request): Promise<AuthUser | null> {
   let id = String((req as any).authUserId || "").trim();
   if (!id) {
     const auth = String(req.headers.authorization || "");
-    const rawToken = auth.toLowerCase().startsWith("bearer ")
-      ? auth.slice(7).trim()
-      : decodeURIComponent(getCookieValue(req, AUTH_COOKIE_NAME));
-    const payload = rawToken ? verifyToken(rawToken) : null;
+    const bearer = auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+    const cookie = decodeURIComponent(getCookieValue(req, AUTH_COOKIE_NAME));
+    const payload = (bearer ? verifyToken(bearer) : null) || (cookie ? verifyToken(cookie) : null);
     id = String((payload as any)?.uid || "").trim();
     if (id) (req as any).authUserId = id;
   }
