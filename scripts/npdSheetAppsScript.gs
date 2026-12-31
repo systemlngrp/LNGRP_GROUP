@@ -13,12 +13,13 @@ const LNGRP_TABS = [
 ];
 
 function lngrpErpSync() {
-  const ss = SpreadsheetApp.getActive();
+  const ss = SpreadsheetApp.openById('11t8tbmpCv_YsWKKQ1iedj2XBpJJUdpeLY5_-lce3g0I');
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return;
   const log = [];
   try {
-    const token = ScriptApp.getIdentityToken();
+    Session.getActiveUser().getEmail(); // asks for the email permission the ERP checks
+    const token = ScriptApp.getOAuthToken();
     for (const cfg of LNGRP_TABS) {
       const sh = ss.getSheetByName(cfg.tab);
       if (!sh) { log.push(cfg.tab + ': tab not found'); continue; }

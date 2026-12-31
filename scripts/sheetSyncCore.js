@@ -11,9 +11,9 @@
 //   empty database value over a filled sheet cell.
 import { randomBytes } from "node:crypto";
 
-export const SKIP_DB_COLUMNS = /^(id|syncsource|syncstatus|synchash|syncerror|syncedat|lastsyncedat|sheetrow.*|sheetrownumber)$/i;
+export const SKIP_DB_COLUMNS = /^(id|syncsource|syncstatus|synchash|syncerror|syncedat|lastsyncedat|sheetrow.*|sheetrownumber|updatedby|updatetimestamp|npdupdatetimestamp|tallytimestamp)$/i;
 // Stock figures are not copied to the sheet (item details only).
-export const STOCK_DB_COLUMNS = /^(opening|receipt|production|invoiced|balance|closing|stock.*|.*stock)$/i;
+export const STOCK_DB_COLUMNS = /^(opening|openingqty|receipt|production|productionoutputqty|invoiced|balance|closing|stock.*|.*stock)$/i;
 
 const str = (v) => (v === null || v === undefined ? "" : String(v)).trim();
 const numLike = /^-?\d+(\.\d+)?$/;
