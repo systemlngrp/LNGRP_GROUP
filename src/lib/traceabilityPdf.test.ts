@@ -26,3 +26,10 @@ test("returns no slices for invalid canvas dimensions", () => {
   assert.deepEqual(calculateTraceabilityPdfSlices(0, 100, 285, 198), []);
   assert.deepEqual(calculateTraceabilityPdfSlices(2000, 0, 285, 198), []);
 });
+
+test("page ends at the last allowed break that fits (a block is not cut)", () => {
+  // page holds 1389 px; breaks at 600 and 1300 and 1500: first page ends at 1300, not 1389
+  const slices = calculateTraceabilityPdfSlices(2000, 2600, 285, 198, [600, 1300, 1500]);
+  assert.equal(slices[0].sourceHeight, 1300);
+  assert.equal(slices[1].sourceY, 1300);
+});

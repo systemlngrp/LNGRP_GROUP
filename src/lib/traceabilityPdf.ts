@@ -22,14 +22,22 @@ export function calculateTraceabilityPdfSlices(
   canvasHeight: number,
   pageWidthMm: number,
   pageHeightMm: number,
+  /** Owner, 31-Dec-2026: allowed page-break positions (canvas px). A page ends at the last one that
+   * fits, so a table block is never cut; with none fitting, the page is cut at its full height. */
+  breakPoints: number[] = [],
 ): TraceabilityPdfSlice[] {
   if (!Number.isFinite(canvasWidth) || !Number.isFinite(canvasHeight) || canvasWidth <= 0 || canvasHeight <= 0) return [];
   if (!Number.isFinite(pageWidthMm) || !Number.isFinite(pageHeightMm) || pageWidthMm <= 0 || pageHeightMm <= 0) return [];
 
   const sourcePageHeight = Math.max(1, Math.floor((canvasWidth * pageHeightMm) / pageWidthMm));
   const slices: TraceabilityPdfSlice[] = [];
+  const breaks = Array.from(new Set(breakPoints.map((y) => Math.round(y)))).filter((y) => y > 0 && y < canvasHeight).sort((a, b) => a - b);
   for (let sourceY = 0; sourceY < canvasHeight;) {
-    const sourceHeight = Math.min(sourcePageHeight, canvasHeight - sourceY);
+    let sourceHeight = Math.min(sourcePageHeight, canvasHeight - sourceY);
+    if (sourceY + sourceHeight < canvasHeight) {
+      const fit = breaks.filter((y) => y > sourceY + sourcePageHeight * 0.25 && y <= sourceY + sourcePageHeight).pop();
+      if (fit) sourceHeight = fit - sourceY;
+    }
     if (sourceHeight <= 0) break;
     slices.push({ sourceY, sourceHeight });
     sourceY += sourceHeight;
@@ -136,7 +144,18 @@ export async function downloadTraceabilityPdf(element: HTMLElement, jobNo: strin
     const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
     const pageWidth = pdf.internal.pageSize.getWidth() - (PDF_MARGIN_MM * 2);
     const pageHeight = pdf.internal.pageSize.getHeight() - (PDF_MARGIN_MM * 2);
-    const slices = calculateTraceabilityPdfSlices(canvas.width, canvas.height, pageWidth, pageHeight);
+    // Break only before a section, or before a label row that is not the first row of its section
+    // (a section title stays with its first row, a label row with its value row).
+    const scale = canvas.height / renderHeight;
+    const top0 = clone.getBoundingClientRect().top;
+    const breakPoints: number[] = [];
+    clone.querySelectorAll<HTMLElement>(".traceability-section").forEach((section) => {
+      breakPoints.push((section.getBoundingClientRect().top - top0) * scale);
+      section.querySelectorAll<HTMLElement>(".traceability-label-row").forEach((row, i) => {
+        if (i > 0) breakPoints.push((row.getBoundingClientRect().top - top0) * scale);
+      });
+    });
+    const slices = calculateTraceabilityPdfSlices(canvas.width, canvas.height, pageWidth, pageHeight, breakPoints);
     if (!slices.length) throw new Error("The traceability sheet produced no printable content.");
 
     slices.forEach((slice, index) => {
