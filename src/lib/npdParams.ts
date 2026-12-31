@@ -13,6 +13,8 @@ export type NpdParams = {
   reelWidth: number;
   rapcAdd: number; singleBoxAdd: number; reelAdd: number; trimAdd: number; nonConvAdd: number;
   partRapcWidth: number; partCutWidth: number; partPlyAdd3: number; partPlyAdd5: number; partMaxUps: number; partRapcAdd: number;
+  /** Owner, 31-Dec-2026: HSN Code for each Box Type (NPD items take it from their box type). */
+  hsnByBoxType: Record<string, string>;
   /** Admin-edited formulas, keyed "NPD.fieldKey" / "PHP.fieldKey" / "PLATE.fieldKey". */
   formulas?: Record<string, FormulaOverride>;
 };
@@ -24,9 +26,10 @@ export const DEFAULT_NPD_PARAMS: NpdParams = {
   reelWidth: 2230,
   rapcAdd: 40, singleBoxAdd: 16, reelAdd: 16, trimAdd: 40, nonConvAdd: 50,
   partRapcWidth: 2100, partCutWidth: 1200, partPlyAdd3: 1, partPlyAdd5: 3, partMaxUps: 5, partRapcAdd: 16,
+  hsnByBoxType: { RSC: "", "DIE CUT": "", "NON - CONVENTIONAL": "", "ONE SIDE FLAP": "", "2 PLY ROLL": "", "SEPARATOR PLATE": "" },
 };
 
-export const NPD_PARAM_LABELS: Array<[keyof Omit<NpdParams, "takeUp">, string, "NPD" | "PART"]> = [
+export const NPD_PARAM_LABELS: Array<[keyof Omit<NpdParams, "takeUp" | "hsnByBoxType">, string, "NPD" | "PART"]> = [
   ["idToOd3", "Id to Od 2 – 3 ply", "NPD"], ["idToOd5", "Id to Od 2 – 5 ply", "NPD"],
   ["odAdd3", "OD allowance – 3 ply (mm)", "NPD"], ["odAdd5", "OD allowance – 5 ply (mm)", "NPD"],
   ["reelWidth", "Reel width for UPS", "NPD"],
@@ -46,9 +49,10 @@ export function parseNpdParams(raw: unknown): NpdParams {
   if (typeof raw === "string") { try { value = JSON.parse(raw); } catch { value = null; } }
   const params = value?.params || value;
   if (!params || typeof params !== "object") return DEFAULT_NPD_PARAMS;
-  const out: any = { ...DEFAULT_NPD_PARAMS, takeUp: { ...DEFAULT_NPD_PARAMS.takeUp } };
+  const out: any = { ...DEFAULT_NPD_PARAMS, takeUp: { ...DEFAULT_NPD_PARAMS.takeUp }, hsnByBoxType: { ...DEFAULT_NPD_PARAMS.hsnByBoxType } };
+  Object.entries(params.hsnByBoxType || {}).forEach(([boxType, v]) => { out.hsnByBoxType[boxType] = String(v ?? "").trim(); });
   Object.keys(DEFAULT_NPD_PARAMS).forEach((key) => {
-    if (key === "formulas") return;
+    if (key === "formulas" || key === "hsnByBoxType") return;
     if (key === "takeUp") {
       Object.entries(params.takeUp || {}).forEach(([flute, v]) => { if (Number.isFinite(Number(v)) && Number(v) > 0) out.takeUp[flute] = Number(v); });
     } else if (params[key] !== undefined && params[key] !== "" && Number.isFinite(Number(params[key]))) out[key] = Number(params[key]);

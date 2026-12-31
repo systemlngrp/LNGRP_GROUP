@@ -555,6 +555,10 @@
   [
    "Spec",
    "spec"
+  ],
+  [
+   "HSN Code",
+   "hsnCode"
   ]
  ],
  "PHP_ITEM_MASTER_HEADER_MAP": [

@@ -210,6 +210,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
   return applyFormulaOverrides("NPD", [
     ...sec("Item", [
       { key: "boxType", label: "Box Type", type: "enum", options: BOX_TYPES, required: req },
+      // Owner, 31-Dec-2026: HSN Code from the box type (NPD Parameters › HSN by box type).
+      { key: "hsnCode", label: "HSN Code", formula: (row) => s(getNpdParams().hsnByBoxType?.[boxType(row)]) || s(row.hsnCode) },
       { key: "customerName", label: "Company Name", type: "enum", options: companyOptions, required: req },
       { key: "contactPerson", label: "Contact Person", formula: (row) => s(company(row)?.contactPerson) },
       { key: "contactNumber", label: "Contact Number", formula: (row) => s(company(row)?.contactNumber) },
@@ -482,6 +484,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     <div onClick={(event) => event.stopPropagation()}><LinkEditCell erp={s(row.erp)} field={key as "url" | "artworkUpload"} value={s(row[key])} /></div>
   ) });
   const tableColumns = useMemo<NpdAppColumn<any>[]>(() => [...columns, ...detail.filter((column) => !columns.some((shown) => shown.key === column.key))].map((column) => (column.key === "artworkUpload" || column.key === "url" ? { ...column, ...openLink(column.key), label: column.label } : column)).concat([
+    { key: "hsnCode", label: "HSN Code", value: (row: any) => s(row.hsnCode) },
     // Owner, 28-Dec-2026: Created By and Time at the end.
     { key: "createdBy", label: "Created By", value: (row: any) => s(row.createdBy) || (s(row.syncSource) === "google_sheets" ? "AppSheet" : s(row.updatedBy)) },
     { key: "timestamp", label: "Time", sortValue: (row: any) => String(row.timestamp || ""), value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },

@@ -145,6 +145,7 @@ function FixedNumbersEditor({ onClose }: { onClose: () => void }) {
     const changes: string[] = [];
     Object.entries(draft.takeUp).forEach(([flute, value]) => { if (before.takeUp[flute] !== value) changes.push(`Take Up ${flute}: ${before.takeUp[flute]} → ${value}`); });
     NPD_PARAM_LABELS.forEach(([key, label]) => { if ((before as any)[key] !== (draft as any)[key]) changes.push(`${label}: ${(before as any)[key]} → ${(draft as any)[key]}`); });
+    Object.entries(draft.hsnByBoxType || {}).forEach(([boxType, value]) => { if (String(before.hsnByBoxType?.[boxType] || "") !== String(value || "")) changes.push(`HSN ${boxType}: ${before.hsnByBoxType?.[boxType] || "-"} → ${value || "-"}`); });
     if (!changes.length) { setMessage("Nothing changed."); return; }
     const bad = [...Object.values(draft.takeUp), ...NPD_PARAM_LABELS.map(([key]) => (draft as any)[key])].some((v) => !Number.isFinite(Number(v)));
     if (bad) { setMessage("Every value must be a number."); return; }
@@ -154,7 +155,7 @@ function FixedNumbersEditor({ onClose }: { onClose: () => void }) {
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || "Could not save.");
       await (settingsState as any)?.refresh?.({ force: true });
-      setMessage(`Saved: ${changes.join("; ")}`);
+      setMessage(`Saved: ${changes.join("; ")}${body?.hsnUpdated ? ` · HSN set on ${body.hsnUpdated} NPD items` : ""}`);
       setTimeout(() => window.location.reload(), 900);
     } catch (error) {
       setMessage((error as Error).message);
@@ -170,6 +171,9 @@ function FixedNumbersEditor({ onClose }: { onClose: () => void }) {
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {Object.keys(draft.takeUp).map((flute) => (
           <label key={flute} className="flex items-center justify-between gap-2 text-sm font-bold text-black">Take Up {flute}<input className={input} value={String(draft.takeUp[flute])} onChange={(e) => setDraft({ ...draft, takeUp: { ...draft.takeUp, [flute]: num(e.target.value) } })} /></label>
+        ))}
+        {Object.keys(draft.hsnByBoxType || {}).map((boxType) => (
+          <label key={`hsn-${boxType}`} className="flex items-center justify-between gap-2 text-sm font-bold text-black">HSN {boxType}<input className={input} value={String(draft.hsnByBoxType[boxType] || "")} onChange={(e) => setDraft({ ...draft, hsnByBoxType: { ...draft.hsnByBoxType, [boxType]: e.target.value.trim() } })} /></label>
         ))}
         {NPD_PARAM_LABELS.map(([key, label]) => (
           <label key={key} className="flex items-center justify-between gap-2 text-sm font-bold text-black">{label}<input className={input} value={String((draft as any)[key])} onChange={(e) => setDraft({ ...draft, [key]: num(e.target.value) })} /></label>
