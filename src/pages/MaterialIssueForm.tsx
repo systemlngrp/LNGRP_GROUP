@@ -23,6 +23,7 @@ import { formatDate } from "../lib/utils";
 import { Select } from "../components/Select";
 import { Spinner } from "../components/Spinner";
 
+import { useStockCorrections } from "../hooks/useStockCorrections";
 import { calculateMaterialIssueAmount, getAllAvailableReelPackingSlips, getMaterialLoadedQtyByMaterial, getAvailableReelPackingSlips, getNonReelAvailableQty, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
 import {
   buildProductionCorrugatedSheetUsageMap,
@@ -398,7 +399,8 @@ export function MaterialIssueForm() {
   const getMaterial = (materialId: string) => issueMaterials.find((material) => material.id === materialId);
   // Store materials already loaded out on loading slips of this firm are not available to issue.
   const loadedByMaterial = useMemo(() => getMaterialLoadedQtyByMaterial(loadingSlipsForStock, { firmId: issueFirmId || undefined }), [loadingSlipsForStock, issueFirmId]);
-  const availableAfterLoading = (materialId: string) => Math.max(0, getNonReelAvailableQty(materialId, firmMaterialIn, firmMaterialIssueLines, firmMaterialReturnLines, getFirmOpening(materialId)?.openingQty) - (loadedByMaterial.get(String(materialId))?.get(issueFirmId) || 0));
+  const { correctionFor } = useStockCorrections();
+  const availableAfterLoading = (materialId: string) => Math.max(0, getNonReelAvailableQty(materialId, firmMaterialIn, firmMaterialIssueLines, firmMaterialReturnLines, Number(getFirmOpening(materialId)?.openingQty || 0) + correctionFor(String(materialId), issueFirmId)) - (loadedByMaterial.get(String(materialId))?.get(issueFirmId) || 0));
   const getFirmOpening = (materialId: string) =>
     materialFirmOpenings.find(
       (opening) => opening.materialId === materialId && String(opening.firmId || "").trim() === issueFirmId

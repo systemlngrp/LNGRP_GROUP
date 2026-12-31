@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { History, Pencil, RefreshCw, Search } from "lucide-react";
+import { useStockCorrections } from "../hooks/useStockCorrections";
 import { useData, getDataAuthHeaders } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
 import { ExcelExport } from "../components/ExcelExport";
@@ -15,7 +16,12 @@ const TD = "border border-black px-2 py-1.5 text-xs text-black";
 const fmt = (n: number) => (Number.isFinite(n) && n !== 0 ? round2(n).toLocaleString("en-IN") : "-");
 
 export function OtherMaterialStock() {
-  const { canOpenPage } = useAuth();
+  const { canOpenPage, user } = useAuth();
+  const isAdmin = String((user as any)?.role || "") === "Admin";
+  const { corrections, correctionFor } = useStockCorrections();
+  const [correcting, setCorrecting] = useState<{ materialId: string; firmId: string; stock: number; value: string; reason: string } | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
   const canEditOpening = canOpenPage("/masters/materials");
   const [materials] = useData<Material>("materials", []);
   const [groups] = useData<any>("material-groups", []);
@@ -59,8 +65,9 @@ export function OtherMaterialStock() {
           const op = Number(opening.get(k)?.openingQty || 0);
           const rec = received.get(k) || 0, iss = issued.get(k) || 0, ret = returned.get(k) || 0;
           const loaded = loadedAll.get(String(m.id))?.get(f.id) || 0;
-          const stock = round2(op + rec - iss + ret - loaded);
-          return { firmId: f.id, opening: op, openingRate: Number(opening.get(k)?.openingRate || 0), received: rec, issued: iss + loaded, returned: ret, stock };
+          const corr = correctionFor(String(m.id), f.id);
+          const stock = round2(op + rec - iss + ret - loaded + corr);
+          return { firmId: f.id, corr, opening: op, openingRate: Number(opening.get(k)?.openingRate || 0), received: rec, issued: iss + loaded, returned: ret, stock };
         });
         const total = perFirm.reduce((s, x) => s + x.stock, 0);
         const firmForRate = perFirm.find((x) => x.stock > 0)?.firmId || shownFirms[0]?.id;
@@ -69,7 +76,7 @@ export function OtherMaterialStock() {
       })
       .filter((r) => !onlyStock || r.total !== 0)
       .sort((a, b) => String(a.m.name || "").localeCompare(String(b.m.name || "")));
-  }, [materials, materialIn, issues, issueLines, returns, returnLines, openings, slips, shownFirms, search, groupFilter, onlyStock]);
+  }, [materials, materialIn, issues, issueLines, returns, returnLines, openings, slips, shownFirms, search, groupFilter, onlyStock, corrections]);
 
   const totalValue = rows.reduce((s, r) => s + r.value, 0);
 
@@ -95,6 +102,30 @@ export function OtherMaterialStock() {
     }
   };
 
+  const saveCorrection = async () => {
+    if (!correcting) return;
+    const value = Number(correcting.value);
+    if (correcting.value === "" || !Number.isFinite(value) || value < 0) { alert("Enter the live stock (0 or more)."); return; }
+    if (!correcting.reason.trim()) { alert("Enter a reason."); return; }
+    setSaving(true);
+    try {
+      const r = await fetch("/api/material-stock-corrections", { method: "POST", headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" }, body: JSON.stringify({ materialId: correcting.materialId, firmId: correcting.firmId, oldStock: correcting.stock, newStock: value, reason: correcting.reason.trim() }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body?.error || `Error ${r.status}`);
+      window.dispatchEvent(new CustomEvent("sync-data-material_stock_corrections"));
+      setCorrecting(null);
+    } catch (e) {
+      alert(`Could not save: ${(e as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const refreshAll = () => ["materials", "material-in", "material-issues", "material-issue-lines", "material-returns", "material-return-lines", "material-firm-openings", "loading_slips", "material_stock_corrections"].forEach((k) => window.dispatchEvent(new CustomEvent(`sync-data-${k}`)));
+  const matName = (id: string) => { const m = materials.find((x) => x.id === id); return m ? `${m.erpCode || ""} ${m.name || ""}`.trim() : id; };
+  const firmName = (id: string) => { const f = firms.find((x) => x.id === id); return f ? getFirmDisplayName(f) : id; };
+  const historyRows = corrections.filter((c) => !historySearch.trim() || `${matName(c.materialId)} ${firmName(c.firmId)} ${c.createdBy} ${c.reason}`.toLowerCase().includes(historySearch.trim().toLowerCase()));
+  const fmtTime = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); };
+
   const excelRows = rows.map((r) => {
     const row: Record<string, unknown> = { ERP: r.m.erpCode, Material: r.m.name, Group: groupName.get(String((r.m as any).materialGroupId || "")) || "", Unit: r.m.uom };
     r.perFirm.forEach((x) => {
@@ -109,7 +140,11 @@ export function OtherMaterialStock() {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2 border-b border-black pb-3">
         <h2 className="text-xl font-bold uppercase tracking-tight text-black">Live Other Material Stock</h2>
-        <ExcelExport data={excelRows} fileName={`Other_Material_Stock_${new Date().toISOString().slice(0, 10)}`} sheetName="Stock" />
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={refreshAll} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase"><RefreshCw size={14} /> Refresh</button>
+          <button type="button" onClick={() => setShowHistory(true)} className="inline-flex items-center gap-1 rounded border-2 border-black bg-white px-3 py-2 text-xs font-black uppercase"><History size={14} /> Correction History</button>
+          <ExcelExport data={excelRows} fileName={`Other_Material_Stock_${new Date().toISOString().slice(0, 10)}`} sheetName="Stock" />
+        </div>
       </div>
       <div className="grid grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_200px_220px_auto]">
         <div className="relative"><Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search ERP or material" className="w-full rounded border-2 border-black py-2 pl-9 pr-3 text-sm" /></div>
@@ -141,7 +176,7 @@ export function OtherMaterialStock() {
                   <td key={`${x.firmId}-r`} className={`${TD} text-right`}>{fmt(x.received)}</td>,
                   <td key={`${x.firmId}-i`} className={`${TD} text-right`}>{fmt(x.issued)}</td>,
                   <td key={`${x.firmId}-t`} className={`${TD} text-right`}>{fmt(x.returned)}</td>,
-                  <td key={`${x.firmId}-s`} className={`${TD} text-right font-black ${x.stock < 0 ? "bg-red-100 text-red-700" : ""}`}>{fmt(x.stock)}</td>,
+                  <td key={`${x.firmId}-s`} className={`${TD} text-right font-black ${x.stock < 0 ? "bg-red-100 text-red-700" : ""}`} title={x.corr ? `Includes correction ${round2(x.corr)}` : undefined}><span className="inline-flex items-center justify-end gap-1">{fmt(x.stock)}{x.corr ? <span className="text-[10px] text-amber-600">*</span> : null}{isAdmin ? <button type="button" title="Correct live stock (Admin)" onClick={() => setCorrecting({ materialId: r.m.id, firmId: x.firmId, stock: x.stock, value: String(x.stock), reason: "" })} className="rounded border border-black p-0.5 hover:bg-amber-100"><Pencil size={11} /></button> : null}</span></td>,
                 ])}
                 <td className={`${TD} text-right font-black ${r.total < 0 ? "bg-red-100 text-red-700" : ""}`}>{fmt(r.total)}</td>
                 <td className={`${TD} text-right`}>{fmt(r.rate)}</td>
@@ -151,6 +186,52 @@ export function OtherMaterialStock() {
           </tbody>
         </table>
       </div>
+      {correcting ? (
+        <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded border-2 border-black bg-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
+            <div className="border-b-2 border-black bg-amber-500 px-4 py-3 text-sm font-black uppercase text-black">Correct live stock — {matName(correcting.materialId)} · {firmName(correcting.firmId)}</div>
+            <div className="space-y-3 p-4">
+              <div className="text-sm font-bold">Current stock: {round2(correcting.stock)}</div>
+              <label className="block space-y-1"><span className="text-xs font-black uppercase">Live stock (actual)</span><input type="number" min={0} step="any" value={correcting.value} onChange={(e) => setCorrecting({ ...correcting, value: e.target.value })} className="w-full rounded border-2 border-black p-2 text-right" autoFocus /></label>
+              <div className="text-xs font-bold text-slate-600">Difference: {correcting.value === "" ? "-" : round2(Number(correcting.value) - correcting.stock)}</div>
+              <label className="block space-y-1"><span className="text-xs font-black uppercase">Reason</span><input value={correcting.reason} onChange={(e) => setCorrecting({ ...correcting, reason: e.target.value })} className="w-full rounded border-2 border-black p-2" placeholder="e.g. physical count" /></label>
+            </div>
+            <div className="flex justify-end gap-2 border-t-2 border-black p-3">
+              <button type="button" onClick={() => setCorrecting(null)} className="rounded border-2 border-black bg-white px-4 py-2 text-sm font-black uppercase">Cancel</button>
+              <button type="button" disabled={saving} onClick={() => void saveCorrection()} className="rounded border-2 border-black bg-amber-500 px-4 py-2 text-sm font-black uppercase disabled:opacity-50">{saving ? "Saving…" : "Save"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {showHistory ? (
+        <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/40 p-4">
+          <div className="flex max-h-[85vh] w-full max-w-5xl flex-col rounded border-2 border-black bg-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
+            <div className="flex items-center justify-between gap-2 border-b-2 border-black bg-blue-700 px-4 py-3 text-white">
+              <span className="text-sm font-black uppercase">Live Stock Correction History ({historyRows.length})</span>
+              <div className="flex items-center gap-2">
+                <ExcelExport data={historyRows.map((c) => ({ "Date & Time": fmtTime(c.createdAt), Material: matName(c.materialId), Firm: firmName(c.firmId), "Old Stock": c.oldStock, "New Stock": c.newStock, Difference: c.qty, Reason: c.reason, "Edited By": c.createdBy }))} fileName="Live_Stock_Correction_History" sheetName="History" />
+                <button type="button" onClick={() => setShowHistory(false)} className="rounded border-2 border-white px-3 py-1 text-xs font-black uppercase">Close</button>
+              </div>
+            </div>
+            <div className="p-3"><input value={historySearch} onChange={(e) => setHistorySearch(e.target.value)} placeholder="Search material, firm, user, reason" className="w-full rounded border-2 border-black px-3 py-2 text-sm" /></div>
+            <div className="overflow-auto px-3 pb-3">
+              <table className="w-full border-collapse">
+                <thead className="sticky top-0 bg-slate-100"><tr>{["Date & Time", "Material", "Firm", "Old Stock", "New Stock", "Difference", "Reason", "Edited By"].map((h) => <th key={h} className="border border-black px-2 py-2 text-[11px] font-black uppercase">{h}</th>)}</tr></thead>
+                <tbody>
+                  {historyRows.length === 0 ? <tr><td colSpan={8} className="p-4 text-center text-sm font-bold text-slate-500">No corrections yet.</td></tr> : historyRows.map((c) => (
+                    <tr key={c.id}>
+                      <td className={`${TD} whitespace-nowrap`}>{fmtTime(c.createdAt)}</td><td className={TD}>{matName(c.materialId)}</td><td className={TD}>{firmName(c.firmId)}</td>
+                      <td className={`${TD} text-right`}>{round2(c.oldStock)}</td><td className={`${TD} text-right`}>{round2(c.newStock)}</td>
+                      <td className={`${TD} text-right font-bold ${c.qty < 0 ? "text-red-700" : "text-green-700"}`}>{c.qty > 0 ? "+" : ""}{round2(c.qty)}</td>
+                      <td className={TD}>{c.reason}</td><td className={TD}>{c.createdBy}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {editing ? (
         <div className="fixed inset-0 z-[900] flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-sm rounded border-2 border-black bg-white shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">

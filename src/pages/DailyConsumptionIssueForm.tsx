@@ -11,6 +11,7 @@ import { Firm, Material } from "../types";
 import type { MaterialFirmOpening, MaterialIn, MaterialIssue, MaterialIssueLine, MaterialReturn, MaterialReturnLine } from "../types";
 import { getMaterialLoadedQtyByMaterial, getNonReelAvailableQty, resolveMaterialIssueRate, round2 } from "../lib/materialMovement";
 import { useAuth } from "../auth/AuthContext";
+import { useStockCorrections } from "../hooks/useStockCorrections";
 
 type ConsumptionLine = {
   id: string;
@@ -42,6 +43,7 @@ export function DailyConsumptionIssueForm() {
   const [stockReturnLines] = useData<MaterialReturnLine>("material-return-lines", []);
   const [stockOpenings] = useData<MaterialFirmOpening>("material-firm-openings", [], { endpointOverride: "/api/material-firm-openings?firmId=all", firmScope: "all", cacheToLocalStorage: false });
   const [stockSlips] = useData<any>("loading_slips", [], { firmScope: "all", fields: ["firmId", "date", "status", "lines"], storageKey: "loading-slips-material-stock" });
+  const { correctionFor } = useStockCorrections();
   const stockFor = (materialId: string, firmId: string) => {
     if (!materialId || !firmId) return null;
     const fIn = stockMaterialIn.filter((e) => String(e.firmId || "").trim() === firmId);
@@ -49,7 +51,7 @@ export function DailyConsumptionIssueForm() {
     const retIds = new Set(stockReturns.filter((r) => String(r.firmId || "").trim() === firmId).map((r) => r.id));
     const opening = stockOpenings.find((o) => o.materialId === materialId && String(o.firmId || "").trim() === firmId)?.openingQty;
     const loaded = getMaterialLoadedQtyByMaterial(stockSlips, { firmId }).get(String(materialId))?.get(firmId) || 0;
-    return round2(Math.max(0, getNonReelAvailableQty(materialId, fIn, stockIssueLines.filter((l) => issueIds.has(l.materialIssueId)), stockReturnLines.filter((l) => retIds.has(l.materialReturnId)), opening) - loaded));
+    return round2(Math.max(0, getNonReelAvailableQty(materialId, fIn, stockIssueLines.filter((l) => issueIds.has(l.materialIssueId)), stockReturnLines.filter((l) => retIds.has(l.materialReturnId)), Number(opening || 0) + correctionFor(String(materialId), firmId)) - loaded));
   };
   const rateFor = (materialId: string, firmId: string) => {
     if (!materialId || !firmId) return 0;

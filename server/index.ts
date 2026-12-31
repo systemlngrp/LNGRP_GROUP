@@ -26355,6 +26355,54 @@ app.patch("/api/daily-consumptions/:id/cancel", requireAuth, async (req, res) =>
 // the lookup and append in one transaction so a stale browser cache cannot
 // accidentally create a second parent record.
 // Owner, 31-Dec-2026: last electric meter reading of a material in a firm (Daily Consumption).
+// Owner, 31-Dec-2026: Live stock correction (non-reel materials). Admin only; each correction is a
+// signed qty added to the calculated stock, with old/new stock, reason and who did it kept as history.
+let stockCorrectionsReady = false;
+async function ensureStockCorrections(db: any) {
+  if (stockCorrectionsReady) return;
+  await db.query("CREATE TABLE IF NOT EXISTS `material_stock_corrections` (`id` VARCHAR(36) PRIMARY KEY, `materialId` VARCHAR(64) NOT NULL, `firmId` VARCHAR(64) NOT NULL, `oldStock` DECIMAL(15,3), `newStock` DECIMAL(15,3), `qty` DECIMAL(15,3) NOT NULL, `reason` VARCHAR(500), `createdBy` VARCHAR(255), `createdAt` VARCHAR(40), INDEX `idx_msc_mat_firm` (`materialId`, `firmId`))");
+  stockCorrectionsReady = true;
+}
+app.get("/api/material-stock-corrections", requireAuth, async (_req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    await ensureStockCorrections(db);
+    const [rows] = await db.query("SELECT * FROM `material_stock_corrections` ORDER BY `createdAt` DESC");
+    return res.json((rows as any[]).map((r) => ({ ...r, oldStock: Number(r.oldStock), newStock: Number(r.newStock), qty: Number(r.qty) })));
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+app.post("/api/material-stock-corrections", requireAuth, async (req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    const user = await getRequestUser(req);
+    if (!user || String(user.role || "") !== "Admin") return res.status(403).json({ error: "Only Admin can correct live stock." });
+    const materialId = String(req.body?.materialId || "").trim();
+    const firmId = String(req.body?.firmId || "").trim();
+    const oldStock = Number(req.body?.oldStock);
+    const newStock = Number(req.body?.newStock);
+    const reason = String(req.body?.reason || "").trim().slice(0, 500);
+    if (!materialId || !firmId) return res.status(400).json({ error: "Material and firm are required." });
+    if (!Number.isFinite(oldStock) || !Number.isFinite(newStock) || newStock < 0) return res.status(400).json({ error: "New stock must be 0 or more." });
+    if (!reason) return res.status(400).json({ error: "Reason is required." });
+    const [mat] = await db.query("SELECT id, type FROM `materials` WHERE id = ? LIMIT 1", [materialId]);
+    const material = (mat as any[])[0];
+    if (!material) return res.status(404).json({ error: "Material not found." });
+    if (String(material.type || "").trim().toLowerCase() === "reel") return res.status(400).json({ error: "Reel stock cannot be corrected here." });
+    const qty = Math.round((newStock - oldStock) * 1000) / 1000;
+    if (qty === 0) return res.status(400).json({ error: "New stock is the same as current stock." });
+    await ensureStockCorrections(db);
+    const row = { id: crypto.randomUUID(), materialId, firmId, oldStock, newStock, qty, reason, createdBy: String(user.name || user.userId || "Admin"), createdAt: new Date().toISOString() };
+    await db.query("INSERT INTO `material_stock_corrections` SET ?", [row]);
+    return res.json(row);
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.get("/api/meter-last-reading", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(503).json({ error: "Database unavailable" });
