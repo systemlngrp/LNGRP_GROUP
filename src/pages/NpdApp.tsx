@@ -446,7 +446,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, item9001: editStamp, item9002: editStamp, item9003: editStamp, item9004: editStamp, ...(s(row.id) ? {} : { timestamp: now, createdBy: by }) });
     for (const draft of drafts) {
       const table = draft.kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master";
-      await post(table, { ...clean(draft.row), id: crypto.randomUUID(), npdId: id, masterItemNameErpCode: erp, syncSource: "app", syncStatus: "active", updatedBy: by, updateTimestamp: now, timestamp: now, createdBy: by });
+      await post(table, { ...clean(draft.row), id: crypto.randomUUID(), npdId: id, masterItemNameErpCode: erp, syncSource: "app", syncStatus: "active", updatedBy: by, updateTimestamp: now, timestamp: now, createdBy: by, item9001: editStamp, item9002: editStamp, item9003: editStamp, item9004: editStamp });
     }
     const overlayUpdates: Record<string, string> = {};
     if (s(nickName) !== s(form?.record?.nickName)) overlayUpdates.nickName = s(nickName);
