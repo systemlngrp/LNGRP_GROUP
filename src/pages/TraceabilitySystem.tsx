@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Download, ExternalLink, FileText, Search, X } from "lucide-react";
+import { Download, ExternalLink, FileText, Printer, Search, X } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useData } from "../hooks/useData";
 import { useNpdItems } from "../hooks/useNpdItems";
@@ -170,6 +170,23 @@ function SheetRow({ fields }: { fields: SheetField[] }) {
   </>;
 }
 
+function WarningList({ list }: { list?: string[] }) {
+  if (!list || !list.length) return <span style={{ color: "#15803d" }}>No warnings</span>;
+  return <div style={{ textAlign: "left", fontSize: 11, lineHeight: 1.35 }}>{list.map((w, i) => <div key={i}>⚠ {w}</div>)}</div>;
+}
+
+function PdiPhotos({ photos }: { photos: Array<{ label: string; path: string }> }) {
+  if (!photos.length) return <span>—</span>;
+  return <div style={{ display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "center", padding: 6 }}>
+    {photos.slice(0, 5).map((p) => (
+      <a key={p.label} href={p.path} target="_blank" rel="noopener noreferrer" style={{ textAlign: "center", color: "#111", textDecoration: "none" }}>
+        <img src={p.path} alt={p.label} crossOrigin="anonymous" style={{ width: 150, height: 150, objectFit: "cover", border: "1px solid #000", display: "block" }} />
+        <div style={{ fontSize: 10, fontWeight: 800 }}>{p.label.toUpperCase()}</div>
+      </a>
+    ))}
+  </div>;
+}
+
 function SheetSection({ title, children }: { title: string; children: ReactNode }) {
   return <section className="traceability-section"><div className="traceability-section-title">{title}</div>{children}</section>;
 }
@@ -325,12 +342,12 @@ function DetailView({
     setPdfError("");
   }, [record?.id]);
 
-  const downloadPdf = async () => {
+  const downloadPdf = async (mode: "download" | "print" = "download") => {
     if (!record || !sheetRef.current || isDownloadingPdf) return;
     setIsDownloadingPdf(true);
     setPdfError("");
     try {
-      await downloadTraceabilityPdf(sheetRef.current, record.jobNo);
+      await downloadTraceabilityPdf(sheetRef.current, record.jobNo, mode);
     } catch (error) {
       console.error("Traceability PDF generation failed", error);
       setPdfError("Unable to generate the PDF. Please try again.");
@@ -453,6 +470,14 @@ function DetailView({
           ]} />
         </SheetSection>
 
+        <SheetSection title="SYSTEM WARNINGS GIVEN">
+          <SheetRow fields={[
+            field("PRINTING CHECK", record ? <WarningList list={data.warnings?.printing} /> : "—", 2),
+            field("BOARDLINE CHECK", record ? <WarningList list={data.warnings?.boardline} /> : "—", 2),
+            field("PDI", record ? <WarningList list={data.warnings?.pdi} /> : "—", 2),
+          ]} />
+        </SheetSection>
+
         <SheetSection title="PRE-DISPATCH INSPECTION REPORT">
           <SheetRow fields={[
             field("BOX SIZE REQUIRED (MM)", data.pdi.boxSizeRequired),
@@ -470,10 +495,11 @@ function DetailView({
             field("REMARKS (IF ANY)", data.pdi.remarks),
           ]} />
           <SheetRow fields={[
-            field("BOX PHOTO [FRONT]", data.pdi.frontPhoto, 1, { link: true }),
-            field("BOX PHOTO [BACK]", data.pdi.backPhoto, 1, { link: true }),
-            field("QC INSPECTOR", data.pdi.qcInspector, 2),
-            field("PDI RESULT", record ? <PdiResultBadge result={data.pdi.result} /> : "—", 2, { valueClassName: "traceability-pdi-value" }),
+            field("QC INSPECTOR", data.pdi.qcInspector, 3),
+            field("PDI RESULT", record ? <PdiResultBadge result={data.pdi.result} /> : "—", 3, { valueClassName: "traceability-pdi-value" }),
+          ]} />
+          <SheetRow fields={[
+            field("PDI PHOTOS", record ? <PdiPhotos photos={data.pdi.photos || [{ label: "Front", path: data.pdi.frontPhoto }, { label: "Back", path: data.pdi.backPhoto }].filter((p) => p.path)} /> : "—", 6),
           ]} />
         </SheetSection>
 
@@ -506,7 +532,11 @@ function DetailView({
     </div>
     <div className="traceability-print-controls" aria-label="Traceability PDF controls">
       {pdfError && <span className="traceability-pdf-error" role="alert">{pdfError}</span>}
-      <button type="button" className="traceability-print-button" disabled={!record || isDownloadingPdf} onClick={downloadPdf}>
+      <button type="button" className="traceability-print-button" disabled={!record || isDownloadingPdf} onClick={() => downloadPdf("print")}>
+        <Printer size={16} aria-hidden="true" />
+        Print
+      </button>
+      <button type="button" className="traceability-print-button" disabled={!record || isDownloadingPdf} onClick={() => downloadPdf("download")}>
         <Download size={16} aria-hidden="true" />
         {isDownloadingPdf ? "Generating PDF..." : "Download PDF"}
       </button>

@@ -92,7 +92,7 @@ function createCanvasSlice(source: HTMLCanvasElement, slice: TraceabilityPdfSlic
   return canvas;
 }
 
-export async function downloadTraceabilityPdf(element: HTMLElement, jobNo: string): Promise<void> {
+export async function downloadTraceabilityPdf(element: HTMLElement, jobNo: string, mode: "download" | "print" = "download"): Promise<void> {
   const host = document.createElement("div");
   host.className = "traceability-pdf-render-root";
   host.style.cssText = [
@@ -137,7 +137,13 @@ export async function downloadTraceabilityPdf(element: HTMLElement, jobNo: strin
       const imageHeight = (slice.sourceHeight * pageWidth) / canvas.width;
       pdf.addImage(sliceCanvas.toDataURL("image/png"), "PNG", PDF_MARGIN_MM, PDF_MARGIN_MM, pageWidth, imageHeight, undefined, "FAST");
     });
-    pdf.save(traceabilityPdfFileName(jobNo));
+    if (mode === "print") {
+      // Owner, 31-Dec-2026: Print button — the same PDF opened with the print dialog.
+      pdf.autoPrint();
+      const url = String(pdf.output("bloburl"));
+      const win = window.open(url, "_blank");
+      if (!win) pdf.save(traceabilityPdfFileName(jobNo));
+    } else pdf.save(traceabilityPdfFileName(jobNo));
   } finally {
     host.remove();
   }

@@ -351,6 +351,7 @@ REPORT_DEFINITIONS["traceability-record"] = {
     { key: "materials", entity: "materials", scope: "all" },
     { key: "materialIssueReelLines", entity: "material_issue_reel_lines", scope: "all" },
     { key: "materialReturnReelLines", entity: "material_return_reel_lines", scope: "all" },
+    { key: "driverAssignments", entity: "truck_driver_assignments", scope: "all" },
   ],
   compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...(lists as any), items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || "")),
 };
