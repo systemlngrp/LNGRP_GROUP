@@ -9460,6 +9460,9 @@ async function ensureDailyConsumptionSchema(db: mysql.Pool, database: string) {
     ["amount", "DECIMAL(15,2) DEFAULT 0"],
     ["updatedBy", "VARCHAR(255) NULL"],
     ["updateTimestamp", "VARCHAR(255) NULL"],
+    // Owner, 31-Dec-2026: electric meter rows (ELECTRIC 1 / 2) keep last and today's reading.
+    ["meterLastReading", "DECIMAL(15,2) NULL"],
+    ["meterReading", "DECIMAL(15,2) NULL"],
   ] as const) {
     await ensureColumnExists(db, schemaDatabase, "daily_consumption_items", column, type);
   }
@@ -25344,13 +25347,15 @@ app.put("/api/daily-consumptions/:id/edit", requireAuth, async (req, res) => {
       if (!material?.id) throw new Error("A selected material was not found.");
       if (String(material.type || "").trim().toLowerCase() === "reel") throw new Error("Reel materials cannot be in Daily Consumption.");
       const qty = Number(raw?.qty || 0);
-      if (!(qty > 0)) throw new Error("Every row needs a qty above 0.");
+      const meterReading = raw?.meterReading === "" || raw?.meterReading == null ? null : Number(raw.meterReading);
+      const meterLastReading = raw?.meterLastReading === "" || raw?.meterLastReading == null ? null : Number(raw.meterLastReading);
+      if (!(qty > 0) && meterReading == null) throw new Error("Every row needs a qty above 0.");
       const line: any = { id: crypto.randomUUID(), dailyConsumptionId: id, materialId: material.id, qty: Number(qty.toFixed(2)), uom: String(raw?.uom || material.uom || "") };
       await applyMaterialIssueLineValuation(conn, line);
       await conn.query(
-        `INSERT INTO \`daily_consumption_items\` (id, dailyConsumptionId, materialId, qty, uom, lastPurchaseRate, openingRate, rate, amount, updatedBy, updateTimestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [line.id, id, line.materialId, line.qty, line.uom, Number(line.lastPurchaseRate || 0), Number(line.openingRate || 0), Number(line.rate || 0), Number(line.amount || 0), updatedBy, now]
+        `INSERT INTO \`daily_consumption_items\` (id, dailyConsumptionId, materialId, qty, uom, lastPurchaseRate, openingRate, rate, amount, updatedBy, updateTimestamp, meterLastReading, meterReading)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [line.id, id, line.materialId, line.qty, line.uom, Number(line.lastPurchaseRate || 0), Number(line.openingRate || 0), Number(line.rate || 0), Number(line.amount || 0), updatedBy, now, meterLastReading, meterReading]
       );
     }
     await conn.commit();
@@ -26344,6 +26349,25 @@ app.patch("/api/daily-consumptions/:id/cancel", requireAuth, async (req, res) =>
 // Daily Consumables are a single firm/date document.  This endpoint performs
 // the lookup and append in one transaction so a stale browser cache cannot
 // accidentally create a second parent record.
+// Owner, 31-Dec-2026: last electric meter reading of a material in a firm (Daily Consumption).
+app.get("/api/meter-last-reading", requireAuth, async (req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    const materialId = String(req.query.materialId || "").trim();
+    const firmId = String(req.query.firmId || "").trim();
+    const excludeId = String(req.query.excludeId || "").trim();
+    const [rows] = await db.query(
+      `SELECT i.meterReading, dc.date FROM \`daily_consumption_items\` i JOIN \`daily_consumptions\` dc ON dc.id = i.dailyConsumptionId
+       WHERE i.materialId = ? AND dc.firmId = ? AND i.meterReading IS NOT NULL AND dc.id <> ?
+       ORDER BY dc.date DESC, i.updateTimestamp DESC LIMIT 1`, [materialId, firmId, excludeId]);
+    const r = (rows as any[])[0];
+    return res.json({ lastReading: r ? Number(r.meterReading) : null, date: r?.date || null });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
+  }
+});
+
 app.post("/api/material-issues/daily-upsert", requireAuth, async (req, res) => {
   const db = await getPool();
   if (!db) return res.status(503).json({ error: "Database unavailable" });
@@ -26440,13 +26464,14 @@ app.post("/api/material-issues/daily-upsert", requireAuth, async (req, res) => {
       await applyMaterialIssueLineValuation(conn, line);
       await conn.query(
         `INSERT INTO \`daily_consumption_items\`
-         (id, dailyConsumptionId, materialId, qty, uom, lastPurchaseRate, openingRate, rate, amount, updatedBy, updateTimestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, dailyConsumptionId, materialId, qty, uom, lastPurchaseRate, openingRate, rate, amount, updatedBy, updateTimestamp, meterLastReading, meterReading)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            dailyConsumptionId = VALUES(dailyConsumptionId), materialId = VALUES(materialId), qty = VALUES(qty), uom = VALUES(uom),
            lastPurchaseRate = VALUES(lastPurchaseRate), openingRate = VALUES(openingRate), rate = VALUES(rate), amount = VALUES(amount),
-           updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp)`,
-        [line.id, issueId, line.materialId, Number(line.qty || 0), String(line.uom || ""), Number(line.lastPurchaseRate || 0), Number(line.openingRate || 0), Number(line.rate || 0), Number(line.amount || 0), updatedBy, now]
+           updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp), meterLastReading = VALUES(meterLastReading), meterReading = VALUES(meterReading)`,
+        [line.id, issueId, line.materialId, Number(line.qty || 0), String(line.uom || ""), Number(line.lastPurchaseRate || 0), Number(line.openingRate || 0), Number(line.rate || 0), Number(line.amount || 0), updatedBy, now,
+          line.meterLastReading === "" || line.meterLastReading == null ? null : Number(line.meterLastReading), line.meterReading === "" || line.meterReading == null ? null : Number(line.meterReading)]
       );
       savedLineIds.add(line.id);
     }

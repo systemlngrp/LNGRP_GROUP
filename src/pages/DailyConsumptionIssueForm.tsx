@@ -17,7 +17,12 @@ type ConsumptionLine = {
   materialId: string;
   qty: number;
   firmId?: string;
+  /** Owner, 31-Dec-2026: electric meter rows — last saved reading (fetched) and today's reading. */
+  lastReading?: number | null;
+  reading?: number | "";
 };
+/** ELECTRIC 1 (LNCB-1), ELECTRIC 2 (LNCB-2): qty = today's reading − last reading. */
+const isMeterMaterial = (material: any) => /^electric\s*\d+$/i.test(String(material?.name || "").trim());
 
 export function DailyConsumptionIssueForm() {
   const navigate = useNavigate();
@@ -65,6 +70,22 @@ export function DailyConsumptionIssueForm() {
   // Owner, 15-Dec-2026: firm is chosen per row; a new row takes the firm of the row above.
   const blankLine = (firm = requestedFirmId): ConsumptionLine => ({ id: crypto.randomUUID(), materialId: "", qty: 0, firmId: firm } as ConsumptionLine);
   const [lines, setLines] = useState<ConsumptionLine[]>(() => [blankLine()]);
+  // Electric meter rows: fetch the last saved reading for that material and firm.
+  const meterKey = lines.map((l) => `${l.id}:${l.materialId}:${l.firmId}:${l.lastReading === undefined ? "?" : "ok"}`).join("|");
+  useEffect(() => {
+    lines.forEach((line) => {
+      if (line.lastReading !== undefined || !line.materialId || !line.firmId) return;
+      if (!isMeterMaterial(materials.find((m) => m.id === line.materialId))) return;
+      fetch(`/api/meter-last-reading?${new URLSearchParams({ materialId: line.materialId, firmId: line.firmId, excludeId: editId || "" }).toString()}`, { headers: getDataAuthHeaders(false) })
+        .then((r) => r.json()).then((j) => setLines((prev) => prev.map((l) => {
+          if (l.id !== line.id) return l;
+          const lastReading = j?.lastReading == null ? null : Number(j.lastReading);
+          const qty = l.reading === "" || l.reading == null ? 0 : Math.max(0, Number((Number(l.reading) - (lastReading == null ? Number(l.reading) : lastReading)).toFixed(2)));
+          return { ...l, lastReading, qty };
+        }))).catch(() => undefined);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meterKey, materials.length]);
   useEffect(() => {
     if (!editId) return;
     (async () => {
@@ -79,14 +100,19 @@ export function DailyConsumptionIssueForm() {
           setRemarks(String(row.remarks || ""));
           setEditInfo({ issueNo: row.issueNo, firmId: row.firmId, firmName: row.firmName || "", consumptionNo: row.consumptionTransactionNo || "" });
         }
-        setLines(rows.length ? rows.map((r) => ({ id: crypto.randomUUID(), materialId: r.materialId, qty: Number(r.qty || 0), firmId: row?.firmId || "" } as ConsumptionLine)) : [blankLine(row?.firmId || "")]);
+        setLines(rows.length ? rows.map((r) => ({ id: crypto.randomUUID(), materialId: r.materialId, qty: Number(r.qty || 0), firmId: row?.firmId || "", lastReading: r.meterLastReading == null ? undefined : Number(r.meterLastReading), reading: r.meterReading == null ? "" : Number(r.meterReading) } as ConsumptionLine)) : [blankLine(row?.firmId || "")]);
       } catch (error) {
         alert(`Could not open the issue for editing: ${(error as Error).message}`);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editId]);
-  const updateLine = (lineId: string, patch: Partial<ConsumptionLine>) => setLines((prev) => prev.map((line) => (line.id === lineId ? { ...line, ...patch } : line)));
+  const updateLine = (lineId: string, patch: Partial<ConsumptionLine>) => setLines((prev) => prev.map((line) => {
+    if (line.id !== lineId) return line;
+    // A new material or firm needs its own last meter reading.
+    const reset = ("materialId" in patch && patch.materialId !== line.materialId) || ("firmId" in patch && patch.firmId !== line.firmId);
+    return { ...line, ...(reset ? { lastReading: undefined, reading: "" as const } : {}), ...patch };
+  }));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [existingCount, setExistingCount] = useState(0);
 
@@ -242,8 +268,11 @@ export function DailyConsumptionIssueForm() {
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    const filledLines = lines.filter((line) => line.materialId && Number(line.qty || 0) > 0);
-    const halfFilled = lines.filter((line) => (line.materialId && !(Number(line.qty || 0) > 0)) || (!line.materialId && Number(line.qty || 0) > 0));
+    const meterOk = (line: ConsumptionLine) => isMeterMaterial(getMaterial(line.materialId)) && line.reading !== "" && line.reading != null;
+    const badMeter = lines.find((line) => meterOk(line) && line.lastReading != null && Number(line.reading) < Number(line.lastReading));
+    if (badMeter) { alert(`${getMaterial(badMeter.materialId)?.name}: today's reading ${badMeter.reading} is lower than the last reading ${badMeter.lastReading}.`); return; }
+    const filledLines = lines.filter((line) => line.materialId && (Number(line.qty || 0) > 0 || meterOk(line)));
+    const halfFilled = lines.filter((line) => (line.materialId && !(Number(line.qty || 0) > 0) && !meterOk(line)) || (!line.materialId && Number(line.qty || 0) > 0));
     if (halfFilled.length) { alert("Every row needs both Material and Qty (or remove the row)."); return; }
     if (editId && editInfo) {
       const dupeIds = filledLines.map((l) => l.materialId);
@@ -255,7 +284,7 @@ export function DailyConsumptionIssueForm() {
         const response = await fetch(`/api/daily-consumptions/${encodeURIComponent(editId)}/edit`, {
           method: "PUT",
           headers: { ...getDataAuthHeaders(false), "Content-Type": "application/json" },
-          body: JSON.stringify({ remarks: remarks.trim(), lines: filledLines.map((l) => ({ materialId: l.materialId, qty: Number(Number(l.qty || 0).toFixed(2)), uom: getMaterial(l.materialId)?.uom || "" })) }),
+          body: JSON.stringify({ remarks: remarks.trim(), lines: filledLines.map((l) => ({ materialId: l.materialId, qty: Number(Number(l.qty || 0).toFixed(2)), uom: getMaterial(l.materialId)?.uom || "", ...(isMeterMaterial(getMaterial(l.materialId)) ? { meterLastReading: l.lastReading ?? null, meterReading: l.reading === "" ? null : l.reading } : {}) })) }),
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(String(result?.error || response.statusText));
@@ -298,7 +327,7 @@ export function DailyConsumptionIssueForm() {
             issue: { id: crypto.randomUUID(), firmId: fid, date, issueType: "General", remarks: remarks.trim(), tallyPostingStatus: "Pending", updatedBy: "System User" },
             lines: filledLines.filter((l) => l.firmId === fid).map((line) => {
               const material = getMaterial(line.materialId);
-              return { id: crypto.randomUUID(), materialId: line.materialId, qty: Number(Number(line.qty || 0).toFixed(2)), uom: material?.uom || "", updatedBy: "System User", updateTimestamp: new Date().toISOString() };
+              return { id: crypto.randomUUID(), materialId: line.materialId, qty: Number(Number(line.qty || 0).toFixed(2)), uom: material?.uom || "", updatedBy: "System User", updateTimestamp: new Date().toISOString(), ...(isMeterMaterial(material) ? { meterLastReading: line.lastReading ?? null, meterReading: line.reading === "" ? null : line.reading } : {}) };
             }),
             reelLines: [],
           }),
@@ -389,6 +418,15 @@ export function DailyConsumptionIssueForm() {
                       <td className="border border-black px-2 py-1 whitespace-nowrap">{String(material?.erpCode ?? "") || "-"}</td>
                       <td className={`border border-black px-2 py-1 text-right font-bold whitespace-nowrap ${(() => { const st = stockFor(line.materialId, line.firmId || ""); return st != null && Number(line.qty || 0) > st ? "bg-red-100 text-red-700" : ""; })()}`} title="Current stock in this firm">{(() => { const st = stockFor(line.materialId, line.firmId || ""); return st == null ? "-" : st.toLocaleString("en-IN"); })()}</td>
                       <td className="border border-black px-1 py-1">
+                        {isMeterMaterial(material) ? (
+                          <div className="min-w-[150px] space-y-1 text-xs">
+                            <div className="font-bold text-slate-600">Last: {line.lastReading == null ? (line.lastReading === null ? "none (first entry)" : "…") : line.lastReading}</div>
+                            <input type="number" min={0} step="any" placeholder="Today reading" value={line.reading ?? ""}
+                              onChange={(e) => { const reading = e.target.value === "" ? "" as const : parseFloat(e.target.value); const last = Number(line.lastReading ?? reading ?? 0); updateLine(line.id, { reading, qty: reading === "" ? 0 : Math.max(0, Number((Number(reading) - (line.lastReading == null ? Number(reading) : last)).toFixed(2))) }); }}
+                              className={`w-full rounded border-2 p-[6px] text-right ${line.reading !== "" && line.reading != null && line.lastReading != null && Number(line.reading) < Number(line.lastReading) ? "border-red-600 bg-red-50" : "border-black"}`} />
+                            <div className="font-black">Consumed: {Number(line.qty || 0).toLocaleString("en-IN")}</div>
+                          </div>
+                        ) : (
                         <input
                           type="number"
                           min={0}
@@ -398,6 +436,7 @@ export function DailyConsumptionIssueForm() {
                           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (index === lines.length - 1) addRow(); } }}
                           className="w-full rounded border-2 border-black p-[6px] text-right"
                         />
+                        )}
                       </td>
                       <td className="border border-black px-2 py-1">{material?.uom || "-"}</td>
                       <td className="border border-black px-2 py-1 text-right whitespace-nowrap" title="Last purchase rate (else opening rate)">{line.materialId && line.firmId ? rateFor(line.materialId, line.firmId).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "-"}</td>
