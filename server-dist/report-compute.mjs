@@ -1908,7 +1908,9 @@ function buildQcMasterRows(items, orders, companies, boardChecks, printingChecks
     put("sL.nO.", sourceValue());
     put("COLOUR 1", sourceValue([printing?.colour1Actual, "Printing QC"], [item.printingColour1, "NPD"]));
     put("COLOUR 2", sourceValue([printing?.colour2Actual, "Printing QC"], [item.printingColour2, "NPD"]));
-    const colourCount = cells["Printing Colour 1"] && cells["Printing colour 2"] ? 2 : cells["Printing Colour 1"] ? 1 : "";
+    put("Printing colour 3", sourceValue([item.printingColour3, "NPD"], [printing?.printingColour3Standard, "Printing QC"], [printing?.colour3Actual, "Printing QC"]));
+    put("COLOUR 3", sourceValue([printing?.colour3Actual, "Printing QC"], [item.printingColour3, "NPD"]));
+    const colourCount = [cells["Printing Colour 1"], cells["Printing colour 2"], cells["Printing colour 3"]].filter((c) => c && String(c.value ?? c).trim()).length || "";
     put("TOTAL NO. OF COLOURS", { value: String(colourCount), source: colourCount ? "Derived" : "Empty / Not Available" });
     put("Ply", sourceValue([item.ply, "NPD"]));
     put("Flute", sourceValue([item.flute, "NPD"]));
@@ -2933,8 +2935,8 @@ function buildTraceabilityRecord(production, input) {
   const latestPlan = latest(plans, (plan) => plan.updateTimestamp || plan.date);
   const plannedDate = firstText(production.scheduledDate, schedule?.scheduledDate, production.date);
   const actualPdiDate = inspection?.inspectionDate || inspection?.updateTimestamp || "";
-  const normalizedPrintingColors = joinNonEmpty(" / ", printing?.printingColor1Standard, printing?.printingColour2Standard);
-  const actualPrintingColors = joinNonEmpty(" / ", printing?.colour1Actual, printing?.colour2Actual);
+  const normalizedPrintingColors = joinNonEmpty(" / ", printing?.printingColor1Standard, printing?.printingColour2Standard, printing?.printingColour3Standard);
+  const actualPrintingColors = joinNonEmpty(" / ", printing?.colour1Actual, printing?.colour2Actual, printing?.colour3Actual);
   const paperIssue = buildTraceabilityPaperIssueDetails(
     production,
     jobNo,
