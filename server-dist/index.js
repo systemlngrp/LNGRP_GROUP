@@ -3748,6 +3748,43 @@ async function runViviTrackSync() {
 async function viviRefreshMs() { const m = Number(await getAppSecret("VIVI_TRACK_REFRESH_MIN").catch(() => "")); return (m >= 5 && m <= 240 ? m : 10) * 60 * 1000; }
 const viviLoop = async () => { await runViviTrackSync(); setTimeout(() => { void viviLoop(); }, await viviRefreshMs()); };
 setTimeout(() => { void viviLoop(); }, 2 * 60 * 1000);
+// Owner, 31-Dec-2026: the NPD Google Sheet's Apps Script pulls PHP / Plate / NPD / Companies rows from here.
+// No shared secret: the script sends its Google identity token; only the allowed Google accounts get data.
+const SHEET_EXPORT_TABLES = { php: "php_item_master", plate: "plate_item_master", npd: "npd", companies: "companies" };
+const sheetExportTokenCache = new Map();
+app.get("/api/sheet-export", async (req, res) => {
+    try {
+        const table = SHEET_EXPORT_TABLES[String(req.query.table || "").toLowerCase()];
+        if (!table)
+            return res.status(400).json({ error: "table must be php, plate, npd or companies" });
+        const token = String(req.headers.authorization || "").replace(/^bearer\s+/i, "").trim();
+        if (!token)
+            return res.status(401).json({ error: "Google identity token required" });
+        let email = "";
+        const cached = sheetExportTokenCache.get(token);
+        if (cached && cached.until > Date.now())
+            email = cached.email;
+        else {
+            const r = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`);
+            const info = await r.json().catch(() => ({}));
+            if (!r.ok || !["accounts.google.com", "https://accounts.google.com"].includes(String(info.iss)) || String(info.email_verified) !== "true")
+                return res.status(401).json({ error: "Invalid Google token" });
+            email = String(info.email || "").toLowerCase();
+            sheetExportTokenCache.set(token, { email, until: Math.min(Number(info.exp || 0) * 1000, Date.now() + 30 * 60000) });
+        }
+        const allowed = String((await getAppSecret("SHEET_EXPORT_EMAILS")) || process.env.SHEET_EXPORT_EMAILS || "bizskill17@gmail.com").toLowerCase().split(/[\s,;]+/).filter(Boolean);
+        if (!allowed.includes(email))
+            return res.status(403).json({ error: `${email} is not allowed` });
+        const db = await getPool();
+        if (!db)
+            return res.status(503).json({ error: "Database unavailable" });
+        const [rows, fields] = await db.query(`SELECT * FROM \`${table}\``);
+        return res.json({ table, columns: fields.map((f) => f.name), rows });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.get("/api/vivi-track/status", requireAuth, async (_req, res) => res.json(viviState.last || { ok: null }));
 app.post("/api/vivi-track/refresh", requireAuth, async (_req, res) => res.json(await runViviTrackSync()));
 app.get("/api/app-secrets", requireAuth, async (req, res) => {
