@@ -503,6 +503,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name, status: s(row.status) || "Active" } })}
       title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
       subtitle={undefined}
+      initialSort={{ key: "timestamp", dir: -1 }}
       rows={sorted}
       loading={loading}
       columns={tableColumns}

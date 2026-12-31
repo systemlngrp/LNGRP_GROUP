@@ -33,7 +33,10 @@ export function NpdAppList<T extends { id?: string }>({
   onEdit,
   onRowClick,
   onRowDoubleClick,
+  initialSort,
 }: {
+  /** Owner, 31-Dec-2026: sort the list opens with (e.g. Time, newest first). */
+  initialSort?: { key: string; dir: 1 | -1 };
   title: string;
   subtitle?: string;
   rows: T[];
@@ -100,7 +103,7 @@ export function NpdAppList<T extends { id?: string }>({
   }, [columns, filterValues, filters, rows, search, columnFilters, hidden]);
 
   // Owner, 29-Dec-2026: click a column header to sort (again to reverse, a third time to clear).
-  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
+  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(initialSort || null);
   const toggleSort = (key: string) => setSort((cur) => (!cur || cur.key !== key ? { key, dir: 1 } : cur.dir === 1 ? { key, dir: -1 } : null));
   const sortedVisible = useMemo(() => {
     if (!sort) return visible;
