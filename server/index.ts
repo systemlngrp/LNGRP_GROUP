@@ -7556,7 +7556,8 @@ async function applyTruckStatusUpdate(db: mysql.Pool, input: TruckStatusUpdateIn
     [logId, truckId, truckNo, liveStatus, now, actor, input.updateSource, sourceRefType, sourceRefId, invoiceNo, partyName, driverName, actor, now]
   );
 
-  if (liveStatus === "EMPTY") {
+  // Owner, 31-Dec-2026: EMPTY or REJECTED = truck back at the plant; the driver's trip ends here.
+  if (liveStatus === "EMPTY" || liveStatus === "REJECTED") {
     try { await ensureDriverAssignments(db); await db.query("UPDATE `truck_driver_assignments` SET endedAt = ?, endedBy = ? WHERE truckId = ? AND endedAt IS NULL", [now, actor, truckId]); } catch (error) { console.warn("[TRIP] close failed", (error as Error).message); }
   }
   return { id: logId, truckId, truckNo, liveStatus, statusUpdatedAt: now };
@@ -19712,7 +19713,7 @@ app.post("/api/truck-live-update", async (req, res) => {
     const result = await applyTruckStatusUpdate(db, {
       truckId,
       liveStatus,
-      statusUpdatedBy: user.userId || user.name || "App User",
+      statusUpdatedBy: user.name || user.userId || "App User",
       updateSource: "AppVehicleUpdate",
       sourceRefType: "Vehicle Live Update Form",
       sourceRefId: truckId,
@@ -19836,7 +19837,7 @@ app.get("/api/driver-attendance", async (req, res) => {
     // Days with a Security in / out for the truck the driver was on (trip days already cover the out side).
     const secDays = new Map<string, Set<string>>();
     try {
-      const [sl] = await db.query("SELECT truckId, statusUpdatedAt FROM `truck_status_logs` WHERE updateSource = 'PublicSecurity' AND statusUpdatedAt >= ? AND statusUpdatedAt < ?", [fromUtc, toUtc]);
+      const [sl] = await db.query("SELECT truckId, statusUpdatedAt FROM `truck_status_logs` WHERE (updateSource = 'PublicSecurity' OR (updateSource = 'AppVehicleUpdate' AND UPPER(liveStatus) IN ('EMPTY', 'REJECTED'))) AND statusUpdatedAt >= ? AND statusUpdatedAt < ?", [fromUtc, toUtc]);
       const [allAsg] = await db.query("SELECT truckId, driverUserId, assignedAt, endedAt FROM `truck_driver_assignments` WHERE assignedAt < ? AND (endedAt IS NULL OR endedAt >= ?)", [toUtc, new Date(new Date(fromUtc).getTime() - 3 * 86400000).toISOString()]);
       for (const l of sl as any[]) {
         const a = (allAsg as any[]).find((x) => String(x.truckId) === String(l.truckId) && x.assignedAt <= l.statusUpdatedAt && (!x.endedAt || x.endedAt >= l.statusUpdatedAt));
@@ -19890,13 +19891,15 @@ app.get("/api/driver-attendance", async (req, res) => {
       // In Time: Security gate-in that day; else the first update that day before going out
       // (truck came back EMPTY / LOADING at the plant); else the return of an earlier trip that day.
       const sameDayBefore = tl.filter((l) => l.statusUpdatedAt < t.assignedAt && new Date(new Date(l.statusUpdatedAt).getTime() + 19800000).toISOString().slice(0, 10) === outDay);
-      const gateIn = sameDayBefore.filter((l) => String(l.updateSource) === "PublicSecurity").pop()
+      const isGateIn = (l: any) => String(l.updateSource) === "PublicSecurity"
+        || (String(l.updateSource) === "AppVehicleUpdate" && ["EMPTY", "REJECTED"].includes(String(l.liveStatus || "").toUpperCase()));
+      const gateIn = sameDayBefore.filter(isGateIn).pop()
         || sameDayBefore.find((l) => ["EMPTY", "LOADING", "RETURNING"].includes(String(l.liveStatus || "").toUpperCase()))
         || sameDayBefore[0];
       const parties = [...new Set(during.flatMap((l) => String(l.partyName || "").split(/\s*,\s*/)).filter((p) => p && p.toUpperCase() !== "PLANT"))];
       const invoices = [...new Set(during.map((l) => String(l.invoiceNo || "").trim()).filter(Boolean))];
       return {
-        date: outDay, truckNo: t.truckNo, inTime: gateIn?.statusUpdatedAt || "", inBy: gateIn ? String(gateIn.statusUpdatedBy || "").replace(/^Security:\s*/, "") : "",
+        date: outDay, truckNo: t.truckNo, inTime: gateIn?.statusUpdatedAt || "", inBy: gateIn ? String(gateIn.statusUpdatedBy || "").replace(/^Security:\s*/, "") + (String(gateIn.updateSource) === "AppVehicleUpdate" ? " (Office)" : "") : "",
         outTime: t.assignedAt, outBy: String(t.assignedBy || "").replace(/^Security:\s*/, ""), returnTime: t.endedAt || "",
         invoices, customers: parties, destinations: [...new Set(parties.map((p) => placeOf.get(p.toUpperCase()) || "").filter(Boolean))],
       };
