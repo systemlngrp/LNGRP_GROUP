@@ -421,6 +421,14 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` };
     const post = async (url: string, body: any) => {
       const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+      if (r.status === 401) {
+        // Owner, 31-Dec-2026: the login lasts 24 hours; a page left open longer still shows data but cannot save.
+        window.alert("Your login has expired. Please log in again, then save the item.");
+        window.localStorage.removeItem("authToken");
+        window.location.hash = "#/login";
+        window.location.reload();
+        throw new Error("Login expired");
+      }
       if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || `Save failed (${r.status})`); }
     };
     const by = s((user as any)?.name || (user as any)?.email || "User");
