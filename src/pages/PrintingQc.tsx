@@ -446,7 +446,7 @@ export function PrintingQcForm() {
   const [checks, , , checksApi] = useData<PrintingQcCheck>("printing_qc_checks", []);
   const [settings] = useData<Setting>("settings", []);
   const [productions] = useData<Production>("productions", []);
-  const [colors] = useData<ColorMaster>("color_masters", []);
+  const [colors] = useData<ColorMaster>("printing_color_masters", []); // NPD Printing Colour Master
   const [users] = useData<User>("users", []);
   const { findItemAcrossSources } = useOrderItemCatalog();
   const { user } = useAuth();
@@ -488,8 +488,8 @@ export function PrintingQcForm() {
     return active.sort((a, b) => a.label.localeCompare(b.label));
   }, [form.qcPerson, users]);
   const colorOptions = useMemo(
-    () => uniqueOptions(colors.map((color) => color.name)).map((name) => ({ value: name, label: name })),
-    [colors]
+    () => uniqueOptions([...colors.map((color) => color.name), String(form.printingColor1Standard || ""), String(form.printingColour2Standard || "")]).map((name) => ({ value: name, label: name })),
+    [colors, form.printingColor1Standard, form.printingColour2Standard]
   );
   // Owner 12-Dec-2026: Operator Name lists only active users with Role = Operator.
   const operatorOptions = useMemo(() => operatorUserOptions(users), [users]);
@@ -899,7 +899,7 @@ export function PrintingQcMaster() {
   const [settings] = useData<Setting>("settings", []);
   const [productions] = useData<Production>("productions", []);
   const [users] = useData<User>("users", []);
-  const [colors] = useData<ColorMaster>("color_masters", []);
+  const [colors] = useData<ColorMaster>("printing_color_masters", []); // NPD Printing Colour Master
   const { findItemAcrossSources } = useOrderItemCatalog();
   const { user } = useAuth();
   const canManage = canManageMasterRecords(user?.role);
@@ -939,7 +939,7 @@ export function PrintingQcMaster() {
   );
   const editProductionById = useMemo(() => new Map(productions.map((production) => [String(production.id), production])), [productions]);
 
-  const colorOptions = useMemo(() => uniqueOptions(colors.map((color) => color.name)).map((name) => ({ value: name, label: name })), [colors]);
+  const colorOptions = useMemo(() => uniqueOptions([...colors.map((color) => color.name), String(editForm.printingColor1Standard || ""), String(editForm.printingColour2Standard || "")]).map((name) => ({ value: name, label: name })), [colors, editForm.printingColor1Standard, editForm.printingColour2Standard]);
   const operatorOptions = useMemo(() => operatorUserOptions(users, String(editForm.operatorName || "")), [users, editForm.operatorName]);
 
   const editQcPersonOptions = useMemo(() => {
