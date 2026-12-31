@@ -100,8 +100,8 @@ export function getProductionMatchingFields(
     printingColor: firstOptionalString(
       production.printingColor,
       raw.printingColor,
-      joinPrintingColors(raw.printingColour1, raw.printingColour2),
-      joinPrintingColors(raw.color1, raw.color2)
+      joinPrintingColors(raw.printingColour1, raw.printingColour2, raw.printingColour3),
+      joinPrintingColors(raw.color1, raw.color2, raw.color3)
     ),
     weightPerPcSetReq: firstOptionalNumber(
       production.weightPerPcSetReq,

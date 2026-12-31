@@ -58,8 +58,8 @@ function firstOptionalString(...values: unknown[]) {
 }
 
 
-function joinPrintingColors(color1?: string, color2?: string) {
-  return [color1?.trim(), color2?.trim()].filter(Boolean).join(" / ");
+function joinPrintingColors(color1?: string, color2?: string, color3?: string) {
+  return [color1?.trim(), color2?.trim(), color3?.trim()].filter(Boolean).join(" / ");
 }
 
 
@@ -88,8 +88,8 @@ function buildPlannedProduction({
   const setsPerBox = firstOptionalNumber(raw.numberOfSetsPerBox);
   const erpCode = firstOptionalString(raw.erpItemCode, sourceItem.erp, raw.masterItemNameErpCode);
   const printingColor = firstOptionalString(
-    joinPrintingColors(raw.printingColour1, raw.printingColour2),
-    joinPrintingColors(raw.color1, raw.color2)
+    joinPrintingColors(raw.printingColour1, raw.printingColour2, raw.printingColour3),
+    joinPrintingColors(raw.color1, raw.color2, raw.color3)
   );
   const masterErp = firstOptionalString(order?.erpCode, raw.masterItemNameErpCode);
 

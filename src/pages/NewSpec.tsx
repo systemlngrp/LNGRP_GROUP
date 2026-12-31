@@ -232,7 +232,7 @@ export function NewSpec() {
     } catch (e) { console.error(e); setMessage(`Unable to make the PDF: ${(e as Error)?.message || e}`); } finally { setStatus("idle"); }
   };
   const issueDate = new Date().toLocaleDateString("en-GB");
-  const colours = selected ? [value(selected, "printingColour1"), value(selected, "printingColour2")].filter((item) => item !== "-").join(" / ") || "-" : "-";
+  const colours = selected ? [value(selected, "printingColour1"), value(selected, "printingColour2"), value(selected, "printingColour3")].filter((item) => item !== "-").join(" / ") || "-" : "-";
   const layerRows = selected ? [
     ["Top Layer", value(selected, "psL1", "l1"), value(selected, "psL1Bf", "b3")],
     ["Fluting 1 A FLUTING", value(selected, "psF1", "f1"), value(selected, "psF1Bf")],

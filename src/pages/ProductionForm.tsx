@@ -59,8 +59,8 @@ function getGsmHelpText() {
   return "Fixed formula: L1 + (F1 x Take up Factor) + L2 + (F2 x Take up Factor) + L3.";
 }
 
-function joinPrintingColors(color1?: string, color2?: string) {
-  return [color1?.trim(), color2?.trim()].filter(Boolean).join(" / ");
+function joinPrintingColors(color1?: string, color2?: string, color3?: string) {
+  return [color1?.trim(), color2?.trim(), color3?.trim()].filter(Boolean).join(" / ");
 }
 
 function normalizeNumericPart(value?: string | number | null): 1 | 2 | null {
@@ -202,6 +202,7 @@ function createInitialFormData(initialDate: string) {
     gsm: "" as number | "",
     color1: "",
     color2: "",
+    color3: "",
     printingColor: "",
     sheetWeight: "" as number | "",
     plateWeight: "" as number | "",
@@ -541,7 +542,8 @@ export function ProductionForm() {
       l3: selectedItem.l3 ?? "",
       color1: selectedItem.printingColour1 || "",
       color2: selectedItem.printingColour2 || "",
-      printingColor: joinPrintingColors(selectedItem.printingColour1, selectedItem.printingColour2),
+      color3: (selectedItem as any).printingColour3 || "",
+      printingColor: joinPrintingColors(selectedItem.printingColour1, selectedItem.printingColour2, (selectedItem as any).printingColour3),
     }));
   }, [selectedItem, selectedSchedule, selectedCompany, selectedOrder, selectedInternalUps]);
 
@@ -598,7 +600,7 @@ export function ProductionForm() {
       cutting > 0 && qty > 0 && ups > 0 ? parseFloat((((cutting * qty) / 1000) / ups).toFixed(2)) : "";
     const fluteBatches = fluteBatchMap[normalizeFlute(formData.flute)] || "";
     const leastGsmValue = erpLeastGsmMap.get(selectedErp) ?? "";
-    const printingColor = joinPrintingColors(formData.color1, formData.color2);
+    const printingColor = joinPrintingColors(formData.color1, formData.color2, (formData as any).color3);
 
     const plannedQty = qty;
     const reelActualWithTrimming = Number(formData.reelActualWithTrimming || 0);
@@ -640,6 +642,7 @@ export function ProductionForm() {
   }, [
     formData.color1,
     formData.color2,
+    (formData as any).color3,
     formData.erpCode,
     formData.ply,
     formData.flute,
@@ -1020,7 +1023,8 @@ export function ProductionForm() {
               /> : null}
               {showField("Color 1") ? <FormInput label="Color 1" value={formData.color1} readOnly helpText="Auto-filled from Item Master for the selected item." /> : null}
               {showField("Color 2") ? <FormInput label="Color 2" value={formData.color2} readOnly helpText="Auto-filled from Item Master for the selected item." /> : null}
-              {showField("Printing Color") ? <FormInput label="Printing Color" value={formData.printingColor} readOnly helpText="Auto-calculated by combining Color 1 and Color 2 for the selected item." /> : null}
+              {showField("Color 2") && (formData as any).color3 ? <FormInput label="Color 3" value={(formData as any).color3} readOnly helpText="Auto-filled from Item Master for the selected item." /> : null}
+              {showField("Printing Color") ? <FormInput label="Printing Color" value={formData.printingColor} readOnly helpText="Auto-calculated by combining Color 1, Color 2 and Color 3 for the selected item." /> : null}
             </div>
             {gsmValidationError && (
               <div className="mt-2 text-red-600 text-[15px] font-bold">

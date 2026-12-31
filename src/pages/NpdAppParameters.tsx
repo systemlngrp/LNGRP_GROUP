@@ -15,7 +15,7 @@ import { APPSHEET_COLUMNS, APPSHEET_READ_DATE, type AppSheetColumn } from "./npd
 const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
 const ALIAS: Record<string, string> = {
   boxType: "BOX TYPE", customerName: "Company Id", erp: "ERP", lengthId: "Length (ID)", breadthId: "Breadth (ID)",
-  calculatedWeightPerBox: "Calculated Weight per Box", printingColour1: "Color Id 1", printingColour2: "Color Id 2", plainBox: "PLAIN BOX",
+  calculatedWeightPerBox: "Calculated Weight per Box", printingColour1: "Color Id 1", printingColour2: "Color Id 2", printingColour3: "Color Id 3", plainBox: "PLAIN BOX",
   relatedPlateItems: "Related PLATE ITEM MASTERs", relatedPhpItems: "Related PHP ITEM MASTERs", bsKgCm2Calculated: "BS (kg/cm2) Calculated",
   dieCutUps: "No Of Die Cut Ups(No Of Boxes In One Die Sheet)", boxesPerSheetDieCut: "No. of Boxes per Sheet in case of Die Cut Box", manualRapc: "MANUAL RAPC", erpItemCode: "ERP Item Code",
   masterItemNameErpCode: "Master Item Name ERP Code", npdItemName: "NPD_ID", numberOfSetsPerBox: "Number of Sets/ Pcs per Box",
@@ -253,7 +253,7 @@ function FormulaEditor({ tab, exactByKey, onClose, initialKey }: { tab: Kind; ex
   const canFormula = Boolean(field?.formula || field?.suggest) && !appCode(exact.formula);
   const checkPart = (part: "formula" | "showIf" | "required") => (text[part].trim() === ((saved as any)[part] || (exact as any)[part] || "").trim() && !(saved as any)[part] ? { ok: true, value: "app formula (not changed)" } : check(text[part]));
   // Fixed dropdown lists can be edited; lists that come from a master (companies, colours, categories) cannot.
-  const isFixedList = field?.type === "enum" && Array.isArray(field?.options) && !["customerName", "printingColour1", "printingColour2", "category", "npdId"].includes(key);
+  const isFixedList = field?.type === "enum" && Array.isArray(field?.options) && !["customerName", "printingColour1", "printingColour2", "printingColour3", "category", "npdId"].includes(key);
   const results = { formula: canFormula ? checkPart("formula") : { ok: true, value: "" }, showIf: checkPart("showIf"), required: checkPart("required") };
   const persist = async (next: Record<string, any>, changes: string) => {
     setSaving(true);

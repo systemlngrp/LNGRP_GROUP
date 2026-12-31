@@ -116,6 +116,7 @@ export interface Item {
   backingPaperShade?: string;
   printingColour1?: string;
   printingColour2?: string;
+  printingColour3?: string;
   lOd?: number;
   wOd?: number;
   hOd?: number;
@@ -992,6 +993,7 @@ export interface Production {
   brustingStrengthReq?: number;
   color1?: string;
   color2?: string;
+  color3?: string;
   printingColor?: string;
   weightPerPcSetReq?: number;
   sheetWeight?: number;
@@ -1253,6 +1255,8 @@ export interface PrintingQcCheck {
   colour1Actual?: string;
   printingColour2Standard?: string;
   colour2Actual?: string;
+  printingColour3Standard?: string;
+  colour3Actual?: string;
   qcPerson: string;
   whatsapp?: string;
   lengthSpec?: number | "";

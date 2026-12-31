@@ -33,7 +33,8 @@ export function SheetSpecCard({ canPrint = true, phpRemark, onPhpRemarkChange, o
   const rate = num(pick(npd, "rate"));
   const boxWt = num(pick(npd, "calculatedWeightPerBox", "standardWeightGms"));
   const ups = num(pick(npd, "ups", "noOfUps"));
-  const c1 = pick(npd, "printingColour1"), c2 = pick(npd, "printingColour2");
+  const c1 = pick(npd, "printingColour1"), c2raw = pick(npd, "printingColour2"), c3 = pick(npd, "printingColour3");
+  const c2 = c2raw && c3 ? `${c2raw} / ${c3}` : c2raw || c3;
   const plateList = (plates && plates.length ? plates : plate ? [plate] : []) as Row[];
   const phpList = (phps && phps.length ? phps : php ? [php] : []) as Row[];
   const slots: Array<{ label: string; p: Row | null }> = ["V PLATE", "H PLATE", "Z PLATE", "U PLATE", "C PLATE", "GAP FILLER", "2 PLY LINER"].map((label) => ({ label, p: null }));
@@ -90,7 +91,7 @@ export function SheetSpecCard({ canPrint = true, phpRemark, onPhpRemarkChange, o
     { r: 10, c: 0, cs: 2, t: "FLAP", bg: L, fs: 15 }, { r: 10, c: 2, cs: 5, t: k.flap ? String(Math.round(k.flap)) : "", fs: 25 }, { r: 10, c: 7, t: "CREASING TYPE (M/F)", bg: L, fs: 15 }, { r: 10, c: 8, t: pick(npd, "creasingType") || "M/F", fs: 12 },
     { r: 10, c: 9, t: "Glue / Stitch", bg: L, fs: 12 }, { r: 10, c: 10, t: pick(npd, "stitchingGluing"), bg: "#00ffff", fs: 13 }, { r: 10, c: 11, t: "Cal. Box Weight", bg: "#f4cccc", fs: 12 }, { r: 10, c: 12, t: k.boxWt.toFixed(3), bg: "#f4cccc", fs: 13 },
     { r: 11, c: 0, cs: 2, t: "TRIMMING", bg: L, fs: 15 }, { r: 11, c: 2, cs: 5, t: String(params?.trimming ?? 18), fs: 25 }, { r: 11, c: 7, t: "PRINTING COLOUR", bg: L, fs: 15 }, { r: 11, c: 8, t: c1, bg: colourBg(c1), fg: colourFg(c1), fs: 15 }, { r: 11, c: 9, t: c2, bg: colourBg(c2), fg: colourFg(c2), fs: 15 },
-    { r: 11, c: 10, cs: 2, t: "NO.OF COLOUR", bg: "#ead1dc", fs: 15 }, { r: 11, c: 12, t: c2 ? "2" : c1 ? "1" : "", fs: 19 },
+    { r: 11, c: 10, cs: 2, t: "NO.OF COLOUR", bg: "#ead1dc", fs: 15 }, { r: 11, c: 12, t: c3 && c2raw ? "3" : c2 ? "2" : c1 ? "1" : "", fs: 19 },
     { r: 12, c: 0, cs: 2, t: "REQUIRED BS", bg: L, fs: 15 }, { r: 12, c: 2, cs: 2, t: pick(npd, "bsKgCm2Std"), fs: 14 }, { r: 12, c: 4, t: "Cal. BS", bg: L, fs: 14 }, { r: 12, c: 5, cs: 2, t: fmt(k.calBs, 2), fs: 14 },
     { r: 12, c: 7, rs: 2, t: "FLUTE", bg: L, fs: 15 }, { r: 12, c: 8, rs: 2, cs: 3, t: pick(npd, "fluteType", "flute"), fs: 36 }, { r: 12, c: 11, rs: 2, t: "Box Type", bg: "#cee1f3", fs: 18 }, { r: 12, c: 12, rs: 2, t: pick(npd, "boxType") || "RSC", bg: "#cee1f3", fs: 19 },
     { r: 13, c: 0, cs: 2, t: "REQUIRED BOARD GSM", bg: L, fs: 15 }, { r: 13, c: 2, cs: 2, t: pick(npd, "standardBGsm"), fs: 14 }, { r: 13, c: 4, t: "Cal. BGSM", bg: L, fs: 14 }, { r: 13, c: 5, cs: 2, t: fmt(k.calBgsm, 1), fs: 18 },

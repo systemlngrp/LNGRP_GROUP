@@ -75,6 +75,7 @@ export const APPSHEET_COLUMNS: Record<"NPD" | "PHP" | "PLATE", AppSheetColumn[]>
     ["Printing Colour 1", "Text", "[Color Id 1].[Color Name]", "", "", "", "", ""],
     ["Color Id 2", "Ref", "", "", "", "", "", "Prinitng Color 2"],
     ["Printing Colour 2", "Text", "[Color Id 2].[Color Name]", "", "", "", "", ""],
+    ["Printing Colour 3", "Text", "", "", "", "", "", ""],
     ["PLAIN BOX", "Enum", "", "AND(ISBLANK([Color Id 1]), ISBLANK([Color Id 2]))", "", "", "", "Non Printed Box"],
     ["Whether Plate Applicable", "Enum", "", "", "", "Y", "", ""],
     ["Whether PHP Applicable", "Enum", "", "", "", "Y", "", ""],

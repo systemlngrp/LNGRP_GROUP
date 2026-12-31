@@ -374,8 +374,8 @@ export function buildTraceabilityRecord(production: Production, input: Traceabil
   const latestPlan = latest(plans, (plan) => plan.updateTimestamp || plan.date);
   const plannedDate = firstText(production.scheduledDate, schedule?.scheduledDate, production.date);
   const actualPdiDate = inspection?.inspectionDate || inspection?.updateTimestamp || "";
-  const normalizedPrintingColors = joinNonEmpty(" / ", printing?.printingColor1Standard, printing?.printingColour2Standard);
-  const actualPrintingColors = joinNonEmpty(" / ", printing?.colour1Actual, printing?.colour2Actual);
+  const normalizedPrintingColors = joinNonEmpty(" / ", printing?.printingColor1Standard, printing?.printingColour2Standard, (printing as any)?.printingColour3Standard);
+  const actualPrintingColors = joinNonEmpty(" / ", printing?.colour1Actual, printing?.colour2Actual, (printing as any)?.colour3Actual);
   const paperIssue = buildTraceabilityPaperIssueDetails(
     production,
     jobNo,

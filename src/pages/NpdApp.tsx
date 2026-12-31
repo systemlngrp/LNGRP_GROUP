@@ -310,7 +310,8 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
     ...sec("Printing", [
       { key: "printingColour1", label: "Printing Color 1", type: "enum", options: colours },
       { key: "printingColour2", label: "Printing Color 2", type: "enum", options: colours },
-      { key: "plainBox", label: "Non Printed Box", type: "enum", options: ["Non Printed"], showIf: (row) => !has(row.printingColour1) && !has(row.printingColour2) },
+      { key: "printingColour3", label: "Printing Color 3", type: "enum", options: colours },
+      { key: "plainBox", label: "Non Printed Box", type: "enum", options: ["Non Printed"], showIf: (row) => !has(row.printingColour1) && !has(row.printingColour2) && !has(row.printingColour3) },
       { key: "printingBlockItemName", label: "Printing Block Item Name", formula: (row) => (has(row.itemName) ? `${s(row.itemName)} Printing Block` : "") },
     ]),
     ...sec("Plate / PHP", [
@@ -394,7 +395,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const setForm = (next: { record: any | null } | null) => { setDrafts([]); setFormState(next); };
   // Printing colours come from the Printing Colour Master (NPD APP), plus any colour already used on an item.
   const [colourMaster] = useData<any>("printing_color_masters", []);
-  const colours = useMemo(() => [...new Set([...colourMaster.map((row: any) => s(row.name)), ...npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2)])].filter(Boolean))].sort(), [colourMaster, npdItems]);
+  const colours = useMemo(() => [...new Set([...colourMaster.map((row: any) => s(row.name)), ...npdItems.flatMap((item) => [s(item.printingColour1), s(item.printingColour2), s(item.printingColour3)])].filter(Boolean))].sort(), [colourMaster, npdItems]);
   const [partForm, setPartForm] = useState<{ kind: "PHP" | "PLATE"; record: any | null; prefill?: any } | null>(null);
   const draftRows = (kind: "PHP" | "PLATE") => drafts.filter((draft) => draft.kind === kind).map((draft) => ({ ...draft.row, draftKey: draft.draftKey }));
   const allPhp = useMemo(() => [...phpItems, ...draftRows("PHP")], [phpItems, drafts]);

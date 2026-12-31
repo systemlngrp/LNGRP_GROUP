@@ -600,6 +600,7 @@ const NPD_SYNC_HEADER_MAP = {
   "Printing Colour 1": "printingColour1",
   "Color Id 2": "colorId2",
   "Printing Colour 2": "printingColour2",
+  "Printing Colour 3": "printingColour3",
   "PLAIN BOX": "plainBox",
   "Whether Plate Applicable": "whetherPlateApplicable",
   "Whether PHP Applicable": "whetherPhpApplicable",
@@ -2122,7 +2123,7 @@ const NPD_SORT_ITEM_KEYS = new Set<string>([
   "cuttingWithTrimming", "standardWeightGms", "calculatedWeightPerBox", "standardBGsm", "calculatedBGsm",
   "stitchingGluing", "rsl1", "rsl1Bf", "rsf2", "rsf2Bf", "rsl3", "rsl3Bf", "rsf4", "rsf4Bf", "rsl5",
   "rsf5Bf", "flapSize", "deckleSize", "topPaperShade", "colorId1", "printingColour1", "colorId2",
-  "printingColour2", "plainBox", "whetherPlateApplicable", "whetherPhpApplicable", "dimensionsApproved",
+  "printingColour2", "printingColour3", "plainBox", "whetherPlateApplicable", "whetherPhpApplicable", "dimensionsApproved",
   "artworkApproved", "artworkUpload", "poDate", "poNumber", "supplier", "printingBlockItemName",
   "blockSizeSqInch", "approvedRateOfSupplier", "poPdf", "chargeableToCustomer", "amount", "poPdfApproval",
   "emailSentToSupplier", "emailTimestamp", "invoiceNo", "invoiceDate", "invoiceAmount", "geNo", "mrrNo",
@@ -12993,6 +12994,10 @@ await db.query(`
         // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
         { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
         { table: "npd", column: "hsnCode", type: "VARCHAR(20)" },
+        { table: "npd", column: "printingColour3", type: "LONGTEXT" },
+        { table: "productions", column: "color3", type: "VARCHAR(255)" },
+        { table: "printing_qc_checks", column: "printingColour3Standard", type: "VARCHAR(255)" },
+        { table: "printing_qc_checks", column: "colour3Actual", type: "VARCHAR(255)" },
         // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.
         { table: "companies", column: "createdBy", type: "VARCHAR(255)" },
         { table: "companies", column: "createdAt", type: "VARCHAR(40)" },
@@ -15705,14 +15710,14 @@ app.get("/api/qc-pending/source", requireAuth, async (req, res) => {
     const boardlineChecks = jobNos.length ? await pick("boardline_qc_checks", checkCols, "WHERE jobNo IN (?)", [jobNos]) : none.rows;
     const printingChecks = jobNos.length ? await pick("printing_qc_checks", checkCols, "WHERE jobNo IN (?)", [jobNos]) : none.rows;
     const pdis = ids.length || jobNos.length ? await pick("pre_dispatch_inspections", "productionId, jobNo", "WHERE productionId IN (?) OR jobNo IN (?)", [ids.length ? ids : [""], jobNos.length ? jobNos : [""]]) : none.rows;
-    const jobs = ids.length ? await pick("productions", "id, transactionNo, jobCardNo, status, color1, color2, printingColor, companyName, erpCode, masterErp, itemId, itemSource, npdId", "WHERE id IN (?)", [ids]) : none.rows;
+    const jobs = ids.length ? await pick("productions", "id, transactionNo, jobCardNo, status, color1, color2, color3, printingColor, companyName, erpCode, masterErp, itemId, itemSource, npdId", "WHERE id IN (?)", [ids]) : none.rows;
     const slim = (rows: any[], keys: string[]) => rows.map((row) => Object.fromEntries(keys.map((k) => [k, row[k] ?? null])));
     res.json({
       processing,
       boardlineChecks: slim(boardlineChecks, checkCols.split(", ")),
       printingChecks: slim(printingChecks, checkCols.split(", ")),
       pdis: slim(pdis, ["productionId", "jobNo"]),
-      jobs: slim(jobs, ["id", "transactionNo", "jobCardNo", "status", "color1", "color2", "printingColor", "companyName", "erpCode", "masterErp", "itemId", "itemSource", "npdId"]),
+      jobs: slim(jobs, ["id", "transactionNo", "jobCardNo", "status", "color1", "color2", "color3", "printingColor", "companyName", "erpCode", "masterErp", "itemId", "itemSource", "npdId"]),
     });
   } catch (error) {
     console.error("QC pending source failed", error);

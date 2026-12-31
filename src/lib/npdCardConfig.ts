@@ -75,6 +75,7 @@ export const NPD_COLUMNS: NpdColumn[] = [
   { key: "printingColour1", label: "Printing Colour 1" },
   { key: "colorId2", label: "Color Id 2" },
   { key: "printingColour2", label: "Printing Colour 2" },
+  { key: "printingColour3", label: "Printing Colour 3" },
   { key: "plainBox", label: "PLAIN BOX" },
   { key: "whetherPlateApplicable", label: "Whether Plate Applicable" },
   { key: "whetherPhpApplicable", label: "Whether PHP Applicable" },

@@ -404,6 +404,7 @@ export function computeOperationDashboard(lists: OperationDashboardLists, option
       "Least GSM": r.leastGsm === null ? "-" : r.leastGsm,
       "Color 1": r.production.color1 ?? "-",
       "Color 2": r.production.color2 ?? "-",
+      "Color 3": (r.production as any).color3 || "-",
       "Printing Color": r.production.printingColor ?? "-",
       "Total Wt": r.production.totalPaperWeight ?? "-",
       "Real/KG": Number(r.production.realizationPerKg || 0) ? Number(r.production.realizationPerKg || 0).toFixed(2) : "-",

@@ -109,6 +109,8 @@ const sections: FieldSection[] = [
       { key: "colour1Actual", label: "Colour 1 (Actual)" },
       { key: "printingColour2Standard", label: "Printing Colour 2 (Standard)", readOnly: true },
       { key: "colour2Actual", label: "Colour 2 (Actual)" },
+      { key: "printingColour3Standard", label: "Printing Colour 3 (Standard)", readOnly: true },
+      { key: "colour3Actual", label: "Colour 3 (Actual)" },
       { key: "lotNoPrinted", label: "Lot No Printed" },
       { key: "standardArtwork", label: "STANDARD ARTWORK", type: "textarea", wide: true, readOnly: true },
     ],
@@ -143,6 +145,7 @@ const PRINTING_CHUNK_FIELD_KEYS = [
   "boxWeightGrams",
   "colour1Actual",
   "colour2Actual",
+  "colour3Actual",
   "operatorName",
   "lotNoPrinted",
 ] as const;
@@ -174,6 +177,7 @@ const formSections: FieldSection[] = [
       { key: "boxWeightGrams", label: "Box weight (Grams)", type: "number" },
       { key: "colour1Actual", label: "Colour 1 (Actual)" },
       { key: "colour2Actual", label: "Colour 2 (Actual)" },
+      { key: "colour3Actual", label: "Colour 3 (Actual)" },
       { key: "operatorName", label: "Operator Name" },
       { key: "lotNoPrinted", label: "Lot No Printed" },
     ],
@@ -296,6 +300,8 @@ function calculatePrintingQcForm(form: Partial<PrintingQcCheck>, settings?: Sett
   const colour1Actual = normalizeText(form.colour1Actual);
   const colour2Expected = normalizeText(form.printingColour2Standard);
   const colour2Actual = normalizeText(form.colour2Actual);
+  const colour3Expected = normalizeText((form as any).printingColour3Standard);
+  const colour3Actual = normalizeText((form as any).colour3Actual);
   const hasBoxInputs =
     qcPerson !== "" &&
     isNumber(lengthId) &&
@@ -313,6 +319,7 @@ function calculatePrintingQcForm(form: Partial<PrintingQcCheck>, settings?: Sett
   const colourWarnings = [
     qcPerson !== "" && colour1Expected !== "" && colour1Actual !== "" && colour1Expected !== colour1Actual ? `${qcPerson} - Wrong Printing Colour 1` : "",
     qcPerson !== "" && colour2Expected !== "" && colour2Actual !== "" && colour2Expected !== colour2Actual ? `${qcPerson} - Wrong Printing Colour 2` : "",
+    qcPerson !== "" && colour3Expected !== "" && colour3Actual !== "" && colour3Expected !== colour3Actual ? `${qcPerson} - Wrong Printing Colour 3` : "",
   ].filter(Boolean);
 
   return {
@@ -488,8 +495,8 @@ export function PrintingQcForm() {
     return active.sort((a, b) => a.label.localeCompare(b.label));
   }, [form.qcPerson, users]);
   const colorOptions = useMemo(
-    () => uniqueOptions([...colors.map((color) => color.name), String(form.printingColor1Standard || ""), String(form.printingColour2Standard || "")]).map((name) => ({ value: name, label: name })),
-    [colors, form.printingColor1Standard, form.printingColour2Standard]
+    () => uniqueOptions([...colors.map((color) => color.name), String(form.printingColor1Standard || ""), String(form.printingColour2Standard || ""), String((form as any).printingColour3Standard || "")]).map((name) => ({ value: name, label: name })),
+    [colors, form.printingColor1Standard, form.printingColour2Standard, (form as any).printingColour3Standard]
   );
   // Owner 12-Dec-2026: Operator Name lists only active users with Role = Operator.
   const operatorOptions = useMemo(() => operatorUserOptions(users), [users]);
@@ -586,6 +593,7 @@ export function PrintingQcForm() {
     const erp = firstText(production.erpCode, production.masterErp, item?.erp, rawItem.erp, rawItem.erpCode);
     const color1 = firstText(production.color1, rawItem.printingColour1, rawItem.color1);
     const color2 = firstText(production.color2, rawItem.printingColour2, rawItem.color2);
+    const color3 = firstText((production as any).color3, rawItem.printingColour3, rawItem.color3);
 
     setForm((prev) => {
       const next = {
@@ -609,6 +617,7 @@ export function PrintingQcForm() {
         boxWeightGrams: toOptionalNumber(production.weightPerPcSetReq, production.sheetWeight, rawItem.boxWeightGrams),
         printingColor1Standard: color1,
         printingColour2Standard: color2,
+        printingColour3Standard: color3,
         standardArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, rawItem.standardArtwork),
         planQty: toOptionalNumber(production.plannedQty, production.qty),
       };
@@ -711,7 +720,7 @@ export function PrintingQcForm() {
                       wrapLabels
                     />
                   </div>
-                ) : field.key === "colour1Actual" || field.key === "colour2Actual" ? (
+                ) : field.key === "colour1Actual" || field.key === "colour2Actual" || field.key === "colour3Actual" ? (
                   <div key={String(field.key)} className={`flex flex-col space-y-1 ${field.wide ? "md:col-span-2 xl:col-span-3" : ""}`}>
                     <label className="font-bold text-black text-sm">
                       {field.label} {field.required ? <span className="text-red-600">*</span> : null}
@@ -866,6 +875,7 @@ const wideMasterColumnKeys = new Set<keyof PrintingQcCheck>([
   "boxSizeAchieved",
   "printingColor1Standard",
   "printingColour2Standard",
+  "printingColour3Standard",
   "standardArtwork",
   "previousCustomerComplaintWarning",
   "photo",
@@ -939,7 +949,7 @@ export function PrintingQcMaster() {
   );
   const editProductionById = useMemo(() => new Map(productions.map((production) => [String(production.id), production])), [productions]);
 
-  const colorOptions = useMemo(() => uniqueOptions([...colors.map((color) => color.name), String(editForm.printingColor1Standard || ""), String(editForm.printingColour2Standard || "")]).map((name) => ({ value: name, label: name })), [colors, editForm.printingColor1Standard, editForm.printingColour2Standard]);
+  const colorOptions = useMemo(() => uniqueOptions([...colors.map((color) => color.name), String(editForm.printingColor1Standard || ""), String(editForm.printingColour2Standard || ""), String((editForm as any).printingColour3Standard || "")]).map((name) => ({ value: name, label: name })), [colors, editForm.printingColor1Standard, editForm.printingColour2Standard, (editForm as any).printingColour3Standard]);
   const operatorOptions = useMemo(() => operatorUserOptions(users, String(editForm.operatorName || "")), [users, editForm.operatorName]);
 
   const editQcPersonOptions = useMemo(() => {
@@ -989,7 +999,8 @@ export function PrintingQcMaster() {
     const erp = firstText(production.erpCode, production.masterErp, item?.erp, rawItem.erp, rawItem.erpCode);
     const color1 = firstText(production.color1, rawItem.printingColour1, rawItem.color1);
     const color2 = firstText(production.color2, rawItem.printingColour2, rawItem.color2);
-    setEditForm((prev) => calculatePrintingQcForm({ ...prev, jobNo, partyName, itemName, erp, lengthSpec, widthSpec, heightSpec, standardBoxSize: buildBoxSize(lengthSpec, widthSpec, heightSpec), ply: toOptionalNumber(production.ply, rawItem.ply, rawItem.noOfPly), csStandard: csSpec, bsStandard: bsSpec, qcMasterCsSpec: csSpec, npdSheetCsSpec: csSpec, qcMasterBsSpec: bsSpec, npdSheetBsSpec: bsSpec, boxWeightGrams: toOptionalNumber(production.weightPerPcSetReq, production.sheetWeight, rawItem.boxWeightGrams), printingColor1Standard: color1, printingColour2Standard: color2, standardArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, rawItem.standardArtwork), planQty: toOptionalNumber(production.plannedQty, production.qty) }, settings[0]));
+    const color3 = firstText((production as any).color3, rawItem.printingColour3, rawItem.color3);
+    setEditForm((prev) => calculatePrintingQcForm({ ...prev, jobNo, partyName, itemName, erp, lengthSpec, widthSpec, heightSpec, standardBoxSize: buildBoxSize(lengthSpec, widthSpec, heightSpec), ply: toOptionalNumber(production.ply, rawItem.ply, rawItem.noOfPly), csStandard: csSpec, bsStandard: bsSpec, qcMasterCsSpec: csSpec, npdSheetCsSpec: csSpec, qcMasterBsSpec: bsSpec, npdSheetBsSpec: bsSpec, boxWeightGrams: toOptionalNumber(production.weightPerPcSetReq, production.sheetWeight, rawItem.boxWeightGrams), printingColor1Standard: color1, printingColour2Standard: color2, printingColour3Standard: color3, standardArtwork: firstText(rawItem.artwork, rawItem.artworkUpload, rawItem.standardArtwork), planQty: toOptionalNumber(production.plannedQty, production.qty) }, settings[0]));
   };
 
   const updateEditField = (key: keyof PrintingQcCheck, value: string | number | "") => {
@@ -1191,7 +1202,7 @@ export function PrintingQcMaster() {
                     const label = <label className="font-bold text-black text-sm">{field.label} {field.required ? <span className="text-red-600">*</span> : null}</label>;
                     if (field.key === "jobNo") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<Select options={[...editJobOptions, ...(editForm.jobNo && (!editSelectedProductionId || !editJobOptions.some((option) => option.value === editSelectedProductionId)) ? [{ value: editSelectedProductionId || "__legacy__", label: String(editForm.jobNo) }] : [])]} value={editSelectedProductionId || (editForm.jobNo ? "__legacy__" : "")} onChange={handleEditJobSelect} required placeholder="Search and select job no..." wrapLabels /></div>;
                     if (field.key === "qcPerson") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<input readOnly value={String(editForm.qcPerson || "")} className="w-full rounded border-2 border-slate-300 bg-slate-100 px-3 py-2 text-sm font-semibold text-black" title="QC Person is the logged-in user" /></div>;
-                    if (field.key === "checkNo" || field.key === "colour1Actual" || field.key === "colour2Actual" || field.key === "operatorName") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<Select options={field.key === "checkNo" ? [...CHECK_NO_OPTIONS, ...(editForm.checkNo && !CHECK_NO_OPTIONS.some((option) => option.value === String(editForm.checkNo)) ? [{ value: String(editForm.checkNo), label: `${editForm.checkNo} (Legacy)` }] : [])] : field.key === "operatorName" ? operatorOptions : colorOptions} value={String(editForm[field.key] || "")} onChange={(value) => updateEditField(field.key, value)} required={field.required} placeholder="Choose" wrapLabels /></div>;
+                    if (field.key === "checkNo" || field.key === "colour1Actual" || field.key === "colour2Actual" || field.key === "colour3Actual" || field.key === "operatorName") return <div key={String(field.key)} className="flex flex-col space-y-1">{label}<Select options={field.key === "checkNo" ? [...CHECK_NO_OPTIONS, ...(editForm.checkNo && !CHECK_NO_OPTIONS.some((option) => option.value === String(editForm.checkNo)) ? [{ value: String(editForm.checkNo), label: `${editForm.checkNo} (Legacy)` }] : [])] : field.key === "operatorName" ? operatorOptions : colorOptions} value={String(editForm[field.key] || "")} onChange={(value) => updateEditField(field.key, value)} required={field.required} placeholder="Choose" wrapLabels /></div>;
                     return <FieldInput key={String(field.key)} field={field} value={editForm[field.key]} onChange={updateEditField} />;
                   })}
                 </div>

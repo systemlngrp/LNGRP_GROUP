@@ -60,7 +60,9 @@ export function buildQcMasterRows(items: any[], orders: any[], companies: any[],
       put("sL.nO.", sourceValue());
       put("COLOUR 1", sourceValue([printing?.colour1Actual, "Printing QC"], [item.printingColour1, "NPD"]));
       put("COLOUR 2", sourceValue([printing?.colour2Actual, "Printing QC"], [item.printingColour2, "NPD"]));
-      const colourCount = cells["Printing Colour 1"] && cells["Printing colour 2"] ? 2 : cells["Printing Colour 1"] ? 1 : "";
+      put("Printing colour 3", sourceValue([item.printingColour3, "NPD"], [printing?.printingColour3Standard, "Printing QC"], [printing?.colour3Actual, "Printing QC"]));
+      put("COLOUR 3", sourceValue([printing?.colour3Actual, "Printing QC"], [item.printingColour3, "NPD"]));
+      const colourCount = [cells["Printing Colour 1"], cells["Printing colour 2"], cells["Printing colour 3"]].filter((c: any) => c && String(c.value ?? c).trim()).length || "";
       put("TOTAL NO. OF COLOURS", { value: String(colourCount), source: colourCount ? "Derived" : "Empty / Not Available" });
       put("Ply", sourceValue([item.ply, "NPD"]));
       put("Flute", sourceValue([item.flute, "NPD"]));

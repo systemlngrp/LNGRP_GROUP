@@ -516,7 +516,7 @@ export async function downloadJobCardPdf({ production, schedule, order, company,
   cell(doc, x + 149, y, 47, 6, firstValue(production.ply, raw.ply, raw.noOfPly), { bold: true });
   y += 6;
   cell(doc, x, y, 38, 6, "Printing Colour", { fill: LIGHT_ORANGE, bold: true, align: "left" });
-  cell(doc, x + 38, y, 66, 6, firstValue(production.color1, raw.color1, raw.printingColour1), { bold: true });
+  cell(doc, x + 38, y, 66, 6, [firstValue(production.color1, raw.color1, raw.printingColour1), firstValue((production as any).color2, raw.color2, raw.printingColour2), firstValue((production as any).color3, raw.color3, raw.printingColour3)].filter((v) => String(v ?? "").trim() && String(v).trim() !== "-").join(" / ") || "-", { bold: true });
   cell(doc, x + 104, y, 45, 6, "Target Box weight", { fill: LIGHT_ORANGE, bold: true, align: "left" });
   cell(doc, x + 149, y, 47, 6, num(getStandardBoxWeight(item)), { bold: true });
   y += 6;

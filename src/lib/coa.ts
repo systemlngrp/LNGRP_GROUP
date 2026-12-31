@@ -235,7 +235,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
   // Printing colours come from the item in NPD (never typed). Only a job whose NPD item
   // cannot be found falls back to the colours copied onto the job from NPD.
   const ply = wholeNumber(item ? item.ply || job.ply : job.ply);
-  const colours = coaColoursText(item ? [item.printingColour1, item.printingColour2] : [job.color1, job.color2]);
+  const colours = coaColoursText(item ? [item.printingColour1, item.printingColour2, item.printingColour3] : [job.color1, job.color2, job.color3]);
   return {
     coaDate,
     companyName: text(company?.name || (production as AnyRecord).companyName),
@@ -354,6 +354,7 @@ export function buildCoaSourceMap(context: CoaSourceContext, coaDate = new Date(
     "printing.boxWeightGrams": sourceValue(printing?.boxWeightGrams),
     "printing.colour1Actual": sourceValue(printing?.colour1Actual),
     "printing.colour2Actual": sourceValue(printing?.colour2Actual),
+    "printing.colour3Actual": sourceValue((printing as AnyRecord)?.colour3Actual),
     "pdi.printingArtworkCheck": sourceValue((pdi as AnyRecord)?.printingArtworkCheck),
     "pdi.jointWidthMm": sourceValue((pdi as AnyRecord)?.jointWidthMm),
     "pdi.flapGapMm": sourceValue((pdi as AnyRecord)?.flapGapMm),
