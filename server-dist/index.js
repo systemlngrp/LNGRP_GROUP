@@ -3750,6 +3750,27 @@ async function runViviTrackSync() {
 async function viviRefreshMs() { const m = Number(await getAppSecret("VIVI_TRACK_REFRESH_MIN").catch(() => "")); return (m >= 5 && m <= 240 ? m : 10) * 60 * 1000; }
 const viviLoop = async () => { await runViviTrackSync(); setTimeout(() => { void viviLoop(); }, await viviRefreshMs()); };
 setTimeout(() => { void viviLoop(); }, 2 * 60 * 1000);
+// Owner, 31-Dec-2026: one-time clean-up — blank 9001–9004 on all NPD, PHP and Plate items (Admin only).
+app.post("/api/admin/clear-item-9001", requireAuth, async (req, res) => {
+    const user = await getRequestUser(req);
+    if (!user || user.role !== "Admin")
+        return res.status(403).json({ error: "Admin only" });
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        const out = {};
+        for (const table of ["npd", "php_item_master", "plate_item_master"]) {
+            const [r] = await db.query(`UPDATE \`${table}\` SET item9001 = NULL, item9002 = NULL, item9003 = NULL, item9004 = NULL WHERE COALESCE(item9001, '') <> '' OR COALESCE(item9002, '') <> '' OR COALESCE(item9003, '') <> '' OR COALESCE(item9004, '') <> ''`);
+            out[table] = Number(r?.affectedRows || 0);
+        }
+        console.log("[clear-item-9001]", String(user.name || user.userId), out);
+        return res.json({ ok: true, cleared: out });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 // Owner, 31-Dec-2026: the NPD Google Sheet's Apps Script pulls PHP / Plate / NPD / Companies rows from here.
 // No shared secret: the script sends its Google token; only a Google account that is an ERP Admin user gets data.
 const SHEET_EXPORT_TABLES = { php: "php_item_master", plate: "plate_item_master", npd: "npd", companies: "companies" };
