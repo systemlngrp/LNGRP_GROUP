@@ -95,7 +95,7 @@ function lngrpSyncTab_(sh, db, cfg) {
   const taken = {}; values.forEach((r) => { const id = str(r[idAt]); if (id) taken[id] = 1; });
   const newId = () => { let id; do { id = Utilities.getUuid().replace(/-/g, '').slice(0, 8); } while (taken[id]); taken[id] = 1; return id; };
   let updatedRows = 0, updatedCells = 0, skipped = 0, repeated = 0;
-  const appends = [], cellWrites = [];
+  const appends = [], cellWrites = [], samples = [];
   for (const d of db.rows) {
     const k = dbKey(d);
     if (!k) { skipped++; continue; }
@@ -114,6 +114,7 @@ function lngrpSyncTab_(sh, db, cfg) {
         const cur = ci < lastCol ? values[row][ci] : '';
         if (!str(v) && str(cur)) return;
         if (same(cur, v)) return;
+        if (samples.length < 6) samples.push(h + ' [' + (cur instanceof Date ? 'Date ' + Utilities.formatDate(cur, tz, 'yyyy-MM-dd HH:mm') : typeof cur + ' ' + str(cur).slice(0, 40)) + '] -> [' + str(v).slice(0, 40) + ']');
         cellWrites.push([row + 2, ci + 1, str(v)]); changed++;
       });
       if (changed) { updatedRows++; updatedCells += changed; }
@@ -138,7 +139,7 @@ function lngrpSyncTab_(sh, db, cfg) {
     sh.getRange(2, c, col.length, 1).setValues(col);
   });
   if (appends.length) sh.getRange(sh.getLastRow() + 1, 1, appends.length, header.length).setValues(appends);
-  return cfg.tab + ': ' + updatedRows + ' rows updated (' + updatedCells + ' cells), ' + appends.length + ' added, ' + added.length + ' new columns' + (skipped ? ', ' + skipped + ' without ERP' : '') + (repeated ? ', ' + repeated + ' repeated ERP skipped' : '');
+  return cfg.tab + ': ' + updatedRows + ' rows updated (' + updatedCells + ' cells), ' + appends.length + ' added, ' + added.length + ' new columns' + (skipped ? ', ' + skipped + ' without ERP' : '') + (repeated ? ', ' + repeated + ' repeated ERP skipped' : '') + (samples.length ? ' | changes e.g.: ' + samples.join(' ; ') : '');
 }
 
 function lngrpInstallTrigger() {
