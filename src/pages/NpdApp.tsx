@@ -488,6 +488,9 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     // Owner, 28-Dec-2026: Created By and Time at the end.
     { key: "createdBy", label: "Created By", value: (row: any) => s(row.createdBy) || (s(row.syncSource) === "google_sheets" ? "AppSheet" : s(row.updatedBy)) },
     { key: "timestamp", label: "Time", sortValue: (row: any) => String(row.timestamp || ""), value: (row: any) => { const t = s(row.timestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
+    // Owner, 31-Dec-2026: who edited last and when (the list opens sorted by this, newest first).
+    { key: "updatedBy", label: "Last Edited By", value: (row: any) => s(row.updatedBy) === "Google Sheets Sync" ? "AppSheet" : s(row.updatedBy) },
+    { key: "updateTimestamp", label: "Last Edited", sortValue: (row: any) => String(row.updateTimestamp || row.timestamp || ""), value: (row: any) => { const t = s(row.updateTimestamp); const d = t ? new Date(t) : null; return d && !isNaN(d.getTime()) ? d.toLocaleString("en-IN", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : t; } },
     // Owner, 29-Dec-2026: open this item's New Spec card.
     { key: "newSpec", label: "Spec Card", render: (row: any) => s(row.erp) ? <a href={`#/masters/spec?erp=${encodeURIComponent(s(row.erp))}`} target="_blank" rel="noopener noreferrer" onClick={(event) => event.stopPropagation()} className="inline-block whitespace-nowrap rounded border border-indigo-700 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-800">New Spec</a> : null },
   ] as NpdAppColumn<any>[]), [detail]);
@@ -503,7 +506,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
       onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name, status: s(row.status) || "Active" } })}
       title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
       subtitle={undefined}
-      initialSort={{ key: "timestamp", dir: -1 }}
+      initialSort={{ key: "updateTimestamp", dir: -1 }}
       rows={sorted}
       loading={loading}
       columns={tableColumns}
