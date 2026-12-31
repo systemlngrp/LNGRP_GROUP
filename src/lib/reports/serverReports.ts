@@ -352,8 +352,9 @@ REPORT_DEFINITIONS["traceability-record"] = {
     { key: "materialIssueReelLines", entity: "material_issue_reel_lines", scope: "all" },
     { key: "materialReturnReelLines", entity: "material_return_reel_lines", scope: "all" },
     { key: "driverAssignments", entity: "truck_driver_assignments", scope: "all" },
+    { key: "users", entity: "users", scope: "all" },
   ],
-  compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...(lists as any), items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || "")),
+  compute: (lists, params, helpers) => buildTraceabilityRecordById({ ...(lists as any), users: undefined, driverPhones: ((lists as any).users || []).map((u: any) => ({ id: String(u.id || ""), name: String(u.name || ""), mobile: String(u.mobile || "") })), items: (helpers.npdItems || []).map(normalizeNpdItem) }, String(params.productionId || "")),
 };
 
 // WhatsApp reports: each returns the PDF spec (rows + totals + message values).

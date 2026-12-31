@@ -62,6 +62,14 @@ function prepareTraceabilityClone(source: HTMLElement) {
   });
 
   clone.querySelectorAll<HTMLAnchorElement>("a").forEach((element) => {
+    // Owner, 31-Dec-2026: a link holding a picture (PDI photos) keeps the picture in the PDF.
+    if (element.querySelector("img")) {
+      const box = document.createElement("div");
+      box.setAttribute("style", element.getAttribute("style") || "");
+      while (element.firstChild) box.appendChild(element.firstChild);
+      element.replaceWith(box);
+      return;
+    }
     replaceWithText(element, element.textContent?.trim() || "—");
   });
   clone.querySelectorAll<HTMLElement>("button, input, select, textarea").forEach((element) => element.remove());

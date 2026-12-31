@@ -159,7 +159,9 @@ export type TraceabilityInputs = {
   materialIssueReelLines?: MaterialIssueReelLine[];
   materialReturnReelLines?: MaterialReturnReelLine[];
   /** Security trips (driver on a truck from gate-out to back at plant). */
-  driverAssignments?: Array<{ truckId?: string; truckNo?: string; driverName?: string; driverMobile?: string; assignedAt?: string; endedAt?: string | null }>;
+  driverAssignments?: Array<{ truckId?: string; truckNo?: string; driverUserId?: string; driverName?: string; driverMobile?: string; assignedAt?: string; endedAt?: string | null }>;
+  /** Users' mobile numbers (server only) — Driver No. = the phone of the driver's user. */
+  driverPhones?: Array<{ id: string; name: string; mobile: string }>;
 };
 
 const text = (value: unknown) => String(value ?? "").trim();
@@ -480,7 +482,11 @@ export function buildTraceabilityRecord(production: Production, input: Traceabil
       saleValue: firstValue(invoiceLine?.amount, order?.orderAmount),
       vehicleNo: firstText(latestSlip?.truckNo, truck?.truckNo),
       driverName: firstText(trip?.driverName, truck?.driverName),
-      driverNo: firstText(trip?.driverMobile, trip ? "" : truck?.mobileNo, truck?.mobileNo),
+      // Owner, 31-Dec-2026: Driver No. = phone number of the driver's user (by user id, else by name).
+      driverNo: firstText(
+        rows(input.driverPhones).find((u) => trip?.driverUserId && key(u.id) === key(trip.driverUserId))?.mobile,
+        rows(input.driverPhones).find((u) => key(u.name) && key(u.name) === key(firstText(trip?.driverName, truck?.driverName)))?.mobile,
+        trip?.driverMobile, truck?.mobileNo),
     },
     timeChart: {
       plannedForProduction: dateText(plannedDate),
