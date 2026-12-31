@@ -508,9 +508,18 @@ export function buildTraceabilityRecords(input: TraceabilityInputs) {
 export function filterTraceabilityRecords(records: TraceabilityRecord[], search: string) {
   const query = key(search);
   const searchableRecords = records.filter((record) => record.status !== "JOB CANCELLED");
-  const matchingRecords = query
-    ? searchableRecords.filter((record) => record.searchText.includes(query))
-    : searchableRecords;
+  // Owner, 31-Dec-2026: digits = the end of the job number (118 → …/118, …/1118); only those jobs.
+  // The list is sorted by job number, highest first.
+  const jobDigits = (record: TraceabilityRecord) => (text(record.jobNo).match(/(\d+)\s*$/) || [])[1] || "";
+  const digitsOnly = /^\d+$/.test(query);
+  const matchingRecords = (query
+    ? searchableRecords.filter((record) => digitsOnly
+      ? [jobDigits(record), ...(record.lotNumbers || []).map((lot) => (text(lot).match(/(\d+)\s*$/) || [])[1] || "")]
+        .some((d) => d && (d.endsWith(query) || String(Number(d)).endsWith(query)))
+      : record.searchText.includes(query))
+    : searchableRecords)
+    .slice()
+    .sort((a, b) => (Number(jobDigits(b)) || 0) - (Number(jobDigits(a)) || 0));
   const seenJobs = new Set<string>();
   return matchingRecords.filter((record) => {
     const job = normalizedJob(record.jobNo);
