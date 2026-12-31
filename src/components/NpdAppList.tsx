@@ -211,7 +211,27 @@ export function NpdAppList<T extends { id?: string }>({
       </div>
 
       {/* Wider screens: table */}
-      <div data-disable-table-pagination="" className="hidden overflow-x-auto rounded-lg border border-black bg-white md:block">
+      {/* Owner, 31-Dec-2026: scroll the table sideways with the keyboard (← → Home End, after a click or hover)
+          and the mouse (Shift + wheel anywhere, plain wheel over the header row). */}
+      <div data-disable-table-pagination="" tabIndex={0}
+        onMouseEnter={(event) => { const active = document.activeElement as HTMLElement | null; if (!active || active === document.body) event.currentTarget.focus({ preventScroll: true }); }}
+        onKeyDown={(event) => {
+          const box = event.currentTarget;
+          if ((event.target as HTMLElement).closest("input, textarea, select")) return;
+          const step = event.key === "ArrowRight" ? 160 : event.key === "ArrowLeft" ? -160 : 0;
+          if (step) { box.scrollBy({ left: step, behavior: "smooth" }); event.preventDefault(); }
+          else if (event.key === "Home") { box.scrollTo({ left: 0, behavior: "smooth" }); event.preventDefault(); }
+          else if (event.key === "End") { box.scrollTo({ left: box.scrollWidth, behavior: "smooth" }); event.preventDefault(); }
+        }}
+        onWheel={(event) => {
+          const box = event.currentTarget;
+          if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+          if (!(event.target as HTMLElement).closest("thead")) return;
+          if (box.scrollWidth <= box.clientWidth) return;
+          box.scrollLeft += event.deltaY;
+          event.preventDefault();
+        }}
+        className="hidden overflow-x-auto rounded-lg border border-black bg-white outline-none focus-visible:ring-2 focus-visible:ring-orange-500 md:block">
         <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-slate-800 text-xs uppercase text-white">
             <tr>{shownColumns.map((column) => <th key={column.key} title={`${column.label} — click to sort`} style={{ height: 40 }} onClick={() => { toggleSort(column.key); setPage(1); }} className="cursor-pointer select-none border border-slate-600 px-2 py-1 text-left align-middle text-[10px] leading-tight hover:bg-slate-700"><span className="flex min-w-[70px] max-w-[170px] items-center gap-1"><span className="line-clamp-2">{column.label}</span><span className="shrink-0 text-[11px]">{sort?.key === column.key ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span></span></th>)}{onEdit && <th rowSpan={filtersShown ? 2 : 1} className="w-[1%] whitespace-nowrap border border-slate-600 px-2 py-2 text-center">Edit</th>}</tr>
