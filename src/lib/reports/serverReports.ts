@@ -7,6 +7,7 @@ import { computeJobsInProgressRows } from "./jobsInProgress";
 import { normalizeNpdItem } from "../npdItems";
 import { computeJobwiseReelConsumptionRows } from "./jobwiseReelConsumption";
 import { computeConversionCostMonthWise } from "./conversionCostMonthWise";
+import { computeConversionCostSummary } from "./conversionCostSummary";
 import { computeSummarySheetRows } from "./summarySheet";
 import { buildQcMasterRows } from "./qcMasterData";
 import { computePendingPoDetail, computeSummarySheetExtras } from "./summarySheetTiles";
@@ -126,6 +127,21 @@ REPORT_DEFINITIONS["jobwise-reel-consumption"] = {
     { key: "returnReelLines", entity: "material_return_reel_lines", scope: "firm" },
   ],
   compute: (lists) => computeJobwiseReelConsumptionRows(lists as any),
+};
+
+REPORT_DEFINITIONS["conversion-cost-summary"] = {
+  permission: "/reports/conversion-cost|/reports/conversion-cost-month-wise|/reports/conversion-cost-details",
+  lists: [
+    { key: "materialIssues", entity: "material_issues", scope: "firm" },
+    { key: "issueLines", entity: "material_issue_lines", scope: "firm" },
+    { key: "materials", entity: "materials", scope: "firm" },
+    { key: "materialIn", entity: "material_in", scope: "firm" },
+    { key: "fixedExpenses", entity: "fixed_monthly_expenses", scope: "firm" },
+    { key: "productions", entity: "productions", scope: "firm" },
+    { key: "issueReelLines", entity: "material_issue_reel_lines", scope: "firm" },
+    { key: "returnReelLines", entity: "material_return_reel_lines", scope: "firm" },
+  ],
+  compute: (lists, params) => computeConversionCostSummary(lists as any, String(params.fy || "")),
 };
 
 REPORT_DEFINITIONS["conversion-cost-month-wise"] = {
