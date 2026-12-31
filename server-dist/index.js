@@ -12970,6 +12970,7 @@ async function initDb(retries = 5) {
                 { table: "trucks", column: "gpsSyncedAt", type: "VARCHAR(40)" },
                 // Owner, 28-Dec-2026: who created an NPD item in the ERP form (sheet items show AppSheet).
                 { table: "npd", column: "createdBy", type: "VARCHAR(255)" },
+                { table: "npd", column: "hsnCode", type: "VARCHAR(20)" },
                 // Owner, 29-Dec-2026: AppSheet 9001–9004 sync times on PHP / Plate items too.
                 { table: "companies", column: "createdBy", type: "VARCHAR(255)" },
                 { table: "companies", column: "createdAt", type: "VARCHAR(40)" },
@@ -15507,7 +15508,17 @@ app.post("/api/npd-params", requireAuth, async (req, res) => {
         const history = Array.isArray(stored.history) ? stored.history : [];
         history.unshift({ at: new Date().toISOString(), by: String(user.name || user.email || ""), changes: String(req.body?.changes || "").slice(0, 2000) });
         await db.query("UPDATE `settings` SET npdParams = ? WHERE id = ?", [JSON.stringify({ params, history: history.slice(0, 200) }), row.id]);
-        res.json({ ok: true });
+        // Owner, 31-Dec-2026: HSN Code comes from the box type; every NPD item of that box type gets it.
+        let hsnUpdated = 0;
+        const hsnMap = params.hsnByBoxType && typeof params.hsnByBoxType === "object" ? params.hsnByBoxType : {};
+        for (const [boxType, hsn] of Object.entries(hsnMap)) {
+            const code = String(hsn ?? "").trim();
+            if (!code)
+                continue;
+            const [r] = await db.query("UPDATE `npd` SET hsnCode = ? WHERE UPPER(TRIM(boxType)) = ? AND COALESCE(hsnCode, '') <> ?", [code, String(boxType).trim().toUpperCase(), code]);
+            hsnUpdated += Number(r?.affectedRows || 0);
+        }
+        res.json({ ok: true, hsnUpdated });
     }
     catch (error) {
         console.error("[npd-params]", error);
