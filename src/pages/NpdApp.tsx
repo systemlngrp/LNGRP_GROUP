@@ -438,9 +438,12 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     const id = s(row.id) || crypto.randomUUID();
     const erp = s(row.erp);
     if (!erp) throw new Error("ERP is missing.");
-    // Owner, 28-Dec-2026: 9001–9004 are AppSheet's sync times — never sent from the form (saving them blanked them).
+    // Owner, 28-Dec-2026: the form's own 9001–9004 values are not sent (they blanked them); the edit time is set below.
     const { nickName, url, artworkUpload, item9001: _a, item9002: _b, item9003: _c, item9004: _d, ...rest } = clean(row) as any;
-    await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, ...(s(row.id) ? {} : { timestamp: now, createdBy: by }) });
+    // Owner, 31-Dec-2026: 9001–9004 = time of this edit (dd/mm/yyyy hh:mm:ss, India time).
+    const ist = new Date(Date.now() + 19800000).toISOString();
+    const editStamp = `${ist.slice(8, 10)}/${ist.slice(5, 7)}/${ist.slice(0, 4)} ${ist.slice(11, 19)}`;
+    await post("/api/npd", { ...rest, id, erp, syncSource: s(row.syncSource) || "app", syncStatus: s(row.syncStatus) || "active", updatedBy: by, updateTimestamp: now, item9001: editStamp, item9002: editStamp, item9003: editStamp, item9004: editStamp, ...(s(row.id) ? {} : { timestamp: now, createdBy: by }) });
     for (const draft of drafts) {
       const table = draft.kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master";
       await post(table, { ...clean(draft.row), id: crypto.randomUUID(), npdId: id, masterItemNameErpCode: erp, syncSource: "app", syncStatus: "active", updatedBy: by, updateTimestamp: now, timestamp: now, createdBy: by });
