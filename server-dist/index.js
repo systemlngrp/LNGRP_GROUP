@@ -3005,6 +3005,8 @@ app.use("/api", (req, res, next) => {
         req.path === "/mail-intake" || req.path.startsWith("/mail-intake/") ||
         // WhatsApp to Task: Meta's webhook; checked against Meta's signature in the handler.
         req.path === "/whatsapp-intake" ||
+        // NPD Google Sheet Apps Script pull; checked against the Google token (ERP Admin users) in the handler.
+        req.path === "/sheet-export" ||
         req.path.startsWith("/tally-sync"))
         return next();
     return requireAuth(req, res, next);
