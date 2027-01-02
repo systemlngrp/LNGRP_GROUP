@@ -200,7 +200,7 @@ export function NpdAppForm({
         <div className="flex items-start justify-between gap-3 border-b-2 border-slate-300 px-5 py-3">
           <div>
             <h3 className="text-xl font-black uppercase text-black">{isNew ? `Add ${title}` : `Edit ${title}`}</h3>
-            {!saveEnabled && <div className="mt-0.5 flex items-center gap-1 text-xs font-bold text-amber-800"><Lock className="h-3.5 w-3.5" /> Trial mode – nothing is saved until switch-over from AppSheet.</div>}
+            {!saveEnabled && !onAccept && <div className="mt-0.5 flex items-center gap-1 text-xs font-bold text-slate-600"><Lock className="h-3.5 w-3.5" /> View only.</div>}
           </div>
           <button type="button" onClick={onClose} className="rounded-full p-1 text-black hover:bg-slate-100" aria-label="Close"><X className="h-6 w-6" /></button>
         </div>

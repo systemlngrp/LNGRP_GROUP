@@ -1,3 +1,4 @@
+import { partPly } from "../lib/npdPartPly";
 import { supplyFromGst } from "../lib/gstSupply";
 import React, { useMemo, useState } from "react";
 import { DEFAULT_NPD_PARAMS, applyFormulaOverrides, getNpdParams, useNpdParams } from "../lib/npdParams";
@@ -22,6 +23,20 @@ const size = (l: unknown, b: unknown, h: unknown) => [l, b, h].map(s).filter(Boo
 const NPD_HIDDEN_KEYS = new Set(["approvedRateOfSupplier", "poPdf", "chargeableToCustomer", "amount", "poPdfApproval", "emailSentToSupplier", "emailTimestamp", "invoiceNo", "invoiceDate", "invoiceAmount", "geNo", "mrrNo", "dateOfReceipt", "supplierInvoiceNoMrr", "itemValueMrr", "invoiceValueMrr", "approvalStatus", "debitNoteNo", "debitNoteDate", "debitNoteAmount", "customerPoNo", "customerPoDate", "orderQuantity", "orderRate", "customerPoAmount", "colorId1", "colorId2"]);
 // Owner, 9-Dec-2026: Artwork Upload and URL always come last (table and details).
 const NPD_LAST_KEYS = ["artworkUpload", "url"];
+// Owner, 02-Jan-2027: PHP / Plate items save for real (trial mode removed).
+async function savePartItem(kind: "PHP" | "PLATE", row: any, user: any) {
+  const clean = Object.fromEntries(Object.entries(row).filter(([k, v]) => !k.startsWith("__") && k !== "draftKey" && !STOCK_KEYS.has(k) && (v === null || typeof v !== "object")));
+  const by = String(user?.name || user?.email || "User").trim();
+  const now = new Date().toISOString();
+  const ist = new Date(Date.now() + 19800000).toISOString();
+  const editStamp = `${ist.slice(8, 10)}/${ist.slice(5, 7)}/${ist.slice(0, 4)} ${ist.slice(11, 19)}`;
+  const isNew = !String(row.id || "").trim();
+  const body = { ...clean, id: String(row.id || "").trim() || crypto.randomUUID(), syncSource: String(row.syncSource || "app"), syncStatus: String(row.syncStatus || "active"), updatedBy: by, updateTimestamp: now, item9001: editStamp, item9002: editStamp, item9003: editStamp, item9004: editStamp, ...(isNew ? { timestamp: now, createdBy: by } : {}) };
+  const r = await fetch(kind === "PHP" ? "/api/php-item-master" : "/api/plate-item-master", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("authToken") || ""}` }, body: JSON.stringify(body) });
+  if (r.status === 401) { window.alert("Your login has expired. Please log in again, then save the item."); window.localStorage.removeItem("authToken"); window.location.hash = "#/login"; window.location.reload(); throw new Error("Login expired"); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || `Save failed (${r.status})`); }
+  window.dispatchEvent(new CustomEvent(kind === "PHP" ? "sync-data-php_item_master" : "sync-data-plate_item_master"));
+}
 const STOCK_KEYS = new Set(["opening", "receipt", "production", "invoiced", "balance", "tallyStock", "tallyTimestamp", "stockValue", "output", "loadedQty", "openingQty", "hostingerSync", "syncInItemMaster", "planQty"]);
 
 function useNpdAppData(light = false) {
@@ -163,6 +178,7 @@ const YES_NO = ["Yes", "No"];
 const up = (value: unknown) => s(value).toUpperCase();
 const n = (value: unknown) => { const parsed = Number(String(value ?? "").replace(/,/g, "")); return Number.isFinite(parsed) ? parsed : 0; };
 const has = (value: unknown) => s(value) !== "";
+const partPlyOf = (row: any) => partPly(row);
 const plyOf = (row: any) => (["A", "B", "C", "E"].includes(up(row.fluteType)) ? 3 : ["B+C", "B+E", "B+B"].includes(up(row.fluteType)) ? 5 : "");
 const odOf = (row: any, id: unknown) => (has(id) ? n(id) + (Number(row.ply) === 3 ? getNpdParams().odAdd3 : Number(row.ply) === 5 ? getNpdParams().odAdd5 : 0) : "");
 
@@ -530,7 +546,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     <>
     {form && <NpdAppForm asPage key={formKey} title="NPD Item" fields={fields} record={form.record} saveEnabled onSave={saveNpd} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
     {openForm && !form && <div className="p-6 text-sm font-semibold text-slate-700">Loading NPD Item form…</div>}
-    {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
+    {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} saveEnabled={Boolean(s(partForm.record?.id))} onSave={s(partForm.record?.id) ? (row: any) => savePartItem(partForm.kind, row, user) : undefined} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
     {!openForm && !form && (
     <NpdAppList
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
@@ -618,7 +634,8 @@ export function partFields(args: { kind: "PHP" | "PLATE"; npdItems: any[]; rows:
     ]),
     ...sec("Board", [
       { key: "fluteType", label: "Flute Type", type: "enum", options: ["A", "B", "C", "E", "B+C", "B+E"] },
-      { key: "noOfPly", label: "No. of Ply", formula: plyOf },
+      // Owner, 02-Jan-2027: a 2 PLY LINER is 2 ply; otherwise from the flute.
+      { key: "noOfPly", label: "No. of Ply", formula: partPlyOf },
       { key: "takeUp", label: "Take Up", formula: (row) => P().takeUp[up(row.fluteType)] ?? "" },
       { key: "l1", label: "L1", type: "number", required: kind === "PHP" }, { key: "l1Bf", label: "L1 BF", type: "number", required: kind === "PHP" },
       { key: "f1", label: "F1", type: "number", required: kind === "PHP" }, { key: "f1Bf", label: "F1 BF", type: "number", required: kind === "PHP" },
@@ -669,6 +686,7 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const { npdItems, phpItems, plateItems, loading } = useNpdAppData();
   const rows = kind === "PHP" ? phpItems : plateItems;
   const [form, setForm] = useState<{ record: any | null } | null>(null);
+  const { user: partUser } = useAuth();
   const categories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
   const paramsVersion = useNpdParams();
   const fields = useMemo(() => partFields({ kind, npdItems, rows, categories }), [kind, npdItems, rows, categories, paramsVersion]);
@@ -693,8 +711,8 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
   const sorted = useMemo(() => [...rows].sort((a, b) => Number(s(b.erpItemCode)) - Number(s(a.erpItemCode))), [rows]);
   return (
     <>
-    {form && <NpdAppForm title={kind === "PHP" ? "PHP Item" : "Plate Item"} fields={fields} record={form.record} onClose={() => setForm(null)} />}
-    <NpdAppList
+    {form && <NpdAppForm asPage title={kind === "PHP" ? "PHP Item" : "Plate Item"} fields={fields} record={form.record} saveEnabled onSave={(row) => savePartItem(kind, row, partUser)} onClose={() => setForm(null)} />}
+    {!form && <NpdAppList
       onEdit={(row) => setForm({ record: row })}
       title={`NPD APP – ${kind === "PHP" ? "PHP" : "Plate"} Item`}
       rows={sorted}
@@ -710,7 +728,7 @@ function PartItems({ kind }: { kind: "PHP" | "PLATE" }) {
           return <NpdAppLinkedList rows={npd ? [npd] : []} empty="NPD item not found." label={(item) => <><b>{s(item.erp)}</b> · {s(item.itemName || item.name)} <span className="text-slate-500">({s(item.customerName)})</span></>} />;
         },
       }]}
-    />
+    />}
     </>
   );
 }
