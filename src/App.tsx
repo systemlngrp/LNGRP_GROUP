@@ -249,6 +249,8 @@ const LmL1Report = lazy(() => import("./pages/LmL1Report").then((module) => ({ d
 const FixedMonthlyExpenses = lazy(() => import("./pages/FixedMonthlyExpenses").then((module) => ({ default: module.FixedMonthlyExpenses })));
 const FixedDailyExpenses = lazy(() => import("./pages/FixedDailyExpenses").then((module) => ({ default: module.FixedDailyExpenses })));
 const ConversionCostMonthWiseReport = lazy(() => import("./pages/ConversionCostMonthWiseReport").then((module) => ({ default: module.ConversionCostMonthWiseReport })));
+const MachineTimeLog = lazy(() => import("./pages/MachineTimeLog").then((module) => ({ default: module.MachineTimeLog })));
+const SheetPlantEfficiencyReport = lazy(() => import("./pages/SheetPlantEfficiencyReport").then((module) => ({ default: module.SheetPlantEfficiencyReport })));
 const ConversionCostReport = lazy(() => import("./pages/ConversionCostReport").then((module) => ({ default: module.ConversionCostReport })));
 const ConversionCostDetailsReport = lazy(() => import("./pages/ConversionCostDetailsReport").then((module) => ({ default: module.ConversionCostDetailsReport })));
 const TruckStatusReport = lazy(() => import("./pages/TruckStatusReport").then((module) => ({ default: module.TruckStatusReport })));
@@ -685,6 +687,8 @@ export default function App() {
           <Route path="reports/conversion-cost-month-wise" element={<ConversionCostMonthWiseReport />} />
           <Route path="reports/conversion-cost-details" element={<ConversionCostDetailsReport />} />
           <Route path="reports/conversion-cost" element={<ConversionCostReport />} />
+          <Route path="reports/sheet-plant-efficiency" element={<SheetPlantEfficiencyReport />} />
+          <Route path="production/machine-time" element={<MachineTimeLog />} />
           <Route path="reports/truck-status" element={<TruckStatusReport />} />
           <Route path="reports/wastage" element={<WastageReport />} />
           <Route path="reports/summary-sheet" element={<SummarySheetReport />} />

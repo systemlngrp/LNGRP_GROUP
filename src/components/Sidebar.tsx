@@ -165,6 +165,7 @@ const fgProductionItems: NavItem[] = [
   { name: "Pending Material Return", href: "/production/pending-material-return", icon: TrendingDown, countKey: "/production/pending-material-return" },
   { name: "Job Transfer", href: "/production/pending-job-transfer", icon: TrendingDown, countKey: "/production/pending-job-transfer" },
   { name: "Pending Printing", href: "/production/pending-printing", icon: FileText, countKey: "/production/pending-printing" },
+  { name: "Machine Time", href: "/production/machine-time", icon: Activity },
   { name: "Pending Tally Entry", href: "/production/pending-tally", icon: FileText, countKey: "/production/pending-tally" },
   { name: "Pending Job Closure", href: "/production/pending-job-closure", icon: FileText, countKey: "/production/pending-job-closure" },
   { name: "Production Master", href: "/production/master", icon: Database },
@@ -369,6 +370,7 @@ const reportProductionItems: NavItem[] = [
   { name: "Conversion Cost Month Wise", href: "/reports/conversion-cost-month-wise", icon: BarChart3 },
   { name: "Conversion Cost Details", href: "/reports/conversion-cost-details", icon: BarChart3 },
   { name: "Conversion Cost", href: "/reports/conversion-cost", icon: BarChart3 },
+  { name: "Sheet Plant Efficiency", href: "/reports/sheet-plant-efficiency", icon: BarChart3 },
   { name: "Efficiency Report", href: "/reports/efficiency", icon: BarChart3 },
   { name: "Hit Vs Miss", href: "/reports/hit-vs-miss", icon: BarChart3 },
 ];
