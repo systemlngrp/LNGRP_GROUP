@@ -1,3 +1,4 @@
+import { registerBlockOrders } from "./blockOrders.js";
 import { supplyFromGst } from "./gstSupply.js";
 import { assignQcNumbers, duplicateFileIndex } from "./qcNumbering.js";
 import { gzip as zlibGzip } from "node:zlib";
@@ -179,6 +180,13 @@ app.use(express.json({
     verify: (req, _res, buf) => { if (String(req.url || "").startsWith("/api/whatsapp-intake"))
         req.rawBody = buf; },
 }));
+// Owner, 02-Jan-2027: vendors.system.lngrp.in is the supplier portal — only /vendor-api and the portal page work there.
+const isVendorHost = (req) => /^vendors\./i.test(String(req.hostname || ""));
+app.use((req, res, next) => {
+    if (isVendorHost(req) && (req.path.startsWith("/api/") || req.path === "/api"))
+        return res.status(404).json({ error: "Not found" });
+    next();
+});
 function uploadedFileBuffer(value) {
     if (!value)
         return undefined;
@@ -29253,6 +29261,12 @@ async function startServer() {
     };
     databaseInitializationPromise = runDatabaseInitialization(1);
     databaseInitializationPromise.catch(() => undefined);
+    registerBlockOrders(app, {
+        getPool, requireAuth, getRequestUser, hasPermission: hasPermission, signToken, verifyToken,
+        publish: (entities) => publishRealtimeDataChange(entities),
+        publicUrl: () => (process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, ""),
+        vendorUrl: () => (process.env.VENDOR_PUBLIC_URL || "https://vendors.system.lngrp.in").replace(/\/$/, ""),
+    });
     if (process.env.NODE_ENV !== "production") {
         const vite = await createViteServer({
             server: { middlewareMode: true },
@@ -29262,6 +29276,13 @@ async function startServer() {
     }
     else {
         const distPath = path.join(process.cwd(), "dist");
+        // Supplier portal page on the vendors sub-address (assets still come from dist/assets).
+        app.use((req, res, next) => {
+            if (!isVendorHost(req) || req.path.startsWith("/assets/") || req.path.startsWith("/vendor-api") || req.path.startsWith("/uploads"))
+                return next();
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+            return res.sendFile(path.join(distPath, "vendor.html"));
+        });
         app.use(express.static(distPath, {
             setHeaders: (res, filePath) => {
                 if (path.basename(filePath).toLowerCase() === "index.html") {
