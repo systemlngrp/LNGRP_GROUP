@@ -45,6 +45,12 @@ async function ensureTables(db) {
     \`passwordHash\` VARCHAR(255), \`setupToken\` VARCHAR(100), \`setupExpires\` VARCHAR(40), \`active\` VARCHAR(5) NOT NULL DEFAULT 'Yes',
     \`lastLogin\` VARCHAR(40), \`createdBy\` VARCHAR(255), \`createdAt\` VARCHAR(40))`);
     ready = true;
+    for (const col of ["passwordSetBy VARCHAR(255)", "passwordSetAt VARCHAR(40)"]) {
+        try {
+            await db.query(`ALTER TABLE \`vendor_users\` ADD COLUMN ${col}`);
+        }
+        catch { /* already there */ }
+    }
 }
 async function addEvent(db, blockOrderId, stage, note, byName, bySide) {
     await db.query("INSERT INTO `block_order_events` SET ?", [{ id: crypto.randomUUID(), blockOrderId, stage, note: note.slice(0, 2000), byName, bySide, at: nowIso() }]);
@@ -241,7 +247,7 @@ export function registerBlockOrders(app, deps) {
             const db = await deps.getPool();
             try {
                 await ensureTables(db);
-                const [rows] = await db.query("SELECT v.id, v.supplierId, s.name AS supplierName, v.name, v.login, v.active, v.lastLogin, v.createdAt, (v.passwordHash IS NOT NULL) AS hasPassword FROM `vendor_users` v LEFT JOIN `suppliers` s ON s.id = v.supplierId ORDER BY s.name, v.name");
+                const [rows] = await db.query("SELECT v.id, v.supplierId, s.name AS supplierName, v.name, v.login, v.active, v.lastLogin, v.createdAt, v.passwordSetBy, v.passwordSetAt, (v.passwordHash IS NOT NULL) AS hasPassword FROM `vendor_users` v LEFT JOIN `suppliers` s ON s.id = v.supplierId ORDER BY s.name, v.name");
                 return res.json({ rows });
             }
             catch (error) {
@@ -264,6 +270,17 @@ export function registerBlockOrders(app, deps) {
                     if (b.resetPassword) {
                         patch.setupToken = token;
                         patch.setupExpires = expires;
+                    }
+                    // Owner, 02-Jan-2027: Admin may set the supplier's password directly (stored only as a scrypt hash).
+                    if (b.newPassword !== undefined) {
+                        const pw = String(b.newPassword || "");
+                        if (pw.length < 6)
+                            return res.status(400).json({ error: "Password must be at least 6 characters." });
+                        patch.passwordHash = hashPassword(pw);
+                        patch.setupToken = null;
+                        patch.setupExpires = null;
+                        patch.passwordSetBy = who(req);
+                        patch.passwordSetAt = nowIso();
                     }
                     if (!Object.keys(patch).length)
                         return res.status(400).json({ error: "Nothing to change." });
