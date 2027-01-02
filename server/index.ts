@@ -1,3 +1,4 @@
+import { assignQcNumbers, duplicateFileIndex } from "./qcNumbering.js";
 import { gzip as zlibGzip } from "node:zlib";
 import { removeInterFirmSteps } from "./interFirmStepRemoval.js";
 import { syncLinkedPrintingOutput, withPrintingOutputTransaction } from "./printingOutput.js";
@@ -24978,7 +24979,7 @@ const qcUpdateGuard = async (req: express.Request, res: express.Response, next: 
     const user = await getRequestUser(req);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
     if (user.role === "TruckDriver") return res.status(403).json({ error: "Forbidden" });
-    if (!hasPermission(user, "/quality/qc-update")) return res.status(403).json({ error: "Forbidden" });
+    if (!hasPermission(user, "/quality/qc-update") && !hasPermission(user, "/npd-app/npd-item-form")) return res.status(403).json({ error: "Forbidden" });
     if (req.path.endsWith("/link-control-sample") && !canManageMasterRecords(user)) return res.status(403).json({ error: "Forbidden" });
     if (req.path.endsWith("/save")) {
       const requestedId = String(req.body?.id || "").trim();
@@ -25081,6 +25082,16 @@ app.post("/api/qc-update-records/save", qcUpdateGuard, async (req, res) => {
       updateDate: String(body.updateDate || now.slice(0, 10)),
       updateTimestamp: now,
     };
+    // Owner, 02-Jan-2027: no two items share File No. + Index No. or Zone + Sample No.; a taken number moves to the next free one.
+    let numberNotes: string[] = [];
+    if (record.fileNo || record.zoneNo) {
+      await conn.query("SELECT GET_LOCK('qc_update_numbering', 10)");
+      const [numRows] = await conn.query("SELECT npdId, erpNo, fileNo, indexNo, zoneNo, sampleNo, updateTimestamp, updateDate FROM `qc_update_records` WHERE id <> ?", [id]);
+      const assigned = assignQcNumbers(numRows as any[], { npdId: record.npdId, erpNo: record.erpNo }, { fileNo: record.fileNo, indexNo: record.indexNo, zoneNo: record.zoneNo, sampleNo: record.sampleNo });
+      record.indexNo = assigned.numbers.indexNo;
+      record.sampleNo = assigned.numbers.sampleNo;
+      numberNotes = assigned.notes;
+    }
     let controlAudit: { action: "CREATE_CONTROL_SAMPLE" | "LINK_CONTROL_SAMPLE"; before: any; after: any } | null = null;
     if (record.location && record.sampleNo) {
       const [locationRows] = await conn.query("SELECT id FROM `qc_block_location_masters` WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND LOWER(active) = 'yes' LIMIT 1", [record.location]);
@@ -25115,13 +25126,26 @@ app.post("/api/qc-update-records/save", qcUpdateGuard, async (req, res) => {
       );
     }
     await conn.commit();
-    return res.json(record);
+    try { await conn.query("SELECT RELEASE_LOCK('qc_update_numbering')"); } catch { /* ignore */ }
+    return res.json({ ...record, notes: numberNotes });
   } catch (error) {
     try { await conn.rollback(); } catch {}
+    try { await conn.query("SELECT RELEASE_LOCK('qc_update_numbering')"); } catch { /* ignore */ }
     console.error("[QC_UPDATE] Save failed:", error);
     return res.status(500).json({ error: (error as Error).message || "Unable to save QC update." });
   } finally {
     conn.release();
+  }
+});
+
+app.get("/api/qc-update-records/duplicates", qcUpdateGuard, async (_req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    const [rows] = await db.query("SELECT npdId, erpNo, fileNo, indexNo, zoneNo, sampleNo, updateTimestamp, updateDate FROM `qc_update_records`");
+    return res.json({ duplicates: duplicateFileIndex(rows as any[]) });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
   }
 });
 

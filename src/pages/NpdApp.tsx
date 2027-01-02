@@ -196,7 +196,7 @@ function RelatedParts({ kind, npd, links }: { kind: "PHP" | "PLATE"; npd: any; l
   );
 }
 
-export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks; gstRates?: string[]; materialErps?: Set<string> }): NpdField[] {
+export function npdFields(args: { companies: Company[]; npdItems: any[]; colours: string[]; links?: NpdPartLinks; gstRates?: string[]; materialErps?: Set<string>; qcRecords?: QcRec[]; qcFileNos?: string[]; qcLocations?: string[] }): NpdField[] {
   const { companies, npdItems, colours } = args;
   const gstRates = args.gstRates && args.gstRates.length ? args.gstRates : ["0", "5", "12", "18", "28"];
   const companyOptions = companies.map((company) => s(company.name)).filter(Boolean).sort();
@@ -368,11 +368,20 @@ export function npdFields(args: { companies: Company[]; npdItems: any[]; colours
       { key: "artworkUpload", label: "Spec Card (paste link)", validIf: (row) => (s(row.artworkUpload) && !/^https?:\/\//i.test(s(row.artworkUpload)) ? "Spec Card link must start with http:// or https://" : "") },
       { key: "url", label: "Artwork (paste link)", validIf: (row) => (s(row.url) && !/^https?:\/\//i.test(s(row.url)) ? "Artwork link must start with http:// or https://" : "") },
     ]),
+    // Owner, 02-Jan-2027: QC File No. / Index No. / Zone / Sample No. — same records as QC › QC Update Form.
+    ...(args.qcRecords ? sec("QC Details", [
+      { key: "qcFileNo", label: "File No.", type: "enum", options: (row) => { const list = args.qcFileNos || []; return s(row.qcFileNo) && !list.includes(s(row.qcFileNo)) ? [...list, s(row.qcFileNo)] : list; } },
+      { key: "qcIndexNo", label: "Index No. (auto, next in the file)", formula: (row) => indexFor(args.qcRecords || [], row) },
+      { key: "qcZoneNo", label: "Control Sample Zone", type: "enum", options: (row) => (s(row.qcZoneNo) && !QC_ZONES.includes(s(row.qcZoneNo)) ? [...QC_ZONES, s(row.qcZoneNo)] : QC_ZONES) },
+      { key: "qcSampleNo", label: "Control Sample No. (suggested)", suggest: (row) => sampleFor(args.qcRecords || [], row) },
+      { key: "qcLocation", label: "Sample Location", type: "enum", options: (row) => { const list = args.qcLocations || []; return s(row.qcLocation) && !list.includes(s(row.qcLocation)) ? [...list, s(row.qcLocation)] : list; } },
+    ] as NpdField[]) : []),
   ]).map((field) => (field.key === "status" || !field.required ? field : { ...field, required: (row: any) => !inactive(row) && (typeof field.required === "function" ? Boolean((field.required as any)(row)) : Boolean(field.required)) }));
 }
 
 // AppSheet slice "Incomplete Item" (owner, 10-Dec-2026): AND(ISBLANK([BOX TYPE]), ISBLANK([RAPC])).
 export { isIncompleteNpd } from "../lib/npdIncomplete";
+import { QC_ZONES, indexFor, latestQcFor, sampleFor, type QcRec } from "../lib/npdQcDetails";
 import { saveNpdOverlay, uploadNpdFile, useNpdOverlay, withNpdOverlay } from "../lib/npdOverlay";
 import { npdMissingFields } from "../lib/npdIncomplete";
 
@@ -440,7 +449,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     const erp = s(row.erp);
     if (!erp) throw new Error("ERP is missing.");
     // Owner, 28-Dec-2026: the form's own 9001–9004 values are not sent (they blanked them); the edit time is set below.
-    const { nickName, url, artworkUpload, item9001: _a, item9002: _b, item9003: _c, item9004: _d, ...rest } = clean(row) as any;
+    const { nickName, url, artworkUpload, item9001: _a, item9002: _b, item9003: _c, item9004: _d, qcFileNo, qcIndexNo: _qi, qcZoneNo, qcSampleNo, qcLocation, ...rest } = clean(row) as any;
     // Owner, 31-Dec-2026: 9001–9004 = time of this edit (dd/mm/yyyy hh:mm:ss, India time).
     const ist = new Date(Date.now() + 19800000).toISOString();
     const editStamp = `${ist.slice(8, 10)}/${ist.slice(5, 7)}/${ist.slice(0, 4)} ${ist.slice(11, 19)}`;
@@ -454,6 +463,17 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     if (s(url) !== s(form?.record?.url)) overlayUpdates.url = s(url);
     if (s(artworkUpload) !== s(form?.record?.artworkUpload)) overlayUpdates.artworkUpload = s(artworkUpload);
     if (Object.keys(overlayUpdates).length) await saveNpdOverlay("NPD", erp, overlayUpdates);
+    // QC Details → the same QC update record as QC › QC Update Form; the server keeps numbers unique.
+    const ownQc = latestQcFor(qcRecords, id, erp) as any;
+    const qcChanged = ["fileNo", "zoneNo", "sampleNo", "location"].some((f) => s(({ fileNo: qcFileNo, zoneNo: qcZoneNo, sampleNo: qcSampleNo, location: qcLocation } as any)[f]) !== s(ownQc?.[f]));
+    if ((s(qcFileNo) || s(qcZoneNo) || s(qcLocation)) && qcChanged) {
+      const rowForNumbers = { id, erp, qcFileNo, qcZoneNo };
+      const r = await fetch("/api/qc-update-records/save", { method: "POST", headers, body: JSON.stringify({ id: crypto.randomUUID(), npdId: id, erpNo: erp, itemName: s(row.itemName || row.name), fileNo: s(qcFileNo), indexNo: s(qcFileNo) ? indexFor(qcRecords, rowForNumbers) : "", zoneNo: s(qcZoneNo), sampleNo: s(qcSampleNo) || (s(qcZoneNo) ? sampleFor(qcRecords, rowForNumbers) : ""), location: s(qcLocation), remarks: s(ownQc?.remarks), updateDate: now.slice(0, 10) }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`Item saved, but QC details not saved: ${body.error || r.status}`);
+      if (Array.isArray(body.notes) && body.notes.length) window.alert(body.notes.join("\n"));
+      window.dispatchEvent(new CustomEvent("sync-data-qc_update_records"));
+    }
     ["npd", "php_item_master", "plate_item_master"].forEach((k) => window.dispatchEvent(new CustomEvent(`sync-data-${k}`)));
     setDrafts([]);
   };
@@ -462,7 +482,12 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const gstRates = useMemo(() => [...new Set(gstMasters.filter((entry: any) => entry.active !== "No" && !isExportGstRateMaster(entry)).map((entry: any) => Number(entry.rate || 0)).filter((rate: number) => Number.isFinite(rate)))].sort((a, b) => a - b).map(String), [gstMasters]);
   const [materialRows] = useData<any>("materials", [], { firmScope: "all", fields: ["id", "erpCode"], storageKey: "material-erps" });
   const materialErps = useMemo(() => new Set((materialRows as any[]).map((m) => String(m.erpCode || "").trim()).filter(Boolean)), [materialRows]);
-  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links, gstRates, materialErps }), [companies, npdItems, colours, links, paramsVersion, gstRates, materialErps]);
+  const [qcRecords] = useData<any>("qc_update_records", [], { firmScope: "all" });
+  const [qcFileNoRows] = useData<any>("qc_file_no_masters", [], { firmScope: "all" });
+  const [qcLocationRows] = useData<any>("qc_block_location_masters", [], { firmScope: "all" });
+  const qcFileNos = useMemo(() => [...new Set((qcFileNoRows as any[]).filter((r) => s(r.active || "Yes").toLowerCase() !== "no").map((r) => s(r.fileNo)).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [qcFileNoRows]);
+  const qcLocations = useMemo(() => [...new Set((qcLocationRows as any[]).filter((r) => s(r.active || "Yes").toLowerCase() === "yes").map((r) => s(r.name)).filter(Boolean))].sort(), [qcLocationRows]);
+  const fields = useMemo(() => npdFields({ companies, npdItems, colours, links, gstRates, materialErps, qcRecords, qcFileNos, qcLocations }), [companies, npdItems, colours, links, paramsVersion, gstRates, materialErps, qcRecords, qcFileNos, qcLocations]);
   const partCategories = useMemo(() => [...new Set([...phpItems, ...plateItems].map((row: any) => s(row.category)).filter(Boolean))].sort(), [phpItems, plateItems]);
   const partFormFields = useMemo(() => (partForm ? partFields({ kind: partForm.kind, npdItems, rows: partForm.kind === "PHP" ? allPhp : allPlate, categories: partCategories }) : []), [partForm, npdItems, allPhp, allPlate, partCategories, paramsVersion]);
   const columns: NpdAppColumn<any>[] = [
@@ -507,7 +532,7 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
     {!openForm && (
     <NpdAppList
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
-      onEdit={(row) => setForm({ record: { ...row, itemName: row.itemName || row.name, status: s(row.status) || "Active" } })}
+      onEdit={(row) => { const qc = latestQcFor(qcRecords, row.id, row.erp) as any; setForm({ record: { ...row, itemName: row.itemName || row.name, status: s(row.status) || "Active", qcFileNo: s(qc?.fileNo), qcZoneNo: s(qc?.zoneNo), qcSampleNo: s(qc?.sampleNo), qcLocation: s(qc?.location) } }); }}
       title={incomplete ? "NPD APP – Incomplete Items" : "NPD APP – NPD Item"}
       subtitle={undefined}
       initialSort={{ key: "updateTimestamp", dir: -1 }}
