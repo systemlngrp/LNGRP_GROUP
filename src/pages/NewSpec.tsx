@@ -194,7 +194,7 @@ export function NewSpec() {
   };
   const qtyMissing = !qtyPerBundle.trim();
   // Owner, 02-Jan-2027: Print / Download work at once — the spec PDF is made in the background whenever the
-  // card changes, and the buttons use the ready copy. Special Remarks print at 18px, fitted to the box.
+  // card changes, and the buttons use the ready copy. Special Remarks print at 22px on sky blue, fitted to the box.
   const pdfCacheRef = useRef<{ key: string; blob: Blob; url: string; printUrl: string } | null>(null);
   const pdfKey = `${(selected as any)?.id || ""}|${specialRemarks}|${qtyPerBundle}|${flapGap}|${phpRemark}|${(phpRow as any)?.id || ""}|${(plateRow as any)?.id || ""}|${fileNo}|${sampleNo}`;
   const buildSpecPdf = async () => {
@@ -211,8 +211,9 @@ export function NewSpec() {
             const div = doc.createElement("div");
             div.textContent = f.value;
             const fs = (f as HTMLElement).dataset?.pdfFs;
+            const bg = (f as HTMLElement).dataset?.pdfBg;
             div.style.cssText = fs
-              ? `white-space:pre-wrap;word-break:break-word;width:100%;height:100%;min-height:100%;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:700;font-size:${fs}px;line-height:1.25;padding:2px 4px;box-sizing:border-box;`
+              ? `white-space:pre-wrap;word-break:break-word;width:100%;height:100%;min-height:100%;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:700;font-size:${fs}px;line-height:1.2;padding:4px 6px;box-sizing:border-box;${bg ? `background:${bg};border-radius:4px;` : ""}`
               : "white-space:pre-wrap;word-break:break-word;width:100%;text-align:center;font-weight:700;";
             f.replaceWith(div);
           });
