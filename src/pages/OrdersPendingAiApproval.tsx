@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useHorizontalScrollKeys } from "../lib/useHorizontalScrollKeys";
 import { Search } from "lucide-react";
 import { Spinner } from "../components/Spinner";
+import { Select } from "../components/Select";
 import { useData } from "../hooks/useData";
 import { formatDate } from "../lib/serial";
 import { matchesTableSearch, searchWords } from "../lib/tableSearch";
@@ -206,10 +207,19 @@ export function OrdersPendingAiApproval() {
                       ) : null}
                     </div>
                     {edit.itemId !== undefined ? (
-                      <select value={edit.itemId} onFocus={() => void loadItems(companyId)} onChange={(event) => setEdit(row.id, { itemId: event.target.value })} className={`${box} mt-1 h-9 truncate`}>
-                        <option value="">{partyItems[companyId] ? "Pick the item" : "Loading items…"}</option>
-                        {(partyItems[companyId] || []).map((item) => <option key={item.id} value={item.id}>{item.name} (ERP {item.erp})</option>)}
-                      </select>
+                      // Owner, 02-Jan-2027: searchable item picker (type name or ERP).
+                      <div className="mt-1" onFocus={() => void loadItems(companyId)}>
+                        <Select
+                          value={edit.itemId}
+                          onChange={(value) => setEdit(row.id, { itemId: value })}
+                          options={(partyItems[companyId] || []).map((item) => ({ value: item.id, label: `${item.name} (ERP ${item.erp})`, searchText: `${item.name} ${item.erp}` }))}
+                          placeholder={partyItems[companyId] ? "Pick the item (type to search)" : "Loading items…"}
+                          noOptionsMessage="No matching item"
+                          compact
+                          wrapLabels
+                          background="#fffbeb"
+                        />
+                      </div>
                     ) : null}
                     {row.aiDuplicate ? <div className="mt-1 rounded border-2 border-red-600 bg-red-100 px-1.5 py-1 text-[11px] font-bold leading-snug text-red-800">⚠️ Possible duplicate: {row.aiDuplicate}. Approve if it is a new order, else reject it.</div> : null}
                     {row.aiNote ? <div className={`mt-1 break-words text-[10px] leading-snug ${/Rate not/.test(row.aiNote) ? "font-bold text-amber-800" : "text-slate-500"}`}>{String(row.aiNote).replace(/^Possible duplicate:[^.]*\.?\s*/, "")}</div> : null}
