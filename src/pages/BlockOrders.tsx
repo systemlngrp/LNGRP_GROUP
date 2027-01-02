@@ -5,6 +5,7 @@ import { useData, getDataAuthHeaders } from "../hooks/useData";
 import { useNpdItemsWithoutStock } from "../hooks/useNpdItems";
 import { Select } from "../components/Select";
 import { ExcelExport } from "../components/ExcelExport";
+import { useNpdOverlay, withNpdOverlay } from "../lib/npdOverlay";
 
 // Owner, 02-Jan-2027: NPD App › Block Orders — order printing blocks from suppliers, follow them through
 // PO, supplier accept / dispatch (vendor portal), MRR receipt and close. History kept for every step.
@@ -35,7 +36,11 @@ export function BlockOrders() {
   const [act, setAct] = useState<{ order: Order; to: string } | null>(null);
   const [view, setView] = useState<Order | null>(null);
   const [tab, setTab] = useState<"orders" | "logins">("orders");
-  const npdItems = useNpdItemsWithoutStock() as any[];
+  const overlay = useNpdOverlay();
+  const npdRaw = useNpdItemsWithoutStock() as any[];
+  const npdItems = useMemo(() => npdRaw.map((n) => withNpdOverlay(n, overlay)), [npdRaw, overlay]);
+  // Artwork: the link saved on the order, else the NPD item's current artwork link.
+  const artworkOf = useCallback((r: Order) => s(r.artworkUrl) || s(npdItems.find((n) => s(n.erp) === s(r.erp))?.url), [npdItems]);
   const [suppliers] = useData<any>("suppliers", [], { firmScope: "all" });
 
   const load = useCallback(async () => { try { setErr(""); setRows((await call("/api/block-orders")).rows); } catch (e) { setErr((e as Error).message); } }, []);
@@ -54,7 +59,7 @@ export function BlockOrders() {
     try { await call("/api/block-orders", form); setForm(null); await load(); } catch (e) { alert((e as Error).message); }
   };
 
-  const excel = shown.map((r) => ({ "Order No": r.orderNo, Date: d(r.orderDate), ERP: r.erp, Item: r.itemName, Party: r.partyName, Supplier: r.supplierName, Type: r.blockType, Thickness: r.blockThickness, Qty: r.quantity, Stage: r.stage, Late: r.late ? "Yes" : "", PO: r.poNo || "", "Dispatch Date": d(r.dispatchDate), Courier: r.courier || "", Docket: r.docketNo || "", MRR: r.mrrNo || "", Location: r.blockLocation || "", "Block No": r.blockNo || "" }));
+  const excel = shown.map((r) => ({ "Order No": r.orderNo, Date: d(r.orderDate), ERP: r.erp, Item: r.itemName, Party: r.partyName, Artwork: artworkOf(r), Supplier: r.supplierName, Type: r.blockType, Thickness: r.blockThickness, Qty: r.quantity, Stage: r.stage, Late: r.late ? "Yes" : "", PO: r.poNo || "", "Dispatch Date": d(r.dispatchDate), Courier: r.courier || "", Docket: r.docketNo || "", MRR: r.mrrNo || "", Location: r.blockLocation || "", "Block No": r.blockNo || "" }));
   const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase whitespace-nowrap";
   const TD = "border border-black px-2 py-1.5 text-xs align-top";
 
@@ -81,9 +86,9 @@ export function BlockOrders() {
         {err ? <div className="rounded border-2 border-red-600 bg-red-50 p-3 text-sm font-bold text-red-700">{err}</div> : null}
         <div className="overflow-x-auto rounded border border-black bg-white">
           <table className="w-full border-collapse">
-            <thead className="bg-blue-700 text-white"><tr>{["Order No", "Order Date", "Due Date", "ERP", "Item", "Party", "Supplier", "Block Type", "Thickness", "Qty", "Stage", "Late", "Supplier Query", "PO No", "Dispatch Date", "Courier", "Docket No", "Slip Photo", "MRR No", "Received", "Location", "Block No", "Action"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
+            <thead className="bg-blue-700 text-white"><tr>{["Order No", "Order Date", "Due Date", "ERP", "Item", "Party", "Artwork", "Supplier", "Block Type", "Thickness", "Qty", "Stage", "Late", "Supplier Query", "PO No", "Dispatch Date", "Courier", "Docket No", "Slip Photo", "MRR No", "Received", "Location", "Block No", "Action"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
             <tbody>
-              {!rows ? <tr><td colSpan={23} className="p-6 text-center text-sm font-bold text-slate-500">Loading…</td></tr> : shown.length === 0 ? <tr><td colSpan={23} className="p-6 text-center text-sm font-bold text-slate-500">No block orders.</td></tr> : shown.map((r) => (
+              {!rows ? <tr><td colSpan={24} className="p-6 text-center text-sm font-bold text-slate-500">Loading…</td></tr> : shown.length === 0 ? <tr><td colSpan={24} className="p-6 text-center text-sm font-bold text-slate-500">No block orders.</td></tr> : shown.map((r) => (
                 <tr key={r.id} className={r.late ? "bg-red-50" : ""}>
                   <td className={`${TD} whitespace-nowrap`}><button className="font-black text-blue-800 underline" onClick={() => setView(r)}>{r.orderNo}</button></td>
                   <td className={`${TD} whitespace-nowrap`}>{d(r.orderDate)}</td>
@@ -91,6 +96,7 @@ export function BlockOrders() {
                   <td className={`${TD} whitespace-nowrap`}>{r.erp}</td>
                   <td className={`${TD} min-w-[200px] font-bold`}>{r.itemName}</td>
                   <td className={`${TD} min-w-[180px]`}>{r.partyName}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{artworkOf(r) ? <a className="font-bold text-blue-700 underline" href={artworkOf(r)} target="_blank" rel="noreferrer">Open</a> : "-"}</td>
                   <td className={TD}>{r.supplierName}</td>
                   <td className={`${TD} whitespace-nowrap`}>{r.blockType || "-"}</td>
                   <td className={`${TD} whitespace-nowrap`}>{r.blockThickness || "-"}</td>
