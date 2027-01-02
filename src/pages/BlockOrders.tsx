@@ -186,6 +186,13 @@ function SupplierLogins({ supplierOptions }: { supplierOptions: { value: string;
   const load = useCallback(async () => { try { setRows((await call("/api/vendor-users")).rows); } catch (e) { alert((e as Error).message); } }, []);
   useEffect(() => { void load(); }, [load]);
   const add = async () => { try { const r = await call("/api/vendor-users", f); setLink(r.setupLink); setF({}); await load(); } catch (e) { alert((e as Error).message); } };
+  const [pw, setPw] = useState<{ id: string; name: string; a: string; b: string } | null>(null);
+  const savePw = async () => {
+    if (!pw) return;
+    if (pw.a.length < 6) return alert("Password must be at least 6 characters.");
+    if (pw.a !== pw.b) return alert("Both passwords must match.");
+    try { await call("/api/vendor-users", { id: pw.id, newPassword: pw.a }); setPw(null); await load(); alert("Password set. The supplier can log in at vendor.lngrp.in now."); } catch (e) { alert((e as Error).message); }
+  };
   const upd = async (body: Record<string, unknown>) => { try { const r = await call("/api/vendor-users", body); if (r.setupLink) setLink(r.setupLink); await load(); } catch (e) { alert((e as Error).message); } };
   return (
     <div className="space-y-3">
@@ -202,12 +209,23 @@ function SupplierLogins({ supplierOptions }: { supplierOptions: { value: string;
           <tbody>
             {(rows || []).map((r) => (
               <tr key={r.id}><td className="border border-black px-2 py-1">{r.supplierName}</td><td className="border border-black px-2 py-1">{r.name}</td><td className="border border-black px-2 py-1">{r.login}</td><td className="border border-black px-2 py-1">{Number(r.hasPassword) ? "Yes" : "Not yet"}</td><td className="border border-black px-2 py-1">{r.active}</td><td className="border border-black px-2 py-1">{r.lastLogin ? new Date(r.lastLogin).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "-"}</td>
-                <td className="border border-black px-2 py-1 whitespace-nowrap"><button className={`${btn} bg-white`} onClick={() => void upd({ id: r.id, resetPassword: true })}>New link</button> <button className={`${btn} bg-white`} onClick={() => void upd({ id: r.id, active: r.active === "Yes" ? "No" : "Yes" })}>{r.active === "Yes" ? "Stop" : "Start"}</button></td></tr>
+                <td className="border border-black px-2 py-1 whitespace-nowrap"><button className={`${btn} bg-white`} onClick={() => setPw({ id: r.id, name: `${r.supplierName || ""} · ${r.login}`, a: "", b: "" })}>Set password</button> <button className={`${btn} bg-white`} onClick={() => void upd({ id: r.id, resetPassword: true })}>New link</button> <button className={`${btn} bg-white`} onClick={() => void upd({ id: r.id, active: r.active === "Yes" ? "No" : "Yes" })}>{r.active === "Yes" ? "Stop" : "Start"}</button></td></tr>
             ))}
             {rows && rows.length === 0 ? <tr><td colSpan={7} className="p-4 text-center text-slate-500">No supplier logins yet.</td></tr> : null}
           </tbody>
         </table>
       </div>
+      {pw ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded border-2 border-black bg-white p-4">
+            <h3 className="text-lg font-black">Set password</h3>
+            <p className="text-sm text-slate-600">{pw.name}</p>
+            <input type="password" autoComplete="new-password" className="mt-3 w-full rounded border-2 border-black px-3 py-2" placeholder="New password (min 6)" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} />
+            <input type="password" autoComplete="new-password" className="mt-2 w-full rounded border-2 border-black px-3 py-2" placeholder="Confirm password" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") void savePw(); }} />
+            <div className="mt-3 flex justify-end gap-2"><button className={`${btn} bg-white`} onClick={() => setPw(null)}>Cancel</button><button className={`${btn} bg-blue-700 text-white`} onClick={() => void savePw()}>Save</button></div>
+          </div>
+        </div>
+      ) : null}
       <p className="text-xs text-slate-600">Suppliers log in at vendor.lngrp.in and see only their own orders.</p>
     </div>
   );
