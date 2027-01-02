@@ -67,7 +67,10 @@ export function NpdAppForm({
   onAccept,
   acceptLabel = "Add",
   onSave,
+  asPage = false,
 }: {
+  /** Owner, 02-Jan-2027: show as a full page form instead of a pop-up box. */
+  asPage?: boolean;
   title: string;
   fields: NpdField[];
   record: NpdRow | null;
@@ -192,8 +195,8 @@ export function NpdAppForm({
   };
 
   return (
-    <div className="fixed inset-0 z-[130] flex items-stretch justify-center bg-black/50 sm:items-center sm:p-4" onClick={onClose}>
-      <div className="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[90vh] sm:max-w-[900px] sm:rounded-xl" onClick={(event) => event.stopPropagation()}>
+    <div className={asPage ? "w-full" : "fixed inset-0 z-[130] flex items-stretch justify-center bg-black/50 sm:items-center sm:p-4"} onClick={asPage ? undefined : onClose}>
+      <div className={asPage ? "flex w-full flex-col rounded-lg border border-slate-300 bg-white" : "flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-auto sm:max-h-[90vh] sm:max-w-[900px] sm:rounded-xl"} onClick={(event) => event.stopPropagation()}>
         <div className="flex items-start justify-between gap-3 border-b-2 border-slate-300 px-5 py-3">
           <div>
             <h3 className="text-xl font-black uppercase text-black">{isNew ? `Add ${title}` : `Edit ${title}`}</h3>
@@ -209,7 +212,7 @@ export function NpdAppForm({
             </section>
           ))}
         </div>
-        <div className="flex flex-col gap-2 border-t-2 border-slate-300 bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-end">
+        <div className={`flex flex-col gap-2 border-t-2 border-slate-300 bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-end ${asPage ? "sticky bottom-0 z-10 rounded-b-lg" : ""}`}>
           {tried && problems.length > 0 && <div className="text-sm font-bold text-red-700 sm:mr-auto">{problems.length} problem(s): {problems.slice(0, 2).join(" ")}</div>}
           {saveError && <div className="text-sm font-bold text-red-700 sm:mr-auto">{saveError}</div>}
           {tried && problems.length === 0 && !saveEnabled && !onAccept && <div className="text-sm font-bold text-emerald-800 sm:mr-auto">All checks pass. Saving opens at switch-over.</div>}

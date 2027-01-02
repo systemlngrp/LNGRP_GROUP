@@ -526,10 +526,10 @@ export function NpdAppNpdItems({ incomplete = false, openForm = false }: { incom
   const sorted = useMemo(() => [...npdItems].filter((row) => !incomplete || (masterStatus(row) !== "Removed" && npdMissingFields(row).length > 0)).sort((a, b) => Number(s(b.erp)) - Number(s(a.erp))), [npdItems, incomplete]);
   return (
     <>
-    {form && <NpdAppForm key={formKey} title="NPD Item" fields={fields} record={form.record} saveEnabled onSave={saveNpd} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
+    {form && <NpdAppForm asPage key={formKey} title="NPD Item" fields={fields} record={form.record} saveEnabled onSave={saveNpd} onClose={() => { if (openForm) { setForm(null); if (window.history.length > 1) navigate(-1); else navigate("/"); } else setForm(null); }} />}
     {openForm && !form && <div className="p-6 text-sm font-semibold text-slate-700">Loading NPD Item form…</div>}
     {partForm && <NpdAppForm key={`${partForm.kind}-${s(partForm.record?.id) || "new"}`} title={partForm.kind === "PHP" ? "PHP Item" : "Plate Item"} fields={partFormFields} record={partForm.record} prefill={partForm.prefill} onClose={() => setPartForm(null)} onAccept={s(partForm.record?.id) ? undefined : acceptPart} acceptLabel={partForm.record?.draftKey ? "Update line" : "Add to NPD"} />}
-    {!openForm && (
+    {!openForm && !form && (
     <NpdAppList
       onAdd={incomplete ? undefined : () => setForm({ record: null })}
       onEdit={(row) => { const qc = latestQcFor(qcRecords, row.id, row.erp) as any; setForm({ record: { ...row, itemName: row.itemName || row.name, status: s(row.status) || "Active", qcFileNo: s(qc?.fileNo), qcZoneNo: s(qc?.zoneNo), qcSampleNo: s(qc?.sampleNo), qcLocation: s(qc?.location) } }); }}
