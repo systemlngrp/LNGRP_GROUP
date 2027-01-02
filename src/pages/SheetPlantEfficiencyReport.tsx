@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { ExcelExport } from "../components/ExcelExport";
-import { EFFICIENCY_ROWS, efficiencyMeasures, runMinutes, totalsFor } from "../lib/machineTime";
+import { EFFICIENCY_ROWS, efficiencyMeasures, runMinutes, toHm, totalsFor } from "../lib/machineTime";
 import type { MachineTimeAuto } from "../lib/machineTime";
 import { fetchMachineTime } from "./MachineTimeLog";
 
@@ -74,7 +74,7 @@ export function SheetPlantEfficiencyReport() {
             {!cols ? <tr><td colSpan={4} className="p-6 text-center text-sm font-bold text-slate-500">{error ? "-" : "Loading…"}</td></tr> : EFFICIENCY_ROWS.map((r) => (
               <tr key={r.key} className="hover:bg-blue-50">
                 <td className="border border-black px-3 py-1.5 text-sm font-bold">{r.label}</td>
-                {[cols.day, cols.till, cols.month].map((c, i) => <td key={i} className={TD}>{r.pct && c[r.key] ? `${fmt(c[r.key] as number)}%` : fmt(c[r.key] as number)}</td>)}
+                {[cols.day, cols.till, cols.month].map((c, i) => <td key={i} className={TD}>{(r.key === "holdMinutes" || r.key === "runningMinutes") && c[r.key] ? toHm(c[r.key] as number) : r.pct && c[r.key] ? `${fmt(c[r.key] as number)}%` : fmt(c[r.key] as number)}</td>)}
               </tr>
             ))}
           </tbody>
@@ -83,10 +83,10 @@ export function SheetPlantEfficiencyReport() {
       <h2 className="pt-2 text-sm font-black uppercase">Day-wise — {monthLabel}</h2>
       <div className="overflow-x-auto rounded border border-black bg-white">
         <table className="w-full min-w-[720px] border-collapse">
-          <thead className="bg-slate-100"><tr>{["Date", "Total Linear Meter", "Start", "Stop", "Run Hours", "Speed Mtr/min", "Total Tonnage (kg)", "Tonnage / Hr"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
+          <thead className="bg-slate-100"><tr>{["Date", "Total Linear Meter", "Start", "Stop", "Run Time (h:mm)", "Speed Mtr/min", "Total Tonnage (kg)", "Tonnage / Hr"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
           <tbody>
             {daily.length === 0 ? <tr><td colSpan={8} className="p-4 text-center text-sm font-bold text-slate-500">No Machine Time entries this month.</td></tr> : daily.map((d) => (
-              <tr key={d.date}><td className={`${TD} text-left font-bold`}>{d.date.split("-").reverse().join("-")}</td><td className={TD}>{fmt(d.meter)}</td><td className={TD}>{d.start || "-"}</td><td className={TD}>{d.stop || "-"}</td><td className={TD}>{fmt(d.runHrs)}</td><td className={TD}>{fmt(d.speed)}</td><td className={TD}>{fmt(d.tonnage)}</td><td className={TD}>{fmt(d.perHr)}</td></tr>
+              <tr key={d.date}><td className={`${TD} text-left font-bold`}>{d.date.split("-").reverse().join("-")}</td><td className={TD}>{fmt(d.meter)}</td><td className={TD}>{d.start || "-"}</td><td className={TD}>{d.stop || "-"}</td><td className={TD}>{d.runHrs ? toHm(d.runHrs * 60) : "-"}</td><td className={TD}>{fmt(d.speed)}</td><td className={TD}>{fmt(d.tonnage)}</td><td className={TD}>{fmt(d.perHr)}</td></tr>
             ))}
           </tbody>
         </table>

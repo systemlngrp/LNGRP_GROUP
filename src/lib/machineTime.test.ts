@@ -32,3 +32,15 @@ test("no paper or time gives zeros, not errors", () => {
   const m = efficiencyMeasures(totalsFor([{ log: { date: "d" } }], rates), rates);
   assert.equal(m.fuelCostPerTon, 0); assert.equal(m.speedMtrMin, 0); assert.equal(m.wastagePct, 0);
 });
+
+import { boilerMinutes, hmToMinutes, toHm, validateMachineTime } from "./machineTime";
+test("hold time h:mm converts to minutes and back", () => {
+  assert.equal(hmToMinutes("2:35"), 155); assert.equal(toHm(155), "2:35"); assert.ok(Number.isNaN(hmToMinutes("2:75")));
+});
+test("boiler hours operated past midnight", () => { assert.equal(boilerMinutes({ boilerStart: "23:30", boilerStop: "01:00" }), 90); });
+test("validation: whole numbers, water, hold", () => {
+  assert.equal(validateMachineTime({ date: "2027-01-02", paperBreak: 1.5 }, ["paperBreak"]), "paperBreak must be a whole number.");
+  assert.equal(validateMachineTime({ date: "2027-01-02", waterOpening: 10, waterClosing: 5 }, []), "Water Closing cannot be less than Water Opening.");
+  assert.equal(validateMachineTime({ date: "2027-01-02", startTime: "09:00", stopTime: "10:00", holdTime: "2:00" }, []), "Hold Time is more than Start–Stop time.");
+  assert.equal(validateMachineTime({ date: "2027-01-02", startTime: "09:00", stopTime: "19:00", holdTime: "2:35", noOfJobs: 20 }, ["noOfJobs"]), "");
+});

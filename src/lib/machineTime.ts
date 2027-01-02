@@ -28,6 +28,34 @@ export function spanMinutes(start?: string | null, stop?: string | null) {
   if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   return b >= a ? b - a : b + 1440 - a;
 }
+/** Minutes → "h:mm". */
+export function toHm(min: number) {
+  const m = Math.max(0, Math.round(Number(min) || 0));
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+}
+/** "h:mm" (or plain minutes) → minutes; NaN when not valid. */
+export function hmToMinutes(v: unknown) {
+  const s = String(v ?? "").trim();
+  if (!s) return NaN;
+  const m = /^(\d{1,3}):([0-5]\d)$/.exec(s);
+  if (m) return Number(m[1]) * 60 + Number(m[2]);
+  return /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+}
+export function boilerMinutes(log: Pick<MachineTimeLog, "boilerStart" | "boilerStop">) {
+  return spanMinutes(log.boilerStart, log.boilerStop);
+}
+/** Form checks; returns a message or "". */
+export function validateMachineTime(form: Record<string, any>, intKeys: string[]) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(form.date || ""))) return "Select the date.";
+  if (form.startTime && !form.stopTime) return "Enter Stop Time.";
+  if (form.stopTime && !form.startTime) return "Enter Start Time.";
+  if (form.boilerStart && !form.boilerStop) return "Enter Boiler Stop Time.";
+  if (form.holdTime && !Number.isFinite(hmToMinutes(form.holdTime))) return "Hold Time must be h:mm (e.g. 2:35).";
+  if (form.holdTime && form.startTime && form.stopTime && hmToMinutes(form.holdTime) > spanMinutes(form.startTime, form.stopTime)) return "Hold Time is more than Start–Stop time.";
+  for (const k of intKeys) { const v = form[k]; if (v !== "" && v != null && !Number.isInteger(Number(v))) return `${k} must be a whole number.`; }
+  if (form.waterOpening !== "" && form.waterOpening != null && form.waterClosing !== "" && form.waterClosing != null && Number(form.waterClosing) < Number(form.waterOpening)) return "Water Closing cannot be less than Water Opening.";
+  return "";
+}
 export function runMinutes(log: Pick<MachineTimeLog, "startTime" | "stopTime" | "holdMinutes">) {
   return Math.max(0, spanMinutes(log.startTime, log.stopTime) - n(log.holdMinutes));
 }
@@ -101,7 +129,7 @@ export const EFFICIENCY_ROWS: Array<{ key: keyof EfficiencyMeasures; label: stri
   { key: "totalTonnage", label: "Total Tonnage (kg paper)" },
   { key: "speedMtrMin", label: "Average Sheet Plant Speed Mtr/min" },
   { key: "productionPerHr", label: "Production / Hr (kg)" },
-  { key: "holdMinutes", label: "Hold Time (min)" },
+  { key: "holdMinutes", label: "Hold Time (h:mm)" },
   { key: "noOfJobs", label: "No. of Jobs" },
   { key: "machineStops", label: "Machine Stops (No. of Times)" },
   { key: "steamConsumed", label: "Total Steam Consumed" },
@@ -122,6 +150,6 @@ export const EFFICIENCY_ROWS: Array<{ key: keyof EfficiencyMeasures; label: stri
   { key: "endReelProduced", label: "Total End Reel Produced" },
   { key: "endReelConsumed", label: "Total End Reel Consumed" },
   { key: "wastagePct", label: "Wastage %" },
-  { key: "runningMinutes", label: "Total Running (min)" },
+  { key: "runningMinutes", label: "Total Running Time (h:mm)" },
   { key: "daysRun", label: "Total No. of Days Run" },
 ];

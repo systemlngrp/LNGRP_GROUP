@@ -3,7 +3,7 @@ import { Pencil, Plus, RefreshCw, Settings2, Trash2 } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { getDataAuthHeaders } from "../hooks/useData";
 import { ExcelExport } from "../components/ExcelExport";
-import { efficiencyMeasures, runMinutes, totalsFor } from "../lib/machineTime";
+import { boilerMinutes, efficiencyMeasures, hmToMinutes, runMinutes, toHm, totalsFor, validateMachineTime } from "../lib/machineTime";
 import type { MachineTimeAuto, MachineTimeLog as Log, MachineTimeRates } from "../lib/machineTime";
 
 // Owner, 02-Jan-2027: Production › Machine Time — one daily log per firm (sheet "Machine Time").
@@ -14,25 +14,25 @@ const monthStart = () => today().slice(0, 8) + "01";
 const EMPTY_AUTO: MachineTimeAuto = { paperKg: 0, linearMeter: 0, starchKg: 0, inkQty: 0, firewoodKg: 0, saleValue: 0 };
 const fmt = (v: unknown) => (Number(v || 0) ? Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "-");
 
-const FIELDS: Array<{ key: keyof Log; label: string; type: "time" | "number" | "text"; group: string }> = [
-  { key: "noOfJobs", label: "No. of Jobs", type: "number", group: "Machine" },
+const FIELDS: Array<{ key: keyof Log | "holdTime"; label: string; type: "time" | "number" | "int" | "hm" | "text"; group: string }> = [
+  { key: "noOfJobs", label: "No. of Jobs", type: "int", group: "Machine" },
   { key: "startTime", label: "Start Time", type: "time", group: "Machine" },
   { key: "stopTime", label: "Stop Time", type: "time", group: "Machine" },
-  { key: "holdMinutes", label: "Hold Time (min)", type: "number", group: "Machine" },
-  { key: "paperBreak", label: "Paper Break", type: "number", group: "Machine Stop (No. of Times)" },
-  { key: "fluteChange", label: "Flute Change", type: "number", group: "Machine Stop (No. of Times)" },
-  { key: "hotPlateCleaning", label: "Hot Plate Cleaning", type: "number", group: "Machine Stop (No. of Times)" },
-  { key: "breakdown", label: "Breakdown", type: "number", group: "Machine Stop (No. of Times)" },
-  { key: "others", label: "Others", type: "number", group: "Machine Stop (No. of Times)" },
+  { key: "holdTime", label: "Hold Time (h:mm)", type: "hm", group: "Machine" },
+  { key: "paperBreak", label: "Paper Break", type: "int", group: "Machine Stop (No. of Times)" },
+  { key: "fluteChange", label: "Flute Change", type: "int", group: "Machine Stop (No. of Times)" },
+  { key: "hotPlateCleaning", label: "Hot Plate Cleaning", type: "int", group: "Machine Stop (No. of Times)" },
+  { key: "breakdown", label: "Breakdown", type: "int", group: "Machine Stop (No. of Times)" },
+  { key: "others", label: "Others", type: "int", group: "Machine Stop (No. of Times)" },
   { key: "boilerStart", label: "Boiler Start Time", type: "time", group: "Boiler" },
   { key: "boilerStop", label: "Boiler Stop Time", type: "time", group: "Boiler" },
   { key: "waterOpening", label: "Water Opening", type: "number", group: "Boiler" },
   { key: "waterClosing", label: "Water Closing", type: "number", group: "Boiler" },
-  { key: "blowDown", label: "Blow Down No. of Times", type: "number", group: "Boiler" },
+  { key: "blowDown", label: "Blow Down No. of Times", type: "int", group: "Boiler" },
   { key: "waterDischarge", label: "Water Discharge", type: "number", group: "Boiler" },
   { key: "steamConsumed", label: "Total Steam Consumed", type: "number", group: "Boiler" },
-  { key: "endReelProduced", label: "Total End Reel Produced", type: "number", group: "Other Info" },
-  { key: "endReelConsumed", label: "Total End Reel Consumed", type: "number", group: "Other Info" },
+  { key: "endReelProduced", label: "Total End Reel Produced", type: "int", group: "Other Info" },
+  { key: "endReelConsumed", label: "Total End Reel Consumed", type: "int", group: "Other Info" },
   { key: "leftOverGlue", label: "Left Over Glue", type: "number", group: "Other Info" },
   { key: "wastageSaleValue", label: "Wastage Sale Value", type: "number", group: "Other Info" },
   { key: "remarks", label: "Remarks", type: "text", group: "Other Info" },
@@ -71,12 +71,17 @@ export function MachineTimeLog() {
     return () => { live = false; };
   }, [form?.date]);
 
-  const openForm = (log?: Log) => setForm(log ? { ...log } : { date: today() });
+  const INT_KEYS = FIELDS.filter((f) => f.type === "int").map((f) => String(f.key));
+  const openForm = (log?: Log) => setForm(log ? { ...log, holdTime: log.holdMinutes != null && log.holdMinutes !== ("" as any) ? toHm(Number(log.holdMinutes)) : "" } : { date: today() });
   const save = async () => {
-    if (!form?.date) { alert("Select the date."); return; }
+    if (!form) return;
+    const problem = validateMachineTime(form, INT_KEYS);
+    if (problem) { alert(problem); return; }
+    const { holdTime, ...rest } = form;
+    const payload = { ...rest, holdMinutes: holdTime ? hmToMinutes(holdTime) : null };
     setSaving(true);
     try {
-      const r = await fetch("/api/machine-time", { method: "POST", headers: { ...getDataAuthHeaders(true), "Content-Type": "application/json" }, body: JSON.stringify(form) });
+      const r = await fetch("/api/machine-time", { method: "POST", headers: { ...getDataAuthHeaders(true), "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body?.error || `Error ${r.status}`);
       setForm(null);
@@ -104,9 +109,9 @@ export function MachineTimeLog() {
   }), [data]);
 
   const excel = rows.map(({ log, auto, m, run }) => ({
-    Date: log.date, "No. of Jobs": log.noOfJobs ?? "", "Start Time": log.startTime ?? "", "Stop Time": log.stopTime ?? "", "Hold (min)": log.holdMinutes ?? "", "Run (min)": run,
+    Date: log.date, "No. of Jobs": log.noOfJobs ?? "", "Start Time": log.startTime ?? "", "Stop Time": log.stopTime ?? "", "Hold Time": toHm(Number(log.holdMinutes || 0)), "Run Time": toHm(run), "Run (min)": run,
     "Paper Break": log.paperBreak ?? "", "Flute Change": log.fluteChange ?? "", "Hot Plate Cleaning": log.hotPlateCleaning ?? "", Breakdown: log.breakdown ?? "", Others: log.others ?? "",
-    "Firewood (kg)": auto.firewoodKg, "Boiler Start": log.boilerStart ?? "", "Boiler Stop": log.boilerStop ?? "", "Water Opening": log.waterOpening ?? "", "Water Closing": log.waterClosing ?? "", "Blow Down": log.blowDown ?? "", "Water Discharge": log.waterDischarge ?? "", "Steam Consumed": log.steamConsumed ?? "",
+    "Firewood (kg)": auto.firewoodKg, "Boiler Start": log.boilerStart ?? "", "Boiler Stop": log.boilerStop ?? "", "Boiler Hr Operated": toHm(boilerMinutes(log)), "Water Opening": log.waterOpening ?? "", "Water Closing": log.waterClosing ?? "", "Blow Down": log.blowDown ?? "", "Water Discharge": log.waterDischarge ?? "", "Steam Consumed": log.steamConsumed ?? "",
     "Starch (kg)": auto.starchKg, Ink: auto.inkQty, "End Reel Produced": log.endReelProduced ?? "", "End Reel Consumed": log.endReelConsumed ?? "", "Left Over Glue": log.leftOverGlue ?? "",
     "Paper Consumed (kg)": auto.paperKg, "Linear Meter": auto.linearMeter, "Steam / Ton": m.steamPerTon, "Make Up Water": m.makeUpWater, "Make Up Water %": m.makeUpWaterPct, "Fuel Cost / Ton": m.fuelCostPerTon, "Steam : Fuel": m.steamFuelRatio,
     "Speed Mtr/min": m.speedMtrMin, "Production / Hr": m.productionPerHr, "Wastage Sale Value": log.wastageSaleValue ?? "", "Ink / Kg": m.inkPerKg, "Starch / Kg": m.starchPerKg, "Sale Value": auto.saleValue, "Sale / Kg": m.saleValuePerKg, "Wastage %": m.wastagePct, Remarks: log.remarks ?? "",
@@ -115,7 +120,7 @@ export function MachineTimeLog() {
   const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase whitespace-nowrap";
   const TD = "border border-black px-2 py-1.5 text-xs text-right whitespace-nowrap";
   const groups = [...new Set(FIELDS.map((f) => f.group))];
-  const runPreview = form ? runMinutes(form as Log) : 0;
+  const runPreview = form ? runMinutes({ ...(form as Log), holdMinutes: form.holdTime ? hmToMinutes(form.holdTime) || 0 : 0 }) : 0;
 
   return (
     <div className="space-y-4">
@@ -137,15 +142,15 @@ export function MachineTimeLog() {
       <div className="overflow-x-auto rounded border border-black bg-white">
         <table className="w-full border-collapse">
           <thead className="bg-blue-700 text-white"><tr>
-            {["Date", "Jobs", "Start", "Stop", "Hold (min)", "Run (min)", "Stops", "Paper (kg)", "Linear Mtr", "Speed Mtr/min", "Prod / Hr", "Steam", "Steam / Ton", "Make Up %", "Firewood", "Fuel Cost / Ton", "Steam : Fuel", "Starch", "Ink", "Wastage %", ""].map((h) => <th key={h} className={TH}>{h}</th>)}
+            {["Date", "Jobs", "Start", "Stop", "Hold", "Run", "Stops", "Paper (kg)", "Linear Mtr", "Speed Mtr/min", "Prod / Hr", "Boiler Hrs", "Steam", "Steam / Ton", "Make Up %", "Firewood", "Fuel Cost / Ton", "Steam : Fuel", "Starch", "Ink", "Wastage %", ""].map((h) => <th key={h} className={TH}>{h}</th>)}
           </tr></thead>
           <tbody>
-            {!data ? <tr><td colSpan={21} className="p-6 text-center text-sm font-bold text-slate-500">{error ? "-" : "Loading…"}</td></tr> : rows.length === 0 ? <tr><td colSpan={21} className="p-6 text-center text-sm font-bold text-slate-500">No entries in this period.</td></tr> : rows.map(({ log, auto, m, run }) => (
+            {!data ? <tr><td colSpan={22} className="p-6 text-center text-sm font-bold text-slate-500">{error ? "-" : "Loading…"}</td></tr> : rows.length === 0 ? <tr><td colSpan={22} className="p-6 text-center text-sm font-bold text-slate-500">No entries in this period.</td></tr> : rows.map(({ log, auto, m, run }) => (
               <tr key={log.date} className="hover:bg-blue-50">
                 <td className={`${TD} text-left font-bold`}>{log.date.split("-").reverse().join("-")}</td>
-                <td className={TD}>{fmt(log.noOfJobs)}</td><td className={TD}>{log.startTime || "-"}</td><td className={TD}>{log.stopTime || "-"}</td><td className={TD}>{fmt(log.holdMinutes)}</td><td className={TD}>{fmt(run)}</td>
+                <td className={TD}>{fmt(log.noOfJobs)}</td><td className={TD}>{log.startTime || "-"}</td><td className={TD}>{log.stopTime || "-"}</td><td className={TD}>{log.holdMinutes ? toHm(Number(log.holdMinutes)) : "-"}</td><td className={TD}>{run ? toHm(run) : "-"}</td>
                 <td className={TD}>{fmt(m.machineStops)}</td><td className={TD}>{fmt(auto.paperKg)}</td><td className={TD}>{fmt(auto.linearMeter)}</td><td className={`${TD} font-bold`}>{fmt(m.speedMtrMin)}</td><td className={TD}>{fmt(m.productionPerHr)}</td>
-                <td className={TD}>{fmt(log.steamConsumed)}</td><td className={TD}>{fmt(m.steamPerTon)}</td><td className={TD}>{fmt(m.makeUpWaterPct)}</td><td className={TD}>{fmt(auto.firewoodKg)}</td><td className={TD}>{fmt(m.fuelCostPerTon)}</td><td className={TD}>{fmt(m.steamFuelRatio)}</td>
+                <td className={TD}>{boilerMinutes(log) ? toHm(boilerMinutes(log)) : "-"}</td><td className={TD}>{fmt(log.steamConsumed)}</td><td className={TD}>{fmt(m.steamPerTon)}</td><td className={TD}>{fmt(m.makeUpWaterPct)}</td><td className={TD}>{fmt(auto.firewoodKg)}</td><td className={TD}>{fmt(m.fuelCostPerTon)}</td><td className={TD}>{fmt(m.steamFuelRatio)}</td>
                 <td className={TD}>{fmt(auto.starchKg)}</td><td className={TD}>{fmt(auto.inkQty)}</td><td className={TD}>{fmt(m.wastagePct)}</td>
                 <td className={`${TD} text-center`}><span className="inline-flex gap-1"><button type="button" title="Edit" onClick={() => openForm(log)} className="rounded border border-black p-1 hover:bg-amber-100"><Pencil size={12} /></button>{isAdmin ? <button type="button" title="Delete" onClick={() => void remove(log.date)} className="rounded border border-black p-1 hover:bg-red-100"><Trash2 size={12} /></button> : null}</span></td>
               </tr>
@@ -167,7 +172,7 @@ export function MachineTimeLog() {
                     {FIELDS.filter((f) => f.group === g).map((f) => (
                       <label key={String(f.key)} className={`block space-y-1 ${f.type === "text" ? "col-span-2 md:col-span-4" : ""}`}>
                         <span className="text-[11px] font-black uppercase">{f.label}</span>
-                        <input type={f.type === "number" ? "number" : f.type} step="any" min={f.type === "number" ? 0 : undefined} value={form[f.key as string] ?? ""} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} className="w-full rounded border-2 border-black p-2 text-sm" />
+                        <input type={f.type === "number" || f.type === "int" ? "number" : f.type === "hm" ? "text" : f.type} step={f.type === "int" ? 1 : "any"} min={f.type === "number" || f.type === "int" ? 0 : undefined} placeholder={f.type === "hm" ? "e.g. 2:35" : undefined} inputMode={f.type === "int" ? "numeric" : undefined} value={form[f.key as string] ?? ""} onChange={(e) => setForm({ ...form, [f.key]: e.target.value })} className="w-full rounded border-2 border-black p-2 text-sm" />
                       </label>
                     ))}
                   </div>
@@ -176,8 +181,8 @@ export function MachineTimeLog() {
               <div>
                 <div className="mb-2 border-b border-black text-xs font-black uppercase text-green-800">Auto (from app data for this date)</div>
                 <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
-                  {[["Run (min)", runPreview], ["Paper Consumed (kg)", formAuto.paperKg], ["Linear Meter", formAuto.linearMeter], ["Firewood (kg)", formAuto.firewoodKg], ["Starch (kg)", formAuto.starchKg], ["Ink", formAuto.inkQty], ["Sale Value", formAuto.saleValue]].map(([l, v]) => (
-                    <div key={String(l)} className="rounded border border-slate-400 bg-slate-50 p-2"><div className="text-[10px] font-black uppercase text-slate-600">{l}</div><div className="font-black">{fmt(v)}</div></div>
+                  {[["Run Time (h:mm)", toHm(runPreview)], ["Boiler Hr Operated", toHm(boilerMinutes(form as Log))], ["Paper Consumed (kg)", formAuto.paperKg], ["Linear Meter", formAuto.linearMeter], ["Firewood (kg)", formAuto.firewoodKg], ["Starch (kg)", formAuto.starchKg], ["Ink", formAuto.inkQty], ["Sale Value", formAuto.saleValue]].map(([l, v]) => (
+                    <div key={String(l)} className="rounded border border-slate-400 bg-slate-50 p-2"><div className="text-[10px] font-black uppercase text-slate-600">{l}</div><div className="font-black">{typeof v === "string" ? v : fmt(v)}</div></div>
                   ))}
                 </div>
               </div>
