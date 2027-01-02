@@ -24,3 +24,11 @@ test("vendor never sees price or internal fields", () => {
   const v = vendorView({ id: "1", orderNo: "BO/26-27/0001", rate: 500, supplierId: "s1", createdBy: "x", quantity: 2 });
   assert.equal("rate" in v, false); assert.equal("supplierId" in v, false); assert.equal(v.quantity, 2);
 });
+
+import { blockMaterialName, nextOtherMaterialErp } from "./blockOrderRules";
+test("block material name", () => { assert.equal(blockMaterialName(" CBB 5Ply Brownie "), "CBB 5Ply Brownie (PRINTING BLOCK)"); });
+test("next Other material ERP = highest 6-series + 1, unique", () => {
+  assert.equal(nextOtherMaterialErp(["60000149", "60000150", "77000178", "99970404"]), "60000151");
+  assert.equal(nextOtherMaterialErp(["60000150"], ["60000151"]), "60000152");
+  assert.equal(nextOtherMaterialErp([]), "60000001");
+});

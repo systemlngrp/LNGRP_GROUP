@@ -146,10 +146,69 @@ function OrderDetail({ order: o, onClose, onChanged }: { order: Order; onClose: 
   );
 }
 
+function Landing({ onLogin }: { onLogin: () => void }) {
+  const steps = [
+    ["1", "Get the order", "LNGRP sends you the block order with artwork and PO."],
+    ["2", "Accept", "Accept it, or ask a question right on the order."],
+    ["3", "Dispatch", "Enter courier, docket no. and a photo from your phone."],
+    ["4", "We receive", "LNGRP receives it and you can see the status."],
+  ];
+  const perks = [
+    ["All orders in one place", "New, accepted, sent and closed orders with dates."],
+    ["Quick questions", "Ask about an order and get the answer on the same page."],
+    ["Works on mobile", "Open it on any phone or computer. No app to install."],
+  ];
+  return (
+    <div className="min-h-screen bg-white text-slate-800">
+      <header className="sticky top-0 z-10 border-b bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+          <div className="flex items-center gap-2"><img src="/app-favicon" alt="" className="h-9 w-9 rounded" /><span className="text-xl font-black tracking-wide text-blue-900">LNGRP</span></div>
+          <button className={`${btn} bg-blue-700`} onClick={onLogin}>Supplier Login</button>
+        </div>
+      </header>
+      <section className="bg-gradient-to-br from-blue-900 via-blue-800 to-sky-600 text-white">
+        <div className="mx-auto max-w-5xl px-4 py-16 md:py-24">
+          <p className="text-sm font-bold uppercase tracking-widest text-sky-200">LNGRP Supplier Portal</p>
+          <h1 className="mt-3 text-3xl font-black leading-tight md:text-5xl">Receive and manage your LNGRP orders online</h1>
+          <p className="mt-4 max-w-2xl text-base text-sky-100 md:text-lg">See new orders, accept them, ask questions and share dispatch details, all from your phone.</p>
+          <button className="mt-8 rounded-lg bg-white px-6 py-3 text-base font-bold text-blue-900 shadow hover:bg-sky-50" onClick={onLogin}>Log in</button>
+        </div>
+      </section>
+      <section className="mx-auto max-w-5xl px-4 py-14">
+        <h2 className="text-2xl font-black text-blue-900">How it works</h2>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 md:grid-cols-4">
+          {steps.map(([n, t, d]) => (
+            <div key={n} className="rounded-xl border bg-slate-50 p-5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-700 font-black text-white">{n}</div>
+              <h3 className="mt-3 font-bold">{t}</h3><p className="mt-1 text-sm text-slate-600">{d}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="bg-slate-50">
+        <div className="mx-auto grid max-w-5xl gap-4 px-4 py-14 md:grid-cols-3">
+          {perks.map(([t, d]) => (<div key={t} className="rounded-xl bg-white p-5 shadow-sm"><h3 className="font-bold text-blue-900">{t}</h3><p className="mt-1 text-sm text-slate-600">{d}</p></div>))}
+        </div>
+      </section>
+      <section className="mx-auto max-w-5xl px-4 py-14 text-center">
+        <h2 className="text-2xl font-black text-blue-900">Need access?</h2>
+        <p className="mt-2 text-slate-600">Contact the LNGRP purchase team to get your supplier login.</p>
+        <button className={`${btn} mt-5 bg-blue-700`} onClick={onLogin}>I already have a login</button>
+      </section>
+      <footer className="border-t py-6 text-center text-xs text-slate-500">© {new Date().getFullYear()} LNGRP. All rights reserved.</footer>
+    </div>
+  );
+}
+
 function App() {
   const [authed, setAuthed] = useState(Boolean(getToken()));
-  const m = /set-password\?token=([a-f0-9]+)/.exec(window.location.hash);
-  return <div className="min-h-screen bg-slate-100">{m ? <SetPassword token={m[1]} /> : authed ? <Orders /> : <Login onDone={() => setAuthed(true)} />}</div>;
+  const [hash, setHash] = useState(window.location.hash);
+  useEffect(() => { const f = () => setHash(window.location.hash); window.addEventListener("hashchange", f); return () => window.removeEventListener("hashchange", f); }, []);
+  const m = /set-password\?token=([a-f0-9]+)/.exec(hash);
+  if (m) return <div className="min-h-screen bg-slate-100"><SetPassword token={m[1]} /></div>;
+  if (authed) return <div className="min-h-screen bg-slate-100"><Orders /></div>;
+  if (hash.startsWith("#/login")) return <div className="min-h-screen bg-slate-100"><div className="px-4 pt-4"><button className="text-sm font-bold text-blue-700" onClick={() => { window.location.hash = ""; }}>← Back</button></div><Login onDone={() => setAuthed(true)} /></div>;
+  return <Landing onLogin={() => { window.location.hash = "#/login"; }} />;
 }
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);

@@ -53,3 +53,9 @@ jobs:
           git commit -m "Build dist and server-dist (GitHub Actions)"
           git pull --rebase origin main
           git push origin HEAD:main
+      # Owner, 02-Jan-2027: branch "vendors" mirrors main (with build files) for the vendors.lngrp.in Node.js app
+      # (entry file vendor-server.js). It is never edited by hand.
+      - name: Update vendors branch
+        run: |
+          git fetch origin main
+          git push --force origin origin/main:refs/heads/vendors

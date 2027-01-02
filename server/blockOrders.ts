@@ -2,7 +2,7 @@
 // vendors.system.lngrp.in. Suppliers log in with their own accounts and only ever see their own orders.
 import crypto from "crypto";
 import type express from "express";
-import { canMove, isLate, nextBlockOrderNo, vendorView } from "./blockOrderRules.js";
+import { blockMaterialName, canMove, isLate, nextBlockOrderNo, nextOtherMaterialErp, vendorView } from "./blockOrderRules.js";
 
 type Deps = {
   getPool: () => Promise<any>;
@@ -14,6 +14,8 @@ type Deps = {
   publish: (entities: string[]) => void;
   publicUrl: () => string;
   vendorUrl: () => string;
+  /** "vendor" = only the supplier portal API (vendors.lngrp.in app); "erp" = only ERP routes; default both. */
+  mode?: "all" | "erp" | "vendor";
 };
 
 const t = (v: unknown) => String(v ?? "").trim();
@@ -48,6 +50,9 @@ async function ensureTables(db: any) {
   await db.query(`CREATE TABLE IF NOT EXISTS \`block_order_events\` (
     \`id\` VARCHAR(36) PRIMARY KEY, \`blockOrderId\` VARCHAR(36) NOT NULL, \`stage\` VARCHAR(30), \`note\` TEXT, \`byName\` VARCHAR(255), \`bySide\` VARCHAR(10), \`at\` VARCHAR(40),
     INDEX \`idx_boe_order\` (\`blockOrderId\`))`);
+  for (const col of ["materialId VARCHAR(36)", "materialErp VARCHAR(40)", "materialName VARCHAR(500)"]) {
+    try { await db.query(`ALTER TABLE \`block_orders\` ADD COLUMN ${col}`); } catch { /* already there */ }
+  }
   await db.query(`CREATE TABLE IF NOT EXISTS \`vendor_users\` (
     \`id\` VARCHAR(36) PRIMARY KEY, \`supplierId\` VARCHAR(36) NOT NULL, \`name\` VARCHAR(255) NOT NULL, \`login\` VARCHAR(255) NOT NULL UNIQUE,
     \`passwordHash\` VARCHAR(255), \`setupToken\` VARCHAR(100), \`setupExpires\` VARCHAR(40), \`active\` VARCHAR(5) NOT NULL DEFAULT 'Yes',
@@ -59,6 +64,7 @@ async function addEvent(db: any, blockOrderId: string, stage: string, note: stri
 }
 
 export function registerBlockOrders(app: express.Express, deps: Deps) {
+  if (deps.mode !== "vendor") {
   const erpGuard: express.RequestHandler = async (req, res, next) => {
     const user = await deps.getRequestUser(req);
     if (!user) return res.status(401).json({ error: "Unauthorized" });
@@ -110,13 +116,45 @@ export function registerBlockOrders(app: express.Express, deps: Deps) {
         return res.json({ id: t(b.id) });
       }
       const orderDate = t(b.orderDate).slice(0, 10) || nowIso().slice(0, 10);
-      const [nos] = await db.query("SELECT orderNo FROM `block_orders`");
-      const orderNo = nextBlockOrderNo((nos as any[]).map((r) => r.orderNo), orderDate);
-      const id = crypto.randomUUID();
-      await db.query("INSERT INTO `block_orders` SET ?", [{ id, orderNo, orderDate, stage: "New", createdBy: who(req), createdAt: nowIso(), ...fields }]);
-      await addEvent(db, id, "New", "Order created", who(req), "erp");
-      deps.publish(["block_orders"]);
-      return res.json({ id, orderNo });
+      if (!fields.itemName) return res.status(400).json({ error: "Item name is missing for this ERP." });
+      // Owner, 02-Jan-2027: each block order uses an Other material "<NPD item name> (PRINTING BLOCK)".
+      // Reused when it already exists; otherwise created with the next 6-series ERP (highest + 1, never a used code).
+      const conn = await db.getConnection();
+      let created: { id: string; orderNo: string; materialErp: string; materialName: string; materialCreated: boolean };
+      try {
+        await conn.query("SELECT GET_LOCK('block_order_numbering', 15)");
+        await conn.beginTransaction();
+        const materialName = blockMaterialName(fields.itemName);
+        const [found] = await conn.query("SELECT id, erpCode, name FROM `materials` WHERE LOWER(TRIM(name)) = LOWER(?) LIMIT 1", [materialName]);
+        let material = (found as any[])[0] as { id: string; erpCode: string; name: string } | undefined;
+        let materialCreated = false;
+        if (!material) {
+          const [mc] = await conn.query("SELECT erpCode FROM `materials`");
+          const [nc] = await conn.query("SELECT erp AS c FROM `npd` UNION ALL SELECT erpItemCode FROM `php_item_master` UNION ALL SELECT erpItemCode FROM `plate_item_master`");
+          const erpCode = nextOtherMaterialErp((mc as any[]).map((x) => x.erpCode), (nc as any[]).map((x) => x.c));
+          const [grp] = await conn.query("SELECT id FROM `material_groups` WHERE UPPER(TRIM(name)) = 'PRINTING BLOCKS' LIMIT 1");
+          let groupId = (grp as any[])[0]?.id as string | undefined;
+          if (!groupId) { groupId = crypto.randomUUID(); await conn.query("INSERT INTO `material_groups` SET ?", [{ id: groupId, name: "PRINTING BLOCKS", updatedBy: who(req), updateTimestamp: nowIso() }]); }
+          material = { id: crypto.randomUUID(), erpCode, name: materialName };
+          await conn.query("INSERT INTO `materials` SET ?", [{ id: material.id, type: "Other", erpCode, name: materialName, uom: "Nos", materialGroupId: groupId, updatedBy: who(req), updateTimestamp: nowIso() }]);
+          materialCreated = true;
+        }
+        const [nos] = await conn.query("SELECT orderNo FROM `block_orders`");
+        const orderNo = nextBlockOrderNo((nos as any[]).map((r) => r.orderNo), orderDate);
+        const id = crypto.randomUUID();
+        await conn.query("INSERT INTO `block_orders` SET ?", [{ id, orderNo, orderDate, stage: "New", createdBy: who(req), createdAt: nowIso(), ...fields, materialId: material.id, materialErp: material.erpCode, materialName: material.name }]);
+        await conn.query("INSERT INTO `block_order_events` SET ?", [{ id: crypto.randomUUID(), blockOrderId: id, stage: "New", note: `Order created · block item ${material.erpCode}${materialCreated ? " (new)" : ""}`, byName: who(req), bySide: "erp", at: nowIso() }]);
+        await conn.commit();
+        created = { id, orderNo, materialErp: material.erpCode, materialName: material.name, materialCreated };
+      } catch (error) {
+        try { await conn.rollback(); } catch { /* ignore */ }
+        throw error;
+      } finally {
+        try { await conn.query("SELECT RELEASE_LOCK('block_order_numbering')"); } catch { /* ignore */ }
+        conn.release();
+      }
+      deps.publish(["block_orders", "materials", "material_groups"]);
+      return res.json(created);
     } catch (error) { return res.status(500).json({ error: (error as Error).message }); }
   });
 
@@ -197,6 +235,9 @@ export function registerBlockOrders(app: express.Express, deps: Deps) {
       return res.json({ ok: true, setupLink: `${deps.vendorUrl()}/#/set-password?token=${token}` });
     } catch (error) { return res.status(500).json({ error: (error as Error).message }); }
   });
+
+  }
+  if (deps.mode === "erp") return;
 
   // ---------------- Vendor side (/vendor-api, own login, never the ERP token) ----------------
   const vendorAuth: express.RequestHandler = async (req, res, next) => {

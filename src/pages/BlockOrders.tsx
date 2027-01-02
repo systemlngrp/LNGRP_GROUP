@@ -56,10 +56,10 @@ export function BlockOrders() {
     setForm((f) => ({ ...(f || {}), erp, npdId: s(n.id), itemName: s(n.itemName || n.name), partyName: s(n.customerName), ply: s(n.ply), flute: s(n.fluteType), colours: [n.printingColour1, n.printingColour2, n.printingColour3].map(s).filter(Boolean).join(" / "), artworkUrl: s(n.url) }));
   };
   const saveForm = async () => {
-    try { await call("/api/block-orders", form); setForm(null); await load(); } catch (e) { alert((e as Error).message); }
+    try { const res = await call("/api/block-orders", form); if (res.materialErp) alert(`${res.orderNo} created.\nBlock item: ${res.materialErp} · ${res.materialName}${res.materialCreated ? " (new item)" : " (existing item)"}`); setForm(null); await load(); } catch (e) { alert((e as Error).message); }
   };
 
-  const excel = shown.map((r) => ({ "Order No": r.orderNo, Date: d(r.orderDate), ERP: r.erp, Item: r.itemName, Party: r.partyName, Artwork: artworkOf(r), Supplier: r.supplierName, Type: r.blockType, Thickness: r.blockThickness, Qty: r.quantity, Stage: r.stage, Late: r.late ? "Yes" : "", PO: r.poNo || "", "Dispatch Date": d(r.dispatchDate), Courier: r.courier || "", Docket: r.docketNo || "", MRR: r.mrrNo || "", Location: r.blockLocation || "", "Block No": r.blockNo || "" }));
+  const excel = shown.map((r) => ({ "Order No": r.orderNo, Date: d(r.orderDate), ERP: r.erp, Item: r.itemName, Party: r.partyName, Artwork: artworkOf(r), "Block ERP": r.materialErp || "", "Block Item": r.materialName || "", Supplier: r.supplierName, Type: r.blockType, Thickness: r.blockThickness, Qty: r.quantity, Stage: r.stage, Late: r.late ? "Yes" : "", PO: r.poNo || "", "Dispatch Date": d(r.dispatchDate), Courier: r.courier || "", Docket: r.docketNo || "", MRR: r.mrrNo || "", Location: r.blockLocation || "", "Block No": r.blockNo || "" }));
   const TH = "border border-black px-2 py-2 text-[11px] font-black uppercase whitespace-nowrap";
   const TD = "border border-black px-2 py-1.5 text-xs align-top";
 
@@ -86,9 +86,9 @@ export function BlockOrders() {
         {err ? <div className="rounded border-2 border-red-600 bg-red-50 p-3 text-sm font-bold text-red-700">{err}</div> : null}
         <div className="overflow-x-auto rounded border border-black bg-white">
           <table className="w-full border-collapse">
-            <thead className="bg-blue-700 text-white"><tr>{["Order No", "Order Date", "Due Date", "ERP", "Item", "Party", "Artwork", "Supplier", "Block Type", "Thickness", "Qty", "Stage", "Late", "Supplier Query", "PO No", "Dispatch Date", "Courier", "Docket No", "Slip Photo", "MRR No", "Received", "Location", "Block No", "Action"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
+            <thead className="bg-blue-700 text-white"><tr>{["Order No", "Order Date", "Due Date", "ERP", "Item", "Party", "Artwork", "Block ERP", "Block Item", "Supplier", "Block Type", "Thickness", "Qty", "Stage", "Late", "Supplier Query", "PO No", "Dispatch Date", "Courier", "Docket No", "Slip Photo", "MRR No", "Received", "Location", "Block No", "Action"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
             <tbody>
-              {!rows ? <tr><td colSpan={24} className="p-6 text-center text-sm font-bold text-slate-500">Loading…</td></tr> : shown.length === 0 ? <tr><td colSpan={24} className="p-6 text-center text-sm font-bold text-slate-500">No block orders.</td></tr> : shown.map((r) => (
+              {!rows ? <tr><td colSpan={26} className="p-6 text-center text-sm font-bold text-slate-500">Loading…</td></tr> : shown.length === 0 ? <tr><td colSpan={26} className="p-6 text-center text-sm font-bold text-slate-500">No block orders.</td></tr> : shown.map((r) => (
                 <tr key={r.id} className={r.late ? "bg-red-50" : ""}>
                   <td className={`${TD} whitespace-nowrap`}><button className="font-black text-blue-800 underline" onClick={() => setView(r)}>{r.orderNo}</button></td>
                   <td className={`${TD} whitespace-nowrap`}>{d(r.orderDate)}</td>
@@ -97,6 +97,8 @@ export function BlockOrders() {
                   <td className={`${TD} min-w-[200px] font-bold`}>{r.itemName}</td>
                   <td className={`${TD} min-w-[180px]`}>{r.partyName}</td>
                   <td className={`${TD} whitespace-nowrap`}>{artworkOf(r) ? <a className="font-bold text-blue-700 underline" href={artworkOf(r)} target="_blank" rel="noreferrer">Open</a> : "-"}</td>
+                  <td className={`${TD} whitespace-nowrap font-bold`}>{r.materialErp || "-"}</td>
+                  <td className={`${TD} min-w-[200px]`}>{r.materialName || "-"}</td>
                   <td className={TD}>{r.supplierName}</td>
                   <td className={`${TD} whitespace-nowrap`}>{r.blockType || "-"}</td>
                   <td className={`${TD} whitespace-nowrap`}>{r.blockThickness || "-"}</td>
@@ -206,7 +208,7 @@ function SupplierLogins({ supplierOptions }: { supplierOptions: { value: string;
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-slate-600">Suppliers log in at vendors.system.lngrp.in and see only their own orders.</p>
+      <p className="text-xs text-slate-600">Suppliers log in at vendors.lngrp.in and see only their own orders.</p>
     </div>
   );
 }

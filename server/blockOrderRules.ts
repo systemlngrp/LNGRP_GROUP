@@ -45,3 +45,16 @@ export function vendorView(order: Record<string, any>) {
   const keep = ["id", "orderNo", "orderDate", "dueDate", "erp", "itemName", "partyName", "ply", "flute", "artworkUrl", "blockThickness", "blockType", "quantity", "remarks", "stage", "poNo", "dispatchDate", "courier", "docketNo", "docketPhoto", "vendorNote", "receivedAt", "mrrNo"];
   return Object.fromEntries(keep.map((k) => [k, order[k] ?? null]));
 }
+
+/** Name of the Other material that stands for an NPD item's printing block. */
+export function blockMaterialName(npdItemName: string) {
+  return `${String(npdItemName || "").trim()} (PRINTING BLOCK)`;
+}
+/** Next 6-series Other-material ERP: highest 6xxxxxxx + 1, skipping any code already used anywhere. */
+export function nextOtherMaterialErp(materialCodes: unknown[], takenCodes: Iterable<unknown> = []) {
+  const taken = new Set([...materialCodes, ...takenCodes].map((c) => String(c ?? "").trim()).filter(Boolean));
+  const six = [...taken].filter((c) => /^6\d{7}$/.test(c)).map(Number);
+  let next = Math.max(60000000, ...six) + 1;
+  while (taken.has(String(next))) next += 1;
+  return String(next);
+}
