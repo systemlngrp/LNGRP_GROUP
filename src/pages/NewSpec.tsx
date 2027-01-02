@@ -133,12 +133,14 @@ export function NewSpec() {
       const nextSpecialRemark = [...specialRemarkRecords]
         .filter((record) => text(record.erpCode).toLowerCase() === normalizedErpKey)
         .sort((a, b) => text(b.updateTimestamp || b.updateDate).localeCompare(text(a.updateTimestamp || a.updateDate)))[0]?.specialRemarks?.trim() || "";
-      const doc = await buildNpdCardPdf({ npdRow, phpRow: nextPhp, plateRow: nextPlate, qcFileNo: nextFileNo, specialRemarks: nextSpecialRemark, setting: settings[0] || null, approvedBy });
-      const nextUrl = URL.createObjectURL(doc.output("blob"));
-      if (downloadUrlRef.current) URL.revokeObjectURL(downloadUrlRef.current);
-      downloadUrlRef.current = nextUrl;
-      const nextDownloadName = getNpdCardPdfFileName(npdRow);
-      setDownloadUrl(nextUrl); setDownloadName(nextDownloadName);
+      // Owner, 02-Jan-2027: show the card at once; the NPD card PDF (fallback download) is made in the background.
+      setDownloadName(getNpdCardPdfFileName(npdRow));
+      void buildNpdCardPdf({ npdRow, phpRow: nextPhp, plateRow: nextPlate, qcFileNo: nextFileNo, specialRemarks: nextSpecialRemark, setting: settings[0] || null, approvedBy }).then((doc) => {
+        const nextUrl = URL.createObjectURL(doc.output("blob"));
+        if (downloadUrlRef.current) URL.revokeObjectURL(downloadUrlRef.current);
+        downloadUrlRef.current = nextUrl;
+        setDownloadUrl(nextUrl);
+      }).catch((error) => console.error("NPD card PDF:", error));
       setSelected(npdRow); setPhpRow(nextPhp); setPlateRow(nextPlate); setFileNo(nextFileNo); setSpecialRemarks(nextSpecialRemark);
       if (autoDownload) setPendingAutoPdf(true);
     } catch (error) {
@@ -191,14 +193,14 @@ export function NewSpec() {
     setQtyStatus(r.ok ? "PHP remark saved" : "PHP remark not saved");
   };
   const qtyMissing = !qtyPerBundle.trim();
-  const downloadSpec = async (mode: "download" | "print" = "download") => {
-    if (!canPrint) { setMessage("You don't have permission to download or print specs."); return; }
-    if (qtyMissing) { setMessage("Enter QTY. PER BUNDLE on the card first."); return; }
+  // Owner, 02-Jan-2027: Print / Download work at once — the spec PDF is made in the background whenever the
+  // card changes, and the buttons use the ready copy. Special Remarks print at 18px, fitted to the box.
+  const pdfCacheRef = useRef<{ key: string; blob: Blob; url: string; printUrl: string } | null>(null);
+  const pdfKey = `${(selected as any)?.id || ""}|${specialRemarks}|${qtyPerBundle}|${flapGap}|${phpRemark}|${(phpRow as any)?.id || ""}|${(plateRow as any)?.id || ""}|${fileNo}|${sampleNo}`;
+  const buildSpecPdf = async () => {
     const el = cardRef.current;
-    if (!el) { if (!downloadUrl) return; const link = document.createElement("a"); link.href = downloadUrl; link.download = downloadName; link.click(); return; }
-    setStatus("generating");
-    try {
-      const [{ default: html2canvas }, { default: JsPDF }] = await Promise.all([import("html2canvas-pro"), import("jspdf")]);
+    if (!el) return null;
+    const [{ default: html2canvas }, { default: JsPDF }] = await Promise.all([import("html2canvas-pro"), import("jspdf")]);
       const canvas = await html2canvas(el, {
         scale: 2, useCORS: true, backgroundColor: "#ffffff", width: el.scrollWidth, height: el.scrollHeight, windowWidth: Math.max(1200, el.scrollWidth),
         ignoreElements: (node) => (node as HTMLElement).dataset?.noPdf === "1",
@@ -208,7 +210,10 @@ export function NewSpec() {
             const f = node as HTMLInputElement;
             const div = doc.createElement("div");
             div.textContent = f.value;
-            div.style.cssText = "white-space:pre-wrap;word-break:break-word;width:100%;text-align:center;font-weight:700;";
+            const fs = (f as HTMLElement).dataset?.pdfFs;
+            div.style.cssText = fs
+              ? `white-space:pre-wrap;word-break:break-word;width:100%;height:100%;min-height:100%;display:flex;align-items:center;justify-content:center;text-align:center;font-weight:700;font-size:${fs}px;line-height:1.25;padding:2px 4px;box-sizing:border-box;`
+              : "white-space:pre-wrap;word-break:break-word;width:100%;text-align:center;font-weight:700;";
             f.replaceWith(div);
           });
         },
@@ -223,12 +228,48 @@ export function NewSpec() {
         const r = link.getBoundingClientRect();
         pdf.link((210 - w) / 2 + (r.left - box.left) * k, 5 + (r.top - box.top) * k, r.width * k, r.height * k, { url: link.dataset.pdfLink || link.href });
       });
+    const blob = pdf.output("blob");
+    pdf.autoPrint();
+    const printBlob = pdf.output("blob");
+    return { blob, url: URL.createObjectURL(blob), printUrl: URL.createObjectURL(printBlob) };
+  };
+  const [pdfReady, setPdfReady] = useState(false);
+  useEffect(() => {
+    setPdfReady(false);
+    if (!selected || qtyMissing || !canPrint) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      buildSpecPdf().then((made) => {
+        if (!live || !made) return;
+        const old = pdfCacheRef.current;
+        if (old) { URL.revokeObjectURL(old.url); URL.revokeObjectURL(old.printUrl); }
+        pdfCacheRef.current = { key: pdfKey, ...made };
+        setPdfReady(true);
+      }).catch((e) => console.error("Spec PDF:", e));
+    }, 600);
+    return () => { live = false; window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pdfKey, qtyMissing, canPrint]);
+  const downloadSpec = async (mode: "download" | "print" = "download") => {
+    if (!canPrint) { setMessage("You don't have permission to download or print specs."); return; }
+    if (qtyMissing) { setMessage("Enter QTY. PER BUNDLE on the card first."); return; }
+    if (!cardRef.current) { if (!downloadUrl) return; const link = document.createElement("a"); link.href = downloadUrl; link.download = downloadName; link.click(); return; }
+    const open = (c: { url: string; printUrl: string }) => {
       if (mode === "print") {
-        pdf.autoPrint();
-        const url = URL.createObjectURL(pdf.output("blob"));
-        const win = window.open(url, "_blank");
-        if (!win) { const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.click(); }
-      } else pdf.save(downloadName);
+        const win = window.open(c.printUrl, "_blank");
+        if (!win) { const a = document.createElement("a"); a.href = c.printUrl; a.target = "_blank"; a.click(); }
+      } else { const a = document.createElement("a"); a.href = c.url; a.download = downloadName; a.click(); }
+    };
+    const cached = pdfCacheRef.current;
+    if (cached && cached.key === pdfKey) { open(cached); return; }
+    setStatus("generating");
+    try {
+      const made = await buildSpecPdf();
+      if (!made) return;
+      const old = pdfCacheRef.current;
+      if (old) { URL.revokeObjectURL(old.url); URL.revokeObjectURL(old.printUrl); }
+      pdfCacheRef.current = { key: pdfKey, ...made };
+      open(made);
     } catch (e) { console.error(e); setMessage(`Unable to make the PDF: ${(e as Error)?.message || e}`); } finally { setStatus("idle"); }
   };
   const issueDate = new Date().toLocaleDateString("en-GB");
