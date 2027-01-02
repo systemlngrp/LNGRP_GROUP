@@ -1,3 +1,4 @@
+import { supplyFromGst } from "../lib/gstSupply";
 import React, { useMemo, useState } from "react";
 import { DEFAULT_NPD_PARAMS, applyFormulaOverrides, getNpdParams, useNpdParams } from "../lib/npdParams";
 import { NpdAppForm, type NpdField } from "../components/NpdAppForm";
@@ -71,7 +72,8 @@ function companyFields(states: string[]): NpdField[] {
     { key: "state", label: "State", type: "enum", options: states, required: true },
     { key: "gstType", label: "GST Type", type: "enum", options: ["Registered", "Un-Registered"], required: true },
     { key: "panNo", label: "PAN No" },
-    { key: "gstNo", label: "GST NO" },
+    { key: "gstNo", label: "GST NO", required: true, validIf: (row) => (supplyFromGst(row.gstNo) ? "" : "Enter a valid 15-character GST number.") },
+    { key: "gstSupplyType", label: "GST Supply Type", formula: (row) => supplyFromGst(row.gstNo) || "" },
     { key: "paymentTerms", label: "Payment Terms", type: "number" },
     { key: "openingBalance", label: "Opening Balance", type: "number" },
     { key: "overdues", label: "Overdues" },

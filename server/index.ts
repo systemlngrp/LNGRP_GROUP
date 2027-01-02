@@ -1,3 +1,4 @@
+import { supplyFromGst } from "./gstSupply.js";
 import { assignQcNumbers, duplicateFileIndex } from "./qcNumbering.js";
 import { gzip as zlibGzip } from "node:zlib";
 import { removeInterFirmSteps } from "./interFirmStepRemoval.js";
@@ -3786,6 +3787,9 @@ const npdSyncHandler = async (req: any, res: any) => {
       if (itemCode && !existingByBusinessKey.has(`code:${itemCode}`)) existingByBusinessKey.set(`code:${itemCode}`, row);
     });
 
+    if (config.table === "companies" || config.table === "suppliers") {
+      normalizedRows.forEach((entry: any) => { const auto = supplyFromGst(entry.mapped?.gstNo); if (auto) entry.mapped.gstSupplyType = auto; });
+    }
     const companyMatch = config.table === "companies" ? companyMatcher(existingRows as any[]) : null;
     const companyById = new Map<string, any>((config.table === "companies" ? (existingRows as any[]) : []).map((r) => [String(r.id), r]));
     let inserted = 0;
@@ -16883,6 +16887,11 @@ const createHandlers = (tableName: string) => {
       try {
         // Owner, 30-Dec-2026: a company id never changes. A new company row that matches an existing one
         // (GST No when only one company has it, else Company Name) takes that company's id.
+        // Owner, 02-Jan-2027: GST Supply Type follows the GST number (18 = Intra-State, else Inter-State);
+        // only Admin may keep a different choice (SEZ / export).
+        if ((tableName === "companies" || tableName === "suppliers") && data && String((requestUser as any)?.role || "") !== "Admin") {
+          (Array.isArray(data) ? data : [data]).forEach((row: any) => { if (row && typeof row === "object") { const auto = supplyFromGst(row.gstNo); if (auto) row.gstSupplyType = auto; } });
+        }
         if (tableName === "companies" && data) {
           const rows = (Array.isArray(data) ? data : [data]).filter((row: any) => row && typeof row === "object");
           const ids = rows.map((row: any) => String(row.id || "").trim()).filter(Boolean);
@@ -25135,6 +25144,23 @@ app.post("/api/qc-update-records/save", qcUpdateGuard, async (req, res) => {
     return res.status(500).json({ error: (error as Error).message || "Unable to save QC update." });
   } finally {
     conn.release();
+  }
+});
+
+app.get("/api/admin/gst-supply-mismatch", requireAuth, async (req, res) => {
+  const db = await getPool();
+  if (!db) return res.status(503).json({ error: "Database unavailable" });
+  try {
+    const user = await getRequestUser(req);
+    if (String(user?.role || "") !== "Admin") return res.status(403).json({ error: "Admin only" });
+    const out: any[] = [];
+    for (const table of ["companies", "suppliers"]) {
+      const [rows] = await db.query(`SELECT id, name, gstNo, gstSupplyType FROM \`${table}\``);
+      (rows as any[]).forEach((r) => { const auto = supplyFromGst(r.gstNo); if (auto && auto !== (String(r.gstSupplyType || "") || "INTRA_STATE")) out.push({ table, id: r.id, name: r.name, gstNo: r.gstNo, saved: r.gstSupplyType || "INTRA_STATE", shouldBe: auto }); });
+    }
+    return res.json({ mismatches: out });
+  } catch (error) {
+    return res.status(500).json({ error: (error as Error).message });
   }
 });
 

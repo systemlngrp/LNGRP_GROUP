@@ -1,0 +1,1 @@
+const r={production_processing_form:{date:!0,productionId:!0,machineId:!0,shift:!0,qty:!0,operatorId:!0},company_form:{name:!0,gstSupplyType:!0},supplier_form:{name:!0,gstSupplyType:!0},invoice_form:{gstSupplyType:!0}};function u(e,t){return!!r[e]?.[t]}export{u as i};

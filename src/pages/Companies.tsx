@@ -1,3 +1,4 @@
+import { gstStateCode, supplyFromGst } from "../lib/gstSupply";
 import React, { useState, useRef, useMemo } from "react";
 import { useData } from "../hooks/useData";
 import { useAuth } from "../auth/AuthContext";
@@ -248,8 +249,9 @@ export function Companies() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    if (isMandatoryField("company_form", "gstSupplyType") && !gstSupplyType) {
-      alert("GST Supply Type is mandatory.");
+    // Owner, 02-Jan-2027: GST number is mandatory; Intra / Inter comes from its state code (18 = Intra).
+    if (!supplyFromGst(gstNo)) {
+      alert("Enter a valid 15-character GST number (e.g. 18ABCDE1234F1Z5).");
       return;
     }
 
@@ -274,7 +276,7 @@ export function Companies() {
         district: district.trim() || undefined,
         state: stateField.trim() || undefined,
         gstNo: gstNo.trim() || undefined,
-        gstSupplyType: gstSupplyType || undefined,
+        gstSupplyType: supplyFromGst(gstNo) || gstSupplyType || undefined,
         tcsApplicable,
         tcsRate: tcsApplicable === "Yes" && Number(tcsRate) > 0 ? Number(tcsRate) : null,
         orderFirmId: orderFirmId || null,
@@ -499,24 +501,16 @@ export function Companies() {
             </div>
 
             <div className="flex flex-col space-y-1 md:col-span-2">
-              <label className="font-bold text-black">GST NO</label>
-              <input value={gstNo} onChange={(e) => setGstNo(e.target.value)} className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors" />
+              <label className="font-bold text-black">GST NO <span className="text-red-600">*</span></label>
+              <input required value={gstNo} onChange={(e) => { setGstNo(e.target.value); const auto = supplyFromGst(e.target.value); if (auto) setGstSupplyType(auto); }} className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors" />
             </div>
 
             <div className="flex flex-col space-y-1 md:col-span-2">
-              <MandatoryLabel label="GST Supply Type" required={isMandatoryField("company_form", "gstSupplyType")} className="font-bold text-black" />
-              <select
-                value={gstSupplyType}
-                onChange={(e) => setGstSupplyType(e.target.value as "" | "INTRA_STATE" | "INTER_STATE")}
-                required={isMandatoryField("company_form", "gstSupplyType")}
-                className="border-2 border-black rounded p-2 text-black focus:outline-none focus:border-indigo-600 focus:ring-1 focus:ring-indigo-600 transition-colors"
-              >
-                <option value="" disabled>
-                  Select GST Supply Type...
-                </option>
-                <option value="INTRA_STATE">INTRA_STATE (CGST+SGST)</option>
-                <option value="INTER_STATE">INTER_STATE (IGST)</option>
-              </select>
+              <label className="font-bold text-black">GST Supply Type (auto from GST No)</label>
+              <div className={`rounded border-2 p-2 font-bold ${supplyFromGst(gstNo) ? "border-slate-400 bg-slate-100 text-black" : "border-dashed border-slate-400 text-slate-500"}`}>
+                {supplyFromGst(gstNo) === "INTRA_STATE" ? "INTRA_STATE (CGST+SGST)" : supplyFromGst(gstNo) === "INTER_STATE" ? "INTER_STATE (IGST)" : "Enter GST No"}
+                {gstStateCode(gstNo) ? <span className="ml-2 text-xs font-semibold text-slate-600">state code {gstStateCode(gstNo)}</span> : null}
+              </div>
             </div>
 
             <div className="flex flex-col space-y-1">

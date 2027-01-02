@@ -1,3 +1,4 @@
+import { supplyFromGst } from "../lib/gstSupply";
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { Supplier, StateMaster } from "../types";
 import { useData, getDataAuthHeaders } from "../hooks/useData";
@@ -83,6 +84,7 @@ const VIEW_TITLES: Record<VendorView, string> = { all: "Vendors", approved: "App
 
 export function Suppliers({ view = "all" }: { view?: VendorView }) {
   const { user } = useAuth();
+  const isAdminUser = String((user as any)?.role || "") === "Admin";
   const canManage = canManageMasterRecords(user?.role);
   const canApprove = hasSpecialPermission(user, PERMISSION_APPROVE_VENDOR);
   const [docUploadBusy, setDocUploadBusy] = useState(false);
@@ -581,7 +583,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
               <Field label="GST No.">
                 <input
                   value={formData.gstNo}
-                  onChange={(e) => setFormData((prev) => ({ ...prev, gstNo: e.target.value }))}
+                  onChange={(e) => { const v = e.target.value; const auto = supplyFromGst(v); setFormData((prev) => ({ ...prev, gstNo: v, ...(auto ? { gstSupplyType: auto } : {}) })); }}
                   className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </Field>
@@ -591,6 +593,7 @@ export function Suppliers({ view = "all" }: { view?: VendorView }) {
                   onChange={(e) =>
                     setFormData((prev) => ({ ...prev, gstSupplyType: e.target.value as SupplierFormState["gstSupplyType"] }))
                   }
+                  disabled={Boolean(supplyFromGst(formData.gstNo)) && !isAdminUser}
                   required={isMandatoryField("supplier_form", "gstSupplyType")}
                   className="w-full rounded-2xl border border-slate-300 px-5 py-4 text-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >

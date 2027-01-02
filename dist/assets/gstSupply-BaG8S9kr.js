@@ -1,0 +1,1 @@
+function s(e){const t=String(e??"").replace(/\s+/g,"").toUpperCase();return/^\d{2}[A-Z0-9]{13}$/.test(t)?t.slice(0,2):""}function T(e){const t=s(e);return t?t==="18"?"INTRA_STATE":"INTER_STATE":""}export{s as g,T as s};
