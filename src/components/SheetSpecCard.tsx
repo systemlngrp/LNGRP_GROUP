@@ -1,5 +1,6 @@
 // Owner, 21-Dec-2026: New Spec card laid out exactly like the "NEW SPEC SHEET" tab of the Google Sheet
 // (same 13 columns A–M, merged boxes, colours and relative font sizes).
+import { specialRemarksBg } from "../lib/specRemarksColor";
 import React from "react";
 import { computeSpec, type SpecParams } from "../lib/specFormulas";
 
@@ -57,7 +58,7 @@ export function SheetSpecCard({ canPrint = true, phpRemark, onPhpRemarkChange, o
     { r: 1, c: 1, t: fileNo || "-", bg: "#d9ead3", fg: "#0000ff", fs: 32 },
     { r: 1, c: 2, cs: 6, t: <div className="flex h-full flex-col items-center justify-center gap-1"><img src="/spec/logo.jpg" alt="Laxmi Narayan" style={{ maxHeight: 92 }} className="object-contain" /><span>LAXMINARAYAN CORRUGATED BOARDS LLP.</span></div>, fs: 15 },
     { r: 1, c: 8, t: "Special Remarks", bg: "#fff1cc", fs: 18 },
-    { r: 1, c: 9, cs: 4, t: <div className="flex h-full w-full flex-col gap-1"><textarea data-pdf-fs="22" value={specialRemarks} onChange={(e) => onRemarksChange(e.target.value)} placeholder="Type special remarks" className="min-h-20 w-full flex-1 resize-y rounded border border-slate-500 bg-transparent p-1 text-[22px] font-bold leading-tight text-black placeholder:text-slate-600" /><div data-no-pdf="1" className="flex items-center justify-end gap-2 text-xs"><span className="font-semibold text-slate-600">{remarksStatus}</span><button type="button" onClick={onRemarksSave} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save</button></div></div>, bg: "#87ceeb", fs: 14 },
+    { r: 1, c: 9, cs: 4, t: <div className="flex h-full w-full flex-col gap-1"><textarea data-pdf-fs="22" value={specialRemarks} onChange={(e) => onRemarksChange(e.target.value)} placeholder="Type special remarks" className="min-h-20 w-full flex-1 resize-y rounded border border-slate-500 bg-transparent p-1 text-[22px] font-bold leading-tight text-black placeholder:text-slate-600" /><div data-no-pdf="1" className="flex items-center justify-end gap-2 text-xs"><span className="font-semibold text-slate-600">{remarksStatus}</span><button type="button" onClick={onRemarksSave} className="rounded bg-cyan-700 px-3 py-1 font-bold text-white">Save</button></div></div>, bg: specialRemarksBg(specialRemarks), fs: 14 },
     { r: 2, c: 0, cs: 2, t: <span>Sample No.- <span style={{ color: "#0000ff" }}>{sampleNo || ""}</span></span>, bg: "#fff1cc", fs: 18, al: "left" },
     { r: 2, c: 2, cs: 3, t: "ERP-", fs: 30 },
     { r: 2, c: 5, cs: 3, t: erp, fg: "#3c4043", fs: 30 },
