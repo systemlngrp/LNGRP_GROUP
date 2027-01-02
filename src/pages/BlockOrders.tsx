@@ -208,7 +208,7 @@ function SupplierLogins({ supplierOptions }: { supplierOptions: { value: string;
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-slate-600">Suppliers log in at vendors.lngrp.in and see only their own orders.</p>
+      <p className="text-xs text-slate-600">Suppliers log in at vendor.lngrp.in and see only their own orders.</p>
     </div>
   );
 }

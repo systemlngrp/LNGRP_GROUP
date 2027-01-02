@@ -1,3 +1,0 @@
-import{s as o}from"./main-D7ezgFXL.js";async function s(a,n){const t=await fetch("/api/party-change",{method:"POST",headers:{...o(!1),"Content-Type":"application/json"},body:JSON.stringify({...a,newPartyId:n})}),e=await t.json().catch(()=>({}));if(!t.ok)throw new Error(e?.error||`Party change failed (${t.status})`);return e}function i(a){const n=[a.gateEntryNo?`Gate entry: ${a.gateEntryNo}`:"",...a.mrrNos.map(t=>`MRR: ${t}`),a.packingSlips?`Reel packing slips: ${a.packingSlips}`:""].filter(Boolean);return`Party changed from ${a.oldPartyName} to ${a.newPartyName}.
-${n.join(`
-`)}`}export{i as p,s as r};

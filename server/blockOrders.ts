@@ -14,7 +14,7 @@ type Deps = {
   publish: (entities: string[]) => void;
   publicUrl: () => string;
   vendorUrl: () => string;
-  /** "vendor" = only the supplier portal API (vendors.lngrp.in app); "erp" = only ERP routes; default both. */
+  /** "vendor" = only the supplier portal API (vendor.lngrp.in app); "erp" = only ERP routes; default both. */
   mode?: "all" | "erp" | "vendor";
 };
 
