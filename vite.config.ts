@@ -15,6 +15,12 @@ export default defineConfig(({mode}) => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    // Owner, 02-Jan-2027: second page for the supplier portal (vendors.system.lngrp.in).
+    build: {
+      rollupOptions: {
+        input: { main: path.resolve(__dirname, 'index.html'), vendor: path.resolve(__dirname, 'vendor.html') },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.

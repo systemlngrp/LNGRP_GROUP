@@ -250,6 +250,7 @@ const FixedMonthlyExpenses = lazy(() => import("./pages/FixedMonthlyExpenses").t
 const FixedDailyExpenses = lazy(() => import("./pages/FixedDailyExpenses").then((module) => ({ default: module.FixedDailyExpenses })));
 const ConversionCostMonthWiseReport = lazy(() => import("./pages/ConversionCostMonthWiseReport").then((module) => ({ default: module.ConversionCostMonthWiseReport })));
 const MachineTimeLog = lazy(() => import("./pages/MachineTimeLog").then((module) => ({ default: module.MachineTimeLog })));
+const BlockOrders = lazy(() => import("./pages/BlockOrders").then((module) => ({ default: module.BlockOrders })));
 const SheetPlantEfficiencyReport = lazy(() => import("./pages/SheetPlantEfficiencyReport").then((module) => ({ default: module.SheetPlantEfficiencyReport })));
 const ConversionCostReport = lazy(() => import("./pages/ConversionCostReport").then((module) => ({ default: module.ConversionCostReport })));
 const ConversionCostDetailsReport = lazy(() => import("./pages/ConversionCostDetailsReport").then((module) => ({ default: module.ConversionCostDetailsReport })));
@@ -505,6 +506,7 @@ export default function App() {
           <Route path="npd-app/npd-item-form" element={<NpdAppNpdItems openForm />} />
           <Route path="npd-app/php-items" element={<NpdAppPhpItems />} />
           <Route path="npd-app/plate-items" element={<NpdAppPlateItems />} />
+          <Route path="npd-app/block-orders" element={<BlockOrders />} />
           <Route path="npd-app/incomplete-items" element={<NpdAppNpdItems incomplete />} />
           <Route path="npd-app/inactive-items" element={<NpdAppInactiveItems />} />
           <Route path="npd-app/pending-approval" element={<NpdAppPendingApproval />} />

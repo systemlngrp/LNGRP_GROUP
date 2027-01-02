@@ -212,6 +212,7 @@ const RELATED_PAGE_ACCESS: Record<string, string[]> = {
   "/truck/driver-attendance": ["/truck/dashboard", "/reports/truck-status"],
   "/production/machine-time": ["/production/pending", "/production/pending-printing"],
   "/reports/sheet-plant-efficiency": ["/production/machine-time", "/reports/efficiency", "/reports/conversion-cost-month-wise"],
+  "/npd-app/block-orders": ["/npd-app/npd-items", "/npd-app/npd-item-form"],
   "/reports/conversion-cost": ["/reports/conversion-cost-month-wise", "/reports/conversion-cost-details"],
   "/reports/other-material-stock": ["/reports/live-stock", "/masters/materials"],
   "/material-in/direct-service-master": ["/material-in/master", "/material-in/form", "/material-receipt/pending-mrr"],
