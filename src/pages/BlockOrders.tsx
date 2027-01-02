@@ -81,18 +81,32 @@ export function BlockOrders() {
         {err ? <div className="rounded border-2 border-red-600 bg-red-50 p-3 text-sm font-bold text-red-700">{err}</div> : null}
         <div className="overflow-x-auto rounded border border-black bg-white">
           <table className="w-full border-collapse">
-            <thead className="bg-blue-700 text-white"><tr>{["Order", "Item", "Supplier", "Block", "Stage", "PO", "Dispatch", "MRR", "Action"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
+            <thead className="bg-blue-700 text-white"><tr>{["Order No", "Order Date", "Due Date", "ERP", "Item", "Party", "Supplier", "Block Type", "Thickness", "Qty", "Stage", "Late", "Supplier Query", "PO No", "Dispatch Date", "Courier", "Docket No", "Slip Photo", "MRR No", "Received", "Location", "Block No", "Action"].map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
             <tbody>
-              {!rows ? <tr><td colSpan={9} className="p-6 text-center text-sm font-bold text-slate-500">Loading…</td></tr> : shown.length === 0 ? <tr><td colSpan={9} className="p-6 text-center text-sm font-bold text-slate-500">No block orders.</td></tr> : shown.map((r) => (
+              {!rows ? <tr><td colSpan={23} className="p-6 text-center text-sm font-bold text-slate-500">Loading…</td></tr> : shown.length === 0 ? <tr><td colSpan={23} className="p-6 text-center text-sm font-bold text-slate-500">No block orders.</td></tr> : shown.map((r) => (
                 <tr key={r.id} className={r.late ? "bg-red-50" : ""}>
-                  <td className={TD}><button className="font-black text-blue-800 underline" onClick={() => setView(r)}>{r.orderNo}</button><div className="text-[11px] text-slate-600">{d(r.orderDate)}{r.dueDate ? ` · due ${d(r.dueDate)}` : ""}</div></td>
-                  <td className={TD}><div className="font-bold">{r.itemName}</div><div className="text-[11px] text-slate-600">ERP {r.erp} · {r.partyName}</div></td>
+                  <td className={`${TD} whitespace-nowrap`}><button className="font-black text-blue-800 underline" onClick={() => setView(r)}>{r.orderNo}</button></td>
+                  <td className={`${TD} whitespace-nowrap`}>{d(r.orderDate)}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{d(r.dueDate)}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.erp}</td>
+                  <td className={`${TD} min-w-[200px] font-bold`}>{r.itemName}</td>
+                  <td className={`${TD} min-w-[180px]`}>{r.partyName}</td>
                   <td className={TD}>{r.supplierName}</td>
-                  <td className={TD}>{r.blockType} · {r.blockThickness}<div className="text-[11px]">Qty {r.quantity}</div></td>
-                  <td className={TD}><span className={`rounded px-1.5 py-0.5 font-bold ${STAGE_COLOR[r.stage] || ""}`}>{r.stage}</span>{r.late ? <div className="mt-1 text-[11px] font-black text-red-700">LATE</div> : null}{r.stage === "Query" && r.vendorNote ? <div className="mt-1 text-[11px] text-red-800">Q: {r.vendorNote}</div> : null}</td>
-                  <td className={TD}>{r.poNo || "-"}</td>
-                  <td className={TD}>{r.dispatchDate ? <>{d(r.dispatchDate)}<div className="text-[11px]">{r.courier}{r.docketNo ? ` · ${r.docketNo}` : ""}</div>{r.docketPhoto ? <a className="text-[11px] text-blue-700 underline" href={r.docketPhoto} target="_blank" rel="noreferrer">Slip photo</a> : null}</> : "-"}</td>
-                  <td className={TD}>{r.mrrNo || "-"}{r.blockLocation ? <div className="text-[11px]">{r.blockLocation} {r.blockNo}</div> : null}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.blockType || "-"}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.blockThickness || "-"}</td>
+                  <td className={`${TD} text-right`}>{r.quantity}</td>
+                  <td className={`${TD} whitespace-nowrap`}><span className={`rounded px-1.5 py-0.5 font-bold ${STAGE_COLOR[r.stage] || ""}`}>{r.stage}</span></td>
+                  <td className={`${TD} text-center font-black text-red-700`}>{r.late ? "LATE" : ""}</td>
+                  <td className={`${TD} min-w-[140px] text-red-800`}>{r.stage === "Query" ? r.vendorNote || "" : ""}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.poNo || "-"}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{d(r.dispatchDate)}</td>
+                  <td className={TD}>{r.courier || "-"}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.docketNo || "-"}</td>
+                  <td className={TD}>{r.docketPhoto ? <a className="text-blue-700 underline" href={r.docketPhoto} target="_blank" rel="noreferrer">View</a> : "-"}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.mrrNo || "-"}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{d(r.receivedAt)}</td>
+                  <td className={TD}>{r.blockLocation || "-"}</td>
+                  <td className={`${TD} whitespace-nowrap`}>{r.blockNo || "-"}</td>
                   <td className={`${TD} whitespace-nowrap`}>
                     <div className="flex flex-col gap-1">
                       {r.stage === "New" || r.stage === "Query" ? <button className={`${btn} bg-white`} onClick={() => setForm({ ...r })}>Edit</button> : null}
