@@ -26843,6 +26843,135 @@ app.get("/api/material-stock-corrections", requireAuth, async (_req, res) => {
         return res.status(500).json({ error: error.message });
     }
 });
+// Owner, 02-Jan-2027: Machine Time daily log (one row per firm per date) + Efficiency Report data.
+// Starch / Ink / Firewood come from Daily Consumption; paper from reel issue − return; linear meter from productions.
+const MACHINE_TIME_FIELDS = ["noOfJobs", "startTime", "stopTime", "holdMinutes", "paperBreak", "fluteChange", "hotPlateCleaning", "breakdown", "others", "boilerStart", "boilerStop", "waterOpening", "waterClosing", "blowDown", "waterDischarge", "steamConsumed", "endReelProduced", "endReelConsumed", "leftOverGlue", "wastageSaleValue", "remarks"];
+let machineTimeReady = false;
+async function ensureMachineTime(db) {
+    if (machineTimeReady)
+        return;
+    await db.query("CREATE TABLE IF NOT EXISTS `machine_time_logs` (`id` VARCHAR(36) PRIMARY KEY, `firmId` VARCHAR(64) NOT NULL, `date` VARCHAR(10) NOT NULL, `noOfJobs` DECIMAL(10,2), `startTime` VARCHAR(8), `stopTime` VARCHAR(8), `holdMinutes` DECIMAL(10,2), `paperBreak` DECIMAL(10,2), `fluteChange` DECIMAL(10,2), `hotPlateCleaning` DECIMAL(10,2), `breakdown` DECIMAL(10,2), `others` DECIMAL(10,2), `boilerStart` VARCHAR(8), `boilerStop` VARCHAR(8), `waterOpening` DECIMAL(15,3), `waterClosing` DECIMAL(15,3), `blowDown` DECIMAL(10,2), `waterDischarge` DECIMAL(15,3), `steamConsumed` DECIMAL(15,3), `endReelProduced` DECIMAL(15,3), `endReelConsumed` DECIMAL(15,3), `leftOverGlue` DECIMAL(15,3), `wastageSaleValue` DECIMAL(15,2), `remarks` TEXT, `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(40), UNIQUE KEY `uq_mtl_firm_date` (`firmId`, `date`))");
+    await db.query("CREATE TABLE IF NOT EXISTS `machine_time_rates` (`firmId` VARCHAR(64) PRIMARY KEY, `firewoodRate` DECIMAL(15,3), `inkRate` DECIMAL(15,3), `starchRate` DECIMAL(15,3), `makeUpFactor` DECIMAL(10,4), `updatedBy` VARCHAR(255), `updateTimestamp` VARCHAR(40))");
+    machineTimeReady = true;
+}
+const DEFAULT_MT_RATES = { firewoodRate: 4.8, inkRate: 190, starchRate: 35, makeUpFactor: 0.25 };
+function mtFirm(req) { return String(getRequestFirmId(req) || "").trim(); }
+app.get("/api/machine-time", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        await ensureMachineTime(db);
+        const firmId = mtFirm(req);
+        if (!firmId || firmId === "all")
+            return res.status(400).json({ error: "Select a firm." });
+        const from = String(req.query.from || "0000-00-00").slice(0, 10);
+        const to = String(req.query.to || "9999-12-31").slice(0, 10);
+        const num = (v) => Number(v || 0);
+        const [logs] = await db.query("SELECT * FROM `machine_time_logs` WHERE firmId = ? AND `date` BETWEEN ? AND ? ORDER BY `date`", [firmId, from, to]);
+        const [rateRows] = await db.query("SELECT * FROM `machine_time_rates` WHERE firmId = ? LIMIT 1", [firmId]);
+        const rr = rateRows[0];
+        const rates = rr ? { firewoodRate: num(rr.firewoodRate), inkRate: num(rr.inkRate), starchRate: num(rr.starchRate), makeUpFactor: num(rr.makeUpFactor) } : DEFAULT_MT_RATES;
+        const [paper] = await db.query(`SELECT LEFT(p.date,10) d, SUM(x.w) kg FROM (
+        SELECT productionId, weightKg w FROM material_issue_reel_lines UNION ALL SELECT productionId, -weightKg w FROM material_return_reel_lines
+      ) x JOIN productions p ON p.id = x.productionId
+      WHERE p.firmId = ? AND LEFT(p.date,10) BETWEEN ? AND ? AND COALESCE(p.status,'') <> 'Cancelled' AND (p.cancelTimestamp IS NULL OR p.cancelTimestamp = '') GROUP BY LEFT(p.date,10)`, [firmId, from, to]);
+        const [meter] = await db.query("SELECT LEFT(date,10) d, SUM(COALESCE(productionInMeter,0)) m FROM productions WHERE firmId = ? AND LEFT(date,10) BETWEEN ? AND ? AND COALESCE(status,'') <> 'Cancelled' AND (cancelTimestamp IS NULL OR cancelTimestamp = '') GROUP BY LEFT(date,10)", [firmId, from, to]);
+        const [cons] = await db.query(`SELECT LEFT(dc.date,10) d, m.name n, SUM(i.qty) q FROM daily_consumption_items i JOIN daily_consumptions dc ON dc.id = i.dailyConsumptionId JOIN materials m ON m.id = i.materialId
+      WHERE dc.firmId = ? AND LEFT(dc.date,10) BETWEEN ? AND ? GROUP BY LEFT(dc.date,10), m.name`, [firmId, from, to]);
+        const [sales] = await db.query("SELECT LEFT(date,10) d, SUM(totalBeforeGst) v FROM invoices WHERE firmId = ? AND LEFT(date,10) BETWEEN ? AND ? GROUP BY LEFT(date,10)", [firmId, from, to]);
+        const auto = {};
+        const a = (d) => (auto[d] ||= { paperKg: 0, linearMeter: 0, starchKg: 0, inkQty: 0, firewoodKg: 0, saleValue: 0 });
+        paper.forEach((r) => { a(r.d).paperKg = num(r.kg); });
+        meter.forEach((r) => { a(r.d).linearMeter = num(r.m); });
+        sales.forEach((r) => { a(r.d).saleValue = num(r.v); });
+        cons.forEach((r) => {
+            const name = String(r.n || "").toLowerCase();
+            if (/fire\s*wood/.test(name))
+                a(r.d).firewoodKg += num(r.q);
+            else if (/starch|glue/.test(name))
+                a(r.d).starchKg += num(r.q);
+            else if (/\bink\b/.test(name))
+                a(r.d).inkQty += num(r.q);
+        });
+        return res.json({ logs, auto, rates });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/machine-time", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        await ensureMachineTime(db);
+        const user = await getRequestUser(req);
+        const firmId = mtFirm(req);
+        if (!firmId || firmId === "all")
+            return res.status(400).json({ error: "Select a firm." });
+        const date = String(req.body?.date || "").slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+            return res.status(400).json({ error: "Date is required." });
+        const row = { firmId, date, updatedBy: String(user?.name || "User"), updateTimestamp: new Date().toISOString() };
+        for (const f of MACHINE_TIME_FIELDS) {
+            const v = req.body?.[f];
+            if (["startTime", "stopTime", "boilerStart", "boilerStop"].includes(f))
+                row[f] = /^\d{1,2}:\d{2}$/.test(String(v || "")) ? String(v) : null;
+            else if (f === "remarks")
+                row[f] = String(v || "").slice(0, 2000);
+            else
+                row[f] = v === "" || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v);
+        }
+        const [ex] = await db.query("SELECT id FROM `machine_time_logs` WHERE firmId = ? AND `date` = ? LIMIT 1", [firmId, date]);
+        const id = ex[0]?.id;
+        if (id)
+            await db.query("UPDATE `machine_time_logs` SET ? WHERE id = ?", [row, id]);
+        else
+            await db.query("INSERT INTO `machine_time_logs` SET ?", [{ id: crypto.randomUUID(), ...row }]);
+        return res.json({ success: true });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.delete("/api/machine-time/:date", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        const user = await getRequestUser(req);
+        if (String(user?.role || "") !== "Admin")
+            return res.status(403).json({ error: "Only Admin can delete." });
+        await ensureMachineTime(db);
+        await db.query("DELETE FROM `machine_time_logs` WHERE firmId = ? AND `date` = ?", [mtFirm(req), String(req.params.date).slice(0, 10)]);
+        return res.json({ success: true });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
+app.post("/api/machine-time-rates", requireAuth, async (req, res) => {
+    const db = await getPool();
+    if (!db)
+        return res.status(503).json({ error: "Database unavailable" });
+    try {
+        const user = await getRequestUser(req);
+        if (String(user?.role || "") !== "Admin")
+            return res.status(403).json({ error: "Only Admin can change rates." });
+        await ensureMachineTime(db);
+        const firmId = mtFirm(req);
+        if (!firmId || firmId === "all")
+            return res.status(400).json({ error: "Select a firm." });
+        const n = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : 0);
+        const row = { firmId, firewoodRate: n(req.body?.firewoodRate), inkRate: n(req.body?.inkRate), starchRate: n(req.body?.starchRate), makeUpFactor: n(req.body?.makeUpFactor), updatedBy: String(user?.name || "Admin"), updateTimestamp: new Date().toISOString() };
+        await db.query("INSERT INTO `machine_time_rates` SET ? ON DUPLICATE KEY UPDATE firewoodRate = VALUES(firewoodRate), inkRate = VALUES(inkRate), starchRate = VALUES(starchRate), makeUpFactor = VALUES(makeUpFactor), updatedBy = VALUES(updatedBy), updateTimestamp = VALUES(updateTimestamp)", [row]);
+        return res.json({ success: true });
+    }
+    catch (error) {
+        return res.status(500).json({ error: error.message });
+    }
+});
 app.post("/api/material-stock-corrections", requireAuth, async (req, res) => {
     const db = await getPool();
     if (!db)
