@@ -26400,11 +26400,16 @@ app.get("/api/machine-time", requireAuth, async (req, res) => {
     const [rateRows] = await db.query("SELECT * FROM `machine_time_rates` WHERE firmId = ? LIMIT 1", [firmId]);
     const rr = (rateRows as any[])[0];
     const rates = rr ? { firewoodRate: num(rr.firewoodRate), inkRate: num(rr.inkRate), starchRate: num(rr.starchRate), makeUpFactor: num(rr.makeUpFactor) } : DEFAULT_MT_RATES;
+    // Paper and linear meter follow the firm where the job's reels were issued (the plant), since jobs are
+    // shared across firms by order.
     const [paper] = await db.query(`SELECT LEFT(p.date,10) d, SUM(x.w) kg FROM (
-        SELECT productionId, weightKg w FROM material_issue_reel_lines UNION ALL SELECT productionId, -weightKg w FROM material_return_reel_lines
-      ) x JOIN productions p ON p.id = x.productionId LEFT JOIN orders_schedule os ON os.id = p.scheduleId LEFT JOIN orders o ON o.id = os.orderId
-      WHERE COALESCE(NULLIF(TRIM(p.orderFirmId), ''), NULLIF(TRIM(os.firmId), ''), NULLIF(TRIM(o.firmId), ''), NULLIF(TRIM(o.orderFirmId), '')) = ? AND LEFT(p.date,10) BETWEEN ? AND ? AND COALESCE(p.status,'') <> 'Cancelled' AND (p.cancelTimestamp IS NULL OR p.cancelTimestamp = '') GROUP BY LEFT(p.date,10)`, [firmId, from, to]);
-    const [meter] = await db.query("SELECT LEFT(p.date,10) d, SUM(COALESCE(p.productionInMeter,0)) m FROM productions p LEFT JOIN `orders_schedule` os ON os.id = p.scheduleId LEFT JOIN `orders` o ON o.id = os.orderId WHERE COALESCE(NULLIF(TRIM(p.orderFirmId), ''), NULLIF(TRIM(os.firmId), ''), NULLIF(TRIM(o.firmId), ''), NULLIF(TRIM(o.orderFirmId), '')) = ? AND LEFT(p.date,10) BETWEEN ? AND ? AND COALESCE(p.status,'') <> 'Cancelled' AND (p.cancelTimestamp IS NULL OR p.cancelTimestamp = '') GROUP BY LEFT(p.date,10)", [firmId, from, to]);
+        SELECT l.productionId, l.weightKg w FROM material_issue_reel_lines l JOIN material_issues mi ON mi.id = l.materialIssueId WHERE mi.firmId = ?
+        UNION ALL SELECT l.productionId, -l.weightKg w FROM material_return_reel_lines l JOIN material_returns mr ON mr.id = l.materialReturnId WHERE mr.firmId = ?
+      ) x JOIN productions p ON p.id = x.productionId
+      WHERE LEFT(p.date,10) BETWEEN ? AND ? AND COALESCE(p.status,'') <> 'Cancelled' AND (p.cancelTimestamp IS NULL OR p.cancelTimestamp = '') GROUP BY LEFT(p.date,10)`, [firmId, firmId, from, to]);
+    const [meter] = await db.query(`SELECT LEFT(p.date,10) d, SUM(COALESCE(p.productionInMeter,0)) m FROM productions p
+      WHERE p.id IN (SELECT l.productionId FROM material_issue_reel_lines l JOIN material_issues mi ON mi.id = l.materialIssueId WHERE mi.firmId = ?)
+      AND LEFT(p.date,10) BETWEEN ? AND ? AND COALESCE(p.status,'') <> 'Cancelled' AND (p.cancelTimestamp IS NULL OR p.cancelTimestamp = '') GROUP BY LEFT(p.date,10)`, [firmId, from, to]);
     const [cons] = await db.query(`SELECT LEFT(dc.date,10) d, m.name n, SUM(i.qty) q FROM daily_consumption_items i JOIN daily_consumptions dc ON dc.id = i.dailyConsumptionId JOIN materials m ON m.id = i.materialId
       WHERE dc.firmId = ? AND LEFT(dc.date,10) BETWEEN ? AND ? GROUP BY LEFT(dc.date,10), m.name`, [firmId, from, to]);
     const [sales] = await db.query("SELECT LEFT(date,10) d, SUM(totalBeforeGst) v FROM invoices WHERE firmId = ? AND LEFT(date,10) BETWEEN ? AND ? GROUP BY LEFT(date,10)", [firmId, from, to]);
