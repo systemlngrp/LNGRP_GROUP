@@ -1,7 +1,7 @@
-// Owner, 02-Jan-2027: separate Node.js app for the supplier portal at vendors.lngrp.in (GitHub branch "vendors").
+// Owner, 02-Jan-2027: separate Node.js app for the supplier portal at vendor.lngrp.in (GitHub branch "vendors").
 // Same MySQL database as system.lngrp.in; serves only the portal pages (dist/vendor.html) and /vendor-api.
 // No ERP login or ERP routes exist here. Env: DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, VENDOR_AUTH_SECRET,
-// APP_PUBLIC_URL (default https://system.lngrp.in), VENDOR_PUBLIC_URL (default https://vendors.lngrp.in), PORT.
+// APP_PUBLIC_URL (default https://system.lngrp.in), VENDOR_PUBLIC_URL (default https://vendor.lngrp.in), PORT.
 import crypto from "crypto";
 import express from "express";
 import mysql from "mysql2/promise";
@@ -60,7 +60,7 @@ registerBlockOrders(app, {
     requireAuth: deny, getRequestUser: async () => null, hasPermission: () => false,
     publish: () => { },
     publicUrl: () => (clean(process.env.APP_PUBLIC_URL) || "https://system.lngrp.in").replace(/\/$/, ""),
-    vendorUrl: () => (clean(process.env.VENDOR_PUBLIC_URL) || "https://vendors.lngrp.in").replace(/\/$/, ""),
+    vendorUrl: () => (clean(process.env.VENDOR_PUBLIC_URL) || "https://vendor.lngrp.in").replace(/\/$/, ""),
 });
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist");
 app.use("/assets", express.static(path.join(dist, "assets"), { immutable: true, maxAge: "1y" }));

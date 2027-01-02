@@ -29265,7 +29265,7 @@ async function startServer() {
         getPool, requireAuth, getRequestUser, hasPermission: hasPermission, signToken, verifyToken,
         publish: (entities) => publishRealtimeDataChange(entities),
         publicUrl: () => (process.env.APP_PUBLIC_URL || "https://system.lngrp.in").replace(/\/$/, ""),
-        vendorUrl: () => (process.env.VENDOR_PUBLIC_URL || "https://vendors.lngrp.in").replace(/\/$/, ""),
+        vendorUrl: () => (process.env.VENDOR_PUBLIC_URL || "https://vendor.lngrp.in").replace(/\/$/, ""),
     });
     if (process.env.NODE_ENV !== "production") {
         const vite = await createViteServer({
